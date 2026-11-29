@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dev Kit",
+    "description": "Development tools for DSH. A task-wide recent-checkout menu for Files, Git and per-directory terminals, without changing Agent cwd."
+  }
+}

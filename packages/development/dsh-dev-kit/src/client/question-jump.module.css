@@ -1,0 +1,92 @@
+/*
+ * The phone's "previous question" control, stacked over the Host's return-to-bottom one.
+ *
+ * It borrows that control's exact paint — a 34px circle on the floating-button fill with
+ * the panel elevation — so the two read as one column rather than two unrelated floats.
+ * Every rule is scoped under `.seat` because the primitives `Button` sets its own radius,
+ * height and transparent background at single-class specificity; without the extra step
+ * whichever stylesheet happened to load last would decide the shape.
+ *
+ * `corner-shape: round` is not decoration: the theme draws superellipses by default, so a
+ * large `border-radius` alone renders a squircle. Every circular control in the Host says
+ * so explicitly, and this one has to match its neighbour.
+ *
+ * The tappable box is grown to 44px by `::after` without painting anything, and `:active`
+ * carries the press, because a phone never produces hover.
+ *
+ * Both controls in the column float over the transcript, so both are frosted rather than
+ * opaque: a translucent fill over a blurred backdrop lets the text behind stay legible as
+ * text instead of showing a sharp shape through the disc. The glyph keeps full contrast,
+ * which whole-element opacity would have dulled. Reaching for the control restores the
+ * solid fill. The Host's own button is treated by the sibling stylesheet, keyed on its
+ * accessible name.
+ *
+ * The stacking order follows the Host's own contract for chat-view floating controls.
+ * The chat view draws its controls at 7 and 8 (`toBottomSlot`), and the composer seat is
+ * a stacking context at 9 that owns every composer popover — the quick-commands panel, the
+ * model picker, the directory menu. A control that belongs to the transcript therefore
+ * stays at 8: above the transcript and above the Host's return-to-bottom button, below
+ * anything the composer opens, below the frame's overlay layer (20) and below the side
+ * card's dock (40). Sitting higher, it floated over the composer's own panels.
+ */
+.seat {
+  position: fixed;
+  z-index: 8;
+  display: flex;
+}
+
+.seat .button {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+  border: none;
+  border-radius: 100px;
+  corner-shape: round;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-button-floating-fill) 72%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+  transition:
+    opacity 120ms var(--ds-ease-in-out, ease),
+    background 120ms var(--ds-ease-in-out, ease);
+}
+
+/* 34px of paint, 44px of target: the extra 5px on each side is transparent. */
+.seat .button::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 100px;
+  corner-shape: round;
+}
+
+.seat .button:hover,
+.seat .button:focus-visible,
+.seat .button:active {
+  background: var(--dsw-alias-button-floating-fill);
+}
+
+/* Nothing left to jump to: the seat stays put so the column does not move under the thumb. */
+.seat .button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The landed question, so a short jump is still legible. */
+.flash {
+  animation: dev-kit-question-flash 1.2s ease-out;
+  border-radius: 8px;
+}
+
+@keyframes dev-kit-question-flash {
+  0% {
+    background-color: var(--dsw-alias-state-business-tertiary, rgba(65, 118, 230, 0.18));
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}

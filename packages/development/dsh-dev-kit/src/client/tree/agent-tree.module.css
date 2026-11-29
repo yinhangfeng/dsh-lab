@@ -1,0 +1,268 @@
+/**
+ * Row metadata for the Agent tree: the checkout's branch and its Git state.
+ *
+ * The group stays inline, right after the name — it is a decoration of that row,
+ * not a second column. What it does need is one line: the tree's row is a flex
+ * container, but the badges themselves are inline elements with their own
+ * vertical alignment, so without a shared flex line the dot, the arrow and the
+ * text sit at slightly different heights.
+ */
+
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+/* A Modal already supplies the content column. Do not let a long directory
+ * give this row-flex child an intrinsic width wider than that column. */
+.pickerView {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+}
+.pickerFilter.pickerFilter {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.pickerHint {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+/* Only our Agent tree rows: never shrink the original 14px file/folder glyph. */
+.view [role='button'] > svg,
+.view div[title] > svg {
+  flex-shrink: 0;
+}
+.recent {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-state-business-primary);
+}
+.recent:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 65%;
+  /* A small, fixed separation from the name; the row's own gap already applies. */
+  margin-left: 2px;
+}
+
+/* No fixed cap: a wide row shows the whole branch, and the meta group's own
+   share of the row is what bounds it when the window is narrow. */
+.branch {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-text-tertiary, #6b7280);
+  font-variant-numeric: tabular-nums;
+}
+
+.status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The seat's own cwd: a quiet pill, the same shape the directory list used. */
+.cwd {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-interactive-bg-hover-accent);
+}
+
+/* Agent ownership stays a compact chip group after the cwd pill. */
+.agents {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.agent,
+.agentMore {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-text-secondary);
+  background: var(--dsw-alias-bg-surface-hover);
+}
+
+/**
+ * RPX 标记：只是一个图标，细节在 Tooltip 里；不再显示数量。
+ */
+.rpxBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 16px;
+  padding: 0;
+  line-height: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-text-link, #2563eb);
+  cursor: pointer;
+}
+
+/* SVG 按 button 内容区居中：不加 margin/位移做文字墨迹补偿。 */
+.rpxBadge > svg {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 7px;
+  margin: 0;
+}
+
+.rpxBadge:hover,
+.rpxBadge:focus-visible {
+  color: var(--dsw-alias-text-link, #2563eb);
+  background: var(--dsw-alias-bg-surface-hover, #f2f4f7);
+}
+
+.rpxDialog {
+  width: min(960px, 100%);
+  max-height: 100%;
+  min-width: 0;
+}
+
+/* The RPX tab owns the whole pane; only the embedded page scrolls. */
+.rpxPanel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.rpxPanelHeader {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 8px 6px;
+}
+/* The project name yields space first: the controls keep one right-aligned row. */
+.rpxPanelProject,
+.rpxPanelHeader > .rpxSelector {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rpxPanelProject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dsw-alias-text-tertiary);
+}
+.rpxPanelActions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.rpxSelector {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.rpxSelectButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+.rpxSelectLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Same chevron the Host's own pickers use, so a menu trigger reads the same everywhere. */
+.rpxSelectChevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  transition: transform 0.12s;
+}
+.rpxSelectChevronOpen {
+  transform: rotate(180deg);
+}
+
+.rpxFrameContainer {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.rpxFrame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.rpxFrameLoading {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  pointer-events: none;
+  font-size: 12px;
+  color: var(--dsw-alias-text-tertiary);
+}
+
+.rpxLinkSmall {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-text-tertiary, #6b7280);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.rpxLinkSmall:hover,
+.rpxLinkSmall:focus-visible {
+  color: var(--dsw-alias-text-link, #175cd3);
+  text-decoration: underline;
+}
+
+.rpxMuted {
+  color: var(--dsw-alias-text-tertiary, #6b7280);
+  font-size: 12px;
+}

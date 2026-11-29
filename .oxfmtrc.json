@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "singleQuote": true,
+  "semi": false,
+  "trailingComma": "all",
+  "sortImports": false,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/lib/**",
+    "**/dist/**",
+    "coverage/**",
+    "artifacts/**",
+    "**/*.log",
+    "**/*.md",
+    "docs/**",
+    ".claude/**",
+    "**/skills/**",
+    "**/resources/**",
+    "**/fixtures/**",
+    "**/xterm-client.js",
+    "**/legacy-terminal-client.js",
+    "**/src/client/tree/upstream/**",
+    "pnpm-lock.yaml"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dev Kit（开发工具集）",
+    "description": "DSH 开发扩展工具集。在 Files、Git 与按目录终端中共享任务最近 checkout 菜单，不改变 Agent cwd。"
+  }
+}

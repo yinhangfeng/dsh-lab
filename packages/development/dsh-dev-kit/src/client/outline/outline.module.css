@@ -1,0 +1,450 @@
+.body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font-family: var(--dsw-font-family, sans-serif);
+  font-size: 13px;
+}
+
+/* 大纲面板样式：全部走 DSH 设计变量（--dsw-*），明暗主题自动跟随。
+   现在是右侧栏 pane 正文：不再有浮动外壳、拖拽或触发条。 */
+
+/* ---- 图标按钮（工具行共用） ---- */
+
+.iconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--dsw-alias-label-tertiary, #65666b);
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.1s ease;
+}
+
+.iconBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.iconBtn:active {
+  transform: scale(0.9);
+}
+
+.iconBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4176e6);
+  outline-offset: 1px;
+}
+
+.iconBtnActive {
+  color: var(--dsw-alias-state-business-primary, #4176e6);
+  background: var(--dsw-alias-state-business-tertiary, #e4edfd);
+}
+
+.iconBtnActive:hover {
+  background: var(--dsw-alias-state-business-tertiary, #e4edfd);
+  color: var(--dsw-alias-state-business-primary, #4176e6);
+}
+
+/* 复制成功：2 秒内对号显示成功色 */
+.iconBtnCopied {
+  color: var(--dsw-alias-state-success-primary, #18a058);
+}
+
+.iconBtnCopied:hover {
+  background: var(--dsw-alias-state-success-tertiary, rgba(24, 160, 88, 0.1));
+  color: var(--dsw-alias-state-success-primary, #18a058);
+}
+
+/* ---- 工具行：动作图标 + 搜索 ---- */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 10px 4px;
+}
+
+.searchBox {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  margin-left: 4px;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 9px;
+  display: inline-flex;
+  color: var(--dsw-alias-label-caption, #adb2b8);
+  pointer-events: none;
+}
+
+.search {
+  width: 100%;
+  height: 30px;
+  padding: 0 26px 0 28px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base, #fff);
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font-size: 13px;
+  outline: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+/* type=search 自带清除钮，和自定义 searchClear 叠成两个 × */
+.search::-webkit-search-cancel-button,
+.search::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+.search::placeholder {
+  color: var(--dsw-alias-label-caption, #adb2b8);
+}
+
+.search:hover {
+  border-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.14));
+}
+
+.search:focus {
+  border-color: var(--dsw-alias-state-business-primary, #4176e6);
+  box-shadow: 0 0 0 3px var(--dsw-alias-state-business-tertiary, #e4edfd);
+}
+
+.searchClear {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: var(--dsw-alias-label-tertiary, #65666b);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.searchClear:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+/* ---- 层级滑块：轨道 + 进度 + 7 个档位点 + 当前档位标签 ---- */
+
+/* 当前档位：实心点外再叠一圈光晕，和"已包含的低层级"区分开 */
+
+/* ---- 大纲列表 ---- */
+
+.list {
+  flex: 1;
+  min-height: 80px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.18)) transparent;
+}
+
+.list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.list::-webkit-scrollbar-thumb {
+  background: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.18));
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background-clip: content-box;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding-right: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary, #3c3d43);
+  transition: background-color 0.12s ease;
+}
+
+.item:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4176e6);
+  outline-offset: -2px;
+}
+
+/* 当前阅读位置：只用浅底色区分，不叠强调条 */
+.itemActive {
+  background: var(--dsw-alias-state-business-tertiary, #e4edfd);
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.itemUser {
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font-weight: 500;
+}
+
+/*
+ * 还没加载进窗口的轮次：内容只有 Host 的预览，点它要先翻页。
+ * 用降一级的文字颜色说明「这是已知但还没取回来的行」，不加图标、不加边框，
+ * 加载完成后同一行变成普通问题行，视觉上不该跳变。
+ */
+.itemUnloaded {
+  color: var(--dsw-alias-label-secondary, #5f6470);
+}
+
+.chevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-label-caption, #adb2b8);
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+
+.item:hover .chevron {
+  color: var(--dsw-alias-label-tertiary, #65666b);
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+.chevronHidden {
+  visibility: hidden;
+}
+
+/* 历史入口：列表顶部的一条弱按钮，加载中禁用并保持占位不跳动 */
+.historyRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 28px;
+  margin-bottom: 2px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--dsw-alias-label-tertiary, #65666b);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.historyRow:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.historyRow:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4176e6);
+  outline-offset: -2px;
+}
+
+.historyRow:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.itemText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemStreaming {
+  animation: streamingPulse 1.4s ease-in-out infinite alternate;
+}
+
+/* 纯图片消息的摘要位：比正文弱一档，避免看起来像用户真的打了这两个字。 */
+.itemPlaceholder {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary, #8a8f99));
+  font-style: italic;
+}
+
+@keyframes streamingPulse {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 0.7;
+  }
+}
+
+/* 收藏星：平时隐藏，行悬浮/聚焦或已收藏时显示 */
+.bookmark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--dsw-alias-label-tertiary, #65666b);
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    color 0.15s ease,
+    transform 0.1s ease;
+}
+
+.item:hover .bookmark,
+.item:focus-within .bookmark {
+  opacity: 1;
+}
+
+.bookmark:active {
+  transform: scale(0.85);
+}
+
+.bookmarkActive {
+  opacity: 1;
+  color: var(--dsw-alias-state-warn-primary, #f59e0b);
+}
+
+.mark {
+  background: var(--dsw-alias-state-warn-tertiary, #fef5e7);
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 3px;
+}
+
+/* ---- 空状态 ---- */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary, #65666b);
+}
+
+.emptyGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.05));
+  color: var(--dsw-alias-label-caption, #adb2b8);
+  margin-bottom: 6px;
+}
+
+.emptyGlyph svg {
+  width: 20px;
+  height: 20px;
+}
+
+.emptyHint {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-caption, #adb2b8);
+}
+
+/* ---- 底部：回到顶部 / 底部 ---- */
+
+.footer {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+.footBtn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  color: var(--dsw-alias-label-secondary, #3c3d43);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.1s ease;
+}
+
+.footBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+  border-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.14));
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.footBtn:active {
+  transform: translateY(1px);
+}
+
+.footBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4176e6);
+  outline-offset: 1px;
+}
+
+/* ---- 定位失败提示：面板底部短暂浮层 ---- */
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 46px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  box-shadow: 0 4px 16px rgba(15, 17, 21, 0.12);
+  color: var(--dsw-alias-label-secondary, #3c3d43);
+  font-size: 13px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* ---- 右缘触发条：hover 预览面板，点击固定 ---- */

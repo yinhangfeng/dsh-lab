@@ -1,0 +1,247 @@
+import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { SessionTaskStateStore, ORGANIZATION_STATE_LIMITS } from '../../src/session-organization/task-state.js'
+import { ORGANIZATION_STATE_ROUTE } from '../../src/session-organization/task-state.js'
+import { sessionOrganizationStateRoute } from '../../src/session-organization/state-routes.js'
+
+/** In-memory KvUnit double: one table, durable between reopenings. */
+function unit(initial: Record<string, unknown> = {}) {
+  const tables: Record<string, Record<string, unknown>> = { states: { ...initial } }
+  return {
+    tables,
+    loadAll: async () => ({ tables, global: null }),
+    putRecord: async (table: string, key: string, value: unknown) => {
+      tables[table]![key] = structuredClone(value)
+    },
+    deleteRecord: async (table: string, key: string) => {
+      delete tables[table]![key]
+    },
+    close: async () => {},
+  }
+}
+const SESSION = '11111111-1111-4111-8111-111111111111'
+const OTHER = '22222222-2222-4222-8222-222222222222'
+
+describe('Host-owned Session task state', () => {
+  it('moves unviewed to unacknowledged on open, and only an explicit acknowledgement clears it', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.view(SESSION)
+    expect(store.list()[0]?.state).toBe('unacknowledged')
+    // Viewing twice, or viewing an idle Session, changes nothing.
+    await store.view(SESSION)
+    expect(store.list()[0]?.state).toBe('unacknowledged')
+    expect((await store.acknowledge(SESSION)).state).toBe('idle')
+    await store.view(SESSION)
+    expect(store.list()[0]?.state).toBe('idle')
+    await store.close()
+  })
+  it('treats a turn that ends while focused as already viewed', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await store.focus(OTHER)
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.focus(SESSION)
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unacknowledged')
+    await store.close()
+  })
+  it('records the live approval block and clears it when it disappears', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await store.observe(SESSION, 'running')
+    await store.live(SESSION, true)
+    expect(store.list()[0]?.state).toBe('waiting')
+    await store.live(SESSION, false)
+    expect(store.list()[0]?.state).toBe('running')
+    await store.close()
+  })
+  it('turns a live turn into working and a finished turn into pending until acknowledged', async () => {
+    let now = 1000
+    const store = new SessionTaskStateStore(unit() as never, { now: () => now++ })
+    await store.load()
+    expect(store.list()).toEqual([])
+    await store.observe(SESSION, 'running')
+    expect(store.list()).toEqual([{ sessionId: SESSION, state: 'running', updatedAt: expect.any(Number) }])
+    await store.observe(SESSION, 'unviewed')
+    expect(store.list()[0]?.state).toBe('unviewed')
+    // Repeating the same transition is a no-op, not a new write.
+    await store.observe(SESSION, 'unviewed')
+    expect(store.list()[0]?.state).toBe('unviewed')
+    expect(await store.acknowledge(SESSION)).toMatchObject({ sessionId: SESSION, state: 'idle' })
+    // Acknowledging twice stays idle.
+    expect(await store.acknowledge(SESSION)).toMatchObject({ state: 'idle' })
+    expect(store.list()[0]?.state).toBe('idle')
+    await store.observe(SESSION, 'running')
+    expect(store.list()[0]?.state).toBe('running')
+  })
+
+  it('demotes a running record left by an interrupted turn when the Host starts', async () => {
+    // A turn cannot survive a restart, so a durable `running` record is stale by
+    // definition; loading it as running would draw a spinner on an idle Session.
+    const persisted = unit({
+      [SESSION]: {
+        schemaVersion: 1,
+        revision: 'r1',
+        sessionId: SESSION,
+        state: 'running',
+        updatedAt: 10,
+      },
+    })
+    const store = new SessionTaskStateStore(persisted as never)
+    await store.load()
+    expect(store.list()[0]?.state).toBe('idle')
+    await store.close()
+  })
+  it('persists across a reopen and drops only expired idle markers', async () => {
+    const medium = unit({
+      [SESSION]: {
+        schemaVersion: 1,
+        revision: 'r1',
+        sessionId: SESSION,
+        state: 'unviewed',
+        updatedAt: 10,
+      },
+      [OTHER]: { schemaVersion: 1, revision: 'r2', sessionId: OTHER, state: 'idle', updatedAt: 10 },
+      broken: { schemaVersion: 1, state: 'unviewed' },
+    })
+    const store = new SessionTaskStateStore(medium as never, {
+      now: () => 10 + ORGANIZATION_STATE_LIMITS.idleRetentionMs + 1,
+    })
+    await store.load()
+    // Pending survives the retention window; the expired idle marker is dropped.
+    expect(store.list()).toEqual([{ sessionId: SESSION, state: 'unviewed', updatedAt: 10 }])
+    expect(medium.tables.states![OTHER]).toBeUndefined()
+  })
+
+  it('rejects an unknown Session id and refuses writes after close', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await expect(store.observe('', 'running')).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(store.observe(SESSION, 'nonsense' as never)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(store.acknowledge('x'.repeat(400))).rejects.toMatchObject({ code: 'invalid-request' })
+    await store.close()
+    await expect(store.observe(SESSION, 'running')).rejects.toMatchObject({ code: 'unavailable' })
+  })
+})
+
+function response() {
+  return Object.assign(new EventEmitter(), {
+    headers: {} as Record<string, string>,
+    status: 0,
+    payload: undefined as unknown,
+    writableEnded: false,
+    setHeader(name: string, value: string) {
+      this.headers[name] = value
+    },
+    writeHead(status: number, headers?: Record<string, string>) {
+      this.status = status
+      Object.assign(this.headers, headers)
+    },
+    end(value?: string) {
+      this.writableEnded = true
+      this.payload = value ? JSON.parse(value) : undefined
+    },
+  })
+}
+async function call(
+  states: {
+    list: () => unknown
+    acknowledge: (id: string) => Promise<unknown>
+    view: (id: string) => Promise<unknown>
+    focus: (id: string | null) => Promise<unknown>
+    live: (id: string, waiting: boolean) => Promise<unknown>
+  },
+  options: {
+    readonly method?: string
+    readonly url?: string
+    readonly payload?: unknown
+    readonly principal?: string
+    readonly rejection?: 401
+    readonly contentType?: string
+  } = {},
+) {
+  const request = Readable.from(options.payload === undefined ? [] : [Buffer.from(JSON.stringify(options.payload))])
+  Object.assign(request, {
+    method: options.method ?? 'GET',
+    url: options.url ?? ORGANIZATION_STATE_ROUTE,
+    headers: { 'content-type': options.contentType ?? 'application/json' },
+  })
+  const out = response()
+  const connection = {
+    admit: vi.fn(() =>
+      options.rejection
+        ? { rejection: options.rejection }
+        : { peer: { principal: { kind: options.principal ?? 'owner' } } },
+    ),
+  }
+  await sessionOrganizationStateRoute(connection as never, { states } as never)(request as never, out as never)
+  return out
+}
+
+describe('Session task state route', () => {
+  it('lists states for the owner and acknowledges one Session idempotently', async () => {
+    const acknowledged: string[] = []
+    const states = {
+      list: () => [{ sessionId: SESSION, state: 'unviewed', updatedAt: 1 }],
+      acknowledge: async (id: string) => {
+        acknowledged.push(id)
+        return { sessionId: id, state: 'idle', updatedAt: 2 }
+      },
+      view: async () => undefined,
+      focus: async () => undefined,
+      live: async () => undefined,
+    }
+    const listed = await call(states)
+    expect(listed.status).toBe(200)
+    expect(listed.payload).toEqual({ states: [{ sessionId: SESSION, state: 'unviewed', updatedAt: 1 }] })
+    expect(listed.headers['Cache-Control']).toBe('no-store')
+    const acked = await call(states, { method: 'POST', payload: { action: 'ack', sessionId: SESSION } })
+    expect(acked.status).toBe(200)
+    expect(acked.payload).toEqual({ state: { sessionId: SESSION, state: 'idle', updatedAt: 2 } })
+    expect(acknowledged).toEqual([SESSION])
+    // Opening, focusing and the live approval signal are their own commands.
+    const viewed = await call(states, { method: 'POST', payload: { action: 'view', sessionId: SESSION } })
+    expect(viewed.status).toBe(200)
+    const focused = await call(states, { method: 'POST', payload: { action: 'focus', sessionId: null } })
+    expect(focused.status).toBe(200)
+    const waiting = await call(states, {
+      method: 'POST',
+      payload: { action: 'live', sessionId: SESSION, waiting: true },
+    })
+    expect(waiting.status).toBe(200)
+    expect((await call(states, { method: 'POST', payload: { action: 'live', sessionId: SESSION } })).status).toBe(400)
+  })
+
+  it('fails closed for other principals, unknown paths, bad bodies and query parameters', async () => {
+    const states = {
+      list: () => [],
+      acknowledge: async () => ({}),
+      view: async () => undefined,
+      focus: async () => undefined,
+      live: async () => undefined,
+    }
+    const statuses = {
+      guest: (await call(states, { principal: 'guest' })).status,
+      extra: (await call(states, { url: `${ORGANIZATION_STATE_ROUTE}/extra` })).status,
+      query: (await call(states, { url: `${ORGANIZATION_STATE_ROUTE}?workspaceId=ws` })).status,
+      put: (await call(states, { method: 'PUT' })).status,
+      missingId: (await call(states, { method: 'POST', payload: { action: 'ack' } })).status,
+      badId: (await call(states, { method: 'POST', payload: { action: 'ack', sessionId: '' } })).status,
+    }
+    expect(statuses).toEqual({ guest: 403, extra: 400, query: 400, put: 400, missingId: 400, badId: 400 })
+    expect(
+      (
+        await call(states, {
+          method: 'POST',
+          payload: { action: 'ack', sessionId: SESSION },
+          contentType: 'text/plain',
+        })
+      ).status,
+    ).toBe(415)
+  })
+})

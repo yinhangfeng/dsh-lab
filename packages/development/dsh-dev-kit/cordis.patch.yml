@@ -1,0 +1,10 @@
+# DevKit replaces only the sidebar shell, so the official one must not also claim the
+# `sidebar` seat. The shell keeps rendering the official WorkspaceBrowser: that plugin
+# stays enabled and still registers the real browser into `sidebar.workspaces`. Nothing
+# visible changes until another plugin registers a browser view.
+- id: ui-sidebar
+  name: '@deepseek-ai/dsh-client-ui-sidebar'
+  disabled: true
+- insert:
+    - id: dev-kit
+      name: '@vuact/dsh-dev-kit'

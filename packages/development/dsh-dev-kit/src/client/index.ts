@@ -1,0 +1,694 @@
+/**
+ * Dev Kit browser entry.
+ *
+ * Only wiring lives here: which slots are filled, which modules are gated by their
+ * settings switch, and the public surface the Host and the tests load. The model,
+ * stores, panel and menu live in sibling modules.
+ */
+import * as React from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { isMobileDevice } from '@deepseek-ai/dsh-client-ui-primitives'
+import { element as h } from './element.ts'
+import { AgentTreeDataSeat, type AgentTreeDataProps } from './agent-tree-data.tsx'
+import { createTreeNavigation, type TreeNavigationCapabilities } from './tree-navigation.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { createSummaryStore } from './summary-store.ts'
+import { CLIENT_LIMITS, validPath, validSnapshot, validSummary, validTracking, record } from './directory-validation.ts'
+import { NS, text } from './locale.ts'
+import * as sidebarShell from './sidebar-shell/index.ts'
+import { gwmStatusView } from './gwm-status.ts'
+import {
+  acquireDirectoryStore,
+  createDirectoryStore,
+  hostUrl,
+  readSnapshotBody,
+  useDirectorySnapshot,
+} from './directory-store.ts'
+import {
+  agentActivityTime,
+  agentMarkerLabel,
+  aggregateRecentDirectories,
+  canBrowse,
+  checkoutKey,
+  containsCwd,
+  currentCwdTargets,
+  fittedMarkerCount,
+  latestTaskDirectory,
+  orderAgentMarkers,
+  pathKey,
+  relativeWorkspacePath,
+} from './directory-model.ts'
+import { currentDirectorySummary, fitAgentMarkers, gitIndicators, gitStatusTitle } from './markers.ts'
+import { DirectoryStrip } from './directory-strip.tsx'
+import { createRepositoryIndexStore } from './repositories-store.ts'
+import { referenceInsertionText } from './repository-model.ts'
+import { createRepositoryPanelState, RepositoryPickerButton, RepositoryPickerPanel } from './repository-picker.tsx'
+import { isNarrowViewport, useNarrowLayout } from './viewport.ts'
+import {
+  browserStorage,
+  createSidebarDefault,
+  type SidebarDefaultPages,
+  type SidebarDefaultRight,
+} from './sidebar-default.ts'
+import { SideCardClose } from './mobile-side-card-close.tsx'
+import { PhoneSeat, phoneOptionOn } from './mobile-phone.tsx'
+import { QuestionJumpSeat, questionJumpOn, useQuestionJump } from './question-jump.tsx'
+import { jumpToPreviousQuestion, pickPreviousQuestion, readJumpSeat } from './question-jump-model.ts'
+import { acquireDirectoryLockStore, createDirectoryLockStore } from './directory-lock.ts'
+import { primaryDirectory, resolveLock } from './primary-directory.ts'
+import {
+  COMMAND_LIMITS,
+  COMMAND_ROUTES,
+  QuickCommandButton,
+  QuickCommandPanel,
+  createCommandLibrary,
+  createQuickPanelState,
+  newCommandId,
+  postCommand,
+  readCommandLibrary,
+  rejectionText,
+  validCommandItem,
+  type FillOutcome,
+} from './quick-commands.ts'
+import {
+  DevKitSettings,
+  connectionErrors,
+  settingsOperations,
+  settingsValues,
+  useMenuConfig,
+  type CodeSettings,
+  type SidebarPageOption,
+  type ViewConfig,
+} from './settings.tsx'
+import {
+  FAVORITE_ROWS,
+  favoriteModelName,
+  favoriteSelected,
+  favoriteSelection,
+  readFavorites,
+  visibleFavorites,
+} from './model-favorites-model.ts'
+import { createFavoritesStore } from './model-favorites-store.ts'
+import { registerModelFavorites } from './model-favorites.tsx'
+import { registerClassifiedView } from './classified-view.tsx'
+import { createSidebarWidthMemory } from './sidebar-width.ts'
+import { DevKitSettingsWithCatalog } from './organization/SettingsWithCatalog.tsx'
+import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
+import {
+  HeaderDirectoryMenu,
+  MenuLocation,
+  MODULES,
+  SessionDirectoryMenuItem,
+  SessionMenuLocation,
+  SessionMenuOverlay,
+  actionMessage,
+  createLauncherState,
+  createMenuSurfaceState,
+  folderCapability,
+  gateLauncher,
+  gateRegistrar,
+  registerTreeFileActions,
+  menuLocations,
+  navigateMenuLinks,
+  openFolder,
+  preloadLauncher,
+  preloadRegistrar,
+  safeCodeLink,
+  shortcutActions,
+} from './header-menu.tsx'
+
+const LIMITS = CLIENT_LIMITS
+
+export function createClientPlugin() {
+  // Official controls own appearance and interaction. Local CSS only lays out
+  // the directory-specific composition; no auto-placed grid cells or shared icon/text sizing.
+  // The Host exports no semantic file-diff or up/down glyphs. These local
+  function ownerVisible(owner: unknown): boolean {
+    return !record(owner) || owner.visible !== false
+  }
+  const INJECT = [
+    'slots',
+    'locale',
+    'layout',
+    'configForms',
+    'uiWorkspace',
+    'sessions',
+    'contextMenus',
+    'sidebarRight',
+    'sidebarRightTabs',
+    'webTerminals',
+    'remote',
+    'remote.terminal',
+    'shortcuts',
+  ]
+  /** better-sidebar's registry, the only source of tab types and the row menu. */
+  function betterSidebarOf(ctx: Context): unknown {
+    const holder = ctx as unknown as { get?: (name: string) => unknown; betterSidebar?: unknown }
+    return typeof holder.get === 'function' ? holder.get('betterSidebar') : holder.betterSidebar
+  }
+  function apply(ctx: Context) {
+    // DevKit's bundle patch disables the official `ui-sidebar`, so this occupant is
+    // what renders the left column. It looks exactly like the official shell until a
+    // browser view registers; see sidebar-shell/index.ts.
+    ctx.effect(() => {
+      sidebarShell.apply(ctx)
+      return () => {}
+    }, 'dev-kit: sidebar shell')
+    ctx.effect(() => ctx.locale.register(NS, text), 'dev-kit: dictionaries')
+    const sidebar = ctx.get?.('sidebarRight') ?? ctx.sidebarRight
+    // Same defensive read as the side-card face: a test harness (or a Host that
+    // drops the frame) leaves the row's drawer control out instead of failing.
+    const layout = ctx.get?.('layout') ?? ctx.layout
+    const mounted = sidebar?.mounted as TreeNavigationCapabilities['mounted']
+    const workspace = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
+    const treeNavigation = createTreeNavigation({
+      registry: () => betterSidebarOf(ctx) as ReturnType<TreeNavigationCapabilities['registry']>,
+      ...(mounted ? { mounted } : {}),
+      reveal: () => {
+        if (sidebar?.isExpanded?.() === false) sidebar.toggleExpanded()
+      },
+      afterRender: (callback: () => void) => {
+        let frame = window.requestAnimationFrame(() => {
+          frame = window.requestAnimationFrame(callback)
+        })
+        return () => window.cancelAnimationFrame(frame)
+      },
+      ...(workspace?.openSession
+        ? {
+            openSession: (sessionId: string) => {
+              workspace.openSession(sessionId as SessionId)
+            },
+          }
+        : {}),
+    })
+    const t = ctx.locale.bind(NS),
+      launchers = createLauncherState(),
+      lease = acquireDirectoryStore(),
+      lockLease = acquireDirectoryLockStore(),
+      // Every layout docks the tree tab; the dialog remains only as the fallback for a
+      // Host where that tab cannot be opened, so a phone never gets a modal instead.
+      surfaceState = createMenuSurfaceState((sessionId) => treeNavigation.open(sessionId), treeNavigation.cancel),
+      quickPanelState = createQuickPanelState(),
+      repositoryPanelState = createRepositoryPanelState(),
+      repositoryIndexStore = createRepositoryIndexStore()
+    const commandLibrary = createCommandLibrary(
+      () => hostUrl('dev-kit/api/commands'),
+      (...args: Parameters<typeof window.fetch>) => window.fetch(...args),
+    )
+    // The Host ranks the models, so one shared store serves every menu row.
+    const favoritesStore = createFavoritesStore(
+      () => hostUrl('dev-kit/api/model-usage'),
+      (...args: Parameters<typeof window.fetch>) => window.fetch(...args),
+    )
+    const form = ctx.get?.('configForms')?.get<ViewConfig>('dev-kit') ?? ctx.configForms?.get<ViewConfig>('dev-kit')
+    // The default Sidebar drives the same right column every tab type lives in, so
+    // it needs both services and stays out of the way on a Host that lacks either.
+    const sidebarTabs = ctx.get?.('sidebarRightTabs') ?? ctx.sidebarRightTabs
+    /**
+     * The pages the start page can open, in registry order.
+     *
+     * Read per render rather than cached: the registry is the live authority, and
+     * the list is only consumed while the settings page is open.
+     */
+    const sidebarPages = (): SidebarPageOption[] => {
+      const registry = sidebarTabs as unknown as
+        | { guide?: () => readonly { kind: string; title: () => string }[] }
+        | undefined
+      return (registry?.guide?.() ?? []).map((entry) => ({ kind: entry.kind, title: entry.title() }))
+    }
+    ctx.effect(() => {
+      if (!sidebar || !sidebarTabs) return () => {}
+      return createSidebarDefault({
+        right: sidebar as unknown as SidebarDefaultRight,
+        pages: sidebarTabs as unknown as SidebarDefaultPages,
+        form,
+        storage: browserStorage(),
+        narrow: isNarrowViewport,
+      }).dispose
+    }, 'dev-kit: default sidebar')
+    // Browser-only layout preference: it restores a width the shell keeps in memory.
+    ctx.effect(
+      () => createSidebarWidthMemory({ form, storage: browserStorage(), document, window }).dispose,
+      'dev-kit: sidebar width memory',
+    )
+    registerClassifiedView(ctx, form)
+    ctx.effect(
+      () => () => {
+        launchers.dispose()
+        lease.dispose()
+        lockLease.dispose()
+        surfaceState.dispose()
+        treeNavigation.dispose()
+        quickPanelState.dispose()
+        repositoryPanelState.dispose()
+        repositoryIndexStore.dispose()
+        commandLibrary.dispose()
+        favoritesStore.dispose()
+      },
+      'dev-kit: header state',
+    )
+    for (const kind of ['terminal', 'codeServer'] as const) {
+      const enabled = (config: ViewConfig | undefined): boolean =>
+        kind === 'terminal' ? config?.showTerminalAction !== false : config?.showCodeServerAction !== false
+      ctx.inject(MODULES[kind].deps, (scope) => {
+        scope.effect(() => gateLauncher(scope, kind, enabled, form, launchers), `dev-kit: ${kind} launcher preload`)
+      })
+    }
+    // Registration-only modules own a sidebar tab: load each only while its switch is on.
+    ctx.inject(MODULES.outline.deps, (scope) => {
+      scope.effect(
+        () => gateRegistrar(scope, 'outline', (config) => config?.outline !== false, form),
+        'dev-kit: outline preload',
+      )
+    })
+    ctx.inject(MODULES.sessionDocs.deps, (scope) => {
+      scope.effect(
+        () => gateRegistrar(scope, 'sessionDocs', (config) => config?.sessionDocs !== false, form),
+        'dev-kit: session-docs preload',
+      )
+    })
+    ctx.inject(MODULES.agentTree.deps, (scope) => {
+      scope.effect(
+        () =>
+          gateRegistrar(scope, 'agentTree', (config) => config?.agentFileTree !== false, form, {
+            renderData: (props: AgentTreeDataProps) => h(AgentTreeDataSeat, { ...props, store: lease.store, form }),
+          }),
+        'dev-kit: agent file tree preload',
+      )
+    })
+    // The tree's row actions need the launchers, which only this bundle holds.
+    // `betterSidebar` is a declared dependency, not a one-shot read: on a Host where
+    // its service arrives after this plugin, an undeclared read left the actions
+    // silently unregistered for the life of the page.
+    ctx.inject(['locale', 'betterSidebar'], (scope) => {
+      scope.effect(() => {
+        let release: (() => void) | undefined
+        const sync = (): void => {
+          const snapshot = form?.getSnapshot()
+          const on = (!form || snapshot?.status === 'ready') && snapshot?.value?.agentFileTree !== false
+          if (on && release === undefined)
+            release = registerTreeFileActions(scope, launchers, t, (sessionId, path) => {
+              // The branch belongs to the checkout that contains the clicked directory.
+              const state = lease.store.getSnapshot(sessionId)
+              if (state.status !== 'ready' || !state.snapshot) return null
+              const key = pathKey(path)
+              if (!key) return null
+              const snapshot = state.snapshot
+              const rows = aggregateRecentDirectories(snapshot, { workspaceOnly: false })
+              const root = pathKey(snapshot.workspaceRoot)
+              if (root && root === key) {
+                const workspace = snapshot.agents
+                  .flatMap((agent) => agent.directories)
+                  .find((row) => row.presence === 'present' && pathKey(row.path) === root)
+                if (workspace) return workspace.branch
+              }
+              const match = rows
+                .filter((row) => containsCwd(row.path, key))
+                .sort((a, b) => b.path.length - a.path.length)[0]
+              return match?.branch ?? null
+            })
+          else if (!on && release !== undefined) {
+            release()
+            release = undefined
+          }
+        }
+        sync()
+        const unsubscribe = form?.subscribe?.(sync)
+        return () => {
+          unsubscribe?.()
+          release?.()
+        }
+      }, 'dev-kit: agent file tree actions')
+    })
+    ctx.slots.inject('conversation.session.header.utilities', () =>
+      ctx.slots.register(
+        {
+          name: 'conversation.session.header.utilities',
+          id: 'dev-kit:recent-directories',
+          order: -5,
+        },
+        (props) => {
+          // The header seat is already tied to this conversation. Its lifetime / page visibility gates the shared reader.
+          const sessionId = props.sessionId
+          return h(MenuLocation, {
+            form,
+            location: 'header',
+            children: h(HeaderDirectoryMenu, {
+              ctx,
+              store: lease.store,
+              summaryStore: lease.summaryStore,
+              lockStore: lockLease.store,
+              launcherState: launchers,
+              form,
+              t,
+              sessionId,
+              visible: ownerVisible(props),
+              onOpenSurface: (id: string) => surfaceState.open(id),
+            }),
+          })
+        },
+      ),
+    )
+    ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+      ctx.slots.register(
+        { name: 'sidebar.workspaces.session.menu.item', id: 'dev-kit:recent-directories', order: 500 },
+        (props) => h(SessionMenuLocation, { ...props, form, surfaceState, summaryStore: lease.summaryStore, t }),
+      ),
+    )
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:session-directory-menu' }, () =>
+        h(SessionMenuOverlay, {
+          form,
+          surfaceState,
+          ctx,
+          store: lease.store,
+          lockStore: lockLease.store,
+          launcherState: launchers,
+          t,
+          onOpenSidebar: (sessionId: string) => treeNavigation.dock(sessionId),
+          onPrepareSidebar: (sessionId: string, signal: AbortSignal) => treeNavigation.prepare(sessionId, signal),
+        }),
+      ),
+    )
+    // Ambient strip: the same menu, opened from the third seat. It rides the row below
+    // the composer while that row has space, and moves to the full-width row above the
+    // composer on the narrow layout, where the shared row would squeeze it to a fragment.
+    // Desktop: precede the built-in performance/token metadata; mobile keeps its own dock order.
+    ctx.slots.inject('conversation.composer.dock', () =>
+      ctx.slots.register(
+        { name: 'conversation.composer.dock', id: 'dev-kit:directory-strip', order: -100, locale: NS },
+        (props) => {
+          const narrow = useNarrowLayout()
+          // A blank Session is the new-conversation hero, not a task with history.
+          // Do not mount the strip (or its readers) until it becomes a conversation.
+          const blank = props.useSession((session) => session.blank)
+          if (blank) return null
+          return h(MenuLocation, {
+            form,
+            location: 'composer',
+            children: narrow
+              ? null
+              : h(DirectoryStrip, {
+                  store: lease.store,
+                  lockStore: lockLease.store,
+                  surfaceState,
+                  t,
+                  sessionId: props.sessionId,
+                  visible: ownerVisible(props),
+                  form,
+                }),
+          })
+        },
+      ),
+    )
+    ctx.slots.inject('conversation.input.dock', () =>
+      ctx.slots.register(
+        { name: 'conversation.input.dock', id: 'dev-kit:directory-strip', order: 10, locale: NS },
+        (props) => {
+          const narrow = useNarrowLayout()
+          const blank = props.useSession((session) => session.blank)
+          if (blank) return null
+          return narrow
+            ? h(DirectoryStrip, {
+                store: lease.store,
+                lockStore: lockLease.store,
+                surfaceState,
+                t,
+                sessionId: props.sessionId,
+                visible: ownerVisible(props),
+                form,
+                layout: 'row',
+              })
+            : null
+        },
+      ),
+    )
+    // Every phone affordance rides one seat: the two opening swipes, the widened
+    // drawer and the side card's way out. A phone reaches the bottom of the screen,
+    // not the frame's top corners, so the gestures replace the openers and the
+    // controls sit near the edge the panel leaves by. Each part has its own switch
+    // inside the module, and switching the module off detaches the listeners.
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:phone', order: 90, locale: NS }, () =>
+        h(PhoneSeat, { t, form, ...(layout ? { layout } : {}), ...(sidebar ? { sidebar } : {}) }),
+      ),
+    )
+    // The phone's way back to the question it is reading. It gets its own seat rather
+    // than riding the phone seat above: it is conversation navigation, not panel
+    // navigation, it carries its own switch, and switching it off must also stop the
+    // scroll sampling the other seat has no reason to own.
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:question-jump', order: 91, locale: NS }, () =>
+        h(QuestionJumpSeat, { t, form }),
+      ),
+    )
+    ctx.slots.inject('conversation.input.left', () =>
+      ctx.slots.register(
+        { name: 'conversation.input.left', id: 'dev-kit:quick-commands', order: 10, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          // The module switch hides the entry; saved commands and the owner-only route stay intact.
+          if (config.value?.quickCommands === false) return null
+          return h(QuickCommandButton, { t, panelState: quickPanelState, sessionId: props.sessionId })
+        },
+      ),
+    )
+    // Repository references ride the same tool row as quick commands: one button that
+    // opens the checkout picker. Off hides the entry; the Host index and its route stay.
+    ctx.slots.inject('conversation.input.left', () =>
+      ctx.slots.register(
+        { name: 'conversation.input.left', id: 'dev-kit:repository-picker', order: 20, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          if (config.value?.repositories === false) return null
+          return h(RepositoryPickerButton, { t, panelState: repositoryPanelState, sessionId: props.sessionId })
+        },
+      ),
+    )
+    // The picker is the same popup posture as quick commands: it hangs off the composer
+    // card's top edge, so a pick lands in the draft directly above where it was chosen.
+    ctx.slots.inject('conversation.input.overlay', () =>
+      ctx.slots.register(
+        { name: 'conversation.input.overlay', id: 'dev-kit:repository-picker', order: 20, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          if (config.value?.repositories === false) return null
+          return h(RepositoryPickerPanel, {
+            t,
+            store: repositoryIndexStore,
+            summaryStore: lease.summaryStore,
+            panelState: repositoryPanelState,
+            sessionId: props.sessionId,
+            visible: ownerVisible(props),
+            // The reference is ordinary draft text: the composer's own actions own the
+            // caret, the undo step and the send, so no trigger source is registered.
+            onInsert: (text: string) => {
+              const span = props.inputActions.captureInsertion()
+              return props.inputActions.insertText(referenceInsertionText(text, span.start), span)
+            },
+            // Same phone posture as quick commands: park focus on the card rather
+            // than opening the software keyboard over the list.
+            phone: isMobileDevice(),
+          })
+        },
+      ),
+    )
+    // The panel is a popup on the composer card's overlay anchor: input-card
+    // width, hanging just above the card (the Host's popupSelect posture).
+    ctx.slots.inject('conversation.input.overlay', () =>
+      ctx.slots.register(
+        { name: 'conversation.input.overlay', id: 'dev-kit:quick-commands', order: 10, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          // The submit plane is the only phase where the editor accepts edits; a
+          // sending composer would either refuse the insert or land it in the
+          // message that is already leaving.
+          const inputPhase = props.useInput((state) => state.phase)
+          if (config.value?.quickCommands === false) return null
+          return h(QuickCommandPanel, {
+            t,
+            library: commandLibrary,
+            directoryStore: lease.store,
+            summaryStore: lease.summaryStore,
+            // The Host's own one-level listing, so the picker never invents paths.
+            listDirectories: (path?: string) => {
+              const workspaceUi = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
+              if (!workspaceUi?.listDirectory) return Promise.reject(new Error('directory listing unavailable'))
+              return workspaceUi.listDirectory(path)
+            },
+            // Filling is the composer's own edit, so it stays here with the input
+            // actions: capture the caret, insert like a paste (a selection is
+            // replaced), and let the editor's single undo step cover the result.
+            // No route, no use counter.
+            fill: {
+              ready: inputPhase === 'plain',
+              run: (text: string): FillOutcome => {
+                if (inputPhase !== 'plain') return 'busy'
+                const span = props.inputActions.captureInsertion()
+                return props.inputActions.insertText(text, span) ? 'filled' : 'unavailable'
+              },
+            },
+            // The Host's own phone predicate: the composer here sits behind a
+            // software keyboard, so the panel parks focus instead of leaving it
+            // on the search field.
+            phone: isMobileDevice(),
+            panelState: quickPanelState,
+            sessionId: props.sessionId,
+            visible: ownerVisible(props),
+          })
+        },
+      ),
+    )
+    // The favorites fill a slot owned by the model picker: without that plugin the
+    // menu never exists, so this registration waits for both services instead of
+    // making the whole Dev Kit require them.
+    registerModelFavorites(ctx, { store: favoritesStore, form, t })
+    const organizationCatalog = createOrganizationCatalogController({
+      url: () => organizationCatalogUrl(document.baseURI, window.location.origin),
+      fetch: (...args) => window.fetch(...args),
+      document,
+    })
+    ctx.effect(() => () => organizationCatalog.dispose(), 'dev-kit: auxiliary model catalog')
+    ctx.slots.inject('settings.section', () =>
+      ctx.slots.register(
+        {
+          name: 'settings.section',
+          id: 'dev-kit',
+          order: 65,
+          label: () => t('settingsTitle'),
+          locale: NS,
+          inject: () => ({
+            form,
+            legacyForm:
+              ctx.get?.('configForms')?.get<CodeSettings>('code-server') ??
+              ctx.configForms?.get<CodeSettings>('code-server'),
+            // Read once per render: the tab registers through this service, so its
+            // absence is exactly what the settings page should report.
+            hasBetterSidebar: Boolean((ctx as unknown as { get?: (name: string) => unknown }).get?.('betterSidebar')),
+            sidebarPages: sidebarPages(),
+            catalog: organizationCatalog,
+            t,
+          }),
+        },
+        DevKitSettingsWithCatalog,
+      ),
+    )
+  }
+  return {
+    inject: INJECT,
+    apply,
+    SessionDirectoryMenuItem,
+    DevKitSettings,
+    HeaderDirectoryMenu,
+    SideCardClose,
+    PhoneSeat,
+    useDirectorySnapshot,
+    acquireDirectoryStore,
+    aggregateRecentDirectories,
+    relativeWorkspacePath,
+    __pure: {
+      LIMITS,
+      text,
+      validPath,
+      canBrowse,
+      pathKey,
+      relativeWorkspacePath,
+      agentMarkerLabel,
+      checkoutKey,
+      validSnapshot,
+      validSummary,
+      readSnapshotBody,
+      createDirectoryStore,
+      createSummaryStore,
+      aggregateRecentDirectories,
+      hostUrl,
+      folderCapability,
+      openFolder,
+      actionMessage,
+      createLauncherState,
+      preloadLauncher,
+      preloadRegistrar,
+      MODULES,
+      latestTaskDirectory,
+      currentCwdTargets,
+      containsCwd,
+      safeCodeLink,
+      navigateMenuLinks,
+      menuLocations,
+      createMenuSurfaceState,
+      currentDirectorySummary,
+      gitIndicators,
+      gitStatusTitle,
+      validTracking,
+      shortcutActions,
+      settingsValues,
+      gwmStatusView,
+      connectionErrors,
+      settingsOperations,
+      agentActivityTime,
+      orderAgentMarkers,
+      fittedMarkerCount,
+      fitAgentMarkers,
+      primaryDirectory,
+      resolveLock,
+      createDirectoryLockStore,
+      FAVORITE_ROWS,
+      createFavoritesStore,
+      favoriteModelName,
+      favoriteSelected,
+      favoriteSelection,
+      readFavorites,
+      visibleFavorites,
+      questionJumpOn,
+      pickPreviousQuestion,
+      readJumpSeat,
+      jumpToPreviousQuestion,
+    },
+    __components: { HeaderDirectoryMenu, QuickCommandButton, QuickCommandPanel, DirectoryStrip, QuestionJumpSeat },
+    __quick: {
+      COMMAND_LIMITS,
+      COMMAND_ROUTES,
+      validCommandItem,
+      readCommandLibrary,
+      createCommandLibrary,
+      createQuickPanelState,
+      postCommand,
+      rejectionText,
+      newCommandId,
+    },
+  }
+}
+
+export const { inject, apply, __pure, __components, __quick } = createClientPlugin()
+
+// Helpers that moved to their own modules are re-exported so the public surface of
+// this entry stays unchanged for existing consumers and tests.
+export { aggregateRecentDirectories, relativeWorkspacePath }
+export { acquireDirectoryStore, useDirectorySnapshot }
+export { DevKitSettings }
+export { HeaderDirectoryMenu, SessionDirectoryMenuItem, DirectoryStrip, SideCardClose }
+export { PhoneSeat, phoneOptionOn }
+export { OPEN_STATE_SAMPLE_MS, useSampledOpenState } from './mobile-side-card-close.tsx'
+export {
+  JUMP_FLASH_MS,
+  CONTENT_SETTLE_MS,
+  QuestionJumpSeat,
+  questionJumpOn,
+  useQuestionJump,
+} from './question-jump.tsx'
+export { jumpToPreviousQuestion, pickPreviousQuestion, readJumpSeat } from './question-jump-model.ts'
+export type { OrganizationSecondaryOwnerProps, OrganizationToolbarOwnerProps } from './organization/contracts.ts'
+export {
+  ORGANIZATION_SECONDARY,
+  ORGANIZATION_SECONDARY_DEFAULT,
+  ORGANIZATION_TOOLBAR,
+  ORGANIZATION_TOOLBAR_DEFAULT,
+} from './organization/contracts.ts'

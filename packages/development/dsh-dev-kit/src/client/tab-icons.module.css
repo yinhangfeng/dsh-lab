@@ -1,0 +1,25 @@
+/*
+ * Colors for the sidebar guide glyphs (see the sibling tab-icons module).
+ *
+ * The host's guide renders the entry icon and leaves the color to the
+ * provider, so each rule hands its glyph a `--dsw-alias-*` token: a skin stays
+ * in charge, and a host that does not define the token falls back to
+ * `currentColor` — the card's own ink — rather than to an invisible glyph.
+ */
+
+/* 大纲 indexes the conversation, so it takes the package's own accent: the
+   same token this module's focus ring and active rows already use. */
+.outline {
+  color: var(--dsw-alias-state-business-primary, currentColor);
+}
+
+/* 文档 holds artifacts the Session produced, so it takes the "done" accent —
+   the one family the surrounding guide cards leave free. */
+.sessionDocs {
+  color: var(--dsw-alias-state-done-primary, currentColor);
+}
+
+/* Editing uses the Host's business accent. Toolbar/menu icons stay currentColor. */
+.codeServer {
+  color: var(--dsw-alias-state-business-primary, currentColor);
+}

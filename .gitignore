@@ -1,0 +1,19 @@
+node_modules/
+lib/
+*.tsbuildinfo
+coverage/
+artifacts/*
+!artifacts/.gitkeep
+.env
+.env.*
+!.env.example
+.dsh/
+.acme-cli/
+*.log
+*.tgz
+.DS_Store
+docs/superpowers/
+*.module.css.d.ts
+
+# 临时 scratch 脚本，不入库
+tmp-*.mjs

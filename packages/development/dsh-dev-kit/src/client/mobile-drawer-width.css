@@ -1,0 +1,30 @@
+/*
+ * The narrow drawer's width.
+ *
+ * The frame solves a drawer's width as `min(saved width, viewport - 48)` and has
+ * no public action to change it: `ctx.layout` exposes panel transitions only, and
+ * the saved width is the desktop drag preference, which a narrow frame does not
+ * follow. So this file overrides the frame's own column — the element that
+ * immediately follows the drawer's scrim — while the body carries the attribute
+ * this module sets.
+ *
+ * Two widths have to move together. The column carries the drawer's box, and the
+ * sidebar shell inside it carries the same solved width as an inline style, so
+ * widening only the column leaves the navigation content at its old width inside a
+ * wider panel. The inner rule therefore stretches the shell to whatever the column
+ * is, which also keeps the two in step while the drawer slides.
+ *
+ * The rules are scoped to an open drawer, keep the frame's own 48px mask, and use
+ * `!important` because both widths they replace are inline styles. This is the
+ * module's only reach into frame DOM: if a Host upgrade changes the frame's
+ * structure the rules stop matching and the drawer keeps its default width;
+ * nothing else breaks. `mobileNav: false` removes the attribute.
+ */
+body[data-dev-kit-wide-drawer] [data-sidebar-mask] + div {
+  width: min(420px, calc(100vw - 48px)) !important;
+}
+
+/* The shell's own inline width is the solved one; fill the column instead. */
+body[data-dev-kit-wide-drawer] [data-sidebar-mask] + div [data-shortcut-modal='sidebar'] {
+  width: 100% !important;
+}

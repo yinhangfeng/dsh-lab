@@ -1,0 +1,457 @@
+// @vitest-environment jsdom
+import * as React from 'react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+const captured = vi.hoisted(() => ({ modal: {} as Record<string, any>, chain: ['/workspace/app'] }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Modal: (props: Record<string, any>) => {
+    captured.modal = props
+    return !props.open ? null : (
+      <div role="dialog" aria-label={props.title} className={props.className}>
+        <div className={props.contentClassName}>
+          <div>
+            <h2>{props.title}</h2>
+            <button aria-label={props.closeLabel} onClick={props.onClose} />
+          </div>
+          <div>{props.children}</div>
+        </div>
+      </div>
+    )
+  },
+  Tooltip: (props: Record<string, any>) => <span data-tooltip={props.label}>{props.children}</span>,
+  Button: ({ variant, size, ...props }: Record<string, any>) => <button {...props} />,
+  Menu: (props: Record<string, any>) => (
+    <div>
+      {props.anchor}
+      {props.open ? (
+        <div role="menu">
+          {props.items.map((item: any) => (
+            <button key={item.id} role="menuitem" onClick={() => props.onSelect(item.id)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  ),
+  IconClockOutlineRegular: () => <svg />,
+  IconRefreshOutlineRegular: () => <svg />,
+  IconChevronDownOutlineRegular: (props: Record<string, any>) => <svg className={props.className} />,
+}))
+vi.mock('../../src/client/tree/upstream/client/TreePanel.tsx', () => ({
+  TreePanel: (props: Record<string, any>) => <div>{props.rowMeta(captured.chain[0], true, captured.chain)}</div>,
+}))
+vi.mock('../../src/client/tree/upstream/client/open-in-app.ts', () => ({
+  createOpenInApp: () => ({ probe: async () => true }),
+}))
+vi.mock('../../src/client/tree/filter-pref.ts', () => ({
+  useTreeFilterEnabled: () => false,
+  setTreeFilterEnabled: vi.fn(),
+}))
+import * as controlsApi from '../../src/client/tree/rpx-controls.tsx'
+import { RpxBadge, RpxPanel, rpxScopeKey, useRpxAppearance, useRpxView } from '../../src/client/tree/rpx-controls.tsx'
+import { AgentTreeBody } from '../../src/client/tree/agent-tree.tsx'
+import { indexRpxSummary, type RpxDirectoryView, type RpxView } from '../../src/client/tree/rpx-summary.ts'
+
+const UID = 'a'.repeat(32)
+const directory: RpxDirectoryView = {
+  path: '/workspace/app',
+  configPath: '/workspace/app/rpx.config.ts',
+  checkoutRoot: '/workspace/app',
+  hasConfig: true,
+  services: [{ uid: UID, id: 'web', to: null, url: 'https://preview.localhost', kind: 'managed' }],
+}
+const t = (key: any) => key
+const panelUrl = 'https://management.example:8443/console?unused=1#overview'
+const frame = () => screen.getByTitle('agentTreeRpxFrameTitle') as HTMLIFrameElement
+const summary = (directories: RpxDirectoryView[] = [directory]) => ({
+  schemaVersion: 1,
+  state: 'ready',
+  panelUrl,
+  directories,
+})
+const dialogProps = { directory, state: 'ready' as const, panelUrl, t, onClose: vi.fn() }
+/** The panel reads its own summary; stub fetch so each case can choose the directories. */
+function serveSummary(directories: RpxDirectoryView[] = [directory], overrides: Record<string, unknown> = {}) {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ ...summary(directories), ...overrides }),
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+async function renderPanel(props: Record<string, unknown> = {}) {
+  const view = render(<RpxPanel sessionId="one" t={t} {...props} />)
+  await waitFor(() => expect(screen.queryByTitle('agentTreeRpxFrameTitle')).not.toBeNull())
+  return view
+}
+const prefs = { explorerExclude: [], pluginSettings: {} }
+const sidebarStore = { getSnapshot: () => ({ prefs }), subscribe: () => () => {} }
+const treeProps = {
+  scope: { sessionId: 'one', cwd: '/workspace' },
+  ctx: {},
+  t,
+  sidebarStore,
+  openFile: vi.fn(),
+  directoryData: { sessionId: 'one', status: 'ready' as const, workspaceRoot: '/workspace', checkouts: [] },
+}
+
+function publicAppearance() {
+  let themeSnapshot = { preference: 'light', active: { colorScheme: 'light' as 'light' | 'dark' } }
+  let localeSnapshot = { active: 'en' }
+  const themeListeners = new Set<() => void>()
+  const localeListeners = new Set<() => void>()
+  return {
+    ctx: {
+      // Cordis scopes expose services through get(); the tab scope in better-sidebar
+      // throws on direct property access for a service it did not inject.
+      get: (name: string) => (name === 'theme' ? { getTheme: () => themeSnapshot } : undefined),
+      locale: {
+        getSnapshot: () => localeSnapshot,
+        subscribe: (listener: () => void) => {
+          localeListeners.add(listener)
+          return () => {
+            localeListeners.delete(listener)
+          }
+        },
+      },
+      on: (name: string, listener: () => void) => {
+        expect(name).toBe('theme/change')
+        themeListeners.add(listener)
+        return () => {
+          themeListeners.delete(listener)
+        }
+      },
+    },
+    setTheme: (preference: string, colorScheme: 'light' | 'dark') => {
+      themeSnapshot = { preference, active: { colorScheme } }
+      themeListeners.forEach((listener) => listener())
+    },
+    setLocale: (active: string) => {
+      localeSnapshot = { active }
+      localeListeners.forEach((listener) => listener())
+    },
+    themeListeners,
+    localeListeners,
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  captured.chain = ['/workspace/app']
+})
+
+it('preserves the immutable outlined glyph and compact button, with registration-only Tooltip details', () => {
+  const onOpen = vi.fn(),
+    parent = vi.fn()
+  render(
+    <details>
+      <summary onClick={parent}>
+        <RpxBadge directory={directory} t={t} onOpen={onOpen} />
+      </summary>
+    </details>,
+  )
+  const badge = screen.getByRole('button', { name: 'agentTreeRpxBadge' })
+  expect(badge.textContent).toBe('')
+  expect(badge.hasAttribute('title')).toBe(false)
+  expect(badge.hasAttribute('data-rpx-running')).toBe(false)
+  const wordmark = badge.querySelector('[data-rpx-glyph="wordmark"]')!
+  expect(wordmark.getAttribute('viewBox')).toBe('0 3 44 14')
+  expect(wordmark.getAttribute('width')).toBe('22')
+  expect(wordmark.getAttribute('height')).toBe('7')
+  expect(wordmark.querySelectorAll('path')).toHaveLength(3)
+  expect(wordmark.querySelector('text')).toBeNull()
+  expect(document.querySelector('[data-tooltip]')?.getAttribute('data-tooltip')).toBe(
+    '/workspace/app\n1 agentTreeRpxServicesUnit',
+  )
+  fireEvent.keyDown(badge, { key: 'ArrowDown' })
+  fireEvent.click(badge)
+  expect(onOpen).toHaveBeenCalledOnce()
+  expect(parent).not.toHaveBeenCalled()
+  expect(document.querySelector('details')?.open).toBe(false)
+})
+
+it('renders a real iframe with correct path encoding, actual management origin and safe browser attributes', async () => {
+  const path = '/工作 空间/app &/分支#片段'
+  const special = { ...directory, path, configPath: `${path}/rpx.config.ts`, hasConfig: false }
+  serveSummary([special])
+  await renderPanel()
+  const url = new URL(frame().src)
+  expect(url.origin).toBe('https://management.example:8443')
+  expect(url.pathname).toBe('/config')
+  expect(url.searchParams.get('path')).toBe(special.configPath)
+  expect(url.searchParams.get('embed')).toBe('1')
+  expect(url.searchParams.get('theme')).toBe('system')
+  expect(url.searchParams.get('lang')).toBe('en')
+  expect(url.searchParams.has('unused')).toBe(false)
+  expect(url.hash).toBe('')
+  expect(frame().src).toContain('%E5%B7%A5%E4%BD%9C+')
+  expect(frame().src).toContain('%26')
+  expect(frame().src).toContain('%23')
+  expect(frame().getAttribute('sandbox')).toBe(
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+  )
+  expect(frame().getAttribute('referrerpolicy')).toBe('no-referrer')
+  expect(document.querySelectorAll('iframe')).toHaveLength(1)
+  expect(document.querySelector('ul')).toBeNull()
+  expect(document.querySelector('[data-rpx-action]')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'agentTreeRpxConfigSelect' })).toBeNull()
+  // A single directory shows its path as plain header text, never as a control or link.
+  const label = screen.getByText('分支#片段')
+  expect(label.tagName).toBe('SPAN')
+  expect(label.getAttribute('title')).toBe(special.path)
+})
+
+it('keeps the subdued console link and the new-window link in the panel header, without a dialog', async () => {
+  serveSummary()
+  await renderPanel()
+  const consoleLink = screen.getByRole('link', { name: 'agentTreeRpxPanel' })
+  expect(consoleLink.getAttribute('href')).toBe(panelUrl)
+  expect(consoleLink.getAttribute('rel')).toBe('noopener noreferrer')
+  const windowLink = screen.getByRole('link', { name: 'agentTreeRpxOpenWindow' })
+  expect(windowLink.getAttribute('href')).toBe(frame().src)
+  expect(windowLink.getAttribute('target')).toBe('_blank')
+  // No modal chrome: the panel is content in a sidebar tab.
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByLabelText('close')).toBeNull()
+})
+
+it('keeps refresh, new-window and console on one right-aligned action row', async () => {
+  serveSummary()
+  await renderPanel()
+  const actions = document.querySelector('[class*="rpxPanelActions"]') as HTMLElement
+  expect(actions).not.toBeNull()
+  const labels = [...actions.querySelectorAll('button,a')].map((node) => node.textContent)
+  expect(labels).toEqual(['agentTreeRpxRefresh', 'agentTreeRpxOpenWindow', 'agentTreeRpxPanel'])
+  // The header holds exactly these two children: the project label and the actions.
+  expect(actions.parentElement?.children).toHaveLength(2)
+})
+
+it('re-reads the summary and remounts the page on refresh', async () => {
+  const fetch = serveSummary()
+  await renderPanel()
+  const first = frame()
+  fireEvent.click(screen.getByRole('button', { name: 'agentTreeRpxRefresh' }))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(document.querySelector('iframe')).not.toBe(first))
+  expect(first.isConnected).toBe(false)
+})
+
+it('only treats onLoad as presentation, never as TLS/HTTP success', async () => {
+  const fetch = serveSummary()
+  await renderPanel()
+  expect(screen.getByRole('status').textContent).toBe('agentTreeRpxFrameLoading')
+  fireEvent.error(frame())
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('link', { name: 'agentTreeRpxOpenWindow' })).not.toBeNull()
+  fireEvent.load(frame())
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.getByRole('link', { name: 'agentTreeRpxOpenWindow' })).not.toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('marks the project switcher with the Host chevron and rotates it while the menu is open', async () => {
+  const second = { ...directory, path: '/workspace/other', configPath: '/workspace/other/rpx.config.ts' }
+  serveSummary([directory, second])
+  await renderPanel()
+  const selector = screen.getByRole('button', { name: 'agentTreeRpxConfigSelect' })
+  const chevron = selector.querySelector('svg')
+  expect(chevron).not.toBeNull()
+  expect(chevron?.getAttribute('class')).toContain('rpxSelectChevron')
+  expect(chevron?.getAttribute('class')).not.toContain('rpxSelectChevronOpen')
+  fireEvent.click(selector)
+  await waitFor(() => expect(selector.querySelector('svg')?.getAttribute('class')).toContain('rpxSelectChevronOpen'))
+})
+
+it('shows no chevron when a single directory has nothing to switch to', async () => {
+  serveSummary()
+  await renderPanel()
+  expect(screen.queryByRole('button', { name: 'agentTreeRpxConfigSelect' })).toBeNull()
+  expect(document.querySelector('[class*="rpxSelectChevron"]')).toBeNull()
+})
+
+it('switches between every project of the session and destroys the previous frame', async () => {
+  const second = { ...directory, path: '/workspace/other', configPath: '/workspace/other/rpx.config.ts' }
+  serveSummary([directory, second])
+  const view = await renderPanel()
+  const first = frame()
+  expect(new URL(first.src).searchParams.get('path')).toBe(directory.configPath)
+  const selector = screen.getByRole('button', { name: 'agentTreeRpxConfigSelect' })
+  fireEvent.click(selector)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'other' }))
+  await waitFor(() => expect(new URL(frame().src).searchParams.get('path')).toBe(second.configPath))
+  expect(first.isConnected).toBe(false)
+  view.unmount()
+  expect(document.querySelector('iframe')).toBeNull()
+})
+
+it('destroys the frame when RPX is disabled, the management URL is unsafe or no config path is verified', async () => {
+  serveSummary([directory], { panelUrl: 'https://user:password@host' })
+  const view = render(<RpxPanel sessionId="one" t={t} />)
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('agentTreeRpxPanelUnavailable'))
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  view.unmount()
+
+  serveSummary([{ ...directory, configPath: null }])
+  const second = render(<RpxPanel sessionId="one" t={t} />)
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('agentTreeRpxConfigPathUnavailable'))
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  second.unmount()
+
+  serveSummary()
+  const third = render(<RpxPanel sessionId="one" t={t} options={{ enabled: false }} />)
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  expect(screen.getByRole('status').textContent).toBe('agentTreeRpxDisabled')
+  third.unmount()
+})
+
+it('gets theme and locale from their public services and remounts the frame on switches', async () => {
+  const source = publicAppearance()
+  serveSummary()
+  const view = render(<RpxPanel sessionId="one" ctx={source.ctx} t={t} />)
+  await waitFor(() => expect(screen.queryByTitle('agentTreeRpxFrameTitle')).not.toBeNull())
+  expect(new URL(frame().src).searchParams.get('theme')).toBe('light')
+  const old = frame()
+  act(() => source.setTheme('dark', 'dark'))
+  await waitFor(() => expect(new URL(frame().src).searchParams.get('theme')).toBe('dark'))
+  expect(old.isConnected).toBe(false)
+  view.unmount()
+  expect(source.themeListeners.size).toBe(0)
+  expect(source.localeListeners.size).toBe(0)
+})
+
+it('uses only the owned container computed color-scheme when the public theme service is absent', async () => {
+  serveSummary()
+  function Host() {
+    const appearance = useRpxAppearance(undefined)
+    return (
+      <div data-testid="local-theme" style={{ colorScheme: 'dark' }}>
+        <RpxPanel sessionId="one" t={t} ctx={undefined} />
+        <span data-testid="theme">{appearance.theme}</span>
+      </div>
+    )
+  }
+  const view = render(<Host />)
+  await waitFor(() => expect(screen.queryByTitle('agentTreeRpxFrameTitle')).not.toBeNull())
+  expect(new URL(frame().src).searchParams.get('theme')).toBe('system')
+  view.unmount()
+})
+
+it('does not fetch while hidden and aborts pending summary reads on hide and unmount', async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => summary() })
+  vi.stubGlobal('fetch', fetch)
+  const hook = renderHook(({ visible }) => useRpxView('one', visible), { initialProps: { visible: false } })
+  expect(fetch).not.toHaveBeenCalled()
+  hook.rerender({ visible: true })
+  await waitFor(() => expect(hook.result.current.byPath.has(directory.path)).toBe(true))
+  const firstSignal = fetch.mock.calls[0]![1].signal as AbortSignal
+  hook.rerender({ visible: false })
+  expect(firstSignal.aborted).toBe(true)
+  expect(hook.result.current.byPath.size).toBe(0)
+  hook.rerender({ visible: true })
+  expect(hook.result.current.byPath.size).toBe(0)
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  hook.unmount()
+  expect((fetch.mock.calls[1]![1].signal as AbortSignal).aborted).toBe(true)
+})
+
+it('reads only once with no poll or legacy state/config/action APIs, and re-reads only on explicit retry', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => summary() })
+  vi.stubGlobal('fetch', fetch)
+  const hook = renderHook(({ attempt }) => useRpxView('one', true, undefined, attempt), {
+    initialProps: { attempt: 0 },
+  })
+  await act(async () => {})
+  act(() => vi.advanceTimersByTime(20000))
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(new URL(fetch.mock.calls[0]![0]).pathname).toBe('/dev-kit/api/rpx')
+  hook.rerender({ attempt: 1 })
+  expect(hook.result.current.byPath.size).toBe(0)
+  await act(async () => {})
+  expect(fetch).toHaveBeenCalledTimes(2)
+  for (const removed of ['useRpxRuntime', 'useRpxConfig', 'rpxRows']) expect(controlsApi).not.toHaveProperty(removed)
+})
+
+it('never paints late prior-Session/options results and resets on disable/re-enable', async () => {
+  let finish!: (response: unknown) => void
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    .mockResolvedValue({ ok: true, json: async () => summary([]) })
+  vi.stubGlobal('fetch', fetch)
+  const hook = renderHook(
+    ({ sessionId, stateDirectory, enabled }) => useRpxView(sessionId, true, { stateDirectory, enabled }),
+    { initialProps: { sessionId: 'one', stateDirectory: '/state/one', enabled: true } },
+  )
+  const signal = fetch.mock.calls[0]![1].signal as AbortSignal
+  hook.rerender({ sessionId: 'two', stateDirectory: '/state/two', enabled: true })
+  expect(signal.aborted).toBe(true)
+  await act(async () => finish({ ok: true, json: async () => summary() }))
+  expect(hook.result.current.byPath.size).toBe(0)
+  expect(hook.result.current.scopeKey).toBe(rpxScopeKey('two', { stateDirectory: '/state/two' }))
+  const nextSignal = fetch.mock.calls[1]![1].signal as AbortSignal
+  hook.rerender({ sessionId: 'two', stateDirectory: '/state/two', enabled: false })
+  expect(nextSignal.aborted).toBe(true)
+  expect(hook.result.current.state).toBe('disabled')
+  hook.rerender({ sessionId: 'two', stateDirectory: '/state/two', enabled: true })
+  expect(hook.result.current.byPath.size).toBe(0)
+  await act(async () => {})
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch.mock.calls.every(([url]) => new URL(url).pathname === '/dev-kit/api/rpx')).toBe(true)
+})
+
+it('drops the frame and reloads the summary when the panel is hidden or the Session changes', async () => {
+  const fetch = serveSummary()
+  const view = await renderPanel()
+  expect(document.querySelectorAll('iframe')).toHaveLength(1)
+  view.rerender(<RpxPanel sessionId="one" t={t} visible={false} />)
+  expect(document.querySelector('iframe')).toBeNull()
+  view.rerender(<RpxPanel sessionId="one" t={t} />)
+  await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
+  const before = fetch.mock.calls.length
+  view.rerender(<RpxPanel sessionId="two" t={t} />)
+  await waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(before))
+  await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
+  view.unmount()
+  expect(document.querySelector('iframe')).toBeNull()
+})
+
+it('retries a temporarily unavailable summary so a cold Host still shows badges', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, json: async () => ({}) })
+    .mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        schemaVersion: 1,
+        state: 'ready',
+        panelUrl: 'https://rpx.local:7777',
+        directories: [
+          {
+            path: '/workspace/app',
+            hasConfig: true,
+            configPath: '/workspace/app/rpx.config.ts',
+            services: [{ uid: 'a'.repeat(32), id: 'web', to: null, url: null }],
+          },
+        ],
+      }),
+    })
+  vi.stubGlobal('fetch', fetch)
+  const view = renderHook(() => useRpxView('session', true))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  expect(view.result.current.state).toBe('unavailable')
+  // The retry is scheduled, not immediate: a cold Host is retried instead of showing
+  // "read failed" until the user refreshes by hand.
+  await waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(1), { timeout: 4000 })
+  await waitFor(() => expect(view.result.current.state).toBe('ready'), { timeout: 4000 })
+  expect(view.result.current.byPath.get('/workspace/app')?.services).toHaveLength(1)
+})

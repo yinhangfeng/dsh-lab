@@ -1,0 +1,30 @@
+# Only formatting is enforced by the hook. Build, typecheck, lint, tests and
+# package gates are run by the developer before committing (see AGENTS.md) and
+# re-checked in CI.
+pre-commit:
+  commands:
+    format:
+      glob: '*.{ts,tsx,js,mjs,cjs,json,jsonc,css,yml,yaml}'
+      # Mirror `.oxfmtrc.json` `ignorePatterns`. Passing an ignored file to
+      # `oxfmt --write` exits 2 with "Expected at least one target file", which
+      # failed the hook for a commit that only touched `resources/` or the
+      # lockfile. Excluding the same paths here lets lefthook skip the command
+      # instead of handing oxfmt nothing to format.
+      exclude:
+        - '**/node_modules/**'
+        - '**/lib/**'
+        - '**/dist/**'
+        - 'coverage/**'
+        - 'artifacts/**'
+        - '**/*.log'
+        - '**/*.md'
+        - 'docs/**'
+        - '.claude/**'
+        - '**/skills/**'
+        - '**/resources/**'
+        - '**/fixtures/**'
+        - '**/xterm-client.js'
+        - '**/legacy-terminal-client.js'
+        - 'pnpm-lock.yaml'
+      run: node node_modules/oxfmt/bin/oxfmt --write {staged_files}
+      stage_fixed: true

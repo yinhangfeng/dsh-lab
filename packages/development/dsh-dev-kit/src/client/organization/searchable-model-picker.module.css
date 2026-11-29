@@ -1,0 +1,75 @@
+/* Shared control/menu surfaces own the palette and geometry. Local rules only
+   keep this catalog picker compact, searchable, and safe in narrow fields. */
+.root {
+  width: 100%;
+  min-width: 0;
+}
+.trigger {
+  width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+  font-family: inherit;
+  text-align: start;
+}
+.trigger:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+.caption,
+.optionLabel,
+.detail {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chevron,
+.check {
+  flex: 0 0 auto;
+}
+.chevron {
+  color: var(--dsw-alias-label-secondary);
+}
+.menu {
+  width: min(360px, calc(100vw - 24px));
+}
+.content {
+  min-width: 0;
+}
+.search {
+  padding: 4px;
+}
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.results {
+  max-height: min(256px, 40vh);
+  overflow: auto;
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  text-align: start;
+}
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.detail {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.empty {
+  padding: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}

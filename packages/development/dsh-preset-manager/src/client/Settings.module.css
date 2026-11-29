@@ -1,0 +1,423 @@
+.manager {
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  display: grid;
+  gap: 20px;
+  max-width: 900px;
+  min-width: 0;
+}
+.manager * {
+  box-sizing: border-box;
+}
+.manager h3,
+.manager p {
+  margin: 0;
+}
+.manager h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.manager p {
+  line-height: 1.5;
+  max-width: 76ch;
+}
+.manager .note {
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+.manager .section {
+  display: grid;
+  gap: 12px;
+}
+.manager .actions,
+.manager .toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+/* Controls come from @deepseek-ai/dsh-client-ui-primitives; only rich rows keep a native
+   checkbox, which copies the primitive's box and brand colour so both read the same. */
+.manager .row input[type='checkbox'] {
+  margin: 2px 0 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+}
+.manager .row input[type='checkbox']:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.manager .field input,
+.manager .field textarea,
+.manager .field select {
+  width: 100%;
+}
+/* primitives ship no multiline or select control: these two fields keep the native element
+   for keyboard, picker and type-ahead behaviour and take the primitive's surface tokens. */
+.manager .textarea,
+.manager .select {
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+}
+.manager .textarea {
+  min-height: 66px;
+  resize: vertical;
+}
+.manager .textarea[readonly] {
+  max-height: 240px;
+  resize: none;
+  overflow-y: auto;
+  color: var(--dsw-alias-label-secondary);
+}
+.manager .select {
+  height: 32px;
+  padding: 0 8px;
+}
+.manager .textarea:focus-visible,
+.manager .select:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+.manager .textarea:disabled,
+.manager .select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+/* The skill catalogue is long; keep it a bounded region so the dialog's own fields stay reachable. */
+.manager .listScroll {
+  min-height: 220px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-inline-end: 4px;
+}
+/* A labelled row for controls whose primitive draws no visible text of its own. */
+.manager .switchRow {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+.manager .field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.manager .source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  gap: 14px;
+}
+.manager .list {
+  border-block: 1px solid var(--dsw-alias-border-l1);
+}
+.manager .row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.manager .row:last-child {
+  border-bottom: 0;
+}
+.manager .rowBody {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 5px;
+}
+.manager .rowTitle {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+/* Dialogs are portaled outside the page root, so these rules are not nested under .manager.
+   The page's `p`/`h3` reset only reaches `.manager` descendants; a confirmation body is a
+   sibling of that root, so without this it keeps the user-agent margins and opens up gaps that
+   read as empty space. */
+.dialogBody h3,
+.dialogBody p {
+  margin: 0;
+}
+.editorModal,
+.confirmModal {
+  width: min(680px, 92vw);
+  max-height: 100%;
+  gap: 0;
+  padding-bottom: 0;
+}
+.confirmModal {
+  width: min(460px, 92vw);
+}
+/* The body is the only scroll region, so the title row and the actions stay put. */
+.editorBody {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  max-width: none;
+  overflow-y: auto;
+  /* No bottom padding: the sticky action bar below owns the last inset, so no strip of
+     scrolling content is left visible underneath it. */
+  padding: 0 24px;
+}
+/* Dialogs whose body already insets its children must not inset them twice: the extra 24px
+   narrowed the content by a sixth on a phone. */
+.extrasBody {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  max-width: none;
+  overflow-y: auto;
+  padding: 0;
+}
+.dialogHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 -24px;
+  padding: 22px 14px 12px 24px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dialogTitle {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+}
+.dialogClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dialogClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.dialogBody {
+  display: grid;
+  gap: 12px;
+  padding: 22px 24px 20px;
+}
+.dialogSubject {
+  font-weight: 600;
+}
+.dialogActions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin: 0 -24px;
+  padding: 16px 24px 20px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.confirmModal > div:last-child {
+  padding: 16px 24px 20px;
+}
+.manager .variants {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.manager .check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+/* A card surface: layer 2 is the same white as the dialog in the light theme, so the hairline
+   is what actually draws the boundary there. */
+.manager .status {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 14px;
+  font-size: 13px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l4);
+  padding: 14px;
+  border-radius: 8px;
+  margin: 0;
+}
+.manager dt {
+  color: var(--dsw-alias-label-secondary);
+}
+.manager dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.manager .error {
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+/* Feedback stays in view while the page scrolls: a refusal or a save notice is only useful where
+   the user is looking, and the page is taller than the dialog on every normal window. */
+.manager .alert {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow:
+    inset 0 0 0 0.5px var(--dsw-alias-border-l4),
+    var(--dsw-elevation-soft);
+}
+.manager .detail {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l4);
+  border-radius: 8px;
+}
+/* The settings frame is a plain column, so the page owns its vertical rhythm. */
+.manager .stack {
+  display: grid;
+  gap: 18px;
+}
+/* Disclosure sections keep the native <details> keyboard contract; only the marker, the chevron
+   and the focus ring are ours. */
+.manager .disclosure {
+  font-size: 13px;
+}
+.manager .disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 0;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.manager .disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+@media (hover: hover) {
+  .manager .disclosure > summary:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.manager .disclosure > summary:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.manager .chevron {
+  flex: none;
+  transition: transform 120ms ease;
+}
+.manager .disclosure[open] > summary {
+  color: var(--dsw-alias-label-primary);
+}
+.manager .disclosure[open] .chevron {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .manager .chevron {
+    transition: none;
+  }
+}
+.manager .disclosureBody {
+  display: grid;
+  gap: 12px;
+  padding: 6px 0 0 20px;
+}
+/* Two fields share one row here, so the primitive's "next field carries a rule above it"
+   divider would draw a stray half-width line over the second column. */
+.manager .source > div:nth-child(2) {
+  border-top: 0;
+}
+/* Status card values: one labelled row per fact instead of one run of text. */
+.manager .summary {
+  display: grid;
+  gap: 4px;
+}
+.manager .summaryRow {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+}
+.manager .summaryKey {
+  color: var(--dsw-alias-label-secondary);
+}
+.manager .summaryValue {
+  overflow-wrap: anywhere;
+}
+/* The head carries the label plus the Changed/Reset badges, so the row stays wide enough for
+   both on one line; only the numeric control itself stays narrow. */
+/* The empty preset list carries its own progress and retry, so it lays out as a column. */
+.manager .empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding-block: 14px;
+}
+.manager .interval {
+  max-width: 320px;
+}
+.manager .interval input {
+  max-width: 160px;
+}
+/* Closes the form and gives the source operations their own row, apart from the frame's save. */
+.manager .sourceActions {
+  padding-top: 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+.manager .toolbar input {
+  flex: 1;
+  min-width: 160px;
+}
+.manager [hidden] {
+  display: none !important;
+}
+@media (max-width: 600px) {
+  .manager .source {
+    grid-template-columns: 1fr;
+  }
+  .manager .status {
+    grid-template-columns: 1fr;
+  }
+  .manager dd {
+    margin-bottom: 6px;
+  }
+  .manager .row {
+    flex-wrap: wrap;
+  }
+  .manager .actions {
+    width: 100%;
+  }
+  /* Sized to their own text: three equal columns squeezed the longest label onto two lines. */
+  .manager .actions button {
+    flex: 0 1 auto;
+  }
+}

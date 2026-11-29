@@ -1,0 +1,1741 @@
+/**
+ * Dev Kit settings: the value model, validation and the settings panel itself.
+ *
+ * Every field is read through the Host's ConfigForm snapshot; the panel only submits
+ * the fields the user actually edited.
+ */
+import * as React from 'react'
+import { element as h } from './element.ts'
+import css from './Menu.module.css'
+import { SearchableModelPicker } from './organization/SearchableModelPicker.tsx'
+import {
+  Button,
+  Checkbox,
+  IconChevronRightOutlineRegular,
+  Input,
+  Modal,
+  SegmentedControl,
+  SettingsForm,
+  SettingsValueField,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+import { gwmStatusText, gwmStatusView, type GwmStatusView } from './gwm-status.ts'
+import { fallbackText, type LocaleKey, type Translate } from './locale.ts'
+import { lastRestartLine } from './maintenance-format.ts'
+import { hostUrl } from './directory-store.ts'
+import { readExpandedGroups, writeExpandedGroups } from './settings-expansion.ts'
+import {
+  SESSION_ORGANIZATION_MODEL_ROUTES,
+  SESSION_ORGANIZATION_MODEL_LIMITS,
+  validSessionOrganizationModelId,
+  type SessionOrganizationModelConfig,
+} from '../session-organization/config-policy.js'
+
+/** Placeholder snapshot while the Host form is unavailable; never a fabricated value. */
+const EMPTY_FORM = Object.freeze({
+  status: 'unavailable' as const,
+  value: undefined,
+  writable: false,
+  base: undefined,
+  user: undefined,
+  revision: undefined,
+})
+
+export function useMenuConfig<T>(form: ConfigForm<T> | undefined): ConfigFormSnapshot<T> {
+  return React.useSyncExternalStore(
+    React.useCallback((listener) => form?.subscribe(listener) ?? (() => undefined), [form]),
+    React.useCallback(() => form?.getSnapshot() ?? EMPTY_FORM, [form]),
+  )
+}
+
+export interface CodeSettings {
+  origin?: string
+  port?: number
+  basePath?: string
+}
+export interface IdleTimingSettings {
+  kind?: string
+  time?: string
+  weekdays?: number[]
+  expression?: string
+  everySeconds?: number
+  at?: string
+  afterSeconds?: number
+  timeZone?: string
+}
+export interface IdleRestartSettings {
+  enabled?: boolean
+  dryRun?: boolean
+  method?: string
+  timing?: IdleTimingSettings
+  windowMinutes?: number
+  graceMinutes?: number
+  checkIntervalMinutes?: number
+  cooldownMinutes?: number
+  skipIfScheduledWithinMinutes?: number
+  restartDelaySeconds?: number
+  oncePerDay?: boolean
+  countJobsAsBusy?: boolean
+  countTerminalsAsBusy?: boolean
+  allowUnknownSupervisor?: boolean
+  holdMaintenance?: boolean
+}
+export interface GwmSettings {
+  enabled?: boolean
+  source?: string
+  globalExecutable?: string
+}
+export interface RpxSettings {
+  enabled?: boolean
+  stateDirectory?: string
+  /** 空表示按 PATH 查找；非空必须是绝对路径。 */
+  executable?: string
+}
+/** 默认侧栏：右栏自己展开，以及展开时落在哪个页面。 */
+export interface SidebarDefaultSettings {
+  enabled?: boolean
+  autoOpen?: boolean
+  /** 注册表里的 kind；空串表示保留 Host 的引导页。 */
+  tab?: string
+}
+/** 一个可以在开始页打开的页面，来自 tab 注册表的引导入口。 */
+export interface SidebarPageOption {
+  kind: string
+  title: string
+}
+export interface ViewConfig {
+  menuInHeader?: boolean
+  menuInSessionMenu?: boolean
+  menuInComposer?: boolean
+  workspaceOnly?: boolean
+  agentFileTree?: boolean
+  showTerminalAction?: boolean
+  showCodeServerAction?: boolean
+  codeServer?: CodeSettings
+  idleRestart?: IdleRestartSettings
+  gwm?: GwmSettings
+  rpx?: RpxSettings
+  sidebarDefault?: SidebarDefaultSettings
+  sidebarWidthMemory?: boolean
+  directoryMenu?: boolean
+  gitStatus?: boolean
+  agentMarkers?: boolean
+  quickCommands?: boolean
+  sessionDocs?: boolean
+  docsSkill?: boolean
+  outline?: boolean
+  repositories?: boolean
+  modelFavorites?: boolean
+  modelFavoritesCount?: number
+  mobileNav?: boolean
+  mobileDrawerWidth?: boolean
+  mobileSideCardClose?: boolean
+  questionJump?: boolean
+  sessionOrganization?: boolean
+  sessionOrganizationDetails?: boolean
+  sessionOrganizationAutomatic?: boolean
+  sessionOrganizationAllowCreate?: boolean
+  sessionOrganizationModel?: Partial<SessionOrganizationModelConfig>
+}
+export interface SettingsValues {
+  menuInHeader: boolean
+  menuInSessionMenu: boolean
+  menuInComposer: boolean
+  workspaceOnly: boolean
+  agentFileTree: boolean
+  showTerminalAction: boolean
+  showCodeServerAction: boolean
+  codeOrigin: string
+  codePort: string
+  codeBasePath: string
+  gwmEnabled: boolean
+  gwmSource: string
+  gwmGlobalExecutable: string
+  rpxEnabled: boolean
+  rpxStateDirectory: string
+  idleEnabled: boolean
+  idleDryRun: boolean
+  idleMethod: string
+  idleKind: string
+  idleTime: string
+  idleWeekdays: string
+  idleExpression: string
+  idleEverySeconds: string
+  idleAt: string
+  idleAfterSeconds: string
+  idleTimingZone: string
+  idleWindowMinutes: string
+  idleGrace: string
+  idleInterval: string
+  idleCooldown: string
+  idleScheduleLead: string
+  idleDelay: string
+  idleOncePerDay: boolean
+  idleCountJobs: boolean
+  idleCountTerminals: boolean
+  idleAllowUnknown: boolean
+  idleHold: boolean
+  directoryMenu: boolean
+  gitStatus: boolean
+  agentMarkers: boolean
+  quickCommands: boolean
+  sessionDocs: boolean
+  docsSkill: boolean
+  outline: boolean
+  repositories: boolean
+  modelFavorites: boolean
+  modelFavoritesCount: string
+  mobileNav: boolean
+  mobileDrawerWidth: boolean
+  mobileSideCardClose: boolean
+  questionJump: boolean
+  sidebarDefaultEnabled: boolean
+  sidebarDefaultAutoOpen: boolean
+  sidebarDefaultTab: string
+  sidebarWidthMemory: boolean
+  sessionOrganization: boolean
+  sessionOrganizationDetails: boolean
+  sessionOrganizationAutomatic: boolean
+  sessionOrganizationAllowCreate: boolean
+  sessionOrganizationRoute: string
+  sessionOrganizationProvider: string
+  sessionOrganizationModel: string
+  sessionOrganizationMaxInputBytes: string
+  sessionOrganizationMaxOutputBytes: string
+  sessionOrganizationMaxOutputTokens: string
+  sessionOrganizationTimeoutMs: string
+  sessionOrganizationTitleMaxLength: string
+}
+/** Root-owned advertised choices; this leaf has no model service or Session Context. */
+export interface AdditionalModelChoice {
+  readonly provider: string
+  readonly model: string
+  readonly label: string
+}
+export interface SettingsProps {
+  form?: ConfigForm<ViewConfig> | undefined
+  legacyForm?: ConfigForm<CodeSettings> | undefined
+  /** False when better-sidebar is absent: the Agent file tree tab cannot register. */
+  hasBetterSidebar?: boolean
+  /** The pages the start page can open, in registry order; absent hides the picker. */
+  sidebarPages?: readonly SidebarPageOption[] | undefined
+  /** Read-only catalog supplied by the public Client root; never a primary-model selector. */
+  additionalModelChoices?: readonly AdditionalModelChoice[]
+  /**
+   * Where that catalog stands right now, so an empty list can say *why* it is empty.
+   * Without it the page can only report "unavailable", which is what a request still in
+   * flight looks like too.
+   */
+  catalogStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed' | undefined
+  /** Asks for the catalog again; the way out of a failed load that never retries itself. */
+  onRetryCatalog?: (() => void) | undefined
+  t?: Translate
+}
+
+export function settingsValues(
+  config: ViewConfig | undefined,
+  legacyCode: CodeSettings | undefined,
+  selectedOrganizationRoute?: string,
+): SettingsValues {
+  const code = config?.codeServer ?? legacyCode
+  // Defaults mirror the Host schema so an unset row shows what actually runs.
+  const idle = config?.idleRestart
+  const organization = config?.sessionOrganizationModel
+  const organizationRoute = selectedOrganizationRoute ?? organization?.route ?? 'session'
+  const limits = SESSION_ORGANIZATION_MODEL_LIMITS
+  return {
+    menuInHeader: config?.menuInHeader === true,
+    menuInSessionMenu: config?.menuInSessionMenu === true,
+    menuInComposer: config?.menuInComposer !== false,
+    // Only the workspace's own checkouts by default: a Session reaches other
+    // repositories whenever it reads or runs something there.
+    workspaceOnly: config?.workspaceOnly !== false,
+    agentFileTree: config?.agentFileTree !== false,
+    showTerminalAction: config?.showTerminalAction !== false,
+    showCodeServerAction: config?.showCodeServerAction !== false,
+    codeOrigin: code?.origin ?? '',
+    codePort: String(code?.port ?? 8080),
+    codeBasePath: code?.basePath ?? '/',
+    gwmEnabled: config?.gwm?.enabled !== false,
+    gwmSource: config?.gwm?.source === 'global' ? 'global' : 'builtin',
+    gwmGlobalExecutable: config?.gwm?.globalExecutable ?? '',
+    rpxEnabled: config?.rpx?.enabled !== false,
+    rpxStateDirectory: config?.rpx?.stateDirectory ?? '',
+    idleEnabled: idle?.enabled === true,
+    idleDryRun: idle?.dryRun !== false,
+    idleMethod: idle?.method ?? 'auto',
+    // Defaults mirror the Host schema: daily 02:00, 120-minute retry window.
+    idleKind: idle?.timing?.kind ?? 'daily',
+    idleTime: idle?.timing?.time ?? '02:00',
+    idleWeekdays: (idle?.timing?.weekdays ?? []).join(','),
+    idleExpression: idle?.timing?.expression ?? '',
+    idleEverySeconds: String(idle?.timing?.everySeconds ?? 86_400),
+    idleAt: idle?.timing?.at ?? '',
+    idleAfterSeconds: String(idle?.timing?.afterSeconds ?? 3600),
+    idleTimingZone: idle?.timing?.timeZone ?? '',
+    idleWindowMinutes: String(idle?.windowMinutes ?? 120),
+    idleGrace: String(idle?.graceMinutes ?? 10),
+    idleInterval: String(idle?.checkIntervalMinutes ?? 5),
+    idleCooldown: String(idle?.cooldownMinutes ?? 30),
+    idleScheduleLead: String(idle?.skipIfScheduledWithinMinutes ?? 15),
+    idleDelay: String(idle?.restartDelaySeconds ?? 0),
+    idleOncePerDay: idle?.oncePerDay !== false,
+    idleCountJobs: idle?.countJobsAsBusy !== false,
+    idleCountTerminals: idle?.countTerminalsAsBusy !== false,
+    idleAllowUnknown: idle?.allowUnknownSupervisor === true,
+    idleHold: idle?.holdMaintenance !== false,
+    directoryMenu: config?.directoryMenu !== false,
+    gitStatus: config?.gitStatus !== false,
+    agentMarkers: config?.agentMarkers !== false,
+    quickCommands: config?.quickCommands !== false,
+    sessionDocs: config?.sessionDocs !== false,
+    docsSkill: config?.docsSkill !== false,
+    outline: config?.outline !== false,
+    repositories: config?.repositories !== false,
+    modelFavorites: config?.modelFavorites !== false,
+    modelFavoritesCount: String(config?.modelFavoritesCount ?? DEFAULT_FAVORITE_COUNT),
+    mobileNav: config?.mobileNav !== false,
+    mobileDrawerWidth: config?.mobileDrawerWidth !== false,
+    mobileSideCardClose: config?.mobileSideCardClose !== false,
+    questionJump: config?.questionJump !== false,
+    // Off by default: expanding the column narrows the conversation, so it is a
+    // choice the user makes rather than something an upgrade turns on.
+    sidebarDefaultEnabled: config?.sidebarDefault?.enabled === true,
+    sidebarDefaultAutoOpen: config?.sidebarDefault?.autoOpen !== false,
+    sidebarDefaultTab: config?.sidebarDefault?.tab ?? '',
+    sidebarWidthMemory: config?.sidebarWidthMemory === true,
+    sessionOrganization: config?.sessionOrganization === true,
+    sessionOrganizationDetails: config?.sessionOrganizationDetails === true,
+    sessionOrganizationAutomatic: config?.sessionOrganizationAutomatic === true,
+    sessionOrganizationAllowCreate: config?.sessionOrganizationAllowCreate === true,
+    sessionOrganizationRoute: organizationRoute,
+    // Dormant overrides are preserved in the Host document, but not read by session mode.
+    sessionOrganizationProvider: organizationRoute === 'explicit' ? (organization?.provider ?? '') : '',
+    sessionOrganizationModel: organizationRoute === 'explicit' ? (organization?.model ?? '') : '',
+    sessionOrganizationMaxInputBytes: String(organization?.maxInputBytes ?? limits.maxInputBytes.default),
+    sessionOrganizationMaxOutputBytes: String(organization?.maxOutputBytes ?? limits.maxOutputBytes.default),
+    sessionOrganizationMaxOutputTokens: String(organization?.maxOutputTokens ?? limits.maxOutputTokens.default),
+    sessionOrganizationTimeoutMs: String(organization?.timeoutMs ?? limits.timeoutMs.default),
+    sessionOrganizationTitleMaxLength: String(organization?.titleMaxLength ?? limits.titleMaxLength.default),
+  }
+}
+export type SettingsKey = keyof SettingsValues
+export type SettingsErrors = Partial<Record<SettingsKey, LocaleKey>>
+export const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/
+export const RESTART_METHODS = ['auto', 'systemd', 'execve', 'exit', 'off']
+
+/** Same seven authority types as Host Schedule. */
+export const TIMING_KINDS = ['daily', 'weekly', 'cron', 'rrule', 'every', 'at', 'after']
+/** A manual restart is accepted immediately; these bound how long the page waits for it. */
+const RESTART_RECOVERY_INTERVAL_MS = 1_000
+const RESTART_RECOVERY_ATTEMPTS = 60
+// The dropdowns and the validators read one vocabulary, so they cannot drift apart.
+export const METHOD_OPTIONS = RESTART_METHODS.map((method) => ({ value: method, label: method }))
+export const KIND_OPTIONS = TIMING_KINDS.map((kind) => ({ value: kind, label: kind }))
+/** The offered favorite counts; the dropdown and the validator read this one list. */
+export const FAVORITE_COUNTS = ['3', '5', '8'] as const
+/** What the menu shows until a choice is saved; the Host schema carries the same default. */
+export const DEFAULT_FAVORITE_COUNT = '8'
+export const FAVORITE_COUNT_OPTIONS = FAVORITE_COUNTS.map((count) => ({ value: count, label: count }))
+export const NUMBER_LIMITS: Partial<Record<SettingsKey, [number, number]>> = {
+  idleGrace: [0, 1440],
+  idleInterval: [1, 120],
+  idleCooldown: [0, 1440],
+  idleScheduleLead: [0, 1440],
+  idleDelay: [0, 300],
+  idleEverySeconds: [60, 31_536_000],
+  idleAfterSeconds: [0, 31_536_000],
+  idleWindowMinutes: [0, 1440],
+  ...Object.fromEntries(
+    Object.entries(SESSION_ORGANIZATION_MODEL_LIMITS).map(([key, limit]) => [
+      `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}`,
+      [limit.min, limit.max],
+    ]),
+  ),
+}
+/** Only edited leaves are validated, so an untouched default never blocks an unrelated save. */
+export function settingsErrors(
+  value: SettingsValues,
+  edited: ReadonlySet<string>,
+  additionalModelChoices: readonly AdditionalModelChoice[] = [],
+): SettingsErrors {
+  const errors: SettingsErrors = {}
+  if (edited.has('codeOrigin') || edited.has('codePort') || edited.has('codeBasePath')) {
+    Object.assign(errors, connectionErrors(value))
+  }
+  if (edited.has('idleKind') && !TIMING_KINDS.includes(value.idleKind)) errors.idleKind = 'invalidKind'
+  if (edited.has('gwmSource') && value.gwmSource !== 'builtin' && value.gwmSource !== 'global')
+    errors.gwmSource = 'invalidGwmSource'
+  if (
+    edited.has('gwmGlobalExecutable') &&
+    value.gwmGlobalExecutable !== '' &&
+    !value.gwmGlobalExecutable.startsWith('/')
+  )
+    errors.gwmGlobalExecutable = 'invalidGwmExecutable'
+  // Keep this POSIX path rule in sync with rpx/config.ts, but never import that
+  // Node-only module into the browser bundle. Only a truly empty path means default.
+  if (
+    edited.has('rpxStateDirectory') &&
+    (typeof value.rpxStateDirectory !== 'string' ||
+      (value.rpxStateDirectory !== '' && !value.rpxStateDirectory.startsWith('/')) ||
+      value.rpxStateDirectory.length > 4096 ||
+      // eslint-disable-next-line no-control-regex -- unsafe local paths must not be saved.
+      /[\x00-\x1f\x7f-\x9f]/.test(value.rpxStateDirectory))
+  )
+    errors.rpxStateDirectory = 'invalidRpxStateDirectory'
+  const kind = value.idleKind
+  if ((edited.has('idleTime') || edited.has('idleKind')) && (kind === 'daily' || kind === 'weekly')) {
+    if (!CLOCK.test(value.idleTime)) errors.idleTime = 'invalidTime'
+  }
+  if ((edited.has('idleWeekdays') || edited.has('idleKind')) && kind === 'weekly') {
+    const days = value.idleWeekdays.split(',').map((part) => Number(part.trim()))
+    const valid =
+      days.length > 0 &&
+      days.every((day) => Number.isInteger(day) && day >= 1 && day <= 7) &&
+      new Set(days).size === days.length
+    if (!valid) errors.idleWeekdays = 'invalidWeekdays'
+  }
+  if ((edited.has('idleExpression') || edited.has('idleKind')) && (kind === 'cron' || kind === 'rrule')) {
+    if (value.idleExpression.trim() === '') errors.idleExpression = 'invalidExpression'
+  }
+  if ((edited.has('idleAt') || edited.has('idleKind')) && kind === 'at') {
+    if (!Number.isFinite(Date.parse(value.idleAt))) errors.idleAt = 'invalidAt'
+  }
+  if (edited.has('idleTimingZone') && value.idleTimingZone !== '') {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: value.idleTimingZone })
+    } catch {
+      errors.idleTimingZone = 'invalidZone'
+    }
+  }
+  if (edited.has('idleMethod') && !RESTART_METHODS.includes(value.idleMethod)) errors.idleMethod = 'invalidMethod'
+  if (edited.has('modelFavoritesCount') && !(FAVORITE_COUNTS as readonly string[]).includes(value.modelFavoritesCount))
+    errors.modelFavoritesCount = 'invalidFavoritesCount'
+  const organizationModelEdited = [...edited].some(
+    (key) =>
+      key.startsWith('sessionOrganization') &&
+      ![
+        'sessionOrganization',
+        'sessionOrganizationDetails',
+        'sessionOrganizationAutomatic',
+        'sessionOrganizationAllowCreate',
+      ].includes(key),
+  )
+  const organizationActivating =
+    (edited.has('sessionOrganization') && value.sessionOrganization) ||
+    (edited.has('sessionOrganizationAutomatic') && value.sessionOrganizationAutomatic)
+  if (value.sessionOrganization && (organizationModelEdited || organizationActivating)) {
+    if (!(SESSION_ORGANIZATION_MODEL_ROUTES as readonly string[]).includes(value.sessionOrganizationRoute))
+      errors.sessionOrganizationRoute = 'invalidOrganizationRoute'
+    if (
+      value.sessionOrganizationRoute === 'explicit' &&
+      !additionalModelChoices.some(
+        (choice) =>
+          validSessionOrganizationModelId(choice.provider) &&
+          validSessionOrganizationModelId(choice.model) &&
+          choice.provider === value.sessionOrganizationProvider &&
+          choice.model === value.sessionOrganizationModel,
+      )
+    )
+      errors.sessionOrganizationModel = 'invalidOrganizationModel'
+  }
+  for (const [key, [min, max]] of Object.entries(NUMBER_LIMITS) as Array<[SettingsKey, [number, number]]>) {
+    if (!edited.has(key)) continue
+    const raw = value[key]
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+      errors[key] = 'invalidNumber'
+    }
+  }
+  return errors
+}
+export function connectionErrors(
+  value: SettingsValues,
+): Partial<Record<'codeOrigin' | 'codePort' | 'codeBasePath', LocaleKey>> {
+  const errors: Partial<Record<'codeOrigin' | 'codePort' | 'codeBasePath', LocaleKey>> = {}
+  if (
+    typeof value.codeOrigin !== 'string' ||
+    (value.codeOrigin !== '' &&
+      (() => {
+        if (!/^https?:\/\/[^/?#\\\s@]+\/?$/.test(value.codeOrigin)) return true
+        try {
+          const u = new URL(value.codeOrigin)
+          return !u.hostname || !!u.username || !!u.password || !!u.search || !!u.hash || u.pathname !== '/'
+        } catch {
+          return true
+        }
+      })())
+  )
+    errors.codeOrigin = 'invalidOrigin'
+  if (
+    !/^\d+$/.test(value.codePort) ||
+    !Number.isSafeInteger(Number(value.codePort)) ||
+    Number(value.codePort) < 1 ||
+    Number(value.codePort) > 65535
+  )
+    errors.codePort = 'invalidPort'
+  // Same strict public mount-path grammar as the launcher; do not send credentials or URLs in paths.
+  if (
+    typeof value.codeBasePath !== 'string' ||
+    !value.codeBasePath.startsWith('/') ||
+    value.codeBasePath.length > 4096 ||
+    // eslint-disable-next-line no-control-regex -- intentionally reject unsafe control bytes.
+    /[\x00-\x20\x7f\\?#%]/.test(value.codeBasePath) ||
+    (value.codeBasePath !== '/' &&
+      value.codeBasePath
+        .replace(/\/$/, '')
+        .slice(1)
+        .split('/')
+        .some((part) => !part || part === '.' || part === '..'))
+  )
+    errors.codeBasePath = 'invalidBasePath'
+  return errors
+}
+/** Subset of the Host snapshot this form needs; anything else is ignored. */
+interface MaintenanceView {
+  topology: string | null
+  wouldRestartVia: string | null
+  idle: { idle: boolean; reasons: string[] } | null
+  lastRestart: { planId: string; startedAt: string; status: string } | null
+}
+export function maintenanceView(value: unknown): MaintenanceView | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const source = value as Record<string, unknown>
+  const idle = source.idle
+  return {
+    topology: typeof source.topology === 'string' ? source.topology : null,
+    wouldRestartVia: typeof source.wouldRestartVia === 'string' ? source.wouldRestartVia : null,
+    idle:
+      typeof idle === 'object' && idle !== null
+        ? {
+            idle: (idle as { idle?: unknown }).idle === true,
+            reasons: Array.isArray((idle as { reasons?: unknown }).reasons)
+              ? ((idle as { reasons: unknown[] }).reasons.filter((r) => typeof r === 'string') as string[])
+              : [],
+          }
+        : null,
+    lastRestart:
+      typeof source.lastRestart === 'object' && source.lastRestart !== null
+        ? (source.lastRestart as MaintenanceView['lastRestart'])
+        : null,
+  }
+}
+/**
+ * Ask the Host to restart now.
+ * @param force - acknowledge that running work will be interrupted.
+ * @returns `accepted` when the Host is going down, otherwise the refusal it reported.
+ */
+export async function requestHostRestart(
+  force: boolean,
+  fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+  route: () => string = () => hostUrl('dev-kit/api/maintenance/restart'),
+): Promise<{ status: 'accepted' } | { status: 'busy' | 'refused' | 'failed'; reason: string }> {
+  let response: Response
+  try {
+    response = await fetchImpl(route(), {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force }),
+    })
+  } catch {
+    return { status: 'failed', reason: 'transport' }
+  }
+  if (response.status === 202) return { status: 'accepted' }
+  const body = await response.json().catch(() => undefined)
+  const code = typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : undefined
+  const reason = typeof body === 'object' && body !== null ? (body as { reason?: unknown }).reason : undefined
+  if (response.status === 409 || code === 'busy')
+    return { status: 'busy', reason: typeof reason === 'string' ? reason : 'busy' }
+  if (code === 'refused' || code === 'config')
+    return { status: 'refused', reason: typeof reason === 'string' ? reason : 'refused' }
+  return { status: 'failed', reason: 'failed' }
+}
+export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
+  menuInHeader: ['menuInHeader'],
+  menuInSessionMenu: ['menuInSessionMenu'],
+  menuInComposer: ['menuInComposer'],
+  workspaceOnly: ['workspaceOnly'],
+  agentFileTree: ['agentFileTree'],
+  showTerminalAction: ['showTerminalAction'],
+  showCodeServerAction: ['showCodeServerAction'],
+  codeOrigin: ['codeServer', 'origin'],
+  codePort: ['codeServer', 'port'],
+  codeBasePath: ['codeServer', 'basePath'],
+  gwmEnabled: ['gwm', 'enabled'],
+  gwmSource: ['gwm', 'source'],
+  gwmGlobalExecutable: ['gwm', 'globalExecutable'],
+  rpxEnabled: ['rpx', 'enabled'],
+  rpxStateDirectory: ['rpx', 'stateDirectory'],
+  idleEnabled: ['idleRestart', 'enabled'],
+  idleDryRun: ['idleRestart', 'dryRun'],
+  idleMethod: ['idleRestart', 'method'],
+  idleKind: ['idleRestart', 'timing', 'kind'],
+  idleTime: ['idleRestart', 'timing', 'time'],
+  idleWeekdays: ['idleRestart', 'timing', 'weekdays'],
+  idleExpression: ['idleRestart', 'timing', 'expression'],
+  idleEverySeconds: ['idleRestart', 'timing', 'everySeconds'],
+  idleAt: ['idleRestart', 'timing', 'at'],
+  idleAfterSeconds: ['idleRestart', 'timing', 'afterSeconds'],
+  idleTimingZone: ['idleRestart', 'timing', 'timeZone'],
+  idleWindowMinutes: ['idleRestart', 'windowMinutes'],
+  idleGrace: ['idleRestart', 'graceMinutes'],
+  idleInterval: ['idleRestart', 'checkIntervalMinutes'],
+  idleCooldown: ['idleRestart', 'cooldownMinutes'],
+  idleScheduleLead: ['idleRestart', 'skipIfScheduledWithinMinutes'],
+  idleDelay: ['idleRestart', 'restartDelaySeconds'],
+  idleOncePerDay: ['idleRestart', 'oncePerDay'],
+  idleCountJobs: ['idleRestart', 'countJobsAsBusy'],
+  idleCountTerminals: ['idleRestart', 'countTerminalsAsBusy'],
+  idleAllowUnknown: ['idleRestart', 'allowUnknownSupervisor'],
+  idleHold: ['idleRestart', 'holdMaintenance'],
+  directoryMenu: ['directoryMenu'],
+  gitStatus: ['gitStatus'],
+  agentMarkers: ['agentMarkers'],
+  quickCommands: ['quickCommands'],
+  sessionDocs: ['sessionDocs'],
+  docsSkill: ['docsSkill'],
+  outline: ['outline'],
+  repositories: ['repositories'],
+  modelFavorites: ['modelFavorites'],
+  modelFavoritesCount: ['modelFavoritesCount'],
+  mobileNav: ['mobileNav'],
+  mobileDrawerWidth: ['mobileDrawerWidth'],
+  mobileSideCardClose: ['mobileSideCardClose'],
+  questionJump: ['questionJump'],
+  sidebarDefaultEnabled: ['sidebarDefault', 'enabled'],
+  sidebarDefaultAutoOpen: ['sidebarDefault', 'autoOpen'],
+  sidebarDefaultTab: ['sidebarDefault', 'tab'],
+  sidebarWidthMemory: ['sidebarWidthMemory'],
+  sessionOrganization: ['sessionOrganization'],
+  sessionOrganizationDetails: ['sessionOrganizationDetails'],
+  sessionOrganizationAutomatic: ['sessionOrganizationAutomatic'],
+  sessionOrganizationAllowCreate: ['sessionOrganizationAllowCreate'],
+  sessionOrganizationRoute: ['sessionOrganizationModel', 'route'],
+  sessionOrganizationProvider: ['sessionOrganizationModel', 'provider'],
+  sessionOrganizationModel: ['sessionOrganizationModel', 'model'],
+  sessionOrganizationMaxInputBytes: ['sessionOrganizationModel', 'maxInputBytes'],
+  sessionOrganizationMaxOutputBytes: ['sessionOrganizationModel', 'maxOutputBytes'],
+  sessionOrganizationMaxOutputTokens: ['sessionOrganizationModel', 'maxOutputTokens'],
+  sessionOrganizationTimeoutMs: ['sessionOrganizationModel', 'timeoutMs'],
+  sessionOrganizationTitleMaxLength: ['sessionOrganizationModel', 'titleMaxLength'],
+}
+export const NUMERIC_SETTINGS = new Set<SettingsKey>([
+  'codePort',
+  'idleGrace',
+  'idleInterval',
+  'idleCooldown',
+  'idleScheduleLead',
+  'idleDelay',
+  'modelFavoritesCount',
+  'sessionOrganizationMaxInputBytes',
+  'sessionOrganizationMaxOutputBytes',
+  'sessionOrganizationMaxOutputTokens',
+  'sessionOrganizationTimeoutMs',
+  'sessionOrganizationTitleMaxLength',
+])
+export function settingsOperations(
+  draft: Partial<SettingsValues>,
+  cleared: ReadonlySet<SettingsKey> = new Set(),
+): SettingsPathOpView[] {
+  const operations: SettingsPathOpView[] = []
+  for (const key of Object.keys(SETTINGS_PATHS) as Array<keyof SettingsValues>) {
+    if (cleared.has(key)) {
+      // A cleared field is a real edit: saving lets it re-inherit the composition layer.
+      if (Object.hasOwn(draft, key)) continue
+      operations.push({ op: 'unset', path: SETTINGS_PATHS[key] })
+      continue
+    }
+    if (!Object.hasOwn(draft, key)) continue
+    const value = draft[key]
+    if (value === undefined) throw new Error('invalid-setting')
+    operations.push({
+      op: 'set',
+      path: SETTINGS_PATHS[key],
+      value:
+        key === 'idleWeekdays'
+          ? String(value)
+              .split(',')
+              .map((part) => Number(part.trim()))
+              .filter((day) => Number.isInteger(day))
+          : NUMERIC_SETTINGS.has(key)
+            ? Number(value)
+            : value,
+    })
+  }
+  return operations
+}
+/** Read-only GWM status line; a Host without the route simply reports unavailable. */
+export function gwmStatusLine(t: Translate) {
+  const [status, setStatus] = React.useState<GwmStatusView | undefined>()
+  const [failed, setFailed] = React.useState(false)
+  React.useEffect(() => {
+    let live = true
+    void Promise.resolve(window.fetch(hostUrl('dev-kit/api/gwm'), { credentials: 'same-origin', cache: 'no-store' }))
+      .then((response) => (response?.ok ? response.json() : undefined))
+      .then((body) => {
+        if (!live) return
+        const view = gwmStatusView(body)
+        if (view) setStatus(view)
+        else setFailed(true)
+      })
+      .catch(() => {
+        if (live) setFailed(true)
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  if (failed) return h('small', { role: 'status' }, t('gwmStatusUnavailable'))
+  if (!status) return null
+  return h('small', { 'data-dev-kit': 'gwm-status' }, gwmStatusText(status, t))
+}
+/** Read-only automatic-classification state; a switched-on but idle mode must say why. */
+/**
+ * A component, not a hook call in disguise: it is mounted conditionally, and calling a
+ * hook-bearing function inline would change the parent's hook order.
+ */
+export function OrganizationStatusLine({ t }: { readonly t: Translate }) {
+  const [status, setStatus] = React.useState<
+    { available: boolean; automaticReady: boolean; reason?: string } | undefined
+  >()
+  const [failed, setFailed] = React.useState(false)
+  React.useEffect(() => {
+    let live = true
+    // A test harness or an embedded host may have no fetch, or no routable location.
+    // Either is "unavailable", never a render failure.
+    if (typeof window.fetch !== 'function') {
+      setFailed(true)
+      return
+    }
+    let route: string
+    try {
+      route = hostUrl('dev-kit/api/session-organization/status')
+    } catch {
+      setFailed(true)
+      return
+    }
+    void Promise.resolve(window.fetch(route, { credentials: 'same-origin', cache: 'no-store' }))
+      .then((response) => (response?.ok ? response.json() : undefined))
+      .then((body) => {
+        if (!live) return
+        if (body && typeof body === 'object' && typeof body.available === 'boolean')
+          setStatus({
+            available: body.available,
+            automaticReady: body.automaticReady === true,
+            ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+          })
+        else setFailed(true)
+      })
+      .catch(() => {
+        if (live) setFailed(true)
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  if (failed) return h('small', { role: 'status' }, t('organizationStatusUnavailable'))
+  if (!status) return null
+  // Nothing to explain while automatic generation owns the title provider.
+  if (status.automaticReady)
+    return h('small', { 'data-dev-kit': 'organization-status' }, t('organizationAutomaticReady'))
+  const key =
+    status.reason === 'title-provider-conflict'
+      ? 'organizationStatusConflict'
+      : status.reason === 'automatic-off'
+        ? 'organizationStatusOff'
+        : status.available
+          ? 'organizationStatusIdle'
+          : 'organizationStatusDisabled'
+  return h('small', { 'data-dev-kit': 'organization-status', role: 'status' }, t(key))
+}
+export function DevKitSettings({
+  form,
+  legacyForm,
+  hasBetterSidebar = true,
+  sidebarPages = [],
+  additionalModelChoices = [],
+  catalogStatus,
+  onRetryCatalog,
+  t = fallbackText,
+}: SettingsProps) {
+  const snapshot = useMenuConfig(form),
+    legacy = useMenuConfig(legacyForm)
+  const [draft, setDraft] = React.useState<Partial<SettingsValues>>({}),
+    [cleared, setCleared] = React.useState<ReadonlySet<SettingsKey>>(new Set()),
+    [saving, setSaving] = React.useState(false),
+    [result, setResult] = React.useState<'' | 'saved' | 'saveFailed'>(''),
+    // Groups start collapsed: one group per module makes the page long before anything is open.
+    [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => readExpandedGroups())
+  const toggleGroup = (key: string): void => {
+    // The updater form keeps two toggles in one tick from overwriting each other.
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  // Persist after the commit rather than inside the updater: the preference is written once per
+  // change, and a refused write only costs the memory of it.
+  React.useEffect(() => {
+    writeExpandedGroups(expanded)
+  }, [expanded])
+  const live = React.useRef(true),
+    revision = React.useRef<number>()
+  React.useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+  const base = snapshot.base as ViewConfig | undefined
+  const selectedRoute = cleared.has('sessionOrganizationRoute')
+    ? (base?.sessionOrganizationModel?.route ?? 'session')
+    : (draft.sessionOrganizationRoute ?? snapshot.value?.sessionOrganizationModel?.route ?? 'session')
+  const inherited = settingsValues(base, legacy.value, selectedRoute)
+  const accepted = settingsValues(snapshot.value, legacy.value, selectedRoute)
+  const resetValues: Partial<SettingsValues> = {}
+  for (const key of cleared) Object.assign(resetValues, { [key]: inherited[key] })
+  const value = { ...accepted, ...resetValues, ...draft },
+    changed = Object.keys(draft).length > 0 || cleared.size > 0
+  const edited = new Set([...Object.keys(draft), ...cleared])
+  const errors = settingsErrors(value, edited, additionalModelChoices),
+    disabled = saving || snapshot.status !== 'ready' || !snapshot.writable
+  /** Whether the user layer itself carries this leaf; that presence, not a value, marks it overridden. */
+  const userCarries = (path: readonly string[]): boolean => {
+    let node: unknown = snapshot.user
+    for (const key of path) {
+      if (!node || typeof node !== 'object' || Array.isArray(node) || !Object.hasOwn(node, key)) return false
+      node = (node as Record<string, unknown>)[key]
+    }
+    return true
+  }
+  const changeFields = (patch: Partial<SettingsValues>): void => {
+    if (disabled) return
+    if (!changed) revision.current = snapshot.revision
+    setResult('')
+    const nextCleared = new Set(cleared),
+      nextDraft = { ...draft }
+    for (const key of Object.keys(patch) as SettingsKey[]) {
+      nextCleared.delete(key)
+      // Returning a control to its accepted value cancels that leaf's edit. An input
+      // event alone must not rewrite the profile or freeze an inherited default.
+      // Route projection controls dormant reads, not the saved comparison baseline.
+      const acceptedValue =
+        key === 'sessionOrganizationRoute'
+          ? (snapshot.value?.sessionOrganizationModel?.route ?? 'session')
+          : accepted[key]
+      if (Object.is(patch[key], acceptedValue)) delete nextDraft[key]
+      else Object.assign(nextDraft, { [key]: patch[key] })
+    }
+    setCleared(nextCleared)
+    setDraft(nextDraft)
+  }
+  const change = <K extends keyof SettingsValues>(key: K, next: SettingsValues[K]): void =>
+    changeFields({ [key]: next })
+  /** Stage a clear so saving lets the field re-inherit the composition layer. */
+  const clearFields = (keys: readonly SettingsKey[]): void => {
+    if (disabled) return
+    if (!changed) revision.current = snapshot.revision
+    setResult('')
+    const nextCleared = new Set(cleared),
+      next = { ...draft }
+    for (const key of keys) {
+      nextCleared.add(key)
+      delete next[key]
+    }
+    setCleared(nextCleared)
+    setDraft(next)
+  }
+  const clearField = (key: SettingsKey): void => clearFields([key])
+  const discard = () => {
+    setDraft({})
+    setCleared(new Set())
+    setResult('')
+    revision.current = undefined
+  }
+  const save = async () => {
+    if (!form || disabled || !changed || Object.keys(errors).length) return
+    setSaving(true)
+    setResult('')
+    try {
+      // Patch only edited leaves, fenced to the first edit. Never rewrite unrelated settings.
+      const accepted = await form.mutate(settingsOperations(draft, cleared), revision.current)
+      if (live.current) {
+        if (accepted) {
+          setDraft({})
+          setCleared(new Set())
+          revision.current = undefined
+          setResult('saved')
+        } else setResult('saveFailed')
+      }
+    } catch {
+      if (live.current) setResult('saveFailed')
+    } finally {
+      if (live.current) setSaving(false)
+    }
+  }
+  /**
+   * Explicit restart control. It ignores the window and `dryRun` on purpose — the click is
+   * the decision — but never bypasses a ladder refusal, and asks twice before interrupting work.
+   */
+  const restartNow = () => {
+    const [confirming, setConfirming] = React.useState(false)
+    const [busy, setBusy] = React.useState<
+      'accepted' | 'sending' | 'failed' | 'refused' | 'busy' | 'done' | undefined
+    >()
+    const [detail, setDetail] = React.useState('')
+    const [status, setStatus] = React.useState<MaintenanceView | undefined>()
+    const live = React.useRef(true)
+    const poll = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+    const readStatus = (): Promise<unknown> =>
+      Promise.resolve(
+        window.fetch(hostUrl('dev-kit/api/maintenance'), { credentials: 'same-origin', cache: 'no-store' }),
+      ).then((response) => (response?.ok ? response.json() : undefined))
+    React.useEffect(() => {
+      live.current = true
+      // A Host without this route (older build) simply leaves the control unclassified.
+      void readStatus()
+        .then((body) => {
+          if (live.current) setStatus(maintenanceView(body))
+        })
+        .catch(() => undefined)
+      return () => {
+        live.current = false
+        if (poll.current !== undefined) clearTimeout(poll.current)
+      }
+    }, [])
+    const running = status?.idle != null && !status.idle.idle
+    /**
+     * Wait for the new process to answer again.
+     *
+     * The click already succeeded once the Host answers 202; the page never reloads, so this
+     * poll is the only signal that the restart completed. Without it the control would sit on
+     * "Restarting…" forever, which reads as "the button did nothing".
+     */
+    const awaitRecovery = (attempt = 0): void => {
+      if (!live.current) return
+      poll.current = setTimeout(() => {
+        void readStatus()
+          .then((body) => {
+            if (!live.current) return
+            const view = maintenanceView(body)
+            if (view === undefined) {
+              if (attempt + 1 >= RESTART_RECOVERY_ATTEMPTS) {
+                setBusy('failed')
+                setDetail('no-answer')
+                return
+              }
+              awaitRecovery(attempt + 1)
+              return
+            }
+            setStatus(view)
+            setBusy('done')
+            setDetail('')
+          })
+          .catch(() => {
+            if (!live.current) return
+            if (attempt + 1 >= RESTART_RECOVERY_ATTEMPTS) {
+              setBusy('failed')
+              setDetail('no-answer')
+              return
+            }
+            awaitRecovery(attempt + 1)
+          })
+      }, RESTART_RECOVERY_INTERVAL_MS)
+    }
+    const send = async (force: boolean): Promise<void> => {
+      setBusy('sending')
+      setDetail('')
+      const result = await requestHostRestart(force)
+      if (!live.current) return
+      if (result.status === 'accepted') {
+        // Close the dialog immediately: leaving it open would look frozen while the Host is down.
+        setConfirming(false)
+        setBusy('accepted')
+        awaitRecovery()
+        return
+      }
+      setBusy(result.status)
+      if (result.status === 'busy' || result.status === 'refused' || result.status === 'failed') {
+        setDetail(result.reason)
+      }
+      setConfirming(false)
+    }
+    return h(
+      'div',
+      { key: 'idle-restart-now', className: css.settingsField, 'data-dev-kit': 'restart-now' },
+      h(
+        'div',
+        { className: css.quickActions },
+        h(
+          Button,
+          {
+            variant: 'primary',
+            size: 'sm',
+            // A manual restart is an explicit request: the schedule switch does not gate it.
+            disabled: disabled || busy === 'sending' || busy === 'accepted',
+            onClick: () => {
+              setDetail('')
+              setBusy(undefined)
+              setConfirming(true)
+            },
+          },
+          t(busy === 'accepted' ? 'restarting' : busy === 'done' ? 'restartDone' : 'restartNow'),
+        ),
+      ),
+      h(
+        'small',
+        null,
+        status?.wouldRestartVia ? t('restartAction').replace('{action}', status.wouldRestartVia) : t('restartUnknown'),
+      ),
+      // The schedule answers "when will it restart"; this answers "did it ever". A Host that
+      // reports no journal keeps the line at "no restart recorded yet" rather than hiding it.
+      status
+        ? h('small', { 'data-dev-kit': 'restart-last' }, lastRestartLine(t, status.lastRestart, value.idleTimingZone))
+        : null,
+      busy === 'done' ? h('small', { role: 'status', className: css.settingsSaved }, t('restartRecovered')) : null,
+      detail
+        ? h(
+            'small',
+            { role: 'alert', className: css.settingsError },
+            t(detail === 'no-answer' ? 'restartNoAnswer' : 'restartFailed').replace('{reason}', detail),
+          )
+        : null,
+      confirming
+        ? h(
+            Modal,
+            {
+              open: true,
+              onClose: () => setConfirming(false),
+              title: t('restartConfirmTitle'),
+              headless: true,
+              className: css.directoryDialog,
+            },
+            [
+              h('div', { key: 'heading', className: css.dialogHeading }, h('h2', null, t('restartConfirmTitle'))),
+              h('p', null, t('restartConfirmBody')),
+              status?.topology ? h('p', null, `${t('restartTopology')}: ${status.topology}`) : null,
+              running
+                ? h('p', { role: 'alert' }, `${t('restartBusy')}: ${status?.idle?.reasons.join(', ') ?? ''}`)
+                : null,
+              h(
+                'div',
+                { key: 'actions', className: css.quickActions },
+                h(
+                  Button,
+                  { variant: 'ghost', size: 'sm', disabled: busy === 'sending', onClick: () => setConfirming(false) },
+                  t('restartCancel'),
+                ),
+                h(
+                  Button,
+                  { variant: 'primary', size: 'sm', disabled: busy === 'sending', onClick: () => void send(running) },
+                  t(running ? 'restartAnyway' : 'restartConfirm'),
+                ),
+              ),
+            ],
+          )
+        : null,
+    )
+  }
+  // A missing better-sidebar is invisible otherwise: the tab never registers and
+  // nothing else changes, so the switch would look broken. Say it here instead.
+  const missingSidebarWarning = (key: string) =>
+    h(
+      'p',
+      { key, className: css.settingsWarning, role: 'status', 'data-dev-kit': 'agent-tree-missing-sidebar' },
+      t('agentTreeMissingSidebar'),
+    )
+  /**
+   * Whether a group's own options carry a draft the save would refuse. The field helpers key
+   * each control by its settings key, so a direct child is matched by that key; the nested
+   * sub-blocks declare the keys they own instead, because their fields are not direct children.
+   */
+  const optionsHoldError = (options: React.ReactNode[]): boolean =>
+    Object.keys(errors).length > 0 &&
+    options.some((option) => {
+      if (!React.isValidElement(option)) return false
+      if (typeof option.key === 'string' && option.key in errors) return true
+      const nested = (option.props as Record<string, unknown>)['data-dev-kit-error-fields']
+      return typeof nested === 'string' && nested.split(' ').some((field) => field in errors)
+    })
+  /**
+   * One feature module: a disclosure header that always shows its switch, and the module's
+   * own options behind it.
+   *
+   * Every group opens with its switch, so the first child stays in the header: a collapsed
+   * page still turns any module on or off, and only the options need the extra click. A group
+   * holding an invalid draft opens itself — a hidden field that blocks the save would
+   * otherwise leave a disabled button with no visible reason.
+   */
+  const group = (key: string, title: LocaleKey, help: LocaleKey, children: React.ReactNode[]) => {
+    const [moduleSwitch, ...options] = children
+    const open = expanded.has(key) || optionsHoldError(options)
+    const bodyId = `dev-kit-group-${key}`
+    return h(
+      'section',
+      {
+        key,
+        className: css.settingsGroup,
+        'data-dev-kit-settings-group': key,
+        'data-dev-kit-group-open': open ? 'true' : 'false',
+        'aria-label': t(title),
+      },
+      h(
+        'div',
+        { className: css.settingsGroupHeader },
+        h(
+          'h3',
+          null,
+          h(
+            'button',
+            {
+              type: 'button',
+              className: css.settingsGroupToggle,
+              'aria-expanded': open,
+              'aria-controls': open ? bodyId : undefined,
+              onClick: () => toggleGroup(key),
+            },
+            h(
+              'span',
+              { className: css.settingsGroupChevron, 'aria-hidden': 'true' },
+              h(IconChevronRightOutlineRegular, { size: 12 }),
+            ),
+            t(title),
+          ),
+        ),
+        moduleSwitch,
+      ),
+      open ? h('div', { id: bodyId, className: css.settingsGroupBody }, h('p', null, t(help)), ...options) : null,
+    )
+  }
+  type CheckKey =
+    | 'menuInHeader'
+    | 'menuInSessionMenu'
+    | 'menuInComposer'
+    | 'workspaceOnly'
+    | 'agentFileTree'
+    | 'showTerminalAction'
+    | 'showCodeServerAction'
+    | 'directoryMenu'
+    | 'gitStatus'
+    | 'agentMarkers'
+    | 'quickCommands'
+    | 'sessionDocs'
+    | 'docsSkill'
+    | 'outline'
+    | 'repositories'
+    | 'modelFavorites'
+    | 'mobileNav'
+    | 'mobileDrawerWidth'
+    | 'mobileSideCardClose'
+    | 'questionJump'
+    | 'sidebarDefaultEnabled'
+    | 'sidebarDefaultAutoOpen'
+    | 'sidebarWidthMemory'
+    | 'sessionOrganization'
+    | 'sessionOrganizationDetails'
+    | 'sessionOrganizationAutomatic'
+    | 'sessionOrganizationAllowCreate'
+  type FieldKey =
+    | 'codeOrigin'
+    | 'codePort'
+    | 'codeBasePath'
+    | 'gwmGlobalExecutable'
+    | 'rpxStateDirectory'
+    | 'idleMethod'
+    | 'idleKind'
+    | 'idleTime'
+    | 'idleWeekdays'
+    | 'idleExpression'
+    | 'idleEverySeconds'
+    | 'idleAt'
+    | 'idleAfterSeconds'
+    | 'idleTimingZone'
+    | 'idleWindowMinutes'
+    | 'idleGrace'
+    | 'idleInterval'
+    | 'idleCooldown'
+    | 'idleScheduleLead'
+    | 'idleDelay'
+    | 'sessionOrganizationMaxInputBytes'
+    | 'sessionOrganizationMaxOutputBytes'
+    | 'sessionOrganizationMaxOutputTokens'
+    | 'sessionOrganizationTimeoutMs'
+    | 'sessionOrganizationTitleMaxLength'
+  // `inactive` greys out a sub-option whose module switch is off, without dropping its saved value.
+  const check = (key: CheckKey, label: LocaleKey, inactive = false) =>
+    h(Checkbox, {
+      key,
+      checked: value[key],
+      disabled: disabled || inactive,
+      label: t(label),
+      onChange: (next) => change(key, next),
+    })
+  const toggle = (key: keyof SettingsValues & string, label: LocaleKey, inactive = false) =>
+    h(Checkbox, {
+      key,
+      checked: value[key] as boolean,
+      disabled: disabled || inactive,
+      label: t(label),
+      onChange: (next) => change(key, next),
+    })
+  /**
+   * One value field, drawn by the official control: it owns the label, the hint,
+   * the invalid message and the reset-to-default affordance, so this panel only
+   * supplies the staged text and what the save would do with it.
+   */
+  const field = (
+    key: FieldKey,
+    label: LocaleKey,
+    help: LocaleKey,
+    placeholder: string,
+    extra: Pick<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'min' | 'max' | 'step'> = {},
+    inactive = false,
+  ) =>
+    h(SettingsValueField, {
+      key,
+      id: `dev-kit-${key}`,
+      label: t(label),
+      hint: t(help),
+      text: value[key],
+      overridden: userCarries(SETTINGS_PATHS[key]),
+      invalid: !!errors[key],
+      overriddenLabel: t('fieldOverridden'),
+      resetLabel: t('fieldReset'),
+      invalidLabel: errors[key] ? t(errors[key]) : '',
+      disabled: disabled || inactive || (key === 'codePort' && value.codeOrigin !== ''),
+      numeric: extra.type === 'number',
+      placeholder,
+      onEdit: (text: string) => change(key, text),
+      onReset: () => clearField(key),
+    })
+  /**
+   * A finite choice is a dropdown, never free text.
+   *
+   * primitives ship no select control, so this is a local field: a native
+   * `<select>` keeps type-ahead, keyboard and mobile pickers for long lists
+   * such as the IANA zones, styled with the same tokens as the other fields.
+   */
+  const selectField = (
+    key:
+      | 'idleMethod'
+      | 'idleKind'
+      | 'idleTimingZone'
+      | 'modelFavoritesCount'
+      | 'sidebarDefaultTab'
+      | 'sessionOrganizationRoute',
+    label: LocaleKey,
+    help: LocaleKey,
+    options: ReadonlyArray<{ value: string; label: string }>,
+    inactive = false,
+  ) =>
+    h(
+      'label',
+      { key, className: css.settingsField },
+      h('span', null, t(label)),
+      h(
+        'select',
+        {
+          className: css.settingsSelect,
+          value: value[key],
+          disabled: disabled || inactive,
+          'aria-label': t(label),
+          'aria-invalid': !!errors[key] || undefined,
+          onChange: (event: React.ChangeEvent<HTMLSelectElement>) => change(key, event.currentTarget.value),
+        },
+        key === 'sessionOrganizationRoute' && !options.some((option) => option.value === value[key])
+          ? h(
+              'option',
+              { value: value[key], disabled: true },
+              t('organizationUnknownChoice').replace('{value}', value[key]),
+            )
+          : null,
+        options.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+      ),
+      h('small', null, t(help)),
+      errors[key] ? h('small', { role: 'alert', className: css.settingsError }, t(errors[key])) : null,
+      key === 'sessionOrganizationRoute' && userCarries(SETTINGS_PATHS[key])
+        ? h(
+            Button,
+            { variant: 'ghost', size: 'sm', disabled: disabled || inactive, onClick: () => clearField(key) },
+            t('fieldReset'),
+          )
+        : null,
+    )
+  // Pair identities in one selection. No provider/model input accepts arbitrary text,
+  // and this leaf neither loads catalogs nor invokes a model selection service.
+  const modelChoiceKey = (provider: string, model: string): string => JSON.stringify([provider, model])
+  const choices = [
+    ...new Map(
+      additionalModelChoices
+        .filter(
+          (choice) => validSessionOrganizationModelId(choice.provider) && validSessionOrganizationModelId(choice.model),
+        )
+        .map((choice) => [modelChoiceKey(choice.provider, choice.model), choice]),
+    ).values(),
+  ]
+  const organizationModelField = () => {
+    const selected = modelChoiceKey(value.sessionOrganizationProvider, value.sessionOrganizationModel)
+    const known = choices.some((choice) => modelChoiceKey(choice.provider, choice.model) === selected)
+    const inactive = !value.sessionOrganization
+    return h(
+      'div',
+      { key: 'organization-model-choice', className: css.settingsField },
+      h('label', { htmlFor: 'dev-kit-organization-model-choice' }, t('organizationModelChoice')),
+      h(SearchableModelPicker, {
+        id: 'dev-kit-organization-model-choice',
+        label: t('organizationModelChoice'),
+        value: selected,
+        disabled: disabled || inactive || choices.length === 0,
+        invalid: !known,
+        fallbackLabel:
+          value.sessionOrganizationProvider || value.sessionOrganizationModel
+            ? t('organizationUnknownChoice').replace('{value}', selected)
+            : t('organizationChooseModel'),
+        searchPlaceholder: t('organizationModelSearch'),
+        emptyText: t('organizationModelNoMatch'),
+        options: choices.map((choice) => ({
+          id: modelChoiceKey(choice.provider, choice.model),
+          label: choice.label,
+          detail: `${choice.provider} / ${choice.model}`,
+          searchText: `${choice.label} ${choice.provider} ${choice.model}`,
+        })),
+        onSelect: (id: string) => {
+          const choice = choices.find((item) => modelChoiceKey(item.provider, item.model) === id)
+          if (choice)
+            changeFields({ sessionOrganizationProvider: choice.provider, sessionOrganizationModel: choice.model })
+        },
+      }),
+      h('small', null, t('organizationModelChoiceHelp')),
+      // An empty catalog has three different causes and one way out. Naming the cause
+      // matters: "unavailable" while the request is still in flight reads as a dead end,
+      // and a failed load never retries itself, so the retry is the only recovery.
+      choices.length === 0
+        ? h(
+            'div',
+            { key: 'organization-catalog-state', className: css.settingsField },
+            h(
+              'small',
+              { role: 'status', 'data-dev-kit': 'organization-catalog-state' },
+              t(catalogStatus === 'loading' ? 'organizationCatalogLoading' : 'organizationCatalogUnavailable'),
+            ),
+            onRetryCatalog !== undefined && catalogStatus !== 'loading'
+              ? h(
+                  Button,
+                  { variant: 'ghost', size: 'sm', disabled: disabled, onClick: () => onRetryCatalog() },
+                  t('organizationCatalogRetry'),
+                )
+              : null,
+          )
+        : null,
+      // The red line means "your saved pair is gone from the catalog". With no catalog at
+      // all it would blame the reader for a choice they were never offered.
+      !known && choices.length > 0
+        ? h('small', { role: 'alert', className: css.settingsError }, t('invalidOrganizationModel'))
+        : null,
+      userCarries(SETTINGS_PATHS.sessionOrganizationProvider) || userCarries(SETTINGS_PATHS.sessionOrganizationModel)
+        ? h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled: disabled || inactive,
+              onClick: () => clearFields(['sessionOrganizationProvider', 'sessionOrganizationModel']),
+            },
+            t('fieldReset'),
+          )
+        : null,
+    )
+  }
+  const weekdays = value.idleWeekdays === '' ? [] : value.idleWeekdays.split(',').map((part) => Number(part))
+  const weekdayField = () =>
+    h(
+      'div',
+      { key: 'idleWeekdays', className: css.settingsField, role: 'group', 'aria-label': t('idleWeekdays') },
+      h('span', null, t('idleWeekdays')),
+      h(
+        'div',
+        { className: css.weekdayRow },
+        [1, 2, 3, 4, 5, 6, 7].map((day) =>
+          h(Checkbox, {
+            key: day,
+            checked: weekdays.includes(day),
+            disabled: disabled || !value.idleEnabled,
+            label: t(`weekday${day}` as LocaleKey),
+            onChange: (next: boolean) => {
+              const picked = new Set(weekdays.filter((item) => Number.isInteger(item)))
+              if (next) picked.add(day)
+              else picked.delete(day)
+              change('idleWeekdays', [...picked].sort((left, right) => left - right).join(','))
+            },
+          }),
+        ),
+      ),
+      h('small', null, t('idleWeekdaysHelp')),
+      errors.idleWeekdays ? h('small', { role: 'alert', className: css.settingsError }, t(errors.idleWeekdays)) : null,
+    )
+  const timeZoneOptions = (() => {
+    const zones: string[] =
+      typeof Intl.supportedValuesOf === 'function' ? (Intl.supportedValuesOf('timeZone') as string[]) : []
+    const options = [{ value: '', label: t('timeZoneHost') }, ...zones.map((zone) => ({ value: zone, label: zone }))]
+    // Never drop a saved zone the runtime no longer lists.
+    if (value.idleTimingZone !== '' && !zones.includes(value.idleTimingZone))
+      options.push({ value: value.idleTimingZone, label: value.idleTimingZone })
+    return options
+  })()
+  const kind = value.idleKind
+  /**
+   * The start page's own entry list is the one vocabulary the picker and the
+   * runtime share: a kind outside it never opens, so the guide is the fallback.
+   * A saved kind the runtime no longer lists stays selectable — dropping it would
+   * rewrite the row the moment the page opened.
+   */
+  const sidebarTabOptions = (() => {
+    const options = [{ value: '', label: t('sidebarDefaultTabGuide') }]
+    const known = new Set<string>()
+    for (const page of sidebarPages) {
+      if (page.kind === '' || known.has(page.kind)) continue
+      known.add(page.kind)
+      options.push({ value: page.kind, label: page.title })
+    }
+    if (value.sidebarDefaultTab !== '' && !known.has(value.sidebarDefaultTab))
+      options.push({
+        value: value.sidebarDefaultTab,
+        label: value.sidebarDefaultTab + t('sidebarDefaultTabMissing'),
+      })
+    return options
+  })()
+  return h(
+    'section',
+    { className: css.settings },
+    h('h2', null, t('settingsTitle')),
+    h('p', null, t('settingsHelp')),
+    // The official frame owns the unavailable/read-only notices, the save failure and
+    // the save control; the module groups below are this plugin's own content.
+    h(
+      SettingsForm,
+      {
+        labels: {
+          unavailable: t('settingsUnavailable'),
+          readOnly: t('settingsReadOnly'),
+          saveFailed: t('saveFailed'),
+          save: t('save'),
+          saving: t('saving'),
+        },
+        state: {
+          available: snapshot.status === 'ready',
+          writable: snapshot.writable,
+          dirty: changed,
+          invalid: Object.keys(errors).length > 0,
+          saving,
+          failed: result === 'saveFailed',
+        },
+        onSave: () => void save(),
+        onDiscard: discard,
+      },
+      [
+        // One group per feature module: the switch comes first, its own options follow.
+        group('directory-menu', 'moduleDirectoryMenu', 'moduleDirectoryMenuHelp', [
+          check('directoryMenu', 'moduleEnabled'),
+          check('menuInHeader', 'menuHeader', !value.directoryMenu),
+          check('menuInSessionMenu', 'menuSession', !value.directoryMenu),
+          check('menuInComposer', 'menuComposer', !value.directoryMenu),
+          check('workspaceOnly', 'workspaceOnlyLabel', !value.directoryMenu),
+          // Row actions and badges belong to the menu they appear in.
+          check('showTerminalAction', 'showTerminal', !value.directoryMenu),
+          check('gitStatus', 'gitStatusLabel', !value.directoryMenu),
+          check('agentMarkers', 'agentMarkersLabel', !value.directoryMenu),
+        ]),
+        group('agent-file-tree', 'moduleAgentTree', 'moduleAgentTreeHelp', [
+          check('agentFileTree', 'moduleEnabled'),
+          ...(hasBetterSidebar ? [] : [missingSidebarWarning('agent-tree-missing-sidebar')]),
+        ]),
+        group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
+          check('showCodeServerAction', 'moduleEnabled'),
+          field('codeOrigin', 'codeOrigin', 'codeOriginHelp', 'https://host:8080', {}, !value.showCodeServerAction),
+          field(
+            'codePort',
+            'codePort',
+            'codePortHelp',
+            '8080',
+            { type: 'number', min: 1, max: 65535, step: 1 },
+            !value.showCodeServerAction,
+          ),
+          field('codeBasePath', 'codeBasePath', 'codeBasePathHelp', '/', {}, !value.showCodeServerAction),
+        ]),
+        group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
+          check('sessionOrganization', 'moduleEnabled'),
+          check('sessionOrganizationDetails', 'sessionOrganizationDetails', !value.sessionOrganization),
+          check('sessionOrganizationAutomatic', 'sessionOrganizationAutomatic', !value.sessionOrganization),
+          h('small', { key: 'organization-automatic-help' }, t('sessionOrganizationAutomaticHelp')),
+          // Only while the switch is on: an idle mode has to explain itself.
+          value.sessionOrganizationAutomatic ? h(OrganizationStatusLine, { key: 'organization-status', t }) : null,
+          check(
+            'sessionOrganizationAllowCreate',
+            'sessionOrganizationAllowCreate',
+            !value.sessionOrganization || !value.sessionOrganizationAutomatic,
+          ),
+          h('small', { key: 'organization-create-help' }, t('sessionOrganizationAllowCreateHelp')),
+          h(
+            'div',
+            {
+              key: 'organization-model-policy',
+              className: css.settingsSubgroup,
+              'data-dev-kit-organization-model-policy': true,
+              // The policy fields are not direct children of the group, so the group names the
+              // keys this sub-block owns to keep an invalid draft from being collapsed away.
+              'data-dev-kit-error-fields': [
+                'sessionOrganizationRoute',
+                'sessionOrganizationProvider',
+                'sessionOrganizationModel',
+                ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
+                  (key) => `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}`,
+                ),
+              ].join(' '),
+            },
+            h('h4', null, t('organizationModelSettings')),
+            h('p', null, t('organizationModelHelp')),
+            selectField(
+              'sessionOrganizationRoute',
+              'organizationModelRoute',
+              'organizationModelRouteHelp',
+              SESSION_ORGANIZATION_MODEL_ROUTES.map((route) => ({
+                value: route,
+                label: t(route === 'session' ? 'organizationRouteSession' : 'organizationRouteExplicit'),
+              })),
+              !value.sessionOrganization,
+            ),
+            ...(value.sessionOrganizationRoute === 'explicit' ? [organizationModelField()] : []),
+            ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
+              (key) => {
+                const settingsKey = `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}` as FieldKey
+                const limit = SESSION_ORGANIZATION_MODEL_LIMITS[key]
+                const label = `organization${key[0]!.toUpperCase()}${key.slice(1)}` as LocaleKey
+                return field(
+                  settingsKey,
+                  label,
+                  `${label}Help` as LocaleKey,
+                  String(limit.default),
+                  { type: 'number', min: limit.min, max: limit.max, step: 1 },
+                  !value.sessionOrganization || (key === 'titleMaxLength' && !value.sessionOrganizationAutomatic),
+                )
+              },
+            ),
+          ),
+        ]),
+        group('quick-commands', 'moduleQuickCommands', 'quickCommandsHelp', [check('quickCommands', 'moduleEnabled')]),
+        group('session-docs', 'moduleSessionDocs', 'sessionDocsHelp', [
+          check('sessionDocs', 'moduleEnabled'),
+          check('docsSkill', 'docsSkillEnabled', !value.sessionDocs),
+        ]),
+        group('outline', 'moduleOutline', 'moduleOutlineHelp', [check('outline', 'moduleEnabled')]),
+        group('repositories', 'moduleRepositories', 'repositoriesHelp', [check('repositories', 'moduleEnabled')]),
+        group('sidebar-default', 'sidebarDefaultSettings', 'sidebarDefaultHelp', [
+          check('sidebarDefaultEnabled', 'moduleEnabled'),
+          check('sidebarDefaultAutoOpen', 'sidebarDefaultAutoOpenLabel', !value.sidebarDefaultEnabled),
+          selectField(
+            'sidebarDefaultTab',
+            'sidebarDefaultTab',
+            'sidebarDefaultTabHelp',
+            sidebarTabOptions,
+            !value.sidebarDefaultEnabled,
+          ),
+        ]),
+        group('sidebar-width', 'sidebarWidthSettings', 'sidebarWidthHelp', [
+          check('sidebarWidthMemory', 'moduleEnabled'),
+        ]),
+        group('model-favorites', 'moduleModelFavorites', 'modelFavoritesHelp', [
+          check('modelFavorites', 'moduleEnabled'),
+          selectField(
+            'modelFavoritesCount',
+            'modelFavoritesCount',
+            'modelFavoritesCountHelp',
+            FAVORITE_COUNT_OPTIONS,
+            !value.modelFavorites,
+          ),
+        ]),
+        group('mobile-nav', 'moduleMobileNav', 'moduleMobileNavHelp', [
+          check('mobileNav', 'moduleEnabled'),
+          // The two touches below are options of this module: they grey out with it.
+          check('mobileDrawerWidth', 'mobileDrawerWidthLabel', !value.mobileNav),
+          check('mobileSideCardClose', 'mobileSideCardCloseLabel', !value.mobileNav),
+        ]),
+        group('question-jump', 'moduleQuestionJump', 'moduleQuestionJumpHelp', [
+          check('questionJump', 'moduleEnabled'),
+        ]),
+        group('gwm', 'gwmSettings', 'gwmSettingsHelp', [
+          toggle('gwmEnabled', 'moduleEnabled'),
+          h(
+            'label',
+            { key: 'gwm-source', className: css.settingsField },
+            h('span', null, t('gwmSource')),
+            h(SegmentedControl, {
+              id: 'dev-kit-gwm-source',
+              value: value.gwmSource,
+              options: [
+                { value: 'builtin', label: t('gwmBuiltin') },
+                { value: 'global', label: t('gwmGlobal') },
+              ],
+              label: t('gwmSource'),
+              disabled: disabled || !value.gwmEnabled,
+              onChange: (next: string) => change('gwmSource', next),
+            }),
+            errors.gwmSource ? h('small', { role: 'alert', className: css.settingsError }, t(errors.gwmSource)) : null,
+          ),
+          field(
+            'gwmGlobalExecutable',
+            'gwmGlobalExecutable',
+            'gwmGlobalExecutableHelp',
+            '/usr/local/bin/gwm',
+            {},
+            !value.gwmEnabled,
+          ),
+          gwmStatusLine(t),
+        ]),
+        group('rpx', 'moduleRpx', 'moduleRpxHint', [
+          toggle('rpxEnabled', 'moduleEnabled'),
+          field(
+            'rpxStateDirectory',
+            'rpxStateDirectory',
+            'rpxStateDirectoryHint',
+            '~/.stacks/rpx',
+            {},
+            !value.rpxEnabled,
+          ),
+        ]),
+        group('idle-restart', 'idleSettings', 'idleSettingsHelp', [
+          toggle('idleEnabled', 'moduleEnabled'),
+          toggle('idleDryRun', 'idleDryRun', !value.idleEnabled),
+          // Finite vocabularies are dropdowns; only the fields the chosen kind reads are shown.
+          selectField('idleMethod', 'idleMethod', 'idleMethodHelp', METHOD_OPTIONS, !value.idleEnabled),
+          selectField('idleKind', 'idleKind', 'idleKindHelp', KIND_OPTIONS, !value.idleEnabled),
+          ...(kind === 'daily' || kind === 'weekly'
+            ? [field('idleTime', 'idleTime', 'idleTimeHelp', '02:00', { type: 'time' }, !value.idleEnabled)]
+            : []),
+          ...(kind === 'weekly' ? [weekdayField()] : []),
+          ...(kind === 'cron' || kind === 'rrule'
+            ? [field('idleExpression', 'idleExpression', 'idleExpressionHelp', '0 2 * * *', {}, !value.idleEnabled)]
+            : []),
+          ...(kind === 'every'
+            ? [
+                field(
+                  'idleEverySeconds',
+                  'idleEverySeconds',
+                  'idleEveryHelp',
+                  '86400',
+                  { type: 'number', min: 60, step: 1 },
+                  !value.idleEnabled,
+                ),
+              ]
+            : []),
+          ...(kind === 'at'
+            ? [field('idleAt', 'idleAt', 'idleAtHelp', '2026-11-22T02:00:00+08:00', {}, !value.idleEnabled)]
+            : []),
+          ...(kind === 'after'
+            ? [
+                field(
+                  'idleAfterSeconds',
+                  'idleAfterSeconds',
+                  'idleAfterHelp',
+                  '3600',
+                  { type: 'number', min: 0, step: 1 },
+                  !value.idleEnabled,
+                ),
+              ]
+            : []),
+          ...(kind === 'daily' || kind === 'weekly' || kind === 'cron'
+            ? [
+                selectField(
+                  'idleTimingZone',
+                  'idleTimingZone',
+                  'idleTimingZoneHelp',
+                  timeZoneOptions,
+                  !value.idleEnabled,
+                ),
+              ]
+            : []),
+          field(
+            'idleWindowMinutes',
+            'idleWindowMinutes',
+            'idleWindowMinutesHelp',
+            '120',
+            { type: 'number', min: 0, step: 1 },
+            !value.idleEnabled,
+          ),
+          restartNow(),
+          // Limits belong to the same module: nested, so the page keeps one group per feature.
+          h(
+            'div',
+            {
+              key: 'idle-restart-limits',
+              className: css.settingsSubgroup,
+              'data-dev-kit-settings-limits': true,
+              // Same reason as the policy sub-block: these bounded numbers are not direct children.
+              'data-dev-kit-error-fields': 'idleGrace idleInterval idleCooldown idleScheduleLead idleDelay',
+            },
+            h('h4', null, t('idleLimitsSettings')),
+            h('p', null, t('idleLimitsHelp')),
+            field(
+              'idleGrace',
+              'idleGrace',
+              'idleGraceHelp',
+              '10',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+            field(
+              'idleInterval',
+              'idleInterval',
+              'idleIntervalHelp',
+              '5',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+            field(
+              'idleCooldown',
+              'idleCooldown',
+              'idleCooldownHelp',
+              '30',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+            field(
+              'idleScheduleLead',
+              'idleScheduleLead',
+              'idleScheduleLeadHelp',
+              '15',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+            field(
+              'idleDelay',
+              'idleDelay',
+              'idleDelayHelp',
+              '0',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+            toggle('idleOncePerDay', 'idleOncePerDay', !value.idleEnabled),
+            toggle('idleCountJobs', 'idleCountJobs', !value.idleEnabled),
+            toggle('idleCountTerminals', 'idleCountTerminals', !value.idleEnabled),
+            toggle('idleAllowUnknown', 'idleAllowUnknown', !value.idleEnabled),
+            toggle('idleHold', 'idleHold', !value.idleEnabled),
+          ),
+        ]),
+        // The frame has no discard control and no success line; a long form needs both, so
+        // they sit with the content it renders rather than replacing its save row.
+        h(
+          'div',
+          { key: 'dev-kit-form-actions', className: css.settingsFooter },
+          changed
+            ? h(Button, { variant: 'ghost', size: 'sm', disabled: saving, onClick: discard }, t('cancelSettings'))
+            : null,
+          result === 'saved' ? h('span', { role: 'status' }, t('saved')) : null,
+        ),
+      ],
+    ),
+  )
+}

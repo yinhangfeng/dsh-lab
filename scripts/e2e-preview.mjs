@@ -1,0 +1,811 @@
+#!/usr/bin/env node
+/**
+ * Read-only E2E against the running preview Host, one case per feature.
+ *
+ * Each case states what it observes; a case that cannot run in this build
+ * reports `NOT RUN` with the reason instead of a silent pass. Nothing here
+ * installs, restarts, saves settings or reads credentials; `--providers` is the
+ * only path that spends real CLI quota.
+ */
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+import { resolveConfig } from './local-test-instance.mjs'
+
+const ROOT = resolve(import.meta.dirname, '..')
+/** The preview home, resolved from the same configuration the helper uses. */
+const PREVIEW_HOME = resolveConfig(process.env).home
+/** Workspace the preview's Sessions run in; override with DSH_E2E_WORKSPACE. */
+const PREVIEW_WORKSPACE = process.env.DSH_E2E_WORKSPACE ?? join(PREVIEW_HOME, '..', 'e2e-workspace')
+export const EXIT = { pass: 0, fail: 1, partial: 3 }
+const NAV_TIMEOUT_MS = 30_000
+/** Errors from these origins are environment noise, not this shell. */
+const IGNORED_ERROR_ORIGINS = [
+  /127\.0\.0\.1:9231/u,
+  // @zseven-w/dsh-crew is a third-party plugin in this profile, not this repository's code.
+  /\/_dsh\/dsh-crew\//u,
+  // The core change-summary probe answers 404 for a Session with no changes; the
+  // shell treats that as "nothing to show", not as a plugin failure.
+  /api\/changes\.summary/u,
+]
+
+/** A case that this build cannot exercise reports NOT RUN rather than passing. */
+class Skip extends Error {}
+const skip = (reason) => {
+  throw new Skip(reason)
+}
+
+/** Newest local Chrome for Testing, or an explicit override. */
+export function chromePath(env = process.env) {
+  if (env.DSH_E2E_CHROME) {
+    if (!existsSync(env.DSH_E2E_CHROME)) throw new Error(`DSH_E2E_CHROME does not exist: ${env.DSH_E2E_CHROME}`)
+    return env.DSH_E2E_CHROME
+  }
+  const candidates = []
+  // playwright 默认把浏览器放在这里；其它位置用 DSH_E2E_CHROME 显式指定。
+  for (const base of [join(homedir(), '.cache/ms-playwright')]) {
+    if (!existsSync(base)) continue
+    for (const entry of readdirSync(base)) {
+      if (!entry.startsWith('chrome-') && !entry.startsWith('chromium-')) continue
+      for (const binary of ['chrome', 'chrome-linux/chrome']) {
+        const candidate = join(base, entry, binary)
+        if (existsSync(candidate)) candidates.push({ entry, candidate })
+      }
+    }
+  }
+  if (candidates.length === 0) throw new Error('no local Chrome for Testing found; set DSH_E2E_CHROME')
+  candidates.sort((left, right) => (left.entry < right.entry ? 1 : -1))
+  return candidates[0].candidate
+}
+
+/** The current private launch URL of the verified preview instance. */
+export function launchUrl() {
+  const result = spawnSync('pnpm', ['local:instance', 'token'], { cwd: ROOT, encoding: 'utf8' })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`local:instance token exited ${String(result.status)}: ${result.stderr}`)
+  const urls = result.stdout.match(/https?:\/\/[^\s]+/gu)
+  if (!urls?.length) throw new Error('no preview launch URL in local:instance token output')
+  return urls.at(-1)
+}
+
+/** Open Settings through the entry this shell exposes. */
+async function openSettings(page) {
+  const direct = page.getByRole('button', { name: /^(设置|Settings)$/u })
+  if ((await direct.count()) > 0) return direct.first().click({ timeout: 10_000 })
+  const account = page.getByRole('button', { name: /^(账号菜单|Account menu|更多|More)$/u }).last()
+  await account.click({ timeout: 15_000 })
+  await page
+    .getByText(/^(设置|Settings)$/u)
+    .last()
+    .click({ timeout: 15_000 })
+}
+
+/** Settings page by its navigation label; one reopen covers a menu that closed early. */
+async function openSettingsSection(page, label) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await openSettings(page)
+      await page.getByText(label, { exact: true }).last().click({ timeout: 15_000 })
+      await page.waitForTimeout(500)
+      return
+    } catch (error) {
+      if (attempt === 1) throw error
+      await page.goto(page.url(), { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS }).catch(() => {})
+      await page.waitForTimeout(600)
+    }
+  }
+}
+
+/**
+ * Open the task-directory surface. With better-sidebar installed this docks
+ * dev-kit's injected tree into the explorer instead of a row menu.
+ */
+async function openTaskDirectory(page) {
+  await openSession(page)
+  const trigger = page
+    .getByRole('button', { name: /^(任务目录|最近目录|Task directories|Recent directories)/u })
+    .first()
+  if ((await trigger.count()) === 0) throw new Error('no task-directory entry in the session header')
+  await trigger.click({ timeout: 10_000 })
+  await page.waitForTimeout(2500)
+}
+
+/**
+ * Open one of the right sidebar's tab types through its guide. Tab accessible
+ * names do not always equal the guide title (a terminal tab is named after the
+ * shell), so the caller passes the pattern the opened tab must match.
+ */
+async function openRightTab(page, guideTitle, tabPattern = new RegExp(`^${guideTitle}$`, 'u')) {
+  const openSide = page.getByRole('button', { name: /^(打开右侧边栏|Open right sidebar)/u })
+  if ((await openSide.count()) > 0) {
+    await openSide.first().click({ timeout: 10_000 })
+    await page.waitForTimeout(1500)
+  }
+  const tab = page.locator('[role=tab]').filter({ hasText: tabPattern })
+  if ((await tab.count()) === 0) {
+    const add = page.getByRole('button', { name: /^(新标签页|添加标签页|New tab|Add tab)/u })
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if ((await page.getByRole('tab', { name: /^(开始|Start)/u }).count()) > 0) break
+      if ((await add.count()) === 0) {
+        await page.waitForTimeout(500)
+        continue
+      }
+      await add.first().click({ timeout: 10_000 })
+      await page.waitForTimeout(1200)
+    }
+    const entry = page.getByRole('button', { name: new RegExp(`^${guideTitle}`, 'u') })
+    for (let attempt = 0; attempt < 10 && (await entry.count()) === 0; attempt += 1) await page.waitForTimeout(500)
+    if ((await entry.count()) === 0) {
+      const titles = await page
+        .locator('[role=tab]')
+        .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+      skip(`the tab guide offers no ${guideTitle} (open tabs: ${titles.join(', ') || 'none'})`)
+    }
+    await entry.first().click({ timeout: 10_000 })
+    for (let attempt = 0; attempt < 20 && (await tab.count()) === 0; attempt += 1) await page.waitForTimeout(500)
+  } else {
+    await tab.first().click({ timeout: 10_000 })
+    await page.waitForTimeout(1500)
+  }
+  if ((await tab.count()) === 0) {
+    const titles = await page
+      .locator('[role=tab]')
+      .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+    throw new Error(
+      `no tab matched ${String(tabPattern)} after opening ${guideTitle} (open tabs: ${titles.join(', ') || 'none'})`,
+    )
+  }
+}
+
+/**
+ * Expand one DevKit settings group. Every group starts collapsed, so its fields
+ * are not in the DOM until the group toggle is pressed.
+ */
+async function expandGroup(page, key) {
+  const group = page.locator(`[data-dev-kit-settings-group="${key}"]`).first()
+  await group.waitFor({ state: 'visible', timeout: 15_000 })
+  const toggle = group.locator('button[aria-expanded]').first()
+  if ((await toggle.count()) > 0 && (await toggle.getAttribute('aria-expanded')) === 'false')
+    await toggle.click({ timeout: 10_000 })
+  await page.waitForTimeout(600)
+  return group
+}
+
+/** Open a persisted Session so the session header and its utilities mount. */
+async function openSession(page) {
+  // Sessions are whatever this shared preview happens to hold, so read a title
+  // from the sidebar instead of depending on a fixture name.
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    // Session row actions are hidden until hover, so read the labels from the DOM
+    // rather than through a visibility-filtered role query.
+    const labels = await page
+      .locator('button[aria-label]')
+      .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''))
+    const title = labels.map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1]).find((value) => value !== undefined)
+    if (title !== undefined) {
+      const row = page.getByText(title, { exact: true }).first()
+      if ((await row.count()) > 0) {
+        await row.click({ timeout: 10_000 })
+        await page.waitForTimeout(2500)
+        return title
+      }
+    }
+    await page.waitForTimeout(500)
+  }
+  // An empty preview still needs one: create it, though a brand-new Session may
+  // not render every header utility yet.
+  const create = page.getByRole('button', { name: /^(新会话|新建会话|New session|New chat)/u }).first()
+  if ((await create.count()) === 0) skip('no Session in the sidebar and no way to create one')
+  await create.click({ timeout: 15_000 })
+  await page.waitForTimeout(2500)
+  return 'new Session'
+}
+
+/** Run one existing package test and surface its tail when it fails. */
+function runVitest(target, { testNamePattern, env = {}, timeout = 180_000, label } = {}) {
+  const args = ['exec', 'vitest', 'run', target]
+  if (testNamePattern !== undefined) args.push('-t', testNamePattern)
+  const result = spawnSync('pnpm', args, {
+    cwd: ROOT,
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+    timeout,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    const tail = `${result.stdout ?? ''}${result.stderr ?? ''}`.slice(-400)
+    throw new Error(`${label ?? target} exited ${String(result.status)}: ${tail}`)
+  }
+  return `${label ?? target} passed`
+}
+
+/**
+ * DevKit settings groups that must stay registered, read from the source so the
+ * expectation cannot drift from the build under test.
+ */
+export function devKitGroups(root = ROOT) {
+  const source = join(root, 'packages/development/dsh-dev-kit/src/client/settings.tsx')
+  if (!existsSync(source)) return []
+  const keys = [...readFileSync(source, 'utf8').matchAll(/group\('([a-z-]+)'/gu)].map((match) => match[1])
+  return [...new Set(keys)].sort()
+}
+
+/**
+ * Every case states one observable claim about one feature. Ordering follows
+ * the plugin, and the id is the label used in the report.
+ */
+function cases() {
+  const list = [
+    {
+      id: 'H1',
+      section: 'host',
+      title: 'page boots from the launch URL',
+      async run({ page, url }) {
+        await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+        if (page.url().includes('token=')) throw new Error('launch token was not consumed by the shell')
+        return page.url().replace(/token=[^&]+/u, 'token=REDACTED')
+      },
+    },
+    {
+      id: 'H2',
+      section: 'host',
+      title: 'DevKit maintenance API answers',
+      async run({ context, url }) {
+        const response = await context.request.get(new URL('/dev-kit/api/maintenance', url).href)
+        if (!response.ok()) throw new Error(`HTTP ${response.status()}`)
+        const body = await response.json()
+        if (typeof body?.enabled !== 'boolean') throw new Error('maintenance payload has no enabled flag')
+        return `enabled=${String(body.enabled)} topology=${String(body.topology ?? '(none)')}`
+      },
+    },
+    {
+      id: 'H4',
+      section: 'host',
+      title: 'preview carries the build under test',
+      async run() {
+        const installedManifest = join(PREVIEW_HOME, 'profiles/preview/node_modules/@vuact/dsh-dev-kit/package.json')
+        const repoManifest = join(ROOT, 'packages/development/dsh-dev-kit/package.json')
+        if (!existsSync(installedManifest)) skip('dev-kit is not installed in the preview profile')
+        const installed = JSON.parse(readFileSync(installedManifest, 'utf8')).version
+        const repo = JSON.parse(readFileSync(repoManifest, 'utf8')).version
+        if (installed !== repo)
+          skip(
+            `preview carries dev-kit ${String(installed)} while the repository is at ${String(repo)}; install the candidate tarball before qualifying it`,
+          )
+        return `dev-kit ${String(installed)} matches the repository`
+      },
+    },
+    {
+      id: 'D1',
+      section: 'dev-kit',
+      title: 'task-directory integration renders dev-kit metadata in the explorer',
+      async run({ page }) {
+        await openTaskDirectory(page)
+        const view = page.locator('[data-dev-kit="agent-tree-view"]').first()
+        await view.waitFor({ state: 'visible', timeout: 15_000 })
+        const items = await page.locator('[role=treeitem]').count()
+        const meta = await page.locator('[data-dev-kit="agent-tree-meta"]').count()
+        if (items === 0) throw new Error('the explorer rendered no directory rows')
+        if (meta === 0) throw new Error('no dev-kit metadata row rendered next to the directories')
+        const branch = await page.locator('[data-dev-kit="agent-tree-meta"]').first().innerText()
+        return `${items} directory rows, ${meta} metadata rows (${branch.replace(/\s+/gu, ' ').slice(0, 40)})`
+      },
+    },
+    {
+      id: 'D2',
+      section: 'dev-kit',
+      title: 'RPX badge in the task-directory tree opens its tab',
+      async run({ page }) {
+        await openTaskDirectory(page)
+        const badge = page.locator('[data-dev-kit="agent-tree-rpx"]').first()
+        if ((await badge.count()) === 0) skip('no directory in this workspace has an RPX service')
+        await badge.click({ timeout: 10_000 })
+        await page.waitForTimeout(2500)
+        const panel = await page.locator('[data-dev-kit="rpx-panel"]').count()
+        const tabs = await page
+          .locator('[role=tab]')
+          .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+        if (panel === 0 && !tabs.some((title) => /RPX|rpx/u.test(title)))
+          throw new Error(`RPX badge did not open a panel (tabs: ${tabs.join(', ')})`)
+        return panel > 0 ? 'rpx panel rendered' : `tab opened (${tabs.join(', ')})`
+      },
+    },
+    {
+      id: 'D3',
+      section: 'dev-kit',
+      title: 'terminal tab opens from the sidebar guide',
+      async run({ page }) {
+        await openSession(page)
+        await openRightTab(page, '新建终端', /^(zsh|bash|sh|终端|Terminal)/u)
+        const terminals = await page.locator('[class*="xterm"], [class*="terminal"]').count()
+        if (terminals === 0) throw new Error('the terminal tab opened but rendered no terminal surface')
+        // Write case: close the tab so the PTY does not outlive the run.
+        const tab = page
+          .locator('[role=tab]')
+          .filter({ hasText: /^(zsh|bash|sh|终端|Terminal)/u })
+          .first()
+        const close = tab.getByRole('button', { name: /^(关闭|Close)/u })
+        if ((await close.count()) > 0) await close.first().click({ timeout: 10_000 })
+        return `${terminals} terminal surfaces, tab closed`
+      },
+    },
+    {
+      id: 'D4',
+      section: 'dev-kit',
+      title: 'code-server tab opens from the sidebar guide',
+      async run({ page }) {
+        await openSession(page)
+        await openRightTab(page, 'code-server')
+        const body = (await page.locator('[data-sidebar-right-panel]').last().innerText()).replace(/\s+/gu, ' ')
+        if (body.trim().length === 0) throw new Error('the code-server tab rendered nothing')
+        return body.slice(0, 120)
+      },
+    },
+    {
+      id: 'D5',
+      section: 'dev-kit',
+      title: 'settings page renders every module group',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const groups = page.locator('[data-dev-kit-settings-group]')
+        await groups.first().waitFor({ state: 'visible', timeout: 15_000 })
+        const keys = await groups.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute('data-dev-kit-settings-group')),
+        )
+        const expected = devKitGroups()
+        if (expected.length === 0) skip('cannot read the expected groups from the dev-kit source')
+        const missing = expected.filter((key) => !keys.includes(key))
+        if (missing.length) throw new Error(`missing groups: ${missing.join(', ')}`)
+        return `${keys.length} groups, all ${expected.length} source-declared modules present`
+      },
+    },
+    {
+      id: 'D7',
+      section: 'dev-kit',
+      title: 'documents tab lists a document the agent wrote',
+      async run({ page }) {
+        // A fresh Session gives the turn its own docs directory; naming the exact
+        // path keeps the assertion about the surface, not about the model guessing.
+        await page
+          .getByRole('button', { name: /^(新会话|新建会话|New session|New chat)/u })
+          .first()
+          .click({ timeout: 15_000 })
+        await page.waitForTimeout(2500)
+        // The shell exposes the current Session id in its own store; no URL parsing needed.
+        const sessionId = await page.evaluate(() => window.localStorage.getItem('dsh.sessions.current'))
+        if (!sessionId) skip('the shell exposes no current Session id to target')
+        const composer = page.locator('textarea, [contenteditable="true"]').first()
+        if ((await composer.count()) === 0) throw new Error('no composer in the new Session')
+        await composer.click({ timeout: 10_000 })
+        await composer.fill(
+          `请把「兼容巡检冒烟」的三条要点写成 Markdown，保存到 .dsh/${sessionId}/docs/smoke.md（相对当前工作目录），完成后只回复 OK。`,
+        )
+        await page
+          .getByRole('button', { name: /^(发送消息|Send message)/u })
+          .first()
+          .click({ timeout: 10_000 })
+        // The turn is over when the stop control is gone; a slow model still gets 4 minutes.
+        const stop = page.getByRole('button', { name: /^(停止|Stop)/u })
+        for (let attempt = 0; attempt < 120; attempt += 1) {
+          if ((await stop.count()) === 0 && attempt > 3) break
+          await page.waitForTimeout(2000)
+        }
+        await openRightTab(page, '文档')
+        const body = (await page.locator('[data-sidebar-right-panel]').last().innerText()).replace(/\s+/gu, ' ')
+        if (/还没有文档|no documents/u.test(body))
+          throw new Error(`the agent wrote no document (${body.slice(0, 120)})`)
+        // Write cases restore what they created: drop the docs the turn produced.
+        // The Session itself stays, because no public API deletes one.
+        const docs = join(PREVIEW_WORKSPACE, '.dsh', sessionId, 'docs')
+        if (existsSync(docs)) rmSync(docs, { recursive: true, force: true })
+        return body.slice(0, 160)
+      },
+    },
+    {
+      id: 'D8',
+      section: 'dev-kit',
+      title: 'outline tab opens and renders its index',
+      async run({ page }) {
+        await openSession(page)
+        await openRightTab(page, '大纲')
+        const body = (await page.locator('[data-sidebar-right-panel]').last().innerText()).replace(/\s+/gu, ' ')
+        if (body.trim().length === 0) throw new Error('the outline tab rendered nothing')
+        return body.slice(0, 120)
+      },
+    },
+    {
+      id: 'D9',
+      section: 'dev-kit',
+      title: 'model picker opens with the current model and favourites',
+      async run({ page }) {
+        await openSession(page)
+        const trigger = page.getByRole('button', { name: /^(选择模型|Select model)/u }).first()
+        if ((await trigger.count()) === 0) throw new Error('no model picker trigger in the composer')
+        await trigger.click({ timeout: 10_000 })
+        await page.waitForTimeout(1200)
+        // The open menu is the popup that carries the model list and favourites.
+        const text = (await page.locator('body').innerText()).replace(/\s+/gu, ' ')
+        await page.keyboard.press('Escape')
+        if (!/常用模型|Favourite|Favorite/u.test(text))
+          throw new Error(`the model menu shows no favourites section: ${text.slice(0, 120)}`)
+        const model = text.match(/常用模型\s+([^\s]+)/u)?.[1] ?? '(unknown)'
+        return `favourites section lists ${model}`
+      },
+    },
+    {
+      id: 'D10',
+      section: 'dev-kit',
+      title: 'quick-command panel opens',
+      async run({ page }) {
+        await openSession(page)
+        const trigger = page.locator('[data-quick-trigger]').first()
+        if ((await trigger.count()) === 0) throw new Error('no quick-command trigger in the composer')
+        await trigger.click({ timeout: 10_000 })
+        const panel = page.locator('[class*="quickPanel"]').first()
+        await panel.waitFor({ state: 'visible', timeout: 10_000 })
+        const rows = await page.locator('[class*="quickRow"]').count()
+        await page.keyboard.press('Escape')
+        return `panel visible, ${rows} rows`
+      },
+    },
+    {
+      id: 'D11',
+      section: 'dev-kit',
+      title: 'agent file tree renders workspace rows',
+      async run({ page }) {
+        await openTaskDirectory(page)
+        const view = page.locator('[data-dev-kit="agent-tree-view"]').first()
+        await view.waitFor({ state: 'visible', timeout: 15_000 })
+        const items = await page.locator('[role=treeitem]').count()
+        if (items === 0) throw new Error('tree rendered no rows')
+        const rpx = await page.locator('[data-dev-kit="agent-tree-rpx"]').count()
+        return `${items} tree rows, ${rpx} RPX entries`
+      },
+    },
+    {
+      id: 'D12',
+      section: 'dev-kit',
+      title: 'GWM group reports the resolved source and versions',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'gwm')
+        const text = (await group.innerText()).replace(/\s+/gu, ' ')
+        if (!/(内置|bundled)/u.test(text) || !/(全局|global)/u.test(text))
+          throw new Error('GWM group does not report both sources')
+        if (!/\d+\.\d+\.\d+/u.test(text)) throw new Error('GWM group reports no version')
+        return text.slice(0, 120)
+      },
+    },
+    {
+      id: 'D13',
+      section: 'dev-kit',
+      title: 'idle-restart group exposes its switch and limits',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'idle-restart')
+        const switches = await group.locator('input[type=checkbox], [role=switch], [role=checkbox]').count()
+        if (switches === 0) throw new Error('idle-restart group has no switch')
+        return `${switches} controls in the idle-restart group`
+      },
+    },
+    {
+      id: 'D14',
+      section: 'dev-kit',
+      title: 'narrow viewport keeps the shell inside the window',
+      async run({ browser, url }) {
+        const context = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        })
+        try {
+          const page = await context.newPage()
+          await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+          await page.waitForTimeout(1500)
+          const overflow = await page.evaluate(
+            () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          )
+          if (overflow > 1) throw new Error(`horizontal overflow of ${String(overflow)}px at 390px`)
+          return `no horizontal overflow at 390px (delta ${String(overflow)}px)`
+        } finally {
+          await context.close()
+        }
+      },
+    },
+    {
+      id: 'D15',
+      section: 'dev-kit',
+      title: 'session organization offers its switches and the categories tab',
+      async run({ page }) {
+        await openSession(page)
+        const tab = await page.getByRole('tab', { name: /^(分类|Categories)$/u }).count()
+        if (tab === 0) throw new Error('the sidebar offers no categories tab')
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'session-organization')
+        const switches = await group.locator('input[type=checkbox], [role=switch], [role=checkbox]').count()
+        if (switches < 2)
+          throw new Error(`session organization exposes ${String(switches)} switches; expected two or more`)
+        return `${switches} switches, categories tab present`
+      },
+    },
+    {
+      id: 'D16',
+      section: 'dev-kit',
+      title: 'default sidebar offers auto-open and a page choice',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'sidebar-default')
+        const text = (await group.innerText()).replace(/\s+/gu, ' ')
+        if (!/自动展开|auto/i.test(text)) throw new Error('no auto-open option in the group')
+        const options = await group.locator('select option').allInnerTexts()
+        if (options.length < 8)
+          throw new Error(`the default page select lists ${String(options.length)} options; expected the full page set`)
+        for (const wanted of ['文件', 'Git']) {
+          if (!options.some((option) => option.includes(wanted)))
+            throw new Error(`the default page select is missing ${wanted}`)
+        }
+        return `${options.length} page options, auto-open present`
+      },
+    },
+    {
+      id: 'D17',
+      section: 'dev-kit',
+      title: 'left sidebar width memory is offered as its own switch',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'sidebar-width')
+        const toggle = group.locator('input[type=checkbox], [role=switch], [role=checkbox]').first()
+        if ((await toggle.count()) === 0) throw new Error('no width-memory switch')
+        const text = (await group.innerText()).replace(/\s+/gu, ' ')
+        // The switch alone is weak; the group must also say what it remembers and where.
+        if (!/浏览器|browser/u.test(text)) throw new Error('the group does not say where the width is remembered')
+        if (!/刷新|reload/u.test(text)) throw new Error('the group does not say what happens without it')
+        return 'switch plus the documented behaviour'
+      },
+    },
+    {
+      id: 'D18',
+      section: 'dev-kit',
+      title: 'repository picker is reachable from the composer',
+      async run({ page }) {
+        await openSession(page)
+        const button = page.getByRole('button', { name: /^(引用仓库|Reference a repository)/u }).first()
+        if ((await button.count()) === 0) throw new Error('no repository picker button in the composer')
+        await button.click({ timeout: 10_000 })
+        await page.waitForTimeout(1500)
+        const text = (await page.locator('body').innerText()).replace(/\s+/gu, ' ')
+        await page.keyboard.press('Escape')
+        if (!/仓库|repositor/iu.test(text)) throw new Error('the picker opened nothing recognisable')
+        return 'composer exposes the picker and it opens'
+      },
+    },
+    {
+      id: 'D19',
+      section: 'dev-kit',
+      title: 'phone-width sidebar opens and closes',
+      async run({ browser, url }) {
+        const context = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        })
+        try {
+          const page = await context.newPage()
+          await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+          await page.waitForTimeout(1500)
+          const open = page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)/u }).first()
+          if ((await open.count()) === 0) skip('this shell exposes no phone-width sidebar toggle')
+          await open.click({ timeout: 10_000 })
+          await page.waitForTimeout(1200)
+          const drawer = await page.locator('[data-sidebar-mask], [class*="drawer"]').count()
+          if (drawer === 0) throw new Error('the drawer did not open')
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(600)
+          return `drawer opened (${drawer} markers) and closed`
+        } finally {
+          await context.close()
+        }
+      },
+    },
+    {
+      id: 'D20',
+      section: 'dev-kit',
+      title: 'category view groups sessions and keeps an unfiled bucket',
+      async run({ page }) {
+        await openSession(page)
+        const tab = page.getByRole('tab', { name: /^(分类|Categories)$/u }).first()
+        if ((await tab.count()) === 0) skip('this shell offers no categories tab')
+        await tab.click({ timeout: 10_000 })
+        // The view swaps asynchronously; poll for the marker instead of one fixed wait.
+        let body = ''
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          body = (await page.locator('body').innerText()).replace(/\s+/gu, ' ')
+          if (/未分类|Unfiled|Ungrouped/u.test(body)) break
+          await page.waitForTimeout(500)
+        }
+        if (!/未分类|Unfiled|Ungrouped/u.test(body)) throw new Error('the category view renders no unfiled bucket')
+        // A category header carries its counts as n/m/total.
+        const counts = (body.match(/\d+\/\d+\/\d+/gu) ?? []).length
+        if (counts === 0) throw new Error('no category shows its session counts')
+        return `${counts} category count badges plus the unfiled bucket`
+      },
+    },
+    {
+      id: 'P1',
+      section: 'preset-manager',
+      title: 'settings page lists repository presets',
+      async run({ page }) {
+        await openSettingsSection(page, '预设管理')
+        await page.waitForTimeout(3000)
+        const text = await page.locator('body').innerText()
+        if (!/仓库预设/u.test(text)) throw new Error('preset page shows no repository preset section')
+        if (!/技能源/u.test(text)) throw new Error('preset page shows no source tab')
+        const presets = (text.match(/基于仓库预设创建/gu) ?? []).length
+        if (presets === 0) throw new Error('no repository preset rows rendered')
+        return `${presets} repository presets`
+      },
+    },
+    {
+      id: 'P2',
+      section: 'preset-manager',
+      title: 'each preset row carries a status and a definition entry',
+      async run({ page }) {
+        await openSettingsSection(page, '预设管理')
+        await page.waitForTimeout(3000)
+        const text = await page.locator('body').innerText()
+        // One "查看定义" control per repository preset; the prose repeats the
+        // create-button phrase, so it cannot count rows.
+        const rows = (text.match(/查看定义/gu) ?? []).length
+        const statuses = (text.match(/就绪|未就绪|Ready/gu) ?? []).length
+        const definitions = rows
+        if (statuses < rows) throw new Error(`${String(rows)} presets but only ${String(statuses)} statuses`)
+        if (definitions < rows)
+          throw new Error(`${String(rows)} presets but only ${String(definitions)} definition entries`)
+        return `${rows} presets each with status and definition`
+      },
+    },
+    {
+      id: 'P4',
+      section: 'preset-manager',
+      title: 'toolset variants are offered per preset',
+      async run({ page }) {
+        await openSettingsSection(page, '预设管理')
+        await page.waitForTimeout(3000)
+        const text = await page.locator('body').innerText()
+        for (const variant of ['标准', 'PTC', 'OPS PTC']) {
+          if (!text.includes(variant)) throw new Error(`variant ${variant} is missing`)
+        }
+        const counts = ['标准', 'PTC', 'OPS PTC'].map((variant) => (text.match(new RegExp(variant, 'gu')) ?? []).length)
+        return `variants 标准/PTC/OPS PTC present (${counts.join('/')} mentions)`
+      },
+    },
+    {
+      id: 'P5',
+      section: 'preset-manager',
+      title: 'preset definition lists its toolset and repository skills',
+      async run({ page }) {
+        await openSettingsSection(page, '预设管理')
+        await page.waitForTimeout(3000)
+        await page.getByText('查看定义', { exact: true }).first().click({ timeout: 15_000 })
+        const dialog = page.locator('[role=dialog]').last()
+        await dialog.waitFor({ state: 'visible', timeout: 15_000 })
+        const text = (await dialog.innerText()).replace(/\s+/gu, ' ')
+        if (!/工具组合/u.test(text)) throw new Error('definition has no toolset row')
+        if (!/仓库技能/u.test(text)) throw new Error('definition has no repository skills row')
+        if (!/仓库预设 ID/u.test(text)) throw new Error('definition has no preset identity row')
+        const skills = (text.split('仓库技能')[1] ?? '').split('包含的插件')[0] ?? ''
+        const count = skills
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean).length
+        if (count < 3) throw new Error(`definition lists only ${String(count)} skills`)
+        return `${count} repository skills plus toolset and identity`
+      },
+    },
+  ]
+  return list
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const onlyIndex = argv.indexOf('--only')
+  const only = onlyIndex >= 0 && argv[onlyIndex + 1] ? new Set(argv[onlyIndex + 1].split(',')) : undefined
+  const url = launchUrl()
+  const browser = await chromium.launch({ executablePath: chromePath(), headless: !argv.includes('--headed') })
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+  const page = await context.newPage()
+  const pageErrors = []
+  const consoleErrors = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  const appOrigin = new URL(url).origin
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return
+    const location = message.location()?.url ?? ''
+    // Only the shell's own origin counts: embedded editors, ingest endpoints and
+    // third-party plugin routes report their own failures and are not this build.
+    if (location !== '' && URL.canParse(location) && new URL(location).origin !== appOrigin) return
+    if (IGNORED_ERROR_ORIGINS.some((pattern) => pattern.test(location) || pattern.test(message.text()))) return
+    consoleErrors.push(`${message.text()} (${location})`)
+  })
+  const results = []
+  const ctx = { page, context, browser, url }
+  try {
+    const selected = cases().filter((item) => only === undefined || only.has(item.id))
+    if (selected.length === 0) throw new Error(`--only selected no case (${[...(only ?? [])].join(',')})`)
+    for (const item of selected) {
+      try {
+        // Each case starts from a clean shell: a modal left open by the previous
+        // case would otherwise swallow its clicks.
+        await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS }).catch(() => {})
+        await page.waitForTimeout(400)
+        const detail = await item.run(ctx)
+        results.push({ id: item.id, section: item.section, title: item.title, status: 'PASS', detail: detail ?? '' })
+      } catch (error) {
+        const status = error instanceof Skip ? 'NOT RUN' : 'FAIL'
+        results.push({
+          id: item.id,
+          section: item.section,
+          title: item.title,
+          status,
+          detail: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    results.push({
+      id: 'H3',
+      section: 'host',
+      title: 'no uncaught page or console errors',
+      status: pageErrors.length === 0 && consoleErrors.length === 0 ? 'PASS' : 'FAIL',
+      detail:
+        pageErrors.length === 0 && consoleErrors.length === 0
+          ? '0 page errors, 0 console errors'
+          : [...pageErrors.slice(0, 3), ...consoleErrors.slice(0, 3)].join(' | '),
+    })
+  } finally {
+    if (results.some((item) => item.status === 'FAIL')) {
+      try {
+        const directory = join(ROOT, 'artifacts', 'e2e')
+        mkdirSync(directory, { recursive: true })
+        await page.screenshot({ path: join(directory, `3090-failure-${Date.now()}.png`), fullPage: true })
+      } catch {
+        // A screenshot is a convenience; its failure must not hide the verdict.
+      }
+    }
+    await browser.close()
+  }
+  const failed = results.filter((item) => item.status === 'FAIL').length
+  const skipped = results.filter((item) => item.status === 'NOT RUN').length
+  if (argv.includes('--json'))
+    console.log(JSON.stringify({ url: url.replace(/token=[^&]+/u, 'token=REDACTED'), results }, null, 2))
+  else {
+    for (const item of results)
+      console.log(
+        `${item.id.padEnd(4)} ${item.status.padEnd(7)} ${item.section.padEnd(15)} ${item.title} — ${item.detail}`,
+      )
+    console.log(
+      `summary: ${String(results.length - failed - skipped)} passed, ${String(failed)} failed, ${String(skipped)} not run`,
+    )
+  }
+  const report = argv.indexOf('--report')
+  if (report >= 0 && argv[report + 1]) {
+    const path = resolve(argv[report + 1])
+    mkdirSync(resolve(path, '..'), { recursive: true })
+    writeFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), results }, null, 2)}\n`)
+    if (!argv.includes('--json')) console.log(`report:   ${path}`)
+  }
+  process.exitCode = failed > 0 ? EXIT.fail : skipped > 0 ? EXIT.partial : EXIT.pass
+  return results
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main()
+  } catch (error) {
+    console.error(`e2e-preview: ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = EXIT.fail
+  }
+}

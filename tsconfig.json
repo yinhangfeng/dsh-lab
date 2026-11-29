@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/development/dsh-dev-kit"
+    },
+    {
+      "path": "packages/development/dsh-preset-manager"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "$comment": "DSH Host versions this repository claims to support. This list only grows: every entry was qualified against that Host, and adding a new one never removes an older one. `pnpm host:compat` requires every publishable package to admit each entry plus the current release target.",
+  "supported": ["0.2.2-rc.5"]
+}

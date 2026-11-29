@@ -1,0 +1,15 @@
+/*
+ * Where the side card's way out floats. It is portalled to the document body
+ * because the card paints above the frame's overlay layer; the card's own dock
+ * layer is 40, so this seat sits above it and below independently floating
+ * panes (60). It hugs the corner so it covers as little of the card as it can.
+ */
+.seat {
+  position: fixed;
+  left: 4px;
+  bottom: 28px;
+  z-index: 50;
+  display: flex;
+  /* The card follows the finger during a closing drag; the way out rides with it. */
+  transform: translateX(var(--dev-kit-card-drag-x, 0px));
+}

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["packages/**/tests/**/*.ts", "scripts/**/*.mts", "scripts/tests/**/*.ts", "vitest.config.ts"],
+  "exclude": ["packages/**/tests/**/*.client.test.ts", "packages/**/tests/**/*.client.test.tsx"]
+}

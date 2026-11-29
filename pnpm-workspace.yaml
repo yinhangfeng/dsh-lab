@@ -1,0 +1,23 @@
+packages:
+  - packages/*/*
+  - apps/*
+# Auto-install only the exact DSH peer versions required by pinned packages.
+autoInstallPeers: true
+strictPeerDependencies: true
+# Script execution must never trigger an implicit dependency install/build approval.
+verifyDepsBeforeRun: false
+allowBuilds:
+  esbuild: true
+  lefthook: true
+  # 打包用的 tsdown 需要执行安装脚本
+  tsdown: true
+  koffi: false
+  node-pty: false
+  node-addon-require-builtin: false
+  # pnpm 12 refuses an install that leaves declared build scripts undecided; these
+  # stay denied explicitly rather than silently approved.
+  pnpm: false
+  '@deepseek-ai/dsh-subprocess-local': false
+minimumReleaseAgeExclude:
+  # 按包名放行，跟随 dev-kit 的 ^0.3.0-alpha.1 范围；不为每个补丁版本单独登记。
+  - '@vuact/gwm'

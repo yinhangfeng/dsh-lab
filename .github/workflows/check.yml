@@ -1,0 +1,46 @@
+name: Static and unit checks
+# 仓库的唯一 CI 门禁；发布 workflow 复用同一套命令，避免两边给出不同的绿灯。
+on: [push, pull_request]
+permissions:
+  contents: read
+# Superseded runs on the same ref are cancelled instead of queueing.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # Fast feedback: no build, no tests.
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run format:check
+      - run: pnpm run lint
+  # Build once, then reuse the artifacts for coverage and packing.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: pnpm run typecheck:built
+      - run: pnpm run test:coverage
+      - run: pnpm run verify:packages
+      - run: pnpm run pack:artifacts
+      # The published shape is minified; prove it still packs and verifies.
+      - run: pnpm run build:release
+      - run: pnpm run pack:artifacts

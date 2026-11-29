@@ -1,0 +1,116 @@
+name: Release
+
+# 打 v* tag 触发：先跑完整门禁，再校验 tag 与包版本一致，最后用 OIDC 发布到 npmjs。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  # npm Trusted Publishing（OIDC）与 provenance 都依赖这个权限，不需要任何长期 token。
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # 用事件里的不可变 SHA 而不是 ref 名：tag 在排队期间被移动时，
+      # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.22.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "dsh-lab ci"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+
+      - name: Check
+        run: pnpm check
+
+      # Check 已经跑过完整门禁（含 build），这里只做打包与全新导入校验
+      - name: Pack and verify fresh import
+        run: pnpm run pack:verify
+
+      # fail-closed：tag 去掉 v 之后必须与所有可发布包版本完全一致。
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "tag=$GITHUB_REF_NAME version=$VERSION"
+          node --input-type=module -e '
+            import { readFileSync, readdirSync, existsSync } from "node:fs";
+            const version = process.env.VERSION;
+            const dirs = readdirSync("packages/development", { withFileTypes: true })
+              .filter((entry) => entry.isDirectory())
+              .map((entry) => `packages/development/${entry.name}`);
+            let count = 0;
+            for (const dir of dirs) {
+              const file = `${dir}/package.json`;
+              if (!existsSync(file)) continue;
+              const manifest = JSON.parse(readFileSync(file, "utf8"));
+              if (manifest.private === true) continue;
+              if (manifest.version !== version) {
+                throw new Error(`${manifest.name} version ${manifest.version} != tag ${version}`);
+              }
+              count += 1;
+            }
+            if (count === 0) throw new Error("no publishable package found");
+            console.log(`validated ${count} publishable package(s) at ${version}`);
+          '
+        env:
+          VERSION: ${{ github.ref_name }}
+
+      - name: Publish packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_NAME}" = "v${VERSION}" ] && ! printf '%s' "$VERSION" | grep -q -- '-'; then
+            DIST_TAG=latest
+          else
+            DIST_TAG="${VERSION#*-}"
+            DIST_TAG="${DIST_TAG%%.*}"
+          fi
+          echo "dist-tag=$DIST_TAG"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "auth: NPM_TOKEN (bootstrap only)"
+            echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          else
+            echo "auth: OIDC trusted publishing"
+          fi
+          for dir in packages/development/*; do
+            [ -f "$dir/package.json" ] || continue
+            name="$(node -p "require('./$dir/package.json').name")"
+            private="$(node -p "require('./$dir/package.json').private === true")"
+            [ "$private" = "true" ] && continue
+            if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "$name@$VERSION already published; skipping."
+            else
+              echo "publishing $name@$VERSION with dist-tag $DIST_TAG"
+              pnpm --filter "$name" publish --tag "$DIST_TAG" --no-git-checks
+            fi
+          done

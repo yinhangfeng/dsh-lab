@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["react", "react-dom"],
+    "allowImportingTsExtensions": true,
+    "paths": {}
+  },
+  "include": [
+    "types/client-css.d.ts",
+    "types/client-build.d.ts",
+    "packages/**/src/client/**/*.ts",
+    "packages/**/src/client/**/*.tsx",
+    "packages/**/tests/**/*.client.test.ts",
+    "packages/**/tests/**/*.client.test.tsx"
+  ]
+}

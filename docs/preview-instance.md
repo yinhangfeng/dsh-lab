@@ -1,0 +1,81 @@
+# 本地预览实例
+
+开发与验收插件时，建议单独跑一个**隔离的预览 Host**，不要用你日常使用的那个 profile。
+隔离实例可以随便重启、装开发版插件、清空数据，而不会碰到真实会话和已登录状态。
+
+`scripts/local-test-instance.mjs` 负责这个实例：用一个独立的 `DSH_HOME` 加独立的 npm 安装，
+监听一个独立端口，按需启动/停止。
+
+## 默认值
+
+| 项 | 默认 |
+| --- | --- |
+| 地址 | `http://127.0.0.1:3090` |
+| 端口 | `3090`（拒绝 `3080`，那是日常 profile 的约定端口） |
+| profile 名 | `preview` |
+| `DSH_HOME` | `~/.dsh-preview` |
+| npm 前缀 | `/tmp/dsh-lab-npm-runtime` |
+| 日志 | `/tmp/dsh-<profile>-<port>.log` |
+
+全部可用环境变量覆盖：`DSH_TEST_PORT`、`DSH_TEST_HOST`、`DSH_TEST_PUBLIC_URL`、
+`DSH_TEST_PROFILE`、`DSH_TEST_HOME`、`DSH_TEST_TLS_CERT`、`DSH_TEST_TLS_KEY`。
+HTTPS 需要同时给出证书与私钥，公开仓不内置任何证书路径。
+
+## 命令
+
+```sh
+pnpm preview:instance status --redacted   # 实例、版本、归属与锁（只读）
+pnpm preview:instance busy                # 锁持有者与活动信号（只读）
+pnpm preview:instance lock --reason "…"   # 为整个验证流程取锁
+pnpm preview:instance start               # 启动
+pnpm preview:instance stop                # 停止
+pnpm preview:instance restart             # 重启
+pnpm preview:instance unlock              # 释放锁
+```
+
+`status` 默认隐藏启动 token；需要私密 URL 时显式加 `token`。安装开发版插件：
+
+```sh
+pnpm run pack                              # 产出 tarball
+pnpm preview:instance install ./artifacts/xxx.tgz
+```
+
+## 并行工作时的租约
+
+多个 worktree 共用一个预览实例时，用 `preview-lock` 取租约，避免互相打断：
+
+```sh
+pnpm preview:instance lock --reason "验证 dev-kit 侧栏宽度"
+```
+
+租约带 TTL 与持有者信息，`busy` 能看到当前持有者；验证结束后 `unlock` 释放。
+租约只是协作约定，不阻止你手动 `stop`——但停之前先看 `busy`。
+
+## 端到端验证
+
+```sh
+pnpm run e2e:preview              # 对着当前预览实例跑浏览器 E2E
+pnpm run e2e:preview -- --headed  # 需要看界面时
+```
+
+E2E 通过 `playwright-core` 驱动真实浏览器，失败时会往工作目录写截图。它默认连
+`http://127.0.0.1:3090/`，可以用 `DSH_TEST_PUBLIC_URL` 指向别的实例。
+
+## 安全边界
+
+- **不要**指向日常 profile 或它的端口（默认约定 `3080`）；脚本会拒绝 `3080`。
+- 证书与私钥只从你显式提供的路径读取，绝不复制或提交到仓库。
+- `status` / `start` 的输出默认脱敏；日志里不要粘私密 launch URL。
+- 预览实例的数据在 `DSH_HOME` 下，属于可丢弃状态；不要为了修一个启动错误去清空它，
+  先确认没有需要保留的会话。
+- 需要额外实例时给它明确的端口与 profile，用完关掉，不要悄悄替换默认实例。
+
+## 排障
+
+| 现象 | 先看什么 |
+| --- | --- |
+| 端口被占 | `pnpm preview:instance status --redacted` 看归属；确认不是日常 profile |
+| 启动后版本不对 | 实例用的是独立 npm 安装，检查它的 `@deepseek-ai/dsh` 版本而不是全局 |
+| 装插件后没生效 | 重启实例；插件在 Host 启动时加载 |
+| E2E 连不上 | `DSH_TEST_PUBLIC_URL` 与实例实际监听是否一致 |
+| 锁一直不释放 | `busy` 看持有者；确认对方进程已退出后再 `unlock` |
