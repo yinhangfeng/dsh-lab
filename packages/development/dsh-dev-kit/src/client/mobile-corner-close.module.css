@@ -1,0 +1,47 @@
+/*
+ * The shared way-out control for both phone panels. It floats over content, so
+ * it stays quiet but legible: a 36px glyph at four-fifths opacity over a mostly
+ * solid surface, and full strength while the pointer, the keyboard or a finger is
+ * on it.
+ *
+ * The visual stays 36px, but the tappable box is 44px: `::after` grows the hit
+ * area past the circle without painting anything. 24px was under every touch
+ * guideline, and a floating control a thumb cannot hit is a control that is not
+ * there. The pseudo-element belongs to the button, so a tap on it lands on the
+ * button itself.
+ *
+ * `:active` is not decoration. A phone never produces hover, so without it a
+ * finger would get no feedback that it landed; the press state is the only
+ * confirmation a touch user ever sees.
+ */
+.button {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.8;
+  transition:
+    opacity 120ms var(--ds-ease-in-out, ease),
+    background 120ms var(--ds-ease-in-out, ease);
+}
+
+/* 36px of paint, 44px of target: the extra 4px on each side is transparent. */
+.button::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+}
+
+.button:hover,
+.button:focus-visible,
+.button:active {
+  opacity: 1;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+}

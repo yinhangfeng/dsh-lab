@@ -1,0 +1,4 @@
+- insert:
+    - id: preset-manager-source
+      name: '@vuact/dsh-preset-manager'
+      config: {}

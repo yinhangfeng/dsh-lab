@@ -1,0 +1,381 @@
+/**
+ * Session row adapted from the official WorkspaceBrowser row
+ * (`@deepseek-ai/dsh-client-ui-workspace`, Rows.tsx `SessionNodeItem`, MIT,
+ * DSH 0.2.2-rc.5). Presentational only: the status cell, marquee title, relative
+ * time, pin marker and the shared Session-menu trigger are the official ones;
+ * category data, drag payloads and mutations stay in DevKit.
+ */
+import { useEffect, useMemo, useRef } from 'react'
+import type { PointerEvent, RefObject } from 'react'
+import clsx from 'clsx'
+import {
+  IconCheckCircleOutlineRegular,
+  IconPinFillRegular,
+  StateDot,
+  Tooltip,
+  relativeTime,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type { OrganizationLocaleKey } from './locale.ts'
+import { sessionTitleOf } from './model.ts'
+import type { OrganizationDropEdge } from './drag.ts'
+import css from './session-row.module.css'
+
+const MIN_TITLE_REVEAL_PX = 8
+const TITLE_MARQUEE_PX_PER_MS = 0.03
+
+/** The 14px cell fits three dots; a fourth would smear into one shape, so counting stops there. */
+const MAX_CHILD_DOTS = 3
+/** Official StateDot geometry: a 24-unit box with the ring on a 9.5 radius. */
+const CHILD_ORBIT_RADIUS = 9.5
+const CHILD_DOT_RADIUS = 3
+
+/** One dot's place on the orbit, in the same 24-unit box the loading arc uses. */
+interface ChildDotSeat {
+  readonly cx: number
+  readonly cy: number
+}
+const EMPTY_CHILD_DOTS: readonly ChildDotSeat[] = []
+
+/**
+ * One seat per running child on the shared orbit, evenly spaced and starting at 12
+ * o'clock so a single child keeps the position the one-dot version used. Rounding
+ * keeps the rendered attributes short; the geometry is exact enough at 14px.
+ */
+function childDotSeats(running: number): readonly ChildDotSeat[] {
+  const seats = Math.min(Math.max(running, 0), MAX_CHILD_DOTS)
+  const round = (value: number): number => Math.round(value * 1000) / 1000
+  return Array.from({ length: seats }, (_, index) => {
+    const angle = (index * 2 * Math.PI) / seats
+    return {
+      cx: round(12 + CHILD_ORBIT_RADIUS * Math.sin(angle)),
+      cy: round(12 - CHILD_ORBIT_RADIUS * Math.cos(angle)),
+    }
+  })
+}
+
+/** Match the official spinner's document-time animation phase, without a JS frame loop. */
+function syncChildOrbit(element: SVGSVGElement | null): void {
+  const animated = element as (SVGSVGElement & { getAnimations?: SVGSVGElement['getAnimations'] }) | null
+  for (const animation of animated?.getAnimations?.() ?? []) animation.startTime = 0
+}
+
+function placeTitle(title: HTMLSpanElement, left: number, range: number): void {
+  if (typeof title.scrollTo === 'function') title.scrollTo({ left, behavior: 'instant' })
+  else title.scrollLeft = left
+  if (left > 0) title.dataset.scrolled = ''
+  else delete title.dataset.scrolled
+  if (left < range) title.dataset.clipped = ''
+  else delete title.dataset.clipped
+}
+function restTitle(title: HTMLSpanElement): void {
+  if (typeof title.scrollTo === 'function') title.scrollTo({ left: 0, behavior: 'instant' })
+  else title.scrollLeft = 0
+  delete title.dataset.scrolled
+  delete title.dataset.clipped
+}
+/** Same marquee behaviour as the native row: crawl while hovered, return in one step. */
+function useTitleMarquee(title: RefObject<HTMLSpanElement | null>) {
+  const frame = useRef(0)
+  const revealing = useRef(false)
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current)
+    },
+    [],
+  )
+  return useMemo(
+    () => ({
+      enter: (event?: PointerEvent): void => {
+        if (event?.pointerType === 'touch') return
+        if (title.current === null || revealing.current) return
+        const element = title.current
+        const range = element.scrollWidth - element.clientWidth
+        if (range <= MIN_TITLE_REVEAL_PX) return
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+        if (reduced) {
+          placeTitle(element, range, range)
+          return
+        }
+        revealing.current = true
+        let left = element.scrollLeft
+        let last = performance.now()
+        const step = (now: number): void => {
+          left = Math.min(range, left + (now - last) * TITLE_MARQUEE_PX_PER_MS)
+          last = now
+          placeTitle(element, left, range)
+          if (left < range && revealing.current) frame.current = requestAnimationFrame(step)
+        }
+        frame.current = requestAnimationFrame(step)
+      },
+      leave: (): void => {
+        revealing.current = false
+        cancelAnimationFrame(frame.current)
+        if (title.current !== null) restTitle(title.current)
+      },
+    }),
+    [title],
+  )
+}
+
+export interface SessionRowProps {
+  readonly summary: SessionSummary
+  readonly status: 'pending' | 'running' | 'unread' | 'idle'
+  /** Which prompt is waiting; absent keeps the generic wording. */
+  readonly pendingKind?: 'approval' | 'plan-review' | 'question' | undefined
+  /**
+   * Host-owned marker: running, waiting for a human, finished and unviewed
+   * (solid green), finished, viewed and unacknowledged (hollow green ring), or nothing.
+   */
+  readonly marker: 'running' | 'waiting' | 'unviewed' | 'unacknowledged' | 'idle'
+  /**
+   * Running direct children; drawn as one orbiting dot each, up to {@link MAX_CHILD_DOTS},
+   * never as another loading or a visible number.
+   */
+  readonly runningSubagents?: number
+  readonly pinned: boolean
+  readonly archived: boolean
+  /** Pointer half during a drag: the insert marker sits above or below this row. */
+  readonly dropEdge?: OrganizationDropEdge | undefined
+  readonly disabled: boolean
+  /** Orphan rows keep native actions but have no owned Workspace order to mutate. */
+  readonly orderable?: boolean
+  readonly now: number
+  /**
+   * The Host has not delivered this row's title yet, so the name cell shows a placeholder
+   * instead of claiming the Session is untitled. Set for the first load and whenever a title
+   * that was already visible regresses (a control baseline can drop the cached projection).
+   */
+  readonly titlePending?: boolean | undefined
+  readonly t: (key: OrganizationLocaleKey, params?: Record<string, unknown>) => string
+  readonly getTriggerProps: (
+    target: ContextMenuTarget | undefined,
+    handlers: { onContextMenu?: () => void; onKeyDown?: (event: React.KeyboardEvent) => void },
+  ) => Record<string, unknown>
+  /** Records the owned menu target so the view can dismiss its own portal on deactivate. */
+  readonly rememberMenu: (target: ContextMenuTarget) => void
+  readonly renderMenuTrigger: (owner: {
+    target: ContextMenuTarget
+    label: string
+    className: string
+  }) => React.ReactNode
+  readonly onOpen: () => void
+  readonly onKeyMove: (direction: 'up' | 'down' | 'previous' | 'next') => void
+  /** Acknowledges either finished state (`unviewed` or `unacknowledged`) as `idle`. */
+  readonly onAcknowledge: () => void
+  readonly onDragStart: (event: React.DragEvent) => void
+  readonly onDragEnd: () => void
+  readonly onDragOver: (event: React.DragEvent) => void
+  readonly onDragLeave: () => void
+  readonly onDrop: (event: React.DragEvent) => void
+}
+function timeLabel(updatedAt: number, now: number, t: SessionRowProps['t']): string {
+  const { unit, n } = relativeTime(updatedAt, now)
+  return unit === 'now'
+    ? t('timeNow')
+    : t(`time${unit[0]!.toUpperCase()}${unit.slice(1)}` as OrganizationLocaleKey, { n })
+}
+
+export function SessionRow({
+  summary,
+  status,
+  pendingKind,
+  marker,
+  runningSubagents = 0,
+  pinned,
+  archived,
+  dropEdge,
+  disabled,
+  orderable = true,
+  now,
+  titlePending = false,
+  t,
+  getTriggerProps,
+  renderMenuTrigger,
+  rememberMenu,
+  onOpen,
+  onKeyMove,
+  onAcknowledge,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: SessionRowProps) {
+  const titleRef = useRef<HTMLSpanElement>(null)
+  const marquee = useTitleMarquee(titleRef)
+  // A blank row is the New Session affordance; an untitled Session is real history the Host
+  // has not named yet, so it reads "Untitled" instead of borrowing the Workspace folder name
+  // that `displayTitle` falls back to. While the title is still in flight the cell shows a
+  // placeholder, so a slow or regressed projection never reads as "this Session has no name".
+  const title = summary.blank ? t('newSession') : sessionTitleOf(summary) || t('untitled')
+  const target = useMemo<ContextMenuTarget>(
+    () => ({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.title ?? '' } }),
+    [summary.id, summary.title],
+  )
+  // The Host owns the marker: opening changes unviewed to unacknowledged;
+  // only an explicit acknowledgement clears the finished state to idle.
+  // Reuse the native loader/dot/step geometry. Both finished states are green:
+  // solid for unviewed, hollow for viewed but unacknowledged; waiting stays amber.
+  const childRunning = !archived && runningSubagents > 0
+  const childDots = childRunning ? childDotSeats(runningSubagents) : EMPTY_CHILD_DOTS
+  const childOnly = childRunning && marker === 'running' && status !== 'running'
+  const dot = archived
+    ? 'idle'
+    : marker === 'running'
+      ? childOnly
+        ? 'idle'
+        : 'ongoing'
+      : marker === 'waiting' || marker === 'unacknowledged'
+        ? 'warning'
+        : marker === 'unviewed'
+          ? 'done'
+          : 'idle'
+  const pendingKey =
+    pendingKind === 'approval'
+      ? 'pendingApproval'
+      : pendingKind === 'plan-review'
+        ? 'pendingPlanReview'
+        : pendingKind === 'question'
+          ? 'pendingQuestion'
+          : 'pending'
+  const stateLabel = childOnly
+    ? t('idle')
+    : marker === 'running'
+      ? t('runningState')
+      : marker === 'waiting'
+        ? t(pendingKey)
+        : marker === 'unviewed'
+          ? t('unviewedState')
+          : marker === 'unacknowledged'
+            ? t('unacknowledgedState')
+            : t(status)
+  return (
+    <div
+      className={clsx(
+        css.sessionRow,
+        archived && css.archived,
+        dropEdge === 'before' && css.dropBefore,
+        dropEdge === 'after' && css.dropAfter,
+      )}
+      role="treeitem"
+      aria-selected={false}
+      aria-label={`${titlePending ? t('titleLoading') : title}, ${stateLabel}${childRunning ? `, ${t('subagentsRunning', { count: runningSubagents })}` : ''}`}
+      aria-description={t('dragHint')}
+      data-session-id={summary.id}
+      tabIndex={0}
+      draggable={orderable && !disabled && !archived}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onPointerEnter={marquee.enter}
+      onPointerLeave={marquee.leave}
+      onClick={onOpen}
+      {...getTriggerProps(summary.blank ? undefined : target, {
+        // The trigger runs these before it opens the menu: record the exact target
+        // so the owning view can close only its own portal.
+        onContextMenu: () => rememberMenu(target),
+        onKeyDown: (event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) rememberMenu(target)
+          if (event.key === 'Enter' || event.key === ' ') {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            event.preventDefault()
+            onOpen()
+            return
+          }
+          if (!event.altKey) return
+          const direction =
+            event.key === 'ArrowUp'
+              ? 'up'
+              : event.key === 'ArrowDown'
+                ? 'down'
+                : event.key === 'ArrowLeft'
+                  ? 'previous'
+                  : event.key === 'ArrowRight'
+                    ? 'next'
+                    : undefined
+          if (!direction) return
+          event.preventDefault()
+          onKeyMove(direction)
+        },
+      })}
+    >
+      <span className={css.slot}>
+        <span className={css.stateGraphic} aria-hidden="true">
+          {!archived && dot !== 'idle' && (
+            <StateDot
+              state={dot}
+              appearance={marker === 'unacknowledged' ? 'step' : 'dot'}
+              className={marker === 'unacknowledged' ? css.confirmationRing : undefined}
+            />
+          )}
+          {/* Same 24-unit circle as the official 14px loading: one dot per running child,
+              never a second arc. With a main loading its track is reused; child-only gets a
+              quiet static track. */}
+          {childRunning && (
+            <>
+              {dot !== 'ongoing' && (
+                <svg className={css.orbitTrack} width={14} height={14} viewBox="0 0 24 24" data-child-track="">
+                  <circle cx={12} cy={12} r={CHILD_ORBIT_RADIUS} />
+                </svg>
+              )}
+              <svg
+                ref={syncChildOrbit}
+                onAnimationStart={(event) => syncChildOrbit(event.currentTarget)}
+                className={css.childOrbit}
+                width={14}
+                height={14}
+                viewBox="0 0 24 24"
+                data-child-orbit=""
+                data-child-dots={childDots.length}
+              >
+                {childDots.map((seat, index) => (
+                  <circle key={index} cx={seat.cx} cy={seat.cy} r={CHILD_DOT_RADIUS} />
+                ))}
+              </svg>
+            </>
+          )}
+        </span>
+      </span>
+      <span ref={titleRef} className={css.title} data-title-pending={titlePending ? '' : undefined}>
+        {titlePending ? <span className={css.titleSkeleton} aria-hidden="true" /> : title}
+      </span>
+      {!summary.blank && (
+        <span className={css.rowResting}>
+          {status === 'pending' ? (
+            <span className={css.time}>{t(pendingKey)}</span>
+          ) : (
+            <span className={css.time}>{timeLabel(summary.updatedAt, now, t)}</span>
+          )}
+          {pinned && !archived && (
+            <span className={css.pinIndicator} aria-hidden="true">
+              <IconPinFillRegular size={14} />
+            </span>
+          )}
+        </span>
+      )}
+      {!summary.blank && (
+        <span className={css.rowActions} onClick={(event) => event.stopPropagation()}>
+          {(marker === 'unviewed' || marker === 'unacknowledged') && (
+            <Tooltip label={t('markDoneHint')} portal>
+              <button
+                type="button"
+                className={clsx(css.iconButton, css.markDone)}
+                aria-label={t('markDone', { name: title })}
+                disabled={disabled}
+                onClick={onAcknowledge}
+              >
+                <IconCheckCircleOutlineRegular size={14} />
+              </button>
+            </Tooltip>
+          )}
+          {renderMenuTrigger({ target, label: t('actions', { name: title }), className: css.iconButton })}
+        </span>
+      )}
+    </div>
+  )
+}

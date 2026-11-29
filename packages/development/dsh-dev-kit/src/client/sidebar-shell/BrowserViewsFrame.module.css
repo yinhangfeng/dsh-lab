@@ -1,0 +1,83 @@
+.frame {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  /* The strip is the topmost control of the view it selects, so it starts flush with its
+     own seat instead of carrying a second gap above the one the shell already leaves. */
+  padding: 0 4px 6px;
+  /* An extension view sizes against the room it actually gets, so the strip's height
+     is published rather than guessed by every body. */
+  height: 38px;
+  box-sizing: border-box;
+}
+.frame:has(> .tabs) {
+  --dev-kit-view-strip: 38px;
+}
+.frame {
+  --dev-kit-view-strip: 0px;
+}
+.tab {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.tab[aria-selected='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.tab[aria-disabled='true'] {
+  color: var(--dsw-alias-label-caption);
+  cursor: not-allowed;
+}
+.tab:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: -2px;
+}
+.icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.icon:empty {
+  display: none;
+}
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pane[hidden] {
+  display: none;
+}
+.notice {
+  margin: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+@media (hover: hover) {
+  .tab:not([aria-disabled='true']):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}

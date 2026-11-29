@@ -1,0 +1,919 @@
+/* menu */
+.recentMenu.recentMenu {
+  width: min(536px, calc(100vw - 24px));
+  max-width: min(536px, calc(100vw - 24px), var(--dsh-anchored-max-width, calc(100vw - 24px)));
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.launchEntry {
+  min-width: 0;
+}
+.launchRow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  padding: 2px 4px;
+  min-width: 0;
+}
+.launchMain.launchMain {
+  position: absolute;
+  inset: 2px 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 4px);
+  min-height: 0;
+  z-index: 0;
+  padding: 0;
+}
+.rowContent {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 50px;
+  padding: 6px;
+  box-sizing: border-box;
+  text-align: left;
+  font-size: 12px;
+}
+.workspaceRow .rowContent {
+  min-height: 36px;
+}
+.agentMarker {
+  pointer-events: auto;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.agentInfoDialog.agentInfoDialog {
+  width: min(420px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+}
+.agentInfoFields {
+  display: grid;
+  gap: 6px;
+  max-height: 60vh;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 20px;
+}
+.agentInfoFields dt {
+  color: var(--dsw-alias-label-secondary);
+  margin-top: 6px;
+}
+.agentInfoFields dd {
+  margin: 0;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agentAction.agentAction {
+  pointer-events: auto;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+}
+.pathAction.pathAction {
+  pointer-events: auto;
+  width: auto;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  justify-content: flex-start;
+  text-align: left;
+  border-radius: 0;
+}
+.workspaceRow {
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  margin-bottom: 3px;
+}
+.launchControls {
+  position: absolute;
+  z-index: 2;
+  right: 4px;
+  top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.launchAction.launchAction {
+  flex: none;
+  width: 28px;
+  padding: 0;
+}
+.agentWritten {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  vertical-align: middle;
+}
+.agentTag {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.codeLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+  text-decoration: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+}
+@media (hover: hover) {
+  .codeLink:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+.codeLink:active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+.codeLink[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.launchText.launchText {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  white-space: nowrap;
+  justify-content: flex-start;
+  text-align: left;
+}
+.menuItems {
+  min-width: 0;
+}
+.directoryDialog.directoryDialog {
+  width: min(568px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+}
+.directoryDialog.directoryDialog {
+  padding: 16px;
+  gap: 8px;
+}
+.dialogHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+}
+.dialogList .launchRow {
+  padding: 0;
+}
+.dialogList .launchMain {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.dialogList .rowContent {
+  padding: 6px 0;
+}
+.dialogList .launchControls {
+  right: 0;
+  top: 2px;
+}
+.dialogList .workspaceRow .launchControls {
+  top: 4px;
+}
+.directoryHeading {
+  box-sizing: border-box;
+  padding-right: 64px;
+}
+.dialogList .launchEntry:last-child .launchMain {
+  padding-bottom: 0;
+}
+.dialogList .workspaceRow {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+}
+.dialogHeading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+}
+.workspaceMain.workspaceMain {
+  min-height: 0;
+}
+.workspaceRow .launchControls {
+  top: 6px;
+}
+.workspaceLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  min-height: 24px;
+}
+.workspaceLine > .directoryTitle {
+  flex: none;
+  white-space: nowrap;
+}
+.agentMarkers {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.workspaceLine > .agentMarkers {
+  max-width: none;
+}
+.agentMarkers:not([data-fit-ready]) {
+  visibility: hidden;
+}
+.agentMarkers > [data-agent-id] {
+  display: inline-flex;
+  flex: none;
+  white-space: nowrap;
+  max-width: none;
+}
+.agentMarkers > [hidden] {
+  display: none;
+}
+.dirtyIndicator {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary);
+  width: 14px;
+  height: 16px;
+}
+.trackingIndicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.trackingIndicator svg {
+  flex: none;
+}
+.sessionMenuLabel {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  width: 100%;
+  white-space: nowrap;
+}
+.sessionMenuTitle {
+  flex: none;
+}
+.sessionMenuPath {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+.sessionMenuPath {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recentMenu.dialogList {
+  width: 100%;
+  max-width: 100%;
+  max-height: 65vh;
+  overflow-y: auto;
+  /* A classic scrollbar eats the right edge only, so the rows looked inset on one
+     side. Reserving the gutter on both edges keeps the list visually centred. */
+  scrollbar-gutter: stable both-edges;
+}
+.sessionMenuItem.sessionMenuItem {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  min-height: 34px;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 20px;
+  border-radius: var(--dsw-radius-md);
+}
+.settings {
+  /* One inset for the page and for the docked save row that bleeds back out to it. */
+  --devkit-settings-pad: 20px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 640px;
+  padding: var(--devkit-settings-pad);
+  min-width: 0;
+}
+/* The page carries one group per module, so the official frame's save row lands many screens
+   below the fold. Dock that row to the bottom of the settings scroll column instead of copying
+   the control: one save stays the only save, and it is reachable from anywhere on the page.
+   The frame draws the row as the form's last child, so structure is the only handle available;
+   `tests/client/settings.client.test.tsx` fails if that shape changes. */
+.settings > div:last-child > div:last-child {
+  position: sticky;
+  /* The shell's options column keeps a 24px bottom inset; the row spans it so no strip of
+     scrolling content stays visible under the dock. */
+  bottom: -24px;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--devkit-settings-pad)) calc(-1 * var(--devkit-settings-pad));
+  padding: 12px var(--devkit-settings-pad) 36px;
+  background: var(--dsw-alias-bg-layer-2);
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+/* Keyboard focus stops at the docked row instead of scrolling underneath it. */
+.settings input,
+.settings select {
+  scroll-margin-bottom: 96px;
+}
+.settings h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+}
+.settings p {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.settingsGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+.settingsGroup h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+/* The module switch stays beside the title, so a collapsed page still turns any module on or
+   off; only the module's own options sit behind the disclosure. */
+.settingsGroupHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  min-width: 0;
+}
+/* The whole title is the disclosure target: a settings block is opened far more often than it
+   is scanned, and a 12px chevron alone is neither a pointer nor a touch target. */
+.settingsGroupToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.settingsGroupToggle:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.settingsGroupToggle:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.settingsGroupChevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 120ms ease;
+}
+.settingsGroup[data-dev-kit-group-open='true'] .settingsGroupChevron {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .settingsGroupChevron {
+    transition: none;
+  }
+}
+.settingsGroupBody {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.settingsSubgroup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--dsw-alias-border-l2);
+}
+.settingsSubgroup h4 {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+.settingsField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.settingsField small {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+.settingsInput {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.settingsSelect {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 28px 0 8px;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background-color: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' stroke='%23888' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 12px;
+  cursor: pointer;
+}
+.settingsSelect:hover:not(:disabled) {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.settingsSelect:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+.settingsSelect:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.weekdayRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settingsField .settingsError {
+  color: var(--dsw-alias-state-error-primary);
+}
+.settingsField .settingsSaved {
+  color: var(--dsw-alias-state-success-primary);
+}
+.settingsFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+  font-size: 13px;
+}
+@media (max-width: 767px) {
+  .settings {
+    --devkit-settings-pad: 16px;
+  }
+}
+.launchError {
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  color: var(--dsw-alias-label-primary, inherit);
+}
+.recentMenu .agentAction:focus-visible,
+.recentMenu .pathAction:focus-visible,
+.recentMenu .codeLink:focus-visible,
+.recentMenu .launchMain:focus-visible,
+.recentMenu .launchAction:focus-visible,
+.recentMenu .launchText:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+/* header */
+.headerTrigger.headerTrigger {
+  width: auto !important;
+  max-width: min(260px, 22vw);
+  flex: 0 1 auto !important;
+  gap: 6px;
+  padding: 0 5px;
+}
+.headerTrigger > svg {
+  flex: none;
+}
+.headerSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  text-align: left;
+}
+@media (max-width: 767px) {
+  .headerSummary {
+    display: none;
+  }
+  .headerTrigger.headerTrigger {
+    width: 28px !important;
+    max-width: 28px;
+    padding: 0;
+  }
+}
+
+/* quick */
+/* Floating popup: it hangs off the composer card's overlay anchor, whose
+   left/right edges are the input card's, so the panel is exactly as wide as the
+   input box. MenuSurface owns the shared menu material and radius; this owns
+   placement, elevation and clipping. */
+.quickPanel.quickPanel {
+  box-sizing: border-box;
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 100;
+  max-width: 100%;
+  overflow: hidden;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+.quickSearch {
+  padding: 8px 10px 6px;
+}
+.quickInput {
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  padding: 5px 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.quickList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 45vh;
+  overflow-y: auto;
+  /* Side inset lets every row's hover pill sit inside the panel edge, the way the
+     shared menu rows do. */
+  padding: 2px 4px 4px;
+}
+/* Menu row rhythm: no rules between commands, a rounded hover fill instead, so a
+   list of commands separates by spacing and interaction rather than hairlines. */
+.quickRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: var(--dsw-radius-md);
+}
+@media (hover: hover) {
+  .quickRow:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+/* Inert body: reads like the native command row (title + muted description). */
+.quickMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  padding: 6px 0;
+}
+.quickMain .launchText {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+}
+.quickMain > :last-child:not(.launchText) {
+  flex: none;
+}
+.quickActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+.quickActions > button {
+  white-space: nowrap;
+}
+/* Row action keeps a stable column so Send and Run labels line up down the list. */
+.quickRow .quickActions > button {
+  min-width: 52px;
+  justify-content: center;
+}
+/* Run-directory row: label plus the picker trigger, on the form rhythm. */
+.quickDirRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.quickDirChevron {
+  display: inline-flex;
+  margin-left: 4px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.quickDirLabel {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* Scroll region of the run-directory panel: recent checkouts above the browse levels. */
+.quickBrowseBody {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  padding: 0 10px 4px;
+}
+.quickSection {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* Two sections in one panel need a real boundary, not just spacing: the recent
+   checkouts and the directory levels below them are different things. */
+.quickSection + .quickSection {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+.quickSectionLabel {
+  padding: 2px 4px 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* Directory row: the Host directory browser's own geometry (28px, folder glyph,
+   trailing chevron), so a level reads as a filesystem rather than as plain text. */
+.quickDirList {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.quickDirItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  padding: 4px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+@media (hover: hover) {
+  .quickDirItem:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+.quickDirItem:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.quickDirItemIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.quickDirItemName {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.quickDirItemChevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* Breadcrumb strip; every crumb is a jump target and chevrons separate the levels. */
+.quickCrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 4px;
+}
+.quickCrumb {
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .quickCrumb:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.quickCrumbChevron {
+  display: inline-flex;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* Footer: its own separator so the actions never read as another row. */
+.quickBrowseActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+.quickFooter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.quickFooter > button {
+  margin-left: auto;
+}
+.quickHint {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  padding: 4px 10px 6px;
+  overflow-wrap: anywhere;
+}
+/* The management dialog keeps the vertical form rhythm; it is not docked. */
+.quickForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.quickField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.quickField > span {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.quickArea,
+.quickAreaHint {
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-secondary, transparent);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  padding: 5px 8px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--dsw-font-family);
+}
+.quickArea {
+  min-height: 80px;
+}
+.quickAreaHint {
+  min-height: 46px;
+}
+.quickKinds {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.quickOk {
+  color: var(--dsw-alias-state-business-primary);
+}
+.quickBad {
+  color: var(--dsw-alias-label-primary);
+}
+/* An earlier reading: still legible, visibly not the current state. Dimming is the
+   whole affordance — the tooltip names the age and why it is being shown. */
+.trackingStale {
+  opacity: 0.55;
+}
+/* Copy outcome, shown beside the path it describes and cleared on a timer. */
+.copyNotice {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* The row body is pointer-transparent so a click anywhere opens the folder. The
+   badges carry their own explanations, and a tooltip needs the pointer, so each one
+   opts back in and forwards its click to the same row action (see the row handler). */
+.agentMarkers,
+.trackingIndicator,
+.trackingRisk,
+.dirtyIndicator,
+.agentWritten,
+.agentTagWrap {
+  pointer-events: auto;
+}
+.agentTagWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Git badges never shrink away: they are the row's only state signal, and reusing
+   the Agent-marker class (which clips overflow) silently swallowed them. */
+.gitMarkers {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+/* Uncommitted changes: the dot every Git UI shares, in the warning tone. */
+.dirtyDot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.trackingRisk {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--dsw-alias-state-warn-primary);
+}
+/* A module that cannot work in this install says so where its switch lives. */
+.settingsWarning {
+  margin: 0 0 4px;
+  color: var(--dsw-alias-state-warn-primary);
+}

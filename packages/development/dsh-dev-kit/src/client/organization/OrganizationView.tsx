@@ -1,0 +1,1879 @@
+import * as React from 'react'
+import {
+  AnimatedRows,
+  Button,
+  IconCloseFillRegular,
+  Input,
+  Menu,
+  Modal,
+  Tooltip,
+  IconArchiveCheckOutlineRegular,
+  IconArchiveOffOutlineRegular,
+  IconChevronsUpDownOutlineRegular,
+  IconClockOutlineRegular,
+  IconProjectAddOutlineRegular,
+  IconQueueOutlineRegular,
+  IconSearchOutlineRegular,
+  IconSlidersTwoOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionTaskState } from '../../session-organization/task-state-types.ts'
+import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import {
+  ORGANIZATION_LIMITS,
+  validTaskSetDraft,
+  type OrganizationClientState,
+  type OrganizationMutation,
+  type OrganizationSnapshot,
+  type SessionAssignment,
+  type TaskSet,
+} from '../../session-organization/types.ts'
+import { organizationRequestId } from './controller.ts'
+import { browserStorage } from '../sidebar-default.ts'
+import { readOrganizationSort, writeOrganizationSort, type OrganizationSort } from './sort-preference.ts'
+import { SessionRow } from './SessionRow.tsx'
+import { GroupHeader } from './GroupHeader.tsx'
+import {
+  ORGANIZATION_DRAG_MIME,
+  organizationDropEdge,
+  readOrganizationDrag,
+  readWorkspaceDrag,
+  writeOrganizationDrag,
+  type OrganizationDrag,
+  type OrganizationDropEdge,
+} from './drag.ts'
+import { organizationAssignments, organizationCatalog, organizationWorkspaceMembers, sessionTitleOf } from './model.ts'
+import { WorkspaceHeader } from './WorkspaceHeader.tsx'
+import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
+import {
+  ORGANIZATION_SECONDARY,
+  ORGANIZATION_TOOLBAR,
+  type OrganizationBodyProps,
+  type OrganizationSecondaryProps,
+} from './contracts.ts'
+import type { OrganizationLocaleKey } from './locale.ts'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import { clearReclassify, reclassifyRequest, subscribeReclassify } from './reclassify-request.ts'
+import css from './organization.module.css'
+
+/** The shared menu's Workspace target; the Host's workspace package declares this kind. */
+type WorkspaceMenuTarget = Extract<ContextMenuTarget, { kind: 'workspace' }>
+
+export function organizationMessage(state: OrganizationClientState): OrganizationLocaleKey | undefined {
+  if (state.pending) return 'busy'
+  if (state.error === 'conflict') return 'conflict'
+  if (state.error === 'name-exists') return 'nameExists'
+  if (state.error === 'not-found') return 'notFound'
+  if (state.error === 'input-limit' || state.error === 'capacity') return 'limit'
+  if (state.error === 'cancelled') return 'cancelled'
+  if (state.status !== 'ready') return state.status
+  return undefined
+}
+function useOrganization(controller: OrganizationBodyProps['controller'], workspaceId: string) {
+  const subscribe = React.useCallback(
+    (notify: () => void) => controller.subscribe(workspaceId, notify),
+    [controller, workspaceId],
+  )
+  const read = React.useCallback(() => controller.getSnapshot(workspaceId), [controller, workspaceId])
+  return React.useSyncExternalStore(subscribe, read, read)
+}
+function useVisible() {
+  const subscribe = React.useCallback((notify: () => void) => {
+    document.addEventListener('visibilitychange', notify)
+    return () => document.removeEventListener('visibilitychange', notify)
+  }, [])
+  const read = () => document.visibilityState === 'visible'
+  return React.useSyncExternalStore(subscribe, read, () => false)
+}
+
+/** Default extension reads existing snapshots only: no retain, projection refresh or Session activation. */
+export function OrganizationSecondary({
+  sessionId,
+  workspaceId,
+  controller,
+  useSessions,
+  t,
+}: OrganizationSecondaryProps) {
+  const state = useOrganization(controller, workspaceId)
+  const assignment = organizationAssignments(state.snapshot).get(sessionId)
+  return (
+    <span className={css.secondaryText}>
+      {assignment?.reason && <span title={t('reason', { reason: assignment.reason })}>{assignment.reason}</span>}
+    </span>
+  )
+}
+/** Owned projection of the verified public WorkspaceView membership contract. */
+interface WorkspaceView {
+  readonly workspaceId: string
+  readonly path: string
+  readonly title: string
+  readonly sessionIds: readonly SessionId[]
+}
+interface Row {
+  summary: SessionSummary
+  assignment?: SessionAssignment | undefined
+  status: 'pending' | 'running' | 'unread' | 'idle'
+  /** Which prompt is waiting, when the official status names one. */
+  pendingKind?: PendingKind | undefined
+  archived: boolean
+  pinned: boolean
+  /** Running direct children, counted the way the official rows count them. */
+  runningSubagents: number
+}
+/** The official pending-interaction kinds the row can name. */
+type PendingKind = 'approval' | 'plan-review' | 'question'
+
+/** Read the kind defensively: the snapshot is a public face, not our type. */
+/**
+ * Running direct children of one Session. Counted from the same immutable summaries the
+ * list already holds — the root list must not read a live Session projection — with each
+ * child's live status winning over its summary, as the official rows do.
+ */
+function runningSubagentCount(
+  catalog: ReadonlyMap<string, SessionSummary>,
+  statuses: SessionStatusSnapshot,
+  parentId: string,
+): number {
+  let count = 0
+  for (const summary of catalog.values()) {
+    if (summary.parentId !== parentId) continue
+    if ((statuses.get(summary.id as SessionId)?.running ?? summary.running) === true) count++
+  }
+  return count
+}
+
+function pendingKindOf(status: { readonly pendingInteraction?: unknown } | undefined): PendingKind | undefined {
+  const kind = (status?.pendingInteraction as { readonly kind?: unknown } | undefined)?.kind
+  return kind === 'approval' || kind === 'plan-review' || kind === 'question' ? kind : undefined
+}
+type Dialog =
+  | { kind: 'create'; rosterRevision: number }
+  | { kind: 'edit' | 'delete'; group: TaskSet; rosterRevision: number }
+
+/** Active-body lease gates all owned fetches; native Browser remains outside this subtree. */
+export function OrganizationBody(props: OrganizationBodyProps) {
+  const {
+    wide,
+    active,
+    controller,
+    states: statesController,
+    useDetails,
+    useSectionScroller,
+    useWorkspaces,
+    useSessions,
+    useSessionStatus,
+    t,
+  } = props
+  const taskStates = React.useSyncExternalStore(
+    statesController.subscribe,
+    statesController.getSnapshot,
+    statesController.getSnapshot,
+  )
+  const { bindScrollerRef } = useSectionScroller()
+  const workspaces = useWorkspaces((value) => value)
+  const sessions = useSessions((value) => value)
+  const statuses = useSessionStatus((value) => value)
+  const details = useDetails((value) => value),
+    visible = useVisible()
+  const enabled = wide && active && visible
+  const [sort, setSort] = React.useState<OrganizationSort>(() => readOrganizationSort(browserStorage()))
+  const chooseSort = React.useCallback((next: OrganizationSort) => {
+    setSort(next)
+    writeOrganizationSort(next, browserStorage())
+  }, [])
+  const [archivedFilter, setArchivedFilter] = React.useState<ArchivedFilter>('default')
+  const [query, setQuery] = React.useState('')
+  React.useEffect(() => {
+    if (!enabled) return
+    return statesController.retain().dispose
+  }, [statesController, enabled])
+  React.useEffect(() => {
+    if (!enabled) props.closeOwnedMenu()
+    return props.closeOwnedMenu
+  }, [enabled, props.closeOwnedMenu])
+  const catalog = organizationCatalog(sessions)
+  const membership = React.useMemo(
+    () => organizationWorkspaceMembers(workspaces.items, catalog),
+    [workspaces.items, catalog],
+  )
+  const ungroupedState = useOrganization(props.controller, UNGROUPED_SCOPE)
+  const [workspaceDrag, setWorkspaceDrag] = React.useState<string>()
+  const [workspaceDrop, setWorkspaceDrop] = React.useState<{ id: string; edge: OrganizationDropEdge }>()
+  const dragRef = React.useRef<OrganizationDrag>()
+  const clearWorkspaceDrag = React.useCallback(() => {
+    setWorkspaceDrag(undefined)
+    setWorkspaceDrop(undefined)
+    dragRef.current = undefined
+  }, [])
+  const ungroupedAssignments = organizationAssignments(ungroupedState.snapshot)
+  const hasUngrouped = membership.ungrouped.length > 0
+  React.useEffect(() => {
+    // The reserved scope is leased only while its bucket is actually on screen.
+    if (!enabled || !hasUngrouped) return
+    return props.controller.retain(UNGROUPED_SCOPE).dispose
+  }, [props.controller, enabled, hasUngrouped])
+  const archived = React.useMemo(() => new Set(workspaces.archivedSessionIds), [workspaces.archivedSessionIds]),
+    pinned = React.useMemo(() => new Set(workspaces.pinnedSessionIds), [workspaces.pinnedSessionIds])
+  const rows: ReadonlyMap<string, Row> = React.useMemo(
+    () =>
+      new Map(
+        [...catalog.values()].map((summary) => {
+          const status = statuses.get(summary.id)
+          return [
+            summary.id,
+            {
+              summary,
+              pendingKind: pendingKindOf(status),
+              runningSubagents: runningSubagentCount(catalog, statuses, summary.id),
+              status: status?.pendingInteraction
+                ? 'pending'
+                : (status?.running ?? summary.running)
+                  ? 'running'
+                  : status?.completionUnread
+                    ? 'unread'
+                    : 'idle',
+              archived: archived.has(summary.id),
+              pinned: pinned.has(summary.id),
+            },
+          ] as const
+        }),
+      ),
+    [catalog, statuses, archived, pinned],
+  )
+  if (!wide) return null
+  /**
+   * Workspace order lives in the public registry, which the official browser also renders.
+   * Dropping a header writes that one order through `insertBefore`, so both views agree.
+   */
+  const workspaceDragFor = (targetId: string) => {
+    const registry = props.onReorderWorkspace
+    const marker = workspaceDrop?.id === targetId && workspaceDrag !== targetId ? workspaceDrop.edge : undefined
+    const ids = workspaces.items.map((item: WorkspaceView) => item.workspaceId)
+    return {
+      ...(marker === undefined ? {} : { dropEdge: marker }),
+      draggable: registry !== undefined,
+      ...(registry === undefined
+        ? {}
+        : {
+            onDragStart: (event: React.DragEvent<HTMLElement>) => {
+              const payload: OrganizationDrag = { kind: 'workspace', id: targetId, workspaceId: targetId }
+              dragRef.current = payload
+              setWorkspaceDrag(targetId)
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData(ORGANIZATION_DRAG_MIME, writeOrganizationDrag(payload))
+            },
+            onDragEnd: clearWorkspaceDrag,
+          }),
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        if (registry === undefined || dragRef.current?.kind !== 'workspace') return
+        if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        setWorkspaceDrop({ id: targetId, edge: organizationDropEdge(rect, event.clientY) })
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => {
+        event.preventDefault()
+        const payload = readWorkspaceDrag(event.dataTransfer.getData(ORGANIZATION_DRAG_MIME))
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        const edge = organizationDropEdge(rect, event.clientY)
+        const dragged = dragRef.current?.kind === 'workspace' ? dragRef.current.id : undefined
+        clearWorkspaceDrag()
+        if (registry === undefined) return
+        if (payload?.kind !== 'workspace' || payload.id !== dragged || payload.id === targetId) return
+        const without = ids.filter((id: string) => id !== payload.id)
+        const at = without.indexOf(targetId)
+        if (at === -1) return
+        void registry(payload.id, without[at + (edge === 'after' ? 1 : 0)])
+      },
+    }
+  }
+  return (
+    <section ref={bindScrollerRef} className={css.scroller} aria-label={t('title')} data-organization-sort={sort}>
+      <OrganizationToolbar
+        enabled={enabled}
+        sort={sort}
+        archivedFilter={archivedFilter}
+        query={query}
+        onSort={chooseSort}
+        onArchivedFilter={setArchivedFilter}
+        onQuery={setQuery}
+        onAddWorkspace={props.onAddWorkspace}
+        t={t}
+      />
+      <div className={css.workspaceTree}>
+        {workspaces.items.map((workspace: WorkspaceView) => (
+          <WorkspaceOrganization
+            key={workspace.workspaceId}
+            {...props}
+            workspaceDrag={workspaceDragFor(workspace.workspaceId)}
+            workspace={workspace}
+            rows={(membership.byWorkspace.get(workspace.workspaceId) ?? []).map((summary) => rows.get(summary.id)!)}
+            enabled={enabled}
+            toolbarActive={active && visible}
+            details={details}
+            sort={sort}
+            archivedFilter={archivedFilter}
+            query={query}
+            taskStates={taskStates.states}
+            onAcknowledge={(id) => void statesController.acknowledge(id)}
+          />
+        ))}
+        {workspaces.phase !== 'pending' && membership.ungrouped.length > 0 && (
+          <OrganizationList
+            {...props}
+            enabled={enabled}
+            toolbarActive={active && visible}
+            details={false}
+            state={ungroupedState}
+            scopeId={UNGROUPED_SCOPE}
+            // The bucket owns its own assignments, exactly like a Workspace does.
+            rows={membership.ungrouped.map((summary) => {
+              const row = rows.get(summary.id)!
+              return { ...row, assignment: ungroupedAssignments.get(summary.id) }
+            })}
+            sort={sort}
+            archivedFilter={archivedFilter}
+            query={query}
+            taskStates={taskStates.states}
+            onRefresh={() => props.controller.refresh(UNGROUPED_SCOPE)}
+            onMutate={(operation) => props.controller.mutate(operation)}
+            blankIds={[]}
+            onAcknowledge={(id) => void statesController.acknowledge(id)}
+          />
+        )}
+      </div>
+      {query.trim() &&
+        ![...rows.values()].some(
+          (row) =>
+            !row.summary.blank &&
+            row.summary.origin !== 'subagent' &&
+            archivedVisible(archivedFilter, row.archived) &&
+            (sessionTitleOf(row.summary) || t('untitled'))
+              .toLocaleLowerCase()
+              .includes(query.trim().toLocaleLowerCase()),
+        ) && <p className={css.notice}>{t('noMatch')}</p>}
+      {!workspaces.items.length && !membership.ungrouped.length && (
+        <p className={css.notice}>
+          {t(workspaces.phase === 'pending' ? 'loading' : workspaces.state === 'error' ? 'failed' : 'noWorkspace')}
+        </p>
+      )}
+    </section>
+  )
+}
+
+/**
+ * Must match the Host's reserved scope (`session-organization/ungrouped.ts`); the
+ * two halves ship in separate bundles, so the value is repeated rather than imported.
+ */
+const UNGROUPED_SCOPE = '__ungrouped__'
+
+/** Same three archive filters as the official browser; `default` hides archived rows. */
+type ArchivedFilter = 'default' | 'show' | 'only'
+const ARCHIVED_IDS = { default: 'hide-archived', show: 'show-archived', only: 'only-archived' } as const
+const archivedVisible = (filter: ArchivedFilter, archived: boolean): boolean =>
+  filter === 'default' ? !archived : filter === 'only' ? archived : true
+function WorkspaceOrganization(
+  props: Omit<ListProps, 'state' | 'onRefresh' | 'onMutate' | 'blankIds'> & { workspace: WorkspaceView },
+) {
+  const state = useOrganization(props.controller, props.workspace.workspaceId)
+  React.useEffect(() => {
+    if (!props.enabled) return
+    return props.controller.retain(props.workspace.workspaceId).dispose
+  }, [props.controller, props.workspace.workspaceId, props.enabled])
+  const assignments = organizationAssignments(state.snapshot)
+  const rows = React.useMemo(
+    () => props.rows.map((row) => ({ ...row, assignment: assignments.get(row.summary.id) })),
+    [props.rows, assignments],
+  )
+  return (
+    <OrganizationList
+      {...props}
+      state={state}
+      rows={rows}
+      blankIds={rows.filter((row) => row.summary.blank && !row.archived).map((row) => row.summary.id)}
+      onRefresh={() => props.controller.refresh(props.workspace.workspaceId)}
+      onMutate={(operation) => props.controller.mutate(operation)}
+    />
+  )
+}
+
+function OrganizationToolbar({
+  enabled,
+  sort,
+  archivedFilter,
+  query,
+  onSort,
+  onArchivedFilter,
+  onQuery,
+  onAddWorkspace,
+  t,
+}: {
+  enabled: boolean
+  sort: OrganizationSort
+  archivedFilter: ArchivedFilter
+  query: string
+  onSort: (value: OrganizationSort) => void
+  onArchivedFilter: (value: ArchivedFilter) => void
+  onQuery: (value: string) => void
+  /** Absent when this composition has no directory picker to add a Workspace with. */
+  onAddWorkspace?: (() => Promise<boolean>) | undefined
+  t: OrganizationBodyProps['t']
+}) {
+  const [expanded, setExpanded] = React.useState(false)
+  const [adding, setAdding] = React.useState(false)
+  const [notice, setNotice] = React.useState<'addWorkspaceFailed' | undefined>(undefined)
+  const input = React.useRef<HTMLInputElement>(null),
+    button = React.useRef<HTMLButtonElement>(null)
+  const close = () => {
+    setExpanded(false)
+    onQuery('')
+    requestAnimationFrame(() => button.current?.focus())
+  }
+  return (
+    <>
+      <header className={css.sectionHeader} data-expanded={expanded ? '' : undefined}>
+        <span className={css.sectionLabel} data-hidden={expanded ? '' : undefined}>
+          {t('workspacesSection')}
+        </span>
+        <div className={css.searchSlot} data-expanded={expanded ? '' : undefined}>
+          <div className={css.search} data-expanded={expanded ? '' : undefined}>
+            <Tooltip label={t('search')} side="bottom" delayMs={500} portal disabled={expanded}>
+              <button
+                ref={button}
+                type="button"
+                className={css.searchButton}
+                aria-label={t('search')}
+                aria-expanded={expanded}
+                disabled={!enabled}
+                onClick={() => {
+                  setExpanded(true)
+                  requestAnimationFrame(() => input.current?.focus())
+                }}
+              >
+                <IconSearchOutlineRegular size={14} />
+              </button>
+            </Tooltip>
+            <input
+              ref={input}
+              className={css.searchInput}
+              type="text"
+              value={query}
+              disabled={!enabled}
+              tabIndex={expanded ? 0 : -1}
+              aria-label={t('search')}
+              aria-hidden={expanded ? undefined : true}
+              placeholder={t('searchPlaceholder')}
+              onChange={(event) => onQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  close()
+                }
+              }}
+            />
+            <button type="button" className={css.clearButton} aria-label={t('clearSearch')} onClick={close}>
+              <IconCloseFillRegular size={14} />
+            </button>
+          </div>
+        </div>
+        <div className={css.headerActions} data-hidden={expanded ? '' : undefined}>
+          <ViewOptions
+            sort={sort}
+            archivedFilter={archivedFilter}
+            disabled={!enabled}
+            onSort={onSort}
+            onArchivedFilter={onArchivedFilter}
+            t={t}
+          />
+          {onAddWorkspace && (
+            <Tooltip label={t('addWorkspace')} side="bottom" delayMs={500} portal>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t('addWorkspace')}
+                disabled={!enabled || adding}
+                onClick={() => {
+                  setAdding(true)
+                  setNotice(undefined)
+                  void onAddWorkspace()
+                    .then((added) => {
+                      if (!added) setNotice('addWorkspaceFailed')
+                    })
+                    .catch(() => setNotice('addWorkspaceFailed'))
+                    .finally(() => setAdding(false))
+                }}
+              >
+                <IconProjectAddOutlineRegular size={16} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      </header>
+      {notice && (
+        <p className={css.notice} role="status">
+          {t(notice)}
+        </p>
+      )}
+    </>
+  )
+}
+
+export { ORGANIZATION_DRAG_MIME }
+export { readOrganizationDrag } from './drag.ts'
+
+/** Ordering and archived filter, mirroring the official view-options menu. */
+function ViewOptions({
+  sort,
+  archivedFilter,
+  disabled,
+  onSort,
+  onArchivedFilter,
+  t,
+}: {
+  sort: OrganizationSort
+  archivedFilter: ArchivedFilter
+  disabled: boolean
+  onSort: (value: OrganizationSort) => void
+  onArchivedFilter: (value: ArchivedFilter) => void
+  t: OrganizationBodyProps['t']
+}) {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <Menu
+      open={open}
+      onClose={() => setOpen(false)}
+      align="end"
+      dense
+      portal
+      selectedIds={[sort, ARCHIVED_IDS[archivedFilter]]}
+      items={[
+        { type: 'label' as const, id: 'order-by', text: t('sort') },
+        { id: 'manual', label: t('sortManual'), icon: <IconChevronsUpDownOutlineRegular size={14} /> },
+        { id: 'recent', label: t('sortRecent'), icon: <IconClockOutlineRegular size={14} /> },
+        { id: 'state', label: t('sortState'), icon: <IconClockOutlineRegular size={14} /> },
+        { type: 'separator' as const, id: 'archived-separator' },
+        { type: 'label' as const, id: 'filter-by', text: t('filterSessions') },
+        { id: 'hide-archived', label: t('hideArchived'), icon: <IconArchiveOffOutlineRegular size={14} /> },
+        { id: 'show-archived', label: t('showArchived'), icon: <IconQueueOutlineRegular size={14} /> },
+        { id: 'only-archived', label: t('onlyArchived'), icon: <IconArchiveCheckOutlineRegular size={14} /> },
+      ]}
+      onSelect={(id) => {
+        if (id === 'manual' || id === 'recent' || id === 'state') onSort(id)
+        else if (id === 'hide-archived') onArchivedFilter('default')
+        else if (id === 'show-archived') onArchivedFilter('show')
+        else if (id === 'only-archived') onArchivedFilter('only')
+        setOpen(false)
+      }}
+      anchor={
+        <Tooltip label={t('viewOptions')} side="bottom" delayMs={500} portal>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={t('viewOptions')}
+            aria-expanded={open}
+            disabled={disabled}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <IconSlidersTwoOutlineRegular />
+          </button>
+        </Tooltip>
+      }
+    />
+  )
+}
+
+/** Quiet borderless workspace context: the Menu and keyboard behavior stay native. */
+
+/** `state` orders each category by waiting → unseen/unhandled → running → other. */
+export type { OrganizationSort } from './sort-preference.ts'
+
+/** Lower sorts first; anything unrecognised is "other". */
+/**
+ * Ordering tiers. `unviewed` and `unacknowledged` share one tier on purpose: opening a
+ * Session moves it from the first to the second, so a separate tier would make the row
+ * jump out from under the pointer the moment it is clicked. The marker still tells them
+ * apart (solid vs hollow); only the position is shared. A row leaves the tier when it is
+ * acknowledged, which is an explicit action and moving then is expected.
+ */
+const STATE_PRIORITY: Readonly<Record<SessionTaskState, number>> = Object.freeze({
+  waiting: 0,
+  unviewed: 1,
+  unacknowledged: 1,
+  running: 2,
+  idle: 3,
+})
+
+/**
+ * One effective primary state for markers, counts AND sorting. Live pending/running
+ * follow official precedence, including running children; live unread and durable
+ * completion reminders follow. Stale Host running/waiting cannot promote an idle row.
+ */
+function taskStateOf(row: Row, taskStates: ReadonlyMap<string, SessionTaskState>): SessionTaskState {
+  if (row.status === 'pending') return 'waiting'
+  if (row.status === 'running' || row.runningSubagents > 0) return 'running'
+  if (row.status === 'unread') return 'unviewed'
+  const host = taskStates.get(row.summary.id)
+  return host === 'unviewed' || host === 'unacknowledged' ? host : 'idle'
+}
+
+/** How long a waiting report stays suppressed while the Host catches up, in ms. */
+const WAITING_REPORT_RETRY_MS = 15_000
+
+/** How long a missing title still counts as an in-flight projection after the list mounts. */
+const TITLE_SETTLE_MS = 1200
+
+/** Session rows one category shows before it adds its own "show more" row. */
+export const CATEGORY_PREVIEW_ROWS = 10
+
+/**
+ * Highest preview an attention-bearing row raises by itself. A Session deep in a long
+ * category that is running, waiting or unread still stays visible, but one such row must
+ * not unfold the whole list: past this index the reader asks for the rest explicitly.
+ */
+export const CATEGORY_PREVIEW_AUTO_MAX = 50
+
+/**
+ * Smallest preview that covers every row the reader must not have to ask for: running,
+ * waiting for input, carrying a running subagent, holding an unread completion, or the row
+ * the keyboard just moved to.
+ */
+function requiredPreview(rows: readonly Row[], attention: (row: Row) => boolean, revealId?: string): number {
+  let index = 0
+  let required = 0
+  for (const row of rows) {
+    index += 1
+    if (index > CATEGORY_PREVIEW_AUTO_MAX) break
+    if (row.summary.id === revealId || attention(row)) required = index
+  }
+  return required
+}
+
+const EMPTY_COUNTS: WorkspaceHeaderCounts = Object.freeze({ running: 0, attention: 0, total: 0 })
+
+/**
+ * Changes that settle the list without motion. Folding belongs here: category headers are
+ * sticky and must never become transform targets, so a fold re-lays out the whole list at
+ * once. Gliding only the session rows would leave every header below detached from its own
+ * rows for the length of the animation, which reads as the whole list moving at random.
+ */
+export function organizationListResetKey(
+  workspaceId: string,
+  classificationEnabled: boolean,
+  sort: OrganizationSort,
+  archivedFilter: ArchivedFilter,
+  query: string,
+  folded: ReadonlySet<string>,
+): string {
+  return JSON.stringify([workspaceId, classificationEnabled, sort, archivedFilter, query, [...folded].sort()])
+}
+
+/**
+ * Header totals for one scope: what needs the user, what is executing, and how much the scope
+ * holds. Blank Sessions never count, and the archived filter decides the rest — asking to see
+ * archived rows adds them to all three numbers, so a header always describes what the list can
+ * show. The search box deliberately stays out of it: typing narrows rows, not the scope.
+ * `attention` merges the waiting prompt with both completion reminders (unviewed and the
+ * already-opened, unhandled one), so opening a Session cannot hide it.
+ */
+function scopeCounts(
+  rows: readonly Row[],
+  taskStates: ReadonlyMap<string, SessionTaskState>,
+  archivedFilter: ArchivedFilter,
+): WorkspaceHeaderCounts {
+  let running = 0,
+    attention = 0,
+    total = 0
+  for (const row of rows) {
+    if (row.summary.blank || !archivedVisible(archivedFilter, row.archived)) continue
+    total++
+    const state = taskStateOf(row, taskStates)
+    if (state === 'running') running++
+    else if (state !== 'idle') attention++
+  }
+  return { running, attention, total }
+}
+
+type ListProps = OrganizationBodyProps & {
+  workspace?: WorkspaceView
+  /** Scope used when there is no Workspace object, i.e. the reserved bucket. */
+  scopeId?: string
+  state: OrganizationClientState
+  rows: readonly Row[]
+  details: boolean
+  enabled: boolean
+  toolbarActive: boolean
+  onRefresh: () => void
+  onMutate: (operation: OrganizationMutation) => Promise<boolean>
+  /** Host-owned task markers for the rows and their group headers. */
+  taskStates: ReadonlyMap<string, SessionTaskState>
+  onAcknowledge: (sessionId: string) => void
+  onStartSession: (workspaceId: string) => void
+  /** Report a live approval/input block so the Host can persist `waiting`. */
+  onReportWaiting: (sessionId: string, waiting: boolean) => void
+  /** Tell the Host this Session was opened (`unviewed` → `unacknowledged`). */
+  onViewSession: (sessionId: string) => void
+  /** Blank Sessions already in this workspace; a new id means one was just created. */
+  blankIds: readonly string[]
+  /** Drag bag for this section's own header; absent for the synthetic bucket. */
+  workspaceDrag?: Record<string, unknown> | undefined
+  sort: OrganizationSort
+  archivedFilter: ArchivedFilter
+  query: string
+}
+function OrganizationList({
+  workspace,
+  scopeId,
+  state,
+  rows,
+  details,
+  enabled,
+  toolbarActive,
+  wide,
+  t,
+  renderSlot,
+  renderFactorySlot,
+  useContextMenu,
+  onOpenSession,
+  rememberMenu,
+  onRefresh,
+  onMutate,
+  sort,
+  archivedFilter,
+  query,
+  closeOwnedMenu,
+  taskStates,
+  onAcknowledge,
+  onStartSession,
+  blankIds,
+  onReportWaiting,
+  onViewSession,
+  workspaceDrag,
+  resolveWorkspaceMenu,
+}: ListProps) {
+  const snapshot = state.snapshot
+  const workspaceId = workspace?.workspaceId ?? scopeId ?? ''
+  const workspaceName = workspace ? workspace.title || workspace.path : t('ungroupedSessions')
+  const classificationEnabled = !!snapshot && snapshot.classificationEnabled !== false
+  const disabled = !enabled || (workspaceId !== '' && (state.status !== 'ready' || state.pending || !snapshot))
+  const [workspaceExpanded, setWorkspaceExpanded] = React.useState(true)
+  const workspaceContentId = React.useId()
+  const [dialog, setDialog] = React.useState<Dialog>()
+  /** Category whose description is open for reading; it owns no edit state. */
+  const [info, setInfo] = React.useState<TaskSet>()
+  const [drag, setDrag] = React.useState<OrganizationDrag>()
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(new Set())
+  /**
+   * Groups the reader opened on purpose. An empty category starts folded, so opening one has
+   * to be remembered somewhere other than `collapsed`, or the default would immediately win
+   * again on the next render.
+   */
+  const [opened, setOpened] = React.useState<ReadonlySet<string>>(new Set())
+  const [batchOpen, setBatchOpen] = React.useState(false)
+  const listElement = React.useRef<HTMLElement>(null)
+  const batchMenuTrigger = React.useRef<HTMLButtonElement>()
+  const batchFocusEpoch = React.useRef(0)
+  // Batch candidates are native roots, not the search/archive-filtered visible rows.
+  const batchSessionIds = React.useMemo(
+    () =>
+      rows
+        .filter(
+          (row) =>
+            row.summary.origin !== 'subagent' &&
+            !row.summary.blank &&
+            !row.archived &&
+            (row.assignment?.taskSetId ?? null) === null &&
+            row.assignment?.locked !== true,
+        )
+        .map((row) => row.summary.id),
+    [rows],
+  )
+  const unclassified = batchSessionIds.length
+  // One Session's "reclassify now" arrives from the shared Session menu. A section only
+  // answers for a Session it lists, so the Workspace that owns the row opens the dialog.
+  const reclassify = React.useSyncExternalStore(subscribeReclassify, reclassifyRequest, () => undefined)
+  const [reclassifyId, setReclassifyId] = React.useState<string>()
+  React.useEffect(() => {
+    if (reclassify === undefined) return
+    if (!rows.some((row) => row.summary.id === reclassify.sessionId)) return
+    setReclassifyId(reclassify.sessionId)
+    clearReclassify(reclassify.serial)
+  }, [reclassify, rows])
+  const scopedSessionIds = reclassifyId === undefined ? undefined : [reclassifyId]
+
+  const [dropTarget, setDropTarget] = React.useState<{ key: string; edge: OrganizationDropEdge }>()
+  const [announcement, setAnnouncement] = React.useState('')
+  /** Visible refusal (the aria status is not enough on a phone): cleared after a moment. */
+  const [refusal, setRefusal] = React.useState<OrganizationLocaleKey | undefined>(undefined)
+  /** Category that just asked for a new Session; the blank Session lands there. */
+  /**
+   * Per-category rows the reader asked to see on top of the automatic preview. `0` is the
+   * automatic preview itself, so a fold drops back to it without recomputing anything.
+   */
+  const [previewMore, setPreviewMore] = React.useState<Readonly<Record<string, number>>>({})
+  /**
+   * Titles that were already visible for a Session and then went missing. A control baseline
+   * seeds a Session's projection store from scratch and drops a cached title the block omits,
+   * so a whole list can lose its names in one step and get them back on the next frame. Such
+   * a row is "not delivered yet", not "untitled": it shows a placeholder instead.
+   */
+  const titledOnce = React.useRef<Set<string>>(new Set())
+  /** Short first-load window in which a missing title is still a pending projection. */
+  const [titlesSettled, setTitlesSettled] = React.useState(false)
+  const epoch = React.useRef(0)
+  const openBatch = () => {
+    batchFocusEpoch.current++
+    // The launching menu item disappears before Modal can restore focus. Keep our
+    // own WorkspaceHeader menu trigger, never a native/foreign sidebar element.
+    batchMenuTrigger.current =
+      listElement.current?.querySelector<HTMLButtonElement>(
+        'header[data-workspace-key] button[aria-haspopup="menu"]',
+      ) ?? undefined
+    setBatchOpen(true)
+  }
+  const changeBatchOpen = (next: boolean) => {
+    const focusEpoch = ++batchFocusEpoch.current
+    setBatchOpen(next)
+    if (!next) {
+      const generation = epoch.current
+      const trigger = batchMenuTrigger.current
+      requestAnimationFrame(() => {
+        if (enabled && generation === epoch.current && focusEpoch === batchFocusEpoch.current && trigger?.isConnected)
+          trigger.focus()
+      })
+    }
+  }
+  const dragRef = React.useRef<OrganizationDrag>()
+  const dragRevision = React.useRef(0)
+  const clearDrag = React.useCallback(() => {
+    dragRef.current = undefined
+    setDrag(undefined)
+    setDropTarget(undefined)
+  }, [])
+  /** A refusal has to be visible on a touch screen, where nothing else reports the drop. */
+  const refuse = React.useCallback(
+    (key: OrganizationLocaleKey) => {
+      setRefusal(key)
+      setAnnouncement(t(key))
+    },
+    [t],
+  )
+  React.useEffect(() => {
+    if (refusal === undefined) return
+    const timer = window.setTimeout(() => setRefusal(undefined), 4000)
+    return () => window.clearTimeout(timer)
+  }, [refusal])
+  React.useEffect(() => {
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearDrag()
+    }
+    document.addEventListener('keydown', cancel)
+    window.addEventListener('blur', clearDrag)
+    return () => {
+      epoch.current++
+      dragRef.current = undefined
+      document.removeEventListener('keydown', cancel)
+      window.removeEventListener('blur', clearDrag)
+    }
+  }, [clearDrag])
+  React.useEffect(() => {
+    if (!enabled) {
+      epoch.current++
+      setDialog(undefined)
+      setBatchOpen(false)
+      clearDrag()
+    }
+  }, [enabled, clearDrag])
+  React.useEffect(() => {
+    epoch.current++
+    clearDrag()
+    setDialog(undefined)
+    setBatchOpen(false)
+  }, [classificationEnabled, clearDrag])
+  const submit = async (operation: OrganizationMutation) => {
+    const generation = epoch.current
+    const success = await onMutate(operation)
+    if (success && generation === epoch.current) setDialog(undefined)
+    return success
+  }
+  /**
+   * Change category and placement together. `beforeSessionId` is the Session that should
+   * follow the moved one in the destination, or null for the end of the list.
+   */
+  const move = (
+    row: Row,
+    taskSetId: string | null,
+    beforeSessionId?: string | null,
+    expectedAssignmentRevision = row.assignment?.revision ?? 0,
+  ) =>
+    snapshot &&
+    submit({
+      action: 'move',
+      requestId: organizationRequestId(),
+      workspaceId,
+      sessionId: row.summary.id,
+      taskSetId,
+      expectedAssignmentRevision,
+      ...(beforeSessionId === undefined ? {} : { beforeSessionId }),
+    })
+  /**
+   * File the next Session this Workspace creates into one category. The Host applies
+   * it when the Session appears, so the row is filed from its first render.
+   */
+  const reserveCategory = (taskSetId: string) =>
+    snapshot &&
+    submit({
+      action: 'reserve-category',
+      requestId: organizationRequestId(),
+      workspaceId,
+      taskSetId,
+    })
+  const reorder = (groupId: string, offset: number) => {
+    if (!snapshot || disabled) return
+    const ids = snapshot.taskSets.map((group) => group.id),
+      index = ids.indexOf(groupId),
+      target = index + offset
+    if (target < 0 || target >= ids.length) return
+    const item = ids.splice(index, 1)[0]!
+    ids.splice(target, 0, item)
+    void submit({
+      action: 'reorder',
+      requestId: organizationRequestId(),
+      workspaceId,
+      taskSetIds: ids,
+      expectedRosterRevision: snapshot.rosterRevision,
+    })
+  }
+  const visible = React.useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase()
+    return rows.filter(
+      (row) =>
+        !row.summary.blank &&
+        archivedVisible(archivedFilter, row.archived) &&
+        (!needle || (sessionTitleOf(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
+    )
+  }, [rows, archivedFilter, query])
+  const grouped = React.useMemo(() => {
+    const validGroups = new Set(classificationEnabled ? snapshot?.taskSets.map((group) => group.id) : [])
+    const order = new Map(snapshot?.sessionOrder.map((id, index) => [id, index]))
+    const rank = (row: Row) => order.get(row.summary.id) ?? Infinity
+    const buckets = new Map<string | null, Row[]>()
+    for (const row of visible) {
+      const taskSetId = validGroups.has(row.assignment?.taskSetId ?? '') ? (row.assignment?.taskSetId ?? null) : null
+      const bucket = buckets.get(taskSetId) ?? []
+      bucket.push(row)
+      buckets.set(taskSetId, bucket)
+    }
+    for (const bucket of buckets.values())
+      bucket.sort((a, b) => {
+        // A pinned Session leads its category; the chosen order still decides inside the
+        // pinned block and inside the rest, so pinning never rewrites the owned order.
+        const pinned = Number(b.pinned) - Number(a.pinned)
+        if (pinned !== 0) return pinned
+        if (sort === 'recent') return b.summary.updatedAt - a.summary.updatedAt || rank(a) - rank(b)
+        if (sort === 'state')
+          return (
+            STATE_PRIORITY[taskStateOf(a, taskStates)] - STATE_PRIORITY[taskStateOf(b, taskStates)] ||
+            b.summary.updatedAt - a.summary.updatedAt ||
+            rank(a) - rank(b)
+          )
+        return rank(a) - rank(b)
+      })
+    return buckets
+  }, [visible, snapshot, sort, classificationEnabled, taskStates])
+  // Counts ignore the search box and the archived filter, so they are derived from every
+  // row of the scope rather than from `visible`; see `scopeCounts` for the exact rules.
+  const countsByGroup = React.useMemo(() => {
+    const validGroups = new Set(classificationEnabled ? snapshot?.taskSets.map((group) => group.id) : [])
+    const buckets = new Map<string | null, Row[]>()
+    for (const row of rows) {
+      const taskSetId = validGroups.has(row.assignment?.taskSetId ?? '') ? (row.assignment?.taskSetId ?? null) : null
+      const bucket = buckets.get(taskSetId) ?? []
+      bucket.push(row)
+      buckets.set(taskSetId, bucket)
+    }
+    const counts = new Map<string | null, WorkspaceHeaderCounts>()
+    for (const [taskSetId, members] of buckets) counts.set(taskSetId, scopeCounts(members, taskStates, archivedFilter))
+    return counts
+  }, [rows, snapshot, classificationEnabled, taskStates, archivedFilter])
+  const workspaceCounts = React.useMemo(
+    () => scopeCounts(rows, taskStates, archivedFilter),
+    [rows, taskStates, archivedFilter],
+  )
+  // One index per snapshot: the previous per-call scan rebuilt a Set and walked
+  // every assignment for each rendered group and each drag hover.
+  const groupIndex = React.useMemo(() => {
+    const valid = new Set(snapshot?.taskSets.map((group) => group.id))
+    const index = new Map<string, string | null>()
+    for (const assignment of classificationEnabled ? (snapshot?.assignments ?? []) : [])
+      index.set(assignment.sessionId, valid.has(assignment.taskSetId ?? '') ? (assignment.taskSetId as string) : null)
+    return index
+  }, [snapshot, classificationEnabled])
+  const groupOf = React.useCallback(
+    (sessionId: string): string | null => groupIndex.get(sessionId) ?? null,
+    [groupIndex],
+  )
+  /** Manual order is one owned sequence; inserting before a neighbour reorders just this list. */
+  const orderBefore = (sessionId: string, beforeSessionId: string | null) =>
+    snapshot &&
+    submit({
+      action: 'order-session',
+      requestId: organizationRequestId(),
+      workspaceId,
+      sessionId,
+      beforeSessionId,
+      expectedRevision: snapshot.revision,
+    })
+  const groupLabel = (taskSetId: string | null) =>
+    taskSetId
+      ? (snapshot?.taskSets.find((group) => group.id === taskSetId)?.name ?? t('uncategorized'))
+      : t('uncategorized')
+  /** The visible label for a row: the durable title, or the untitled / blank fallback. */
+  const rowLabel = (row: Row): string =>
+    row.summary.blank ? t('newSession') : sessionTitleOf(row.summary) || t('untitled')
+  /** Announce only what the server accepted; a refused write keeps the previous message. */
+  const announceAfter = (
+    pending: Promise<boolean> | undefined | false,
+    key: OrganizationLocaleKey,
+    params: Record<string, unknown> = {},
+  ): void => {
+    if (!pending) return
+    void pending.then((ok) => {
+      if (ok) setAnnouncement(t(key, params))
+    })
+  }
+  /**
+   * A category header accepts two payloads: another category (reorder) or a Session (move
+   * into this category). The pointer's half decides where a dragged category lands.
+   */
+  const categoryHeaderDrag = (taskSetId: string | null) => {
+    const key = `category:${taskSetId ?? 'uncategorized'}`
+    const marker =
+      dropTarget?.key === key && drag !== undefined && drag.id !== (taskSetId ?? '') ? dropTarget.edge : undefined
+    return {
+      ...(marker === undefined ? {} : { dropEdge: marker }),
+      draggable: !disabled && !!snapshot && taskSetId !== null,
+      ...(taskSetId === null
+        ? {}
+        : {
+            onDragStart: (event: React.DragEvent<HTMLElement>) => {
+              if (disabled || !snapshot) {
+                event.preventDefault()
+                return
+              }
+              const payload: OrganizationDrag = { kind: 'category', id: taskSetId, workspaceId }
+              dragRef.current = payload
+              setDrag(payload)
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData(ORGANIZATION_DRAG_MIME, writeOrganizationDrag(payload))
+            },
+            onDragEnd: clearDrag,
+          }),
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        if (disabled || dragRef.current === undefined) return
+        if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        setDropTarget({ key, edge: organizationDropEdge(rect, event.clientY) })
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => {
+        event.preventDefault()
+        const payload = readOrganizationDrag(event.dataTransfer.getData(ORGANIZATION_DRAG_MIME), workspaceId)
+        const local = dragRef.current
+        const admitted = payload !== undefined && payload.id === local?.id && payload.kind === local?.kind && !disabled
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        const edge = organizationDropEdge(rect, event.clientY)
+        clearDrag()
+        if (!admitted || payload === undefined) return
+        if (payload.kind === 'category') {
+          dropOnCategory(payload.id, taskSetId ?? '', edge)
+          return
+        }
+        if (payload.kind !== 'session') return
+        const row = rows.find((item) => item.summary.id === payload.id)
+        if (row === undefined) return
+        const destination = taskSetId
+        if (groupOf(row.summary.id) === destination) return
+        // Dropping onto a header has no row to anchor against, so the row keeps the end.
+        announceAfter(move(row, destination, null, dragRevision.current), 'moved', {
+          name: rowLabel(row),
+          group: groupLabel(destination),
+        })
+      },
+    }
+  }
+  /** The Session that follows `sessionId` inside its rendered category, or null at the end. */
+  const neighbourAfter = (sessionId: string): string | null => {
+    const members = grouped.get(groupOf(sessionId)) ?? []
+    const index = members.findIndex((row) => row.summary.id === sessionId)
+    return members[index + 1]?.summary.id ?? null
+  }
+  const dropOnRow = (draggedId: string, target: Row, edge: OrganizationDropEdge) => {
+    setDropTarget(undefined)
+    if (disabled || !snapshot || draggedId === target.summary.id) return
+    const source = rows.find((row) => row.summary.id === draggedId)
+    if (!source) return
+    // The pointer's half picks the placement, exactly like the native browser.
+    const destination = groupOf(target.summary.id)
+    // The pinned block is not a drop target: releasing over it lands at the top of the
+    // rest, so a drop can never write an order the pinned-first render would ignore.
+    const before =
+      target.pinned && !source.pinned
+        ? ((grouped.get(destination) ?? []).find((row) => !row.pinned)?.summary.id ?? null)
+        : edge === 'after'
+          ? neighbourAfter(target.summary.id)
+          : target.summary.id
+    if (groupOf(draggedId) === destination) {
+      // Under "recently updated"/"needs attention first" the visible order is not the owned
+      // order, so a reorder would write data while the list stays put: refuse it visibly.
+      if (sort !== 'manual') {
+        refuse('orderManualOnly')
+        return
+      }
+      announceAfter(orderBefore(draggedId, before), 'ordered', { name: rowLabel(source) })
+    } else {
+      // Category and placement travel together, so the row lands where it was released.
+      announceAfter(move(source, destination, before), 'moved', {
+        name: rowLabel(source),
+        group: groupLabel(destination),
+      })
+    }
+  }
+  /** Reorder categories by dropping one header onto another; `未分类` always stays last. */
+  const dropOnCategory = (draggedId: string, targetId: string, edge: OrganizationDropEdge) => {
+    setDropTarget(undefined)
+    if (!snapshot || disabled || draggedId === targetId) return
+    const order = snapshot.taskSets.map((group) => group.id)
+    const from = order.indexOf(draggedId)
+    if (from === -1) return
+    const rest = order.filter((id) => id !== draggedId)
+    const at = rest.indexOf(targetId)
+    if (at === -1) return
+    rest.splice(edge === 'after' ? at + 1 : at, 0, draggedId)
+    if (rest.every((id, index) => id === order[index])) return
+    void submit({
+      action: 'reorder',
+      requestId: organizationRequestId(),
+      workspaceId,
+      taskSetIds: rest,
+      expectedRosterRevision: snapshot.rosterRevision,
+    })
+  }
+  /** One row's drag contract: half-row placement, and the local identity fence on drop. */
+  const sessionRowDrag = (row: Row) => {
+    const key = `session:${row.summary.id}`
+    const marker = dropTarget?.key === key && drag?.id !== row.summary.id ? dropTarget.edge : undefined
+    return {
+      ...(marker === undefined ? {} : { dropEdge: marker }),
+      onDragStart: (event: React.DragEvent) => {
+        // The reserved ungrouped bucket has no Workspace object but owns its own snapshot,
+        // assignments and order, so it must stay draggable like a real Workspace.
+        if (disabled || !snapshot) {
+          event.preventDefault()
+          return
+        }
+        const payload: OrganizationDrag = { kind: 'session', id: row.summary.id, workspaceId }
+        dragRef.current = payload
+        dragRevision.current = row.assignment?.revision ?? 0
+        setDrag(payload)
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData(ORGANIZATION_DRAG_MIME, writeOrganizationDrag(payload))
+      },
+      onDragEnd: clearDrag,
+      onDragOver: (event: React.DragEvent) => {
+        if (disabled || dragRef.current?.kind !== 'session') return
+        if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        setDropTarget({ key, edge: organizationDropEdge(rect, event.clientY) })
+      },
+      onDragLeave: () => setDropTarget((current) => (current?.key === key ? undefined : current)),
+      onDrop: (event: React.DragEvent) => {
+        if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
+        event.preventDefault()
+        event.stopPropagation()
+        const payload = readOrganizationDrag(event.dataTransfer.getData(ORGANIZATION_DRAG_MIME), workspaceId)
+        if (payload?.kind !== 'session' || payload.id !== dragRef.current?.id) return
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        dropOnRow(payload.id, row, organizationDropEdge(rect, event.clientY))
+      },
+    }
+  }
+  const keyboardMove = (row: Row, direction: 'up' | 'down' | 'previous' | 'next') => {
+    if (disabled || !snapshot) return
+    const taskSetId = groupOf(row.summary.id)
+    if ((direction === 'up' || direction === 'down') && sort !== 'manual') {
+      setAnnouncement(t('orderManualOnly'))
+      return
+    }
+    if (direction === 'previous' || direction === 'next') {
+      if (!classificationEnabled) return
+      const ids = groups.map((group) => group?.id ?? null),
+        index = ids.indexOf(taskSetId),
+        target = index + (direction === 'previous' ? -1 : 1)
+      if (target < 0 || target >= ids.length) return
+      announceAfter(move(row, ids[target] ?? null), 'moved', {
+        name: rowLabel(row),
+        group: groupLabel(ids[target] ?? null),
+      })
+      return
+    }
+    const members = grouped.get(taskSetId) ?? [],
+      index = members.findIndex((item) => item.summary.id === row.summary.id),
+      neighbourIndex = index + (direction === 'up' ? -1 : 1),
+      neighbour = members[neighbourIndex]
+    if (!neighbour) return
+    // Pinned Sessions keep the top of their category, so a move across that boundary would
+    // write an order the render ignores: say why instead of silently doing nothing.
+    if (row.pinned || neighbour.pinned) {
+      setAnnouncement(t('pinnedFirst'))
+      return
+    }
+    // A keyboard move has to land on a rendered row: reveal it rather than moving focus
+    // into a row the category preview keeps folded.
+    const previewKey = taskSetId === null ? 'uncategorized' : `task-set:${taskSetId}`
+    setPreviewMore((previous) =>
+      (previous[previewKey] ?? 0) >= neighbourIndex + 1 ? previous : { ...previous, [previewKey]: neighbourIndex + 1 },
+    )
+    // Moving down places this row after the neighbour; moving up places it before.
+    const before = direction === 'up' ? neighbour.summary.id : (members[index + 2]?.summary.id ?? null)
+    announceAfter(orderBefore(row.summary.id, before), 'ordered', { name: rowLabel(row) })
+  }
+  // The browser is the only place that knows about an approval/input prompt, so it
+  // reports that live fact and the Host keeps it as `waiting`.
+  //
+  // Reporting has to converge rather than remember: the last value sent per Session
+  // suppresses a resend while the Host catches up, and the entry is forgotten as
+  // soon as the Host agrees — otherwise the same transition later (waiting → turn
+  // resumed → waiting again) would be swallowed and the amber marker would stick on
+  // the old state. A short cooldown retries a report that never landed.
+  const reported = React.useRef(new Map<string, { waiting: boolean; at: number }>())
+  React.useEffect(() => {
+    const now = Date.now()
+    for (const row of rows) {
+      const id = row.summary.id,
+        host = taskStates.get(id),
+        waiting = row.status === 'pending',
+        last = reported.current.get(id)
+      // The Host already holds this value: nothing to say, and a future identical
+      // transition must be reported again.
+      if (waiting ? host === 'waiting' : host !== 'waiting') {
+        if (last !== undefined) reported.current.delete(id)
+        continue
+      }
+      if (last?.waiting === waiting && now - last.at < WAITING_REPORT_RETRY_MS) continue
+      reported.current.set(id, { waiting, at: now })
+      onReportWaiting(id, waiting)
+    }
+    // Rows that left the list keep no entry, so the map cannot grow with history.
+    if (reported.current.size > 0) {
+      const present = new Set<string>(rows.map((row) => row.summary.id))
+      for (const id of reported.current.keys()) if (!present.has(id)) reported.current.delete(id)
+    }
+  }, [rows, taskStates, onReportWaiting])
+  // Do not add another state resolver here: the comparator must see exactly this marker.
+  const markerOf = (row: Row): SessionTaskState => taskStateOf(row, taskStates)
+  // Remember every Session whose title has been visible, and forget the ones that left the
+  // list so the set cannot grow with history.
+  React.useEffect(() => {
+    const present = new Set<string>()
+    for (const row of rows) {
+      const id = row.summary.id
+      present.add(id)
+      if (sessionTitleOf(row.summary) !== '') titledOnce.current.add(id)
+    }
+    for (const id of titledOnce.current) if (!present.has(id)) titledOnce.current.delete(id)
+  }, [rows])
+  // One timer per Workspace section, not one per row: a title that has not arrived within this
+  // window is no longer "loading" and falls back to the localized untitled label.
+  React.useEffect(() => {
+    const timer = setTimeout(() => setTitlesSettled(true), TITLE_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  /**
+   * A row whose name has not been delivered yet. The placeholder covers the first load and any
+   * later regression; a Session the Host has never named keeps the honest "Untitled" label.
+   */
+  const titlePending = (row: Row): boolean =>
+    !row.summary.blank &&
+    sessionTitleOf(row.summary) === '' &&
+    (!titlesSettled || titledOnce.current.has(row.summary.id))
+  const directRow = (row: Row) => (
+    <li key={row.summary.id} className={css.rowItem} data-row-key={`session:${row.summary.id}`}>
+      <SessionRow
+        summary={row.summary}
+        status={row.status}
+        pendingKind={row.pendingKind}
+        marker={markerOf(row)}
+        runningSubagents={row.runningSubagents}
+        pinned={row.pinned}
+        archived={row.archived}
+        {...sessionRowDrag(row)}
+        disabled={disabled}
+        orderable={!!snapshot && !row.pinned}
+        now={Date.now()}
+        titlePending={titlePending(row)}
+        t={t}
+        getTriggerProps={(target, handlers) => useContextMenu().getTriggerProps(target, handlers)}
+        renderMenuTrigger={({ target, label, className }) =>
+          renderFactorySlot('contextMenu.button', { target, label, className })
+        }
+        rememberMenu={rememberMenu}
+        onOpen={() => {
+          onViewSession(row.summary.id)
+          onOpenSession(row.summary.id)
+        }}
+        onKeyMove={(direction) => keyboardMove(row, direction)}
+        onAcknowledge={() => onAcknowledge(row.summary.id)}
+      />
+    </li>
+  )
+  const groups: readonly (TaskSet | null)[] = classificationEnabled ? [...(snapshot?.taskSets ?? []), null] : [null]
+  /**
+   * Sessions this list can actually show under each group. A blank row never renders and the
+   * archive filter decides the rest, so an empty header stays empty until the reader asks for
+   * archived rows; the search box deliberately does not participate, because typing must not
+   * fold the groups under the reader.
+   */
+  const filedByGroup = React.useMemo(() => {
+    const counts = new Map<string | null, number>()
+    for (const row of rows) {
+      if (row.summary.blank || !archivedVisible(archivedFilter, row.archived)) continue
+      const id = groupOf(row.summary.id)
+      counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
+    return counts
+  }, [rows, groupOf, archivedFilter])
+  /**
+   * The folds the list actually renders. A group nobody toggled folds itself while nothing is
+   * filed under it: an empty category is a name the reader keeps, not a row they need to see.
+   * A toggle — or the category's create icon — records the reader's intent in `opened`, so the
+   * default never overrules it.
+   */
+  const foldedIds = React.useMemo(() => {
+    const ids = new Set(collapsed)
+    if (!classificationEnabled) return ids
+    const entries: readonly (readonly [string, string | null])[] = [
+      ...(snapshot?.taskSets ?? []).map((group) => [`task-set:${group.id}`, group.id] as const),
+      ['uncategorized', null] as const,
+    ]
+    for (const [key, taskSetId] of entries) {
+      if (ids.has(key) || opened.has(key)) continue
+      if ((filedByGroup.get(taskSetId) ?? 0) === 0) ids.add(key)
+    }
+    return ids
+  }, [collapsed, opened, classificationEnabled, snapshot, filedByGroup])
+  const groupContentPrefix = React.useId()
+  // A category previews the rows a reader must see instead of its whole history. Searching
+  // and dragging both need the real list, so they bypass it. Running, waiting and unread
+  // rows raise the preview by themselves; `unacknowledged` does not, because it stays until
+  // the reader presses done and would unfold nearly every category.
+  const previewBypass = query.trim() !== '' || drag !== undefined
+  const previewOf = (id: string, members: readonly Row[]) => {
+    if (previewBypass) return { rows: members, hidden: 0, expanded: false, watermark: members.length }
+    const base = Math.max(
+      CATEGORY_PREVIEW_ROWS,
+      requiredPreview(members, (row) => {
+        if (row.pinned) return true
+        const state = taskStateOf(row, taskStates)
+        return state === 'running' || state === 'waiting' || state === 'unviewed'
+      }),
+    )
+    const watermark = Math.max(base, previewMore[id] ?? 0)
+    const rows = watermark >= members.length ? members : members.slice(0, watermark)
+    return { rows, hidden: members.length - rows.length, expanded: watermark > base, watermark }
+  }
+  const previews = new Map<string, ReturnType<typeof previewOf>>()
+  const previewFor = (id: string, members: readonly Row[]) => {
+    const cached = previews.get(id)
+    if (cached) return cached
+    const preview = previewOf(id, members)
+    previews.set(id, preview)
+    return preview
+  }
+  const rowKeys = groups.flatMap((group) => {
+    const id = group ? `task-set:${group.id}` : 'uncategorized'
+    const members = grouped.get(group?.id ?? null) ?? []
+    const preview = previewFor(id, members)
+    return [
+      ...(classificationEnabled && foldedIds.has(id)
+        ? []
+        : members.length > 0
+          ? [
+              ...preview.rows.map((row) => `session:${row.summary.id}`),
+              ...(preview.hidden > 0 || preview.expanded ? [`overflow:${id}`] : []),
+            ]
+          : [`empty:${id}`]),
+    ]
+  })
+  const now = Date.now()
+  const message = organizationMessage(state)
+  return (
+    <section
+      ref={listElement}
+      className={css.list}
+      aria-label={workspaceName}
+      data-workspace-id={workspaceId || undefined}
+      data-ungrouped={!workspace ? '' : undefined}
+      hidden={!!query.trim() && !visible.length}
+      aria-busy={state.pending}
+    >
+      <WorkspaceHeader
+        name={workspaceName}
+        {...(workspaceDrag ?? {})}
+        {...(workspace ? { path: workspace.path } : {})}
+        workspaceKey={workspaceId || 'ungrouped'}
+        contentId={workspaceContentId}
+        expanded={workspaceExpanded}
+        classificationEnabled={classificationEnabled}
+        counts={workspaceCounts}
+        active={enabled}
+        // The reserved ungrouped bucket has no Workspace object but still owns its
+        // categories, so configuration depends on a ready snapshot, not on one.
+        canConfigure={!disabled && !!snapshot}
+        configurable={!!workspace}
+        // The bucket keeps a durable classification preference under its own scope, so the
+        // switch belongs to every row that owns a snapshot rather than only to Workspaces.
+        classificationConfigurable
+        // The official ProjectRow marks the Workspace that holds the Session the main view
+        // is showing; `retainedBy.mainView` is that same fact.
+        current={rows.some((row) => (row.summary.retainedBy?.mainView ?? 0) > 0)}
+        {...(workspace && resolveWorkspaceMenu
+          ? {
+              // The synthetic bucket has no registry Workspace, so it receives no official
+              // actions; only a real one can be renamed or deleted through the shared menu.
+              resolveOfficialMenu: () =>
+                resolveWorkspaceMenu({
+                  kind: 'workspace',
+                  value: {
+                    workspaceId: workspaceId as WorkspaceMenuTarget['value']['workspaceId'],
+                    path: workspace.path,
+                    displayTitle: workspaceName,
+                  },
+                }),
+            }
+          : {})}
+        labels={{
+          expand: t('expandWorkspace', { name: workspaceName }),
+          collapse: t('collapseWorkspace', { name: workspaceName }),
+          menu: t('workspaceMenu', { name: workspaceName }),
+          newSession: t('newSession'),
+          newCategory: t('create'),
+          organize: t('organizeUncategorized'),
+          classificationOn: t('enableClassification', { name: workspaceName }),
+          classificationOff: t('disableClassification', { name: workspaceName }),
+          countsDescription: t('workspaceCounts', { ...workspaceCounts }),
+        }}
+        onToggle={() => {
+          setWorkspaceExpanded((value) => !value)
+          clearDrag()
+          setDialog(undefined)
+          closeOwnedMenu()
+        }}
+        onClassificationChange={(value) => {
+          // The reserved bucket persists its preference under its own scope id, so only a
+          // missing snapshot blocks the switch; it never needed a Workspace object.
+          if (snapshot)
+            void submit({
+              action: 'set-workspace-classification',
+              workspaceId,
+              enabled: value,
+              requestId: organizationRequestId(),
+              expectedRevision: snapshot.revision,
+            })
+        }}
+        {...(workspace ? { onCreateSession: () => onStartSession(workspaceId) } : {})}
+        {...(classificationEnabled
+          ? {
+              onCreateCategory: () => {
+                setWorkspaceExpanded(true)
+                setDialog({ kind: 'create', rosterRevision: snapshot!.rosterRevision })
+              },
+            }
+          : {})}
+        // Batch filing needs the categories it files into: with classification off the
+        // Host refuses it, so the item would only be a dead control in the menu.
+        organize={classificationEnabled && unclassified > 0 ? { count: unclassified, open: openBatch } : undefined}
+
+        extraActions={
+          classificationEnabled &&
+          snapshot &&
+          state.status === 'ready' &&
+          (unclassified > 0 || batchOpen || scopedSessionIds !== undefined)
+            ? renderSlot(ORGANIZATION_TOOLBAR, {
+                workspaceId,
+                active: toolbarActive,
+                wide,
+                unclassified,
+                sessionIds: scopedSessionIds ?? batchSessionIds,
+                ...(scopedSessionIds === undefined ? {} : { reclassify: true }),
+                open: batchOpen || scopedSessionIds !== undefined,
+                onOpenChange: (next: boolean) => {
+                  if (!next) setReclassifyId(undefined)
+                  changeBatchOpen(next)
+                },
+                onApplied: onRefresh,
+              })
+            : undefined
+        }
+      />
+      <p className={css.srOnly} role="status" aria-live="polite">
+        {announcement}
+      </p>
+      {refusal !== undefined && (
+        <p className={css.refusal} role="alert">
+          {t(refusal)}
+        </p>
+      )}
+      {workspaceExpanded && workspace && message && (
+        <p className={css.notice} role={state.status === 'failed' || state.status === 'invalid' ? 'alert' : 'status'}>
+          {t(message)}
+          {!state.pending && (
+            <Button size="sm" disabled={!enabled} onClick={onRefresh}>
+              {t('refresh')}
+            </Button>
+          )}
+        </p>
+      )}
+      {workspaceExpanded && (
+        <div id={workspaceContentId} className={css.workspaceContents}>
+          <div className={css.treeMotion}>
+            <AnimatedRows
+              className={css.groupList}
+              rowKeys={rowKeys}
+              ready={enabled && state.status === 'ready' && !state.pending && !drag}
+              resetKey={organizationListResetKey(
+                workspaceId,
+                classificationEnabled,
+                sort,
+                archivedFilter,
+                query,
+                foldedIds,
+              )}
+            >
+              {classificationEnabled ? (
+                groups.map((group, index) => {
+                  const id = group ? `task-set:${group.id}` : 'uncategorized',
+                    name = group?.name ?? t('uncategorized'),
+                    members = grouped.get(group?.id ?? null) ?? [],
+                    folded = foldedIds.has(id)
+                  return (
+                    <section
+                      key={id}
+                      className={css.group}
+                      data-task-set-id={group?.id ?? ''}
+                      data-drop-active={drag?.kind === 'session' ? '' : undefined}
+                      data-drop-group={
+                        drag?.kind === 'session' && groupOf(drag.id) !== (group?.id ?? null) ? '' : undefined
+                      }
+                    >
+                      <GroupHeader
+                        name={name}
+                        description={group?.description}
+                        expanded={!folded}
+                        contentId={`${groupContentPrefix}-${index}`}
+                        groupKey={id}
+                        counts={countsByGroup.get(group?.id ?? null) ?? EMPTY_COUNTS}
+                        enabled={enabled}
+                        disabled={disabled}
+                        canMoveEarlier={index > 0}
+                        canMoveLater={index < (snapshot?.taskSets.length ?? 0) - 1}
+                        t={t}
+                        onToggle={() => {
+                          // The rendered state decides the next one, so the empty-group
+                          // default is a real toggle and not a one-way trip.
+                          const fold = !folded
+                          setCollapsed((previous) => {
+                            const next = new Set(previous)
+                            if (fold) next.add(id)
+                            else next.delete(id)
+                            return next
+                          })
+                          setOpened((previous) => {
+                            const next = new Set(previous)
+                            if (fold) next.delete(id)
+                            else next.add(id)
+                            return next
+                          })
+                        }}
+                        onCreate={() => {
+                          setCollapsed((previous) => {
+                            const next = new Set(previous)
+                            next.delete(id)
+                            return next
+                          })
+                          // Creating in an empty category is an explicit open: the new
+                          // Session must land in a group the reader can see.
+                          setOpened((previous) => {
+                            const next = new Set(previous)
+                            next.add(id)
+                            return next
+                          })
+                          // The Host files the Session it creates next; nothing here
+                          // waits for a blank row and moves it afterwards, so the new
+                          // Session is never briefly unfiled.
+                          if (group) void reserveCategory(group.id)
+                          onStartSession(workspaceId)
+                        }}
+                        onEdit={
+                          group
+                            ? () => setDialog({ kind: 'edit', group, rosterRevision: snapshot!.rosterRevision })
+                            : undefined
+                        }
+                        onShowInfo={group?.description ? () => setInfo(group) : undefined}
+                        onDelete={
+                          group
+                            ? () => setDialog({ kind: 'delete', group, rosterRevision: snapshot!.rosterRevision })
+                            : undefined
+                        }
+                        onReorder={(direction) => group && reorder(group.id, direction)}
+                        {...categoryHeaderDrag(group?.id ?? null)}
+                      />
+                      {!folded && (
+                        <ul id={`${groupContentPrefix}-${index}`} className={css.rows} aria-label={name}>
+                          {previewFor(id, members).rows.map((row) => (
+                            <li key={row.summary.id} className={css.rowItem} data-row-key={`session:${row.summary.id}`}>
+                              <SessionRow
+                                summary={row.summary}
+                                status={row.status}
+                                pendingKind={row.pendingKind}
+                                marker={markerOf(row)}
+                                runningSubagents={row.runningSubagents}
+                                pinned={row.pinned}
+                                archived={row.archived}
+                                {...sessionRowDrag(row)}
+                                disabled={disabled}
+                                orderable={!!snapshot && !row.pinned}
+                                now={now}
+                                titlePending={titlePending(row)}
+                                t={t}
+                                getTriggerProps={(target, handlers) =>
+                                  useContextMenu().getTriggerProps(target, handlers)
+                                }
+                                renderMenuTrigger={({ target, label, className }) =>
+                                  renderFactorySlot('contextMenu.button', { target, label, className })
+                                }
+                                rememberMenu={rememberMenu}
+                                onOpen={() => {
+                                  onViewSession(row.summary.id)
+                                  onOpenSession(row.summary.id)
+                                }}
+                                onKeyMove={(direction) => keyboardMove(row, direction)}
+                                onAcknowledge={() => onAcknowledge(row.summary.id)}
+                              />
+                              {details && (
+                                <div className={css.secondary}>
+                                  {renderSlot(ORGANIZATION_SECONDARY, {
+                                    sessionId: row.summary.id,
+                                    workspaceId,
+                                    taskSetId: group?.id ?? null,
+                                  })}
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                          {!members.length && (
+                            <li className={css.emptyGroup} data-row-key={`empty:${id}`}>
+                              {query.trim() ? t('noMatch') : t('emptyGroup')}
+                            </li>
+                          )}
+                          {members.length > 0 &&
+                            (() => {
+                              const preview = previewFor(id, members)
+                              if (preview.hidden === 0 && !preview.expanded) return null
+                              const next =
+                                preview.hidden <= CATEGORY_PREVIEW_ROWS
+                                  ? Infinity
+                                  : preview.watermark + CATEGORY_PREVIEW_ROWS
+                              return (
+                                <li className={css.overflowItem} data-row-key={`overflow:${id}`}>
+                                  <button
+                                    type="button"
+                                    className={css.overflow}
+                                    aria-expanded={preview.expanded}
+                                    onClick={() =>
+                                      setPreviewMore((previous) => ({
+                                        ...previous,
+                                        [id]: preview.expanded ? 0 : next,
+                                      }))
+                                    }
+                                  >
+                                    {preview.expanded ? t('showLess') : t('showMore', { n: preview.hidden })}
+                                  </button>
+                                </li>
+                              )
+                            })()}
+                        </ul>
+                      )}
+                    </section>
+                  )
+                })
+              ) : (
+                <ul className={css.rows} aria-label={workspaceName}>
+                  {previewFor('uncategorized', grouped.get(null) ?? []).rows.map(directRow)}
+                  {!visible.length && (
+                    <li className={css.emptyGroup} data-row-key="empty:uncategorized">
+                      {query.trim() ? t('noMatch') : t('emptyWorkspace')}
+                    </li>
+                  )}
+                  {(() => {
+                    const preview = previewFor('uncategorized', grouped.get(null) ?? [])
+                    if (preview.hidden === 0 && !preview.expanded) return null
+                    const next =
+                      preview.hidden <= CATEGORY_PREVIEW_ROWS ? Infinity : preview.watermark + CATEGORY_PREVIEW_ROWS
+                    return (
+                      <li className={css.overflowItem} data-row-key="overflow:uncategorized">
+                        <button
+                          type="button"
+                          className={css.overflow}
+                          aria-expanded={preview.expanded}
+                          onClick={() =>
+                            setPreviewMore((previous) => ({
+                              ...previous,
+                              uncategorized: preview.expanded ? 0 : next,
+                            }))
+                          }
+                        >
+                          {preview.expanded ? t('showLess') : t('showMore', { n: preview.hidden })}
+                        </button>
+                      </li>
+                    )
+                  })()}
+                </ul>
+              )}
+            </AnimatedRows>
+          </div>
+        </div>
+      )}
+      {dialog && enabled && snapshot && classificationEnabled && workspaceExpanded && (
+        <OrganizationDialog
+          key={dialog.kind + ('group' in dialog ? dialog.group.id : '')}
+          dialog={dialog}
+          snapshot={snapshot}
+          disabled={disabled}
+          t={t}
+          close={() => {
+            epoch.current++
+            setDialog(undefined)
+          }}
+          submit={submit}
+        />
+      )}
+      {info && enabled && (
+        <Modal
+          open
+          onClose={() => setInfo(undefined)}
+          closeLabel={t('close')}
+          title={info.name}
+          className={css.dialog}
+          contentClassName={css.dialogContent}
+        >
+          <p className={css.description}>{info.description}</p>
+        </Modal>
+      )}
+    </section>
+  )
+}
+function OrganizationDialog({
+  dialog,
+  snapshot,
+  disabled,
+  t,
+  close,
+  submit,
+}: {
+  dialog: Dialog
+  snapshot: OrganizationSnapshot
+  disabled: boolean
+  t: OrganizationBodyProps['t']
+  close: () => void
+  submit: (operation: OrganizationMutation) => Promise<boolean>
+}) {
+  const [name, setName] = React.useState('group' in dialog ? dialog.group.name : '')
+  const [description, setDescription] = React.useState('group' in dialog ? dialog.group.description : '')
+  const valid = validTaskSetDraft({ name, description })
+  const title = t(dialog.kind === 'create' ? 'create' : dialog.kind === 'edit' ? 'edit' : 'delete')
+  const commit = () => {
+    if (disabled) return
+    if (dialog.kind === 'delete') {
+      void submit({
+        action: 'delete',
+        requestId: organizationRequestId(),
+        workspaceId: snapshot.workspaceId,
+        taskSetId: dialog.group.id,
+        expectedRosterRevision: dialog.rosterRevision,
+      })
+      return
+    }
+    if (!valid) return
+    const common = {
+      requestId: organizationRequestId(),
+      workspaceId: snapshot.workspaceId,
+      draft: { name, description },
+      expectedRosterRevision: dialog.rosterRevision,
+    }
+    void submit(
+      dialog.kind === 'create'
+        ? { ...common, action: 'create' }
+        : { ...common, action: 'update', taskSetId: dialog.group.id },
+    )
+  }
+  return (
+    <Modal
+      open
+      onClose={close}
+      closeLabel={t('close')}
+      title={title}
+      className={css.dialog}
+      contentClassName={css.dialogContent}
+      {...(dialog.kind === 'delete' ? { description: t('deleteHint') } : {})}
+      footer={
+        <>
+          <Button disabled={disabled} onClick={close}>
+            {t('cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={disabled || ((dialog.kind === 'create' || dialog.kind === 'edit') && !valid)}
+            onClick={commit}
+          >
+            {disabled ? t('busy') : title}
+          </Button>
+        </>
+      }
+    >
+      {dialog.kind !== 'delete' && (
+        <div className={css.fields}>
+          <label className={css.field}>
+            {t('name')}
+            <Input
+              className={css.input}
+              data-modal-autofocus
+              value={name}
+              maxLength={ORGANIZATION_LIMITS.name}
+              disabled={disabled}
+              placeholder={t('namePlaceholder')}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className={css.field}>
+            {t('description')}
+            <Input
+              className={css.input}
+              value={description}
+              maxLength={ORGANIZATION_LIMITS.description}
+              disabled={disabled}
+              placeholder={t('descriptionPlaceholder')}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </label>
+          <p className={css.hint}>{t('draftRules')}</p>
+        </div>
+      )}
+    </Modal>
+  )
+}

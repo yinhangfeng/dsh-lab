@@ -1,0 +1,33 @@
+/*
+ * The Host's own return-to-bottom control, which shares the DevKit question control's
+ * column. Both float over the transcript, so both are dimmed until reached for — the
+ * posture the phone's corner controls already take.
+ *
+ * The chat view gives that button no data attribute and its class names are build-hashed,
+ * so its accessible name is the only stable handle. That name is the Host's own
+ * `chat.toBottom` copy, listed here for both supported locales. If upstream rewords it,
+ * this rule stops applying and the button simply stays opaque: a lost cosmetic tweak,
+ * never a broken control.
+ *
+ * The treatment matches the DevKit control beside it — a translucent fill over a blurred
+ * backdrop, solid again while a pointer, a keyboard or a finger is on it.
+ *
+ * `:has()` keeps the dimming tied to this module actually drawing its seat. With the
+ * module switched off — or on a screen that draws nothing — the Host's control is
+ * untouched.
+ */
+body:has([data-dev-kit='question-jump']) button[aria-label='回到底部'],
+body:has([data-dev-kit='question-jump']) button[aria-label='Back to bottom'] {
+  background: color-mix(in srgb, var(--dsw-alias-button-floating-fill) 72%, transparent);
+  backdrop-filter: blur(10px);
+  transition: background 120ms var(--ds-ease-in-out, ease);
+}
+
+body:has([data-dev-kit='question-jump']) button[aria-label='回到底部']:hover,
+body:has([data-dev-kit='question-jump']) button[aria-label='回到底部']:focus-visible,
+body:has([data-dev-kit='question-jump']) button[aria-label='回到底部']:active,
+body:has([data-dev-kit='question-jump']) button[aria-label='Back to bottom']:hover,
+body:has([data-dev-kit='question-jump']) button[aria-label='Back to bottom']:focus-visible,
+body:has([data-dev-kit='question-jump']) button[aria-label='Back to bottom']:active {
+  background: var(--dsw-alias-button-floating-fill);
+}

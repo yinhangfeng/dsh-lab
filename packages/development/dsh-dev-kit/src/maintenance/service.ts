@@ -1,0 +1,743 @@
+/**
+ * Idle-window Host restart.
+ *
+ * The service decides, in-process, whether the Host is idle inside the configured
+ * window, then asks the restart ladder for the safest available action. Everything
+ * irreversible is delegated to an injected runtime, so the decision path stays testable
+ * and no test can restart a Host.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { RestartMethodName, IdleRestartConfig } from './config.js'
+import { describeTopology, type LaunchTopology } from './topology.js'
+import { describeAction, planRestart, type RestartAction } from './ladder.js'
+import { evaluateIdle, type IdleSignals, type IdleVerdict } from './idle.js'
+import { decide, type Decision, type DecisionState } from './state.js'
+import { localClock } from './window.js'
+import { describeTiming, occurrenceWindow, validateTiming, type OccurrenceWindow } from './timing.js'
+import { MaintenanceJournal, planIdFor, type MaintenanceRecord } from './journal.js'
+
+const MINUTE = 60_000
+/** Delay before the single late loopback probe that follows a boot-time reconciliation. */
+const LATE_VERIFY_MS = 5_000
+/** Bounded re-probes after boot: long enough to outlast a slow start, short enough to stay cheap. */
+const LATE_VERIFY_ATTEMPTS = 12
+/** Grace for the HTTP response of a manual restart before the process is replaced. */
+const MANUAL_RESTART_DELAY_MS = 150
+/**
+ * A committed restart that has not replaced the process by now is treated as failed.
+ * Without this the plan stays pending forever and every later check returns
+ * `wait: plan-pending` until the Host is restarted by hand.
+ */
+const RESTART_WATCHDOG_MS = 60_000
+
+/** Everything irreversible or clock-dependent, injected so tests stay inert. */
+export interface MaintenanceRuntime {
+  now(): number
+  topology(): Promise<LaunchTopology>
+  /** Which service manager knows the unit; undefined when neither does. */
+  scope(unit: string): Promise<'user' | 'system' | undefined>
+  identity(): { pid: number; execPath: string; argv: readonly string[]; env: NodeJS.ProcessEnv }
+  /** Explicit `false` means the helper could not be started at all. */
+  spawn(argv: readonly string[]): boolean | void
+  exit(code: number): void
+  execve(execPath: string, argv: readonly string[], env: NodeJS.ProcessEnv): boolean
+  /** Flush durable Session state before a self-replacement or exit. */
+  flush(): Promise<void>
+  /** Loopback HTTP status, or undefined when nothing answered. */
+  health(): Promise<string | undefined>
+  /** The Host zone used when the timing block names none; omitted in tests that pass a zone. */
+  hostTimeZone?(): string
+}
+
+export type CheckTrigger = 'startup' | 'timer' | 'manual'
+
+/** Outcome of an explicit restart request. */
+export type RestartRequestResult =
+  | { ok: true; planId: string; action: string }
+  | { ok: false; code: 'config' | 'refused' | 'busy' | 'plan-failed'; reason: string }
+
+export interface MaintenanceStatus {
+  schemaVersion: 1
+  enabled: boolean
+  dryRun: boolean
+  method: RestartMethodName
+  configError: string | null
+  timing: string
+  windowMinutes: number
+  window: { open: boolean; occurrenceId: string | null; closesInMs: number | null }
+  topology: string | null
+  wouldRestartVia: string | null
+  idle: { idle: boolean; reasons: string[] } | null
+  state: { idleSince: string | null; lastRestartAt: string | null; pendingPlanId: string | null }
+  lastCheckAt: string | null
+  nextCheckAt: string | null
+  lastDecision: { action: string; reason: string } | null
+  lastRestart: { planId: string; startedAt: string; status: string } | null
+}
+
+interface JobsLike {
+  list(caller?: unknown): readonly { status?: string }[]
+}
+interface TerminalsLike {
+  list(owner: Agent): readonly unknown[]
+}
+interface ScheduleLike {
+  list(request?: unknown): unknown
+}
+
+function countRunningJobs(ctx: Context): number {
+  const jobs = ctx.get('jobs') as JobsLike | undefined
+  if (jobs === undefined || typeof jobs.list !== 'function') return 0
+  try {
+    return jobs.list().filter((job) => job.status === 'running' || job.status === 'stopping').length
+  } catch {
+    return 0
+  }
+}
+
+function countLiveTerminals(ctx: Context, agents: readonly Agent[]): number {
+  const terminals = ctx.get('terminals') as TerminalsLike | undefined
+  if (terminals === undefined || typeof terminals.list !== 'function') return 0
+  let total = 0
+  for (const agent of agents) {
+    try {
+      total += terminals.list(agent).length
+    } catch {
+      // Owner-scoped listing may reject for an Agent that owns nothing; that is not a signal.
+    }
+  }
+  return total
+}
+
+async function nextScheduledIn(ctx: Context, now: number): Promise<number | null> {
+  const schedule = ctx.get('schedule') as ScheduleLike | undefined
+  if (schedule === undefined || typeof schedule.list !== 'function') return null
+  try {
+    const listed = await schedule.list({ limit: 500 })
+    const tasks = (listed as { tasks?: unknown } | null)?.tasks
+    if (!Array.isArray(tasks)) return null
+    let next: number | null = null
+    for (const task of tasks) {
+      const at = (task as { scheduledAt?: unknown }).scheduledAt
+      if (typeof at !== 'string') continue
+      const instant = Date.parse(at)
+      if (!Number.isFinite(instant) || instant <= now) continue
+      if (next === null || instant < next) next = instant
+    }
+    return next === null ? null : next - now
+  } catch {
+    return null
+  }
+}
+
+export class IdleRestartService {
+  private state: DecisionState = {
+    lastRestartAt: null,
+    idleSince: null,
+    pendingPlanId: null,
+    lastOccurrenceId: null,
+  }
+  /** `every` and `after` count from when this configuration was first evaluated. */
+  private readonly anchor = Date.now()
+  private lastRestartDayKey: string | null = null
+  private lastDecision: Decision | undefined
+  private lastAction: RestartAction | undefined
+  private lastWindow: OccurrenceWindow | undefined
+  private lastIdle: IdleVerdict | undefined
+  private lastCheckAt: number | undefined
+  private nextCheckAt: number | undefined
+  private topology: LaunchTopology | undefined
+  private timer: ReturnType<typeof setInterval> | undefined
+  private lastRestart: { planId: string; startedAt: string; status: string } | undefined
+  /** Committed restart awaiting an effect; released on failure, never on success. */
+  private pendingRestart: { planId: string; release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
+  private stopped = false
+  private readonly journal: MaintenanceJournal
+
+  /**
+   * @param readConfig - live configuration reader. The settings form commits volatile
+   * values into the running reference, so every decision reads the current values
+   * instead of a snapshot taken when the plugin loaded.
+   */
+  constructor(
+    private readonly ctx: Context,
+    private readonly readConfig: () => IdleRestartConfig,
+    private readonly runtime: MaintenanceRuntime,
+    journalDirectory: string,
+  ) {
+    this.journal = new MaintenanceJournal(journalDirectory)
+  }
+
+  private get config(): IdleRestartConfig {
+    return this.readConfig()
+  }
+
+  private get configError(): string | undefined {
+    return this.validateConfig()
+  }
+
+  private validateConfig(): string | undefined {
+    return validateTiming(this.config.timing)
+  }
+
+  /** Reconcile the previous process, then arm the poll timer when the row is enabled. */
+  async start(): Promise<void> {
+    if (this.configError !== undefined) {
+      this.ctx.logger.warn(`Dev Kit idle restart disabled: ${this.configError}`)
+      return
+    }
+    await this.reconcile()
+    if (this.config.enabled) this.arm()
+  }
+
+  /**
+   * Re-read configuration after a settings write.
+   *
+   * A disabled or invalid row stops polling; a changed interval re-arms the timer so the
+   * next check reflects the new value instead of the one loaded with the plugin.
+   */
+  configChanged(): void {
+    const error = this.configError
+    if (error !== undefined) {
+      this.stop()
+      this.ctx.logger.warn(`Dev Kit idle restart disabled: ${error}`)
+      return
+    }
+    if (!this.config.enabled) {
+      this.stop()
+      this.ctx.logger.info('Dev Kit idle restart disabled by settings')
+      return
+    }
+    this.arm()
+  }
+
+  private arm(): void {
+    if (this.stopped) return
+    this.stop()
+    this.timer = setInterval(
+      () => {
+        void this.check('timer').catch(() => {
+          this.ctx.logger.warn('Dev Kit idle restart check failed')
+        })
+      },
+      Math.max(1, this.config.checkIntervalMinutes) * MINUTE,
+    )
+    this.timer.unref?.()
+  }
+
+  /** Disarm the poll timer; idempotent and safe to call from teardown. */
+  stop(): void {
+    if (this.timer !== undefined) clearInterval(this.timer)
+    this.timer = undefined
+  }
+
+  /** Final teardown: no later timer callback may act. */
+  dispose(): void {
+    this.stopped = true
+    this.stop()
+    if (this.pendingRestart !== undefined) this.abandon(this.pendingRestart.planId, 'disposed')
+  }
+
+  /**
+   * Reconcile the previous process.
+   *
+   * A completed journal record still counts against the daily cap: restarting the Host
+   * for any other reason must not hand out a second idle restart that day.
+   */
+  private async reconcile(): Promise<void> {
+    const [latest] = await this.journal.recent(1)
+    const pending = await this.journal.readPendingPlan()
+
+    const known = [latest?.started_at, pending?.started_at]
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => Date.parse(value))
+      .filter((value) => Number.isFinite(value))
+    if (known.length > 0) {
+      const last = Math.max(...known)
+      this.state = { ...this.state, lastRestartAt: last }
+      this.lastRestartDayKey = localClock(new Date(last), this.config.timing.timeZone).dayKey
+    }
+    if (latest !== undefined) {
+      this.lastRestart = { planId: latest.plan_id, startedAt: latest.started_at, status: latest.status }
+    }
+
+    if (pending === undefined) return
+    const health = await this.runtime.health().catch(() => undefined)
+    const record: MaintenanceRecord = {
+      ...pending,
+      status: 'completed',
+      steps: [
+        ...pending.steps,
+        {
+          kind: 'verify',
+          ok: health !== undefined,
+          detail: health ?? 'new process is running; nothing accepts connections yet',
+          at: new Date(this.runtime.now()).toISOString(),
+        },
+      ],
+    }
+    this.lastRestart = { planId: record.plan_id, startedAt: record.started_at, status: record.status }
+    await this.journal.completePlan(record).catch(() => {
+      this.ctx.logger.warn('Dev Kit idle restart could not record the reconciled plan')
+    })
+    // The plugin loads before the web server listens, so a failed first probe is expected.
+    // One late probe turns "not serving yet" into real evidence without delaying boot.
+    if (health === undefined) this.scheduleLateVerify(record, 1)
+  }
+
+  /**
+   * Re-probe after boot.
+   *
+   * The plugin loads before the web server listens, so the first probe cannot succeed. A short
+   * bounded retry replaces that failing step with real evidence instead of leaving a journal that
+   * always claims the restart was never verified.
+   */
+  private scheduleLateVerify(record: MaintenanceRecord, attempt: number): void {
+    const timer = setTimeout(() => {
+      void this.runtime
+        .health()
+        .catch(() => undefined)
+        .then(async (detail) => {
+          if (detail === undefined) {
+            if (attempt < LATE_VERIFY_ATTEMPTS) this.scheduleLateVerify(record, attempt + 1)
+            return
+          }
+          const verified: MaintenanceRecord = {
+            ...record,
+            // Replace the failed boot probe: one verdict per restart, not a history of retries.
+            steps: [
+              ...record.steps.filter((step) => step.kind !== 'verify'),
+              { kind: 'verify', ok: true, detail, at: new Date(this.runtime.now()).toISOString() },
+            ],
+          }
+          await this.journal.rewriteJournal(verified).catch(() => undefined)
+        })
+    }, LATE_VERIFY_MS)
+    timer.unref?.()
+  }
+
+  private async currentTopology(): Promise<LaunchTopology> {
+    this.topology ??= await this.runtime.topology()
+    return this.topology
+  }
+
+  private async gatherSignals(now: number): Promise<IdleSignals> {
+    const agents = this.ctx.get('agents')?.list() ?? []
+    return {
+      runningAgents: agents.filter((agent) => agent.status === 'running').length,
+      runningJobs: this.config.countJobsAsBusy ? countRunningJobs(this.ctx) : 0,
+      liveTerminals: this.config.countTerminalsAsBusy ? countLiveTerminals(this.ctx, agents) : 0,
+      nextScheduledInMs: await nextScheduledIn(this.ctx, now),
+    }
+  }
+
+  /**
+   * One decision step.
+   * @param trigger - why the check ran; logged with the decision.
+   * @returns the decision taken, after any action it implied.
+   */
+  async check(trigger: CheckTrigger = 'manual'): Promise<Decision> {
+    if (this.configError !== undefined) return { action: 'skip', reason: `config:${this.configError}` }
+    if (this.stopped) return { action: 'skip', reason: 'stopped' }
+    if (!this.config.enabled) return { action: 'skip', reason: 'disabled' }
+
+    const now = this.runtime.now()
+    const topology = await this.currentTopology()
+    const signals = await this.gatherSignals(now)
+    const window = occurrenceWindow(
+      this.config.timing,
+      now,
+      this.config.windowMinutes,
+      this.anchor,
+      this.runtime.hostTimeZone?.() ?? '',
+    )
+    const idle = evaluateIdle(signals, {
+      countJobs: this.config.countJobsAsBusy,
+      countTerminals: this.config.countTerminalsAsBusy,
+      skipIfScheduledWithinMs: this.config.skipIfScheduledWithinMinutes,
+    })
+    const todayKey = localClock(new Date(now), this.config.timing.timeZone).dayKey
+    const stepped = decide({
+      now,
+      window,
+      idle,
+      state: this.state,
+      policy: {
+        graceMs: this.config.graceMinutes * MINUTE,
+        cooldownMs: this.config.cooldownMinutes * MINUTE,
+        oncePerDay: this.config.oncePerDay,
+        timeZone: this.config.timing.timeZone,
+      },
+      lastRestartDayKey: this.lastRestartDayKey,
+      todayKey,
+      occurrenceId: window.occurrenceId,
+    })
+
+    this.state = stepped.state
+    this.lastDecision = stepped.decision
+    this.lastWindow = window
+    this.lastIdle = idle
+    this.lastCheckAt = now
+    this.nextCheckAt = now + Math.max(1, this.config.checkIntervalMinutes) * MINUTE
+
+    if (stepped.decision.action !== 'restart') {
+      this.ctx.logger.info(`Dev Kit idle restart: ${stepped.decision.action} (${stepped.decision.reason}) [${trigger}]`)
+      await this.recordDecision(stepped.decision, window, idle, topology, trigger)
+      return stepped.decision
+    }
+    await this.recordDecision(stepped.decision, window, idle, topology, trigger)
+    await this.restart(now, topology, window, signals)
+    return stepped.decision
+  }
+
+  /** Durable, level-independent decision line; outside-window checks stay quiet. */
+  private async recordDecision(
+    decision: Decision,
+    window: OccurrenceWindow,
+    idle: IdleVerdict,
+    topology: LaunchTopology,
+    trigger: CheckTrigger,
+  ): Promise<void> {
+    const noteworthy = decision.action !== 'skip' || window.open
+    if (!noteworthy) return
+    const field = (value: string): string => value.replace(/\s+/g, '_')
+    const line = [
+      new Date(this.runtime.now()).toISOString(),
+      decision.action,
+      field(decision.reason),
+      `window=${window.open ? 'in' : 'out'}`,
+      `minute=${window.minuteOfDay}`,
+      `idle=${idle.reasons.length === 0 ? '-' : idle.reasons.join(',')}`,
+      `topology=${field(describeTopology(topology))}`,
+      `trigger=${trigger}`,
+    ].join(' ')
+    await this.journal.appendDecision(line).catch(() => {
+      this.ctx.logger.warn('Dev Kit idle restart could not append its decision log')
+    })
+  }
+
+  private async restart(
+    now: number,
+    topology: LaunchTopology,
+    window: OccurrenceWindow,
+    signals: IdleSignals,
+  ): Promise<void> {
+    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
+    const effectiveTopology: LaunchTopology =
+      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
+    const identity = this.runtime.identity()
+    const action = planRestart({
+      topology: effectiveTopology,
+      method: this.config.method,
+      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
+      restartDelaySeconds: this.config.restartDelaySeconds,
+      pid: identity.pid,
+      execPath: identity.execPath,
+      argv: identity.argv,
+    })
+    this.lastAction = action
+
+    if (action.method === 'refuse') {
+      this.ctx.logger.warn(`Dev Kit idle restart refused: ${action.reason} [${describeTopology(topology)}]`)
+      return
+    }
+    if (this.config.dryRun) {
+      this.ctx.logger.info(`Dev Kit idle restart dry run: would ${describeAction(action)}`)
+      return
+    }
+
+    const claims = this.config.holdMaintenance ? await this.claimAgents() : { ok: true, release: () => {} }
+    if (!claims.ok) {
+      this.ctx.logger.info('Dev Kit idle restart postponed: an Agent started working')
+      return
+    }
+
+    const planId = await this.writePlan({
+      now,
+      action,
+      topology,
+      signals,
+      trigger: 'window',
+      windowLabel: `${window.occurrenceId ?? 'none'}+${this.config.windowMinutes}m`,
+    })
+    if (planId === undefined) {
+      claims.release()
+      return
+    }
+    this.commitRestartState(planId, now, window.occurrenceId, claims.release)
+    this.perform(action, identity, planId)
+  }
+
+  /**
+   * Restart on explicit request instead of on an idle window.
+   *
+   * The window, grace, cooldown, daily cap, `enabled` and `dryRun` do not gate an explicit
+   * request: the user asked for this restart. Topology refusals still apply, and running work
+   * needs `force` so a click cannot silently interrupt a turn.
+   * @param force - allow the restart while Agents, jobs or terminals are busy.
+   * @returns the accepted plan, or the refusal a caller must show instead of restarting.
+   */
+  async requestRestart(force: boolean): Promise<RestartRequestResult> {
+    if (this.configError !== undefined) return { ok: false, code: 'config', reason: this.configError }
+    const now = this.runtime.now()
+    const topology = await this.currentTopology()
+    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
+    const effectiveTopology: LaunchTopology =
+      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
+    const identity = this.runtime.identity()
+    const action = planRestart({
+      topology: effectiveTopology,
+      method: this.config.method,
+      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
+      restartDelaySeconds: this.config.restartDelaySeconds,
+      pid: identity.pid,
+      execPath: identity.execPath,
+      argv: identity.argv,
+    })
+    this.lastAction = action
+    if (action.method === 'refuse') return { ok: false, code: 'refused', reason: action.reason }
+
+    const signals = await this.gatherSignals(now)
+    const idle = evaluateIdle(signals, {
+      countJobs: this.config.countJobsAsBusy,
+      countTerminals: this.config.countTerminalsAsBusy,
+      skipIfScheduledWithinMs: this.config.skipIfScheduledWithinMinutes,
+    })
+    if (!idle.idle && !force) return { ok: false, code: 'busy', reason: idle.reasons.join(',') }
+
+    const planId = await this.writePlan({
+      now,
+      action,
+      topology,
+      signals,
+      trigger: 'manual',
+      windowLabel: 'manual',
+    })
+    if (planId === undefined) return { ok: false, code: 'plan-failed', reason: 'write-ahead-plan' }
+
+    this.commitRestartState(planId, now, null, () => {})
+    // Let the HTTP response leave before the process is replaced or stopped.
+    setTimeout(() => {
+      this.perform(action, identity, planId)
+    }, MANUAL_RESTART_DELAY_MS).unref?.()
+    return { ok: true, planId, action: describeAction(action) }
+  }
+
+  private async writePlan(input: {
+    now: number
+    action: RestartAction
+    topology: LaunchTopology
+    signals: IdleSignals
+    trigger: 'window' | 'manual'
+    windowLabel: string
+  }): Promise<string | undefined> {
+    const identity = this.runtime.identity()
+    const planId = planIdFor(new Date(input.now), identity.pid)
+    const record: MaintenanceRecord = {
+      plan_id: planId,
+      kind: 'idle-restart',
+      started_at: new Date(input.now).toISOString(),
+      status: 'planned',
+      steps: [
+        {
+          kind: 'decide',
+          ok: true,
+          detail: `${describeAction(input.action)} [${input.trigger}]`,
+          at: new Date(input.now).toISOString(),
+        },
+      ],
+      decision: {
+        window: input.windowLabel,
+        topology: describeTopology(input.topology),
+        action: describeAction(input.action),
+        trigger: input.trigger,
+        signals: {
+          runningAgents: input.signals.runningAgents,
+          runningJobs: input.signals.runningJobs,
+          liveTerminals: input.signals.liveTerminals,
+          nextScheduledInMs: input.signals.nextScheduledInMs,
+        },
+      },
+      pid: identity.pid,
+    }
+    try {
+      await this.journal.writePlan(record)
+    } catch {
+      this.ctx.logger.warn('Dev Kit idle restart aborted: the write-ahead plan could not be persisted')
+      return undefined
+    }
+    return planId
+  }
+
+  private commitRestartState(
+    planId: string,
+    now: number,
+    occurrenceId: string | null = null,
+    release: () => void = () => {},
+  ): void {
+    this.state = { ...this.state, pendingPlanId: planId, lastRestartAt: now, lastOccurrenceId: occurrenceId }
+    this.lastRestartDayKey = localClock(new Date(now), this.config.timing.timeZone).dayKey
+    this.lastRestart = { planId, startedAt: new Date(now).toISOString(), status: 'planned' }
+    this.armWatchdog(planId, release)
+  }
+
+  /** The process is expected to be replaced; if it survives, undo the commitment. */
+  private armWatchdog(planId: string, release: () => void): void {
+    this.clearWatchdog()
+    const timer = setTimeout(() => this.abandon(planId, 'restart-did-not-take-effect'), RESTART_WATCHDOG_MS)
+    timer.unref?.()
+    this.pendingRestart = { planId, release, timer }
+  }
+
+  private clearWatchdog(): void {
+    if (this.pendingRestart === undefined) return
+    clearTimeout(this.pendingRestart.timer)
+    this.pendingRestart = undefined
+  }
+
+  /**
+   * A restart that never happened must not hold Agent claims or block every later check.
+   * @param planId - the commitment being withdrawn; a newer plan is left untouched.
+   * @param reason - stable reason code, logged and journalled.
+   */
+  private abandon(planId: string, reason: string): void {
+    if (this.pendingRestart?.planId !== planId) return
+    const { release } = this.pendingRestart
+    this.clearWatchdog()
+    release()
+    this.state = { ...this.state, pendingPlanId: null }
+    if (this.lastRestart !== undefined) this.lastRestart = { ...this.lastRestart, status: 'abandoned' }
+    this.ctx.logger.warn(`Dev Kit idle restart abandoned: ${reason}`)
+    void this.journal
+      .appendDecision(`${new Date(this.runtime.now()).toISOString()} abandoned ${reason}`)
+      .catch(() => undefined)
+  }
+
+  /**
+   * @param planId - commitment to withdraw when the action could not be started at all.
+   */
+  private perform(
+    action: RestartAction,
+    identity: { execPath: string; argv: readonly string[]; env: NodeJS.ProcessEnv },
+    planId: string,
+  ): void {
+    if (action.method === 'systemd') {
+      // Only an explicit false is a failure: a runtime that reports nothing is not failing.
+      if (this.runtime.spawn(action.argv) === false) {
+        this.abandon(planId, 'restart-helper-unavailable')
+        return
+      }
+      this.ctx.logger.info(`Dev Kit idle restart: ${describeAction(action)}`)
+      return
+    }
+    if (action.method === 'refuse') {
+      this.abandon(planId, 'restart-refused')
+      return
+    }
+    void this.runtime
+      .flush()
+      .catch(() => undefined)
+      .then(() => {
+        if (action.method === 'exit') {
+          this.ctx.logger.info(`Dev Kit idle restart: ${describeAction(action)}`)
+          this.runtime.exit(action.code)
+          return
+        }
+        if (!this.runtime.execve(identity.execPath, action.argv, identity.env)) {
+          this.ctx.logger.warn('Dev Kit idle restart refused: in-place replacement is unavailable on this runtime')
+          this.abandon(planId, 'in-place-replacement-unavailable')
+        }
+      })
+  }
+
+  /** Hold one maintenance claim per live Agent so queued input survives the restart. */
+  private async claimAgents(): Promise<{ ok: boolean; release: () => void }> {
+    const releases: (() => void)[] = []
+    const drop = (): void => {
+      for (const release of releases) release()
+    }
+    for (const agent of this.ctx.get('agents')?.list() ?? []) {
+      if (agent.status === 'running') {
+        drop()
+        return { ok: false, release: () => {} }
+      }
+      let release: (() => void) | undefined
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      try {
+        // The claim is taken synchronously; new input queues in the inbox instead of
+        // starting a turn, and the durable inbox delivers it after the restart.
+        void agent.runMaintenance(() => held).catch(() => undefined)
+      } catch {
+        drop()
+        return { ok: false, release: () => {} }
+      }
+      if (release !== undefined) releases.push(release)
+    }
+    return { ok: true, release: drop }
+  }
+
+  /**
+   * Snapshot for the status route and tool.
+   *
+   * The launch topology is classified on first read and cached, so a freshly restarted Host can
+   * explain what it would do before its first scheduled check. The planned action is derived
+   * from that topology without probing a service manager, which keeps a page read cheap.
+   */
+  async status(): Promise<MaintenanceStatus> {
+    const now = this.runtime.now()
+    const window =
+      this.lastWindow ??
+      (this.configError === undefined
+        ? occurrenceWindow(
+            this.config.timing,
+            now,
+            this.config.windowMinutes,
+            this.anchor,
+            this.runtime.hostTimeZone?.() ?? '',
+          )
+        : { open: false, occurrenceId: null, closesInMs: null, minuteOfDay: 0 })
+    const topology = await this.currentTopology().catch(() => undefined)
+    const identity = this.runtime.identity()
+    const planned =
+      this.lastAction ??
+      (topology === undefined
+        ? undefined
+        : planRestart({
+            topology,
+            method: this.config.method,
+            allowUnknownSupervisor: this.config.allowUnknownSupervisor,
+            restartDelaySeconds: this.config.restartDelaySeconds,
+            pid: identity.pid,
+            execPath: identity.execPath,
+            argv: identity.argv,
+          }))
+    const wouldRestartVia = planned === undefined ? null : describeAction(planned)
+    return {
+      schemaVersion: 1,
+      enabled: this.config.enabled,
+      dryRun: this.config.dryRun,
+      method: this.config.method,
+      configError: this.configError ?? null,
+      timing: describeTiming(this.config.timing),
+      windowMinutes: this.config.windowMinutes,
+      window: { open: window.open, occurrenceId: window.occurrenceId, closesInMs: window.closesInMs },
+      topology: topology === undefined ? null : describeTopology(topology),
+      wouldRestartVia,
+      idle: this.lastIdle === undefined ? null : { idle: this.lastIdle.idle, reasons: [...this.lastIdle.reasons] },
+      state: {
+        idleSince: this.state.idleSince === null ? null : new Date(this.state.idleSince).toISOString(),
+        lastRestartAt: this.state.lastRestartAt === null ? null : new Date(this.state.lastRestartAt).toISOString(),
+        pendingPlanId: this.state.pendingPlanId,
+      },
+      lastCheckAt: this.lastCheckAt === undefined ? null : new Date(this.lastCheckAt).toISOString(),
+      nextCheckAt: this.nextCheckAt === undefined ? null : new Date(this.nextCheckAt).toISOString(),
+      lastDecision:
+        this.lastDecision === undefined ? null : { action: this.lastDecision.action, reason: this.lastDecision.reason },
+      lastRestart: this.lastRestart === undefined ? null : { ...this.lastRestart },
+    }
+  }
+}

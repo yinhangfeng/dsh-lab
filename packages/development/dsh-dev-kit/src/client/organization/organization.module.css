@@ -1,0 +1,687 @@
+/* Native sidebar density; theme-owned colors/type, no marketing surface or global selectors. */
+.scroller {
+  /* Like the native browser, bound the seat to the shell's size container.
+     An unconstrained height:100% would scroll the shell instead and defeat sticky.
+     Only the vertical axis scrolls: the tree is built to fit the sidebar width, and a
+     horizontal bar would otherwise appear on any stray pixel and eat list height. */
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  /* The tab strip above this view is part of the same viewport, so the room this
+     section may take is the viewport minus that strip. */
+  max-height: calc(100cqh - var(--dev-kit-view-strip, 0px));
+  /* The same seat the official browser gives its list area: the box reaches 4px past the
+     content edge on the left and 2px short of the sidebar's own edge on the right, so a
+     row can paint its insert marker outside itself and the reserved scrollbar strip sits
+     beside the rows instead of narrowing them. Padding cancels both margins, so rows and
+     the section header still start at the sidebar's content edge, exactly like native. */
+  margin-left: -4px;
+  margin-right: calc(2px - var(--dsh-sidebar-inline-padding, 8px));
+  padding-left: 4px;
+  padding-right: calc(var(--dsh-sidebar-inline-padding, 8px) - var(--dsh-scrollbar-width, 5px) - 2px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* Keep the shell's own thin scrollbar, but always reserve its strip: the list
+     must not shift sideways when it crosses the scrollable threshold, and the
+     strip stays inside the scroller's own box. */
+  scrollbar-gutter: stable;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+.workspaceButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.workspaceButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.workspaceButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.workspaceButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.workspaceLabel {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Group names share the row title's clipping behaviour. */
+.titleText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspaceTree {
+  position: relative;
+  isolation: isolate;
+  /* One viewport-wide exit stage, not an artificial viewport gap per Workspace.
+     border-box keeps the 16px bottom inset inside this height, and the extra 1px
+     guard keeps fractional viewport heights from producing a scrollbar that the
+     overlay only paints once the pointer enters the list. */
+  box-sizing: border-box;
+  min-height: max(32px, calc(100cqh - var(--dev-kit-view-strip, 0px) - 53px));
+  /* No inline padding: the seat above already owns the paint room, so rows keep the
+     official inset instead of sitting 4px in from it. */
+  padding: 0 0 16px;
+}
+.list {
+  /* Keep this unpositioned: AnimatedRows exits use the common workspaceTree stage. */
+  padding: 0;
+}
+.list + .list {
+  margin-top: 4px;
+}
+/* A category header sits at the Workspace row's own inset: in a sidebar this narrow the
+   step it used to take cost more room than it explained, and the Workspace title's type
+   step plus the leading icon slot already carry the level. */
+.workspaceContents {
+  padding-inline-start: 0;
+}
+/* Section header mirrors the native one: 36px, 4px gaps, trailing action cluster,
+   and an inline search that grows out of its icon. */
+.sectionHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  height: 36px;
+  /* The native cluster ends 1px inside the list's own right edge; the negative margin the
+     native header carries is cancelled by a trailing gap in its own markup, so matching the
+     observable edge means keeping the inset without the overhang. */
+  padding-right: 1px;
+  padding-left: var(--dsh-sidebar-row-padding, 12px);
+  box-sizing: border-box;
+  overflow: hidden;
+  /* The section title rides the native tertiary step; secondary reads a full step bright. */
+  color: var(--dsw-alias-label-tertiary);
+  transition:
+    margin-right 180ms var(--ds-ease-in-out, ease-in-out),
+    padding-inline 180ms var(--ds-ease-in-out, ease-in-out),
+    gap 180ms var(--ds-ease-in-out, ease-in-out);
+}
+.sectionHeader[data-expanded] {
+  margin-right: 0;
+  padding-inline: calc(var(--dsh-sidebar-paint-inset, 3px) + 1px);
+  gap: 0;
+}
+.sectionLabel {
+  position: relative;
+  left: -1px;
+  flex: none;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  line-height: 20px;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    max-width 180ms var(--ds-ease-in-out, ease-in-out),
+    margin-right 180ms var(--ds-ease-in-out, ease-in-out),
+    opacity 120ms var(--ds-ease-in-out, ease-in-out),
+    transform 180ms var(--ds-ease-in-out, ease-in-out),
+    visibility 0s linear;
+}
+.sectionLabel[data-hidden] {
+  max-width: 0;
+  margin-right: -4px;
+  opacity: 0;
+  transform: translateX(-4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s, 0s, 0s, 0s, 180ms;
+}
+/* Collapsed the slot is exactly one icon wide and sits at the row's end;
+   expanded it takes the room the workspace pill and action cluster vacate. */
+.searchSlot {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  width: 28px;
+  max-width: 28px;
+  min-width: 0;
+  margin-left: auto;
+  transition:
+    width 180ms var(--ds-ease-in-out, ease-in-out),
+    flex-grow 180ms var(--ds-ease-in-out, ease-in-out);
+}
+.searchSlot[data-expanded] {
+  flex: 1;
+  width: auto;
+  max-width: 100%;
+}
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  height: 28px;
+  padding: 0;
+  box-sizing: border-box;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  overflow: hidden;
+  cursor: text;
+  color: var(--dsw-alias-label-secondary);
+  transition:
+    height 180ms var(--ds-ease-in-out, ease-in-out),
+    padding 180ms var(--ds-ease-in-out, ease-in-out),
+    border-color 180ms var(--ds-ease-in-out, ease-in-out),
+    background-color 180ms var(--ds-ease-in-out, ease-in-out);
+}
+.search[data-expanded] {
+  height: 32px;
+  padding: 0 4px 0 0;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-caption);
+}
+.searchButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+.search[data-expanded] .searchButton {
+  height: 32px;
+}
+@media (hover: hover) {
+  .searchButton:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+  .search[data-expanded] .searchButton:hover {
+    background: transparent;
+  }
+}
+.searchInput {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  transition: opacity 120ms var(--ds-ease-in-out, ease-in-out);
+}
+.search[data-expanded] .searchInput {
+  margin-left: -2px;
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Native placeholder step: one below the typed text, not the browser default. */
+.searchInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+/* The clear control only occupies room while the search is open. */
+.search:not([data-expanded]) .clearButton {
+  display: none;
+}
+.clearButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+@media (hover: hover) {
+  .clearButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+/* The action cluster gives its room to the expanded search, like the native header. */
+.headerActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 200px;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    max-width 180ms var(--ds-ease-in-out, ease-in-out),
+    opacity 120ms var(--ds-ease-in-out, ease-in-out),
+    transform 180ms var(--ds-ease-in-out, ease-in-out),
+    visibility 0s linear;
+}
+.headerActions[data-hidden] {
+  max-width: 0;
+  opacity: 0;
+  transform: translateX(4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s, 0s, 0s, 180ms;
+}
+.toolbarSlot {
+  display: inline-flex;
+  flex: none;
+}
+/* The batch trigger is a public Button; give it the header's 28x28 rhythm. */
+.toolbarSlot button {
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+.toolbarSlot button:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.iconButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.iconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.iconButton:focus-visible,
+.searchButton:focus-visible,
+.clearButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.iconButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.refusal {
+  margin: 4px 12px 0;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.notice {
+  margin: 8px 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* ProjectRow geometry from the official WorkspaceBrowser (MIT, DSH 0.2.2-rc.5).
+   Only the opaque sticky wrapper and category counters are DevKit additions. */
+.treeMotion {
+  min-width: 0;
+  /* Unpositioned, so the inert overlay uses the shared viewport-sized tree stage. */
+}
+.groupList {
+  overflow: visible;
+}
+.group {
+  position: relative;
+}
+.group + .group {
+  margin-top: 4px;
+}
+.groupHeader {
+  position: sticky;
+  top: 32px;
+  z-index: 1;
+  background: var(--dsw-specific-sidebar-fill);
+}
+.groupRow {
+  display: flex;
+  align-items: center;
+  gap: var(--dsh-sidebar-label-gap, 4px);
+  height: 32px;
+  border-radius: var(--dsw-radius-md);
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  background-clip: padding-box;
+  box-sizing: border-box;
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  color: var(--dsw-alias-label-primary);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.groupRow[data-menu-open] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.group[data-drop-active] .groupHeader {
+  outline: 1px dashed var(--dsw-alias-border-l2);
+  outline-offset: 2px;
+}
+
+/* Half-row insert marker for category and Workspace reordering: the same 2px rule the
+   native browser draws between rows, above or below the target header. */
+.groupHeader[data-drop-edge],
+.header[data-drop-edge] {
+  position: relative;
+}
+.groupHeader[data-drop-edge]::after,
+.header[data-drop-edge]::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  background: var(--dsw-alias-state-business-primary);
+}
+.groupHeader[data-drop-edge='before']::after,
+.header[data-drop-edge='before']::after {
+  top: -1px;
+}
+.groupHeader[data-drop-edge='after']::after,
+.header[data-drop-edge='after']::after {
+  bottom: -1px;
+}
+.disclosure {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--dsh-sidebar-label-gap, 4px);
+  align-self: stretch;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+}
+.groupIconSlot {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+.groupArrow {
+  display: inline-flex;
+  /* Official chevrons ride the caption step; the folder glyph is one step darker. */
+  color: var(--dsw-alias-label-caption);
+  transition: transform 150ms var(--ds-ease-in-out, ease-in-out);
+}
+.groupArrow[data-expanded] {
+  transform: rotate(90deg);
+}
+.groupCounts {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The Sessions of a category keep the step the category header gave up: the header reads
+   at the Workspace level, its rows stay one step in, so the tree still nests without the
+   header itself spending the room. */
+.rows {
+  padding: 0;
+  margin: 2px 0 0;
+  margin-inline-start: 6px;
+  list-style: none;
+}
+@media (max-width: 640px) {
+  .rows {
+    margin-inline-start: 4px;
+  }
+}
+.rowItem {
+  list-style: none;
+}
+/* Native rhythm: 32px rows sit 2px apart (`groupSection > * + *` in the official browser),
+   so a stack of Sessions keeps a 34px pitch. Without it the list reads denser than the
+   native one even though every row is the same height. */
+.rows > li + li {
+  margin-top: 2px;
+}
+.groupActions {
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 13px;
+  height: 20px;
+}
+.groupIconButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.disclosure:focus-visible,
+.groupIconButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.groupIconButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.groupRow:focus-within .groupActions,
+.groupRow[data-menu-open] .groupActions {
+  display: inline-flex;
+}
+@media (hover: hover) {
+  .groupRow:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+  .groupRow:hover .groupActions {
+    display: inline-flex;
+  }
+  .groupIconButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+@media (hover: none) {
+  .groupActions {
+    display: inline-flex;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .groupArrow {
+    transition: none;
+  }
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Insertion marker while a Session is dragged onto another row. */
+/* A category that would receive the dragged Session. */
+.group[data-drop-group] .groupHeader {
+  outline: 1px dashed var(--dsw-alias-label-primary);
+  outline-offset: 2px;
+}
+.secondary {
+  min-width: 0;
+  padding: 2px 0 2px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+/* A seat that contributes nothing must not add a second line's height. */
+.secondary:empty {
+  display: none;
+}
+.secondaryText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.secondaryText > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The empty line stands where the rows would be, so it takes the same title inset as the
+   preview's last row below. */
+.emptyGroup {
+  padding: 8px 12px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 16px + var(--dsh-sidebar-label-gap, 6px));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+/* The category preview's own last row: a quiet full-width button, so it reads as "the rest of
+   this category" rather than as one more Session. Its text starts where a Session title does —
+   the row padding plus the leading icon slot and the label gap — because it stands in for those
+   rows and a label at the button's own edge would read as a sibling of the category. */
+.overflowItem {
+  list-style: none;
+}
+.overflow {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 16px + var(--dsh-sidebar-label-gap, 6px));
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .overflow:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.overflow:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+}
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* One labelled control per row, with the same geometry as the batch panel's field so
+   both dialogs in this module read as one form. The column also stretches the Input,
+   which is an inline-flex wrapper carrying no width of its own. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+.input {
+  box-sizing: border-box;
+  width: 100%;
+}
+/* The draft rules are help, not an error: they stay put whether or not the draft is
+   complete, so the dialog never jumps as the first character lands. */
+.hint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* A category description is free text with the author's own line breaks. */
+.description {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Modal caps no height of its own: the consumer caps the card and scrolls the body,
+   so a phone keyboard or a short viewport scrolls the fields instead of clipping them. */
+.dialog.dialog {
+  max-height: 100%;
+}
+.dialogContent {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+@media (max-width: 640px) {
+  /* 32px is a pointer height; a thumb wants a taller box. The class is doubled because
+     the Host's own Input rule carries the same single-class specificity. */
+  .input.input {
+    height: 40px;
+  }
+}
+
+/* Same handoff as the native browser: while the shell viewport can still scroll, this
+   section must not swallow the wheel — the navigation above scrolls away first, and the
+   seat only becomes its own scroller once the shell is at the bottom. Clipping is
+   invisible then, because the section's bottom edge is still below the fold. */
+@container scroll-state(scrollable: bottom) {
+  .scroller {
+    overflow-y: hidden;
+  }
+}

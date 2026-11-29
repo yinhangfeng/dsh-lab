@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const styles = readFileSync(resolve(import.meta.dirname, '../src/client/organization/session-row.module.css'), 'utf8')
+
+describe('shared activity cell stylesheet', () => {
+  it('reserves one fixed cell and overlays the child dot instead of expanding', () => {
+    expect(styles).toMatch(/\.slot\s*\{[^}]*width:\s*16px/s)
+    expect(styles).toMatch(/\.stateGraphic\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px/s)
+    expect(styles).toMatch(/\.orbitTrack,\s*\.childOrbit\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0/s)
+  })
+
+  it('honours reduced motion without a second animation loop in JavaScript', () => {
+    expect(styles).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.childOrbit\s*\{\s*animation:\s*none/s,
+    )
+    expect(styles).toMatch(/animation:\s*child-orbit 1\.5s linear infinite/)
+  })
+
+  it('draws a quiet placeholder for a title the Host has not delivered yet', () => {
+    // A pending title must not look like a name: a bar, never text.
+    expect(styles).toMatch(/\.titleSkeleton\s*\{[^}]*height:\s*10px/s)
+    expect(styles).toMatch(/\.titleSkeleton\s*\{[^}]*animation:\s*titleSkeletonPulse/s)
+    expect(styles).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.titleSkeleton\s*\{\s*animation:\s*none/s,
+    )
+    // The marquee is meaningless on a bar, so the pending cell stops clipping mid-glyph.
+    expect(styles).toMatch(/\.title\[data-title-pending\]\s*\{[^}]*text-overflow:\s*clip/s)
+  })
+})

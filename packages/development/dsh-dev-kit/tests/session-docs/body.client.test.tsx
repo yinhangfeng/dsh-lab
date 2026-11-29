@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import * as React from 'react'
+import { SessionDocsBody, __pure, type Read } from '../../src/client/SessionDocsBody.tsx'
+
+const { parseSite, routeUrl, resolveDocLink, depthOf } = __pure
+const t = (key: keyof typeof __pure.COPY.en): string => __pure.COPY.en[key]
+afterEach(() => cleanup())
+
+function response(body: unknown) {
+  return { ok: true, status: 200, json: async () => body }
+}
+
+const DOC_ROUTE = '/dev-kit/api/docs/document'
+
+/**
+ * Reader stub that answers both endpoints: the site listing and one document per
+ * path. A path missing from `docs` answers 404, which is what a stale listing does.
+ */
+function reader(site: unknown, docs: Record<string, string> = {}) {
+  return vi.fn<Read>().mockImplementation(async (url: string) => {
+    if (url.includes(DOC_ROUTE)) {
+      const path = new URL(url).searchParams.get('path') ?? ''
+      const content = docs[path]
+      return content === undefined ? { ok: false, status: 404, json: async () => ({}) } : response({ content })
+    }
+    return response(site)
+  })
+}
+
+describe('parseSite', () => {
+  it('accepts a well-formed payload', () => {
+    expect(parseSite({ entries: [{ path: 'docs/a.md', title: 'A' }] })).toEqual({
+      entries: [{ path: 'docs/a.md', title: 'A' }],
+    })
+  })
+
+  it('treats a missing listing as empty', () => {
+    expect(parseSite({})).toEqual({ entries: [] })
+  })
+
+  it('drops malformed entries instead of rendering them', () => {
+    expect(parseSite({ entries: [null, { path: 1 }, { path: 'a.md', title: 'A' }] }).entries).toEqual([
+      { path: 'a.md', title: 'A' },
+    ])
+  })
+
+  it('rejects non-objects', () => {
+    expect(parseSite(null)).toEqual({ entries: [] })
+    expect(parseSite('nope')).toEqual({ entries: [] })
+  })
+})
+
+describe('routeUrl', () => {
+  const doc = { baseURI: 'https://host/prefix/' } as Document
+  const loc = { origin: 'https://host', href: 'https://host/prefix/' } as Location
+  it('keeps a reverse-proxy prefix', () => {
+    expect(routeUrl('/dev-kit/api/docs', { sessionId: 's' }, doc, loc)).toBe(
+      'https://host/prefix/dev-kit/api/docs?sessionId=s',
+    )
+  })
+  it('encodes the session id', () => {
+    expect(routeUrl('/dev-kit/api/docs', { sessionId: 'a/b' }, doc, loc)).toContain('sessionId=a%2Fb')
+  })
+  it('refuses a foreign origin', () => {
+    expect(() =>
+      routeUrl('/dev-kit/api/docs', { sessionId: 's' }, { baseURI: 'https://evil/' } as Document, loc),
+    ).toThrow(/invalid-origin/)
+  })
+})
+
+describe('depthOf', () => {
+  it('counts nested directories below the docs root', () => {
+    expect(depthOf('docs/notes.md')).toBe(0)
+    expect(depthOf('docs/design/notes.md')).toBe(1)
+    expect(depthOf('docs/design/deep/notes.md')).toBe(2)
+  })
+  it('accepts a path without the docs prefix', () => {
+    expect(depthOf('notes.md')).toBe(0)
+    expect(depthOf('design/notes.md')).toBe(1)
+  })
+})
+
+describe('resolveDocLink', () => {
+  it('resolves a sibling document', () => {
+    expect(resolveDocLink('docs/notes.md', 'other.md')).toBe('docs/other.md')
+  })
+  it('resolves a subdirectory document', () => {
+    expect(resolveDocLink('docs/notes.md', 'design/notes.md')).toBe('docs/design/notes.md')
+  })
+  it('resolves a parent-relative document', () => {
+    expect(resolveDocLink('docs/design/notes.md', '../notes.md')).toBe('docs/notes.md')
+  })
+  it('ignores external, anchor and non-markdown links', () => {
+    expect(resolveDocLink('docs/notes.md', 'https://x.com/a.md')).toBeUndefined()
+    expect(resolveDocLink('docs/notes.md', '#section')).toBeUndefined()
+    expect(resolveDocLink('docs/notes.md', 'image.png')).toBeUndefined()
+    expect(resolveDocLink('docs/notes.md', '//host/a.md')).toBeUndefined()
+  })
+  it('refuses a link that escapes the site root', () => {
+    expect(resolveDocLink('docs/notes.md', '../../outside.md')).toBeUndefined()
+  })
+})
+
+describe('SessionDocsBody', () => {
+  it('opens the first document without a click', async () => {
+    const read = reader({ entries: [{ path: 'docs/notes.md', title: '备注' }] }, { 'docs/notes.md': '# 备注\n\n正文' })
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('正文')).toBeTruthy())
+  })
+
+  it('hides the directory when a Session has one document', async () => {
+    const read = reader({ entries: [{ path: 'docs/notes.md', title: '备注' }] }, { 'docs/notes.md': '# 备注' })
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('备注')).toBeTruthy())
+    expect(screen.queryByRole('navigation')).toBeNull()
+  })
+
+  it('shows the directory and switches documents', async () => {
+    const read = reader(
+      {
+        entries: [
+          { path: 'docs/a.md', title: '甲' },
+          { path: 'docs/b.md', title: '乙' },
+        ],
+      },
+      { 'docs/a.md': '# 甲文', 'docs/b.md': '# 乙文' },
+    )
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('甲文')).toBeTruthy())
+    const nav = screen.getByRole('navigation')
+    expect(within(nav).getByRole('button', { name: '甲' }).getAttribute('aria-current')).toBe('page')
+    within(nav).getByRole('button', { name: '乙' }).click()
+    await waitFor(() => expect(screen.getByText('乙文')).toBeTruthy())
+    expect(within(nav).getByRole('button', { name: '乙' }).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('keeps the current document when a switch fails', async () => {
+    const read = reader(
+      {
+        entries: [
+          { path: 'docs/a.md', title: '甲' },
+          { path: 'docs/b.md', title: '乙' },
+        ],
+      },
+      { 'docs/a.md': '# 甲文' },
+    )
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('甲文')).toBeTruthy())
+    within(screen.getByRole('navigation')).getByRole('button', { name: '乙' }).click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(screen.getByText('甲文')).toBeTruthy()
+  })
+
+  it('reports an unavailable document instead of an endless loading body', async () => {
+    const read = reader({ entries: [{ path: 'docs/a.md', title: '甲' }] })
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText(__pure.COPY.en.retry)).toBeTruthy())
+  })
+
+  it('shows the empty state when there are no documents', async () => {
+    const read = reader({ entries: [] })
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText(__pure.COPY.en.empty)).toBeTruthy())
+  })
+
+  it('shows a retry action on failure', async () => {
+    const read = vi.fn<Read>().mockResolvedValue({ ok: false, status: 503, json: async () => ({}) })
+    render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText(__pure.COPY.en.retry)).toBeTruthy())
+  })
+
+  it('fetches the listing once per session and does not loop on default props', async () => {
+    // Regression: defaults created inside the component changed identity every
+    // render and, as effect dependencies, refetched forever.
+    const read = reader({ entries: [{ path: 'docs/notes.md', title: '主' }] }, { 'docs/notes.md': '# 主' })
+    const listingCalls = (): number => read.mock.calls.filter(([url]) => !url.includes(DOC_ROUTE)).length
+    const view = render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('主')).toBeTruthy())
+    expect(listingCalls()).toBe(1)
+    view.rerender(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    view.rerender(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(listingCalls()).toBe(1)
+  })
+
+  it('does not fetch while hidden', () => {
+    const read = reader({ entries: [] })
+    render(<SessionDocsBody sessionId="seat" visible={false} read={read} t={t} />)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late response for another session', async () => {
+    let resolveFirst: ((value: Awaited<ReturnType<Read>>) => void) | undefined
+    const read = vi.fn<Read>().mockImplementation(
+      () =>
+        new Promise<Awaited<ReturnType<Read>>>((resolve) => {
+          resolveFirst = resolve
+        }),
+    )
+    const view = render(<SessionDocsBody sessionId="a" read={read} t={t} />)
+    view.rerender(<SessionDocsBody sessionId="b" read={read} t={t} />)
+    resolveFirst?.(response({ entries: [{ path: 'docs/old.md', title: '旧会话' }] }))
+    await waitFor(() => expect(screen.queryByText('旧会话')).toBeNull())
+  })
+})

@@ -1,0 +1,410 @@
+/** Opt-in classified view; pair lifecycle remains independent from the native Browser. */
+import * as React from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from './sidebar-shell/contract/slots.ts'
+import type {} from './sidebar-shell/contract/views.ts'
+import css from './classified-view.module.css'
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import { createOrganizationController, organizationUrl } from './organization/controller.ts'
+import { browserStorage } from './sidebar-default.ts'
+import { createTaskStateController, organizationStateUrl } from './organization/task-state-controller.ts'
+import { OrganizationBody, OrganizationSecondary } from './organization/OrganizationView.tsx'
+import {
+  ORGANIZATION_SECONDARY,
+  ORGANIZATION_SECONDARY_DEFAULT,
+  ORGANIZATION_TOOLBAR,
+  ORGANIZATION_TOOLBAR_DEFAULT,
+} from './organization/contracts.ts'
+import { ORGANIZATION_COPY, ORGANIZATION_NS } from './organization/locale.ts'
+import { BatchPanel } from './organization/BatchPanel.tsx'
+import { requestReclassify } from './organization/reclassify-request.ts'
+import { CompletionButton } from './organization/CompletionButton.tsx'
+import { createOrganizationBatchController, organizationBatchUrl } from './organization/batch-controller.ts'
+import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
+import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from './organization/batch-locale.ts'
+export type { OrganizationSecondaryOwnerProps, OrganizationToolbarOwnerProps } from './organization/contracts.ts'
+export {
+  ORGANIZATION_SECONDARY,
+  ORGANIZATION_SECONDARY_DEFAULT,
+  ORGANIZATION_TOOLBAR,
+  ORGANIZATION_TOOLBAR_DEFAULT,
+} from './organization/contracts.ts'
+
+/** The adapter reserves native; the extension's tab id and keyed body use this id. */
+export const CLASSIFIED_VIEW_ID = 'dev-kit:classified'
+export const CLASSIFIED_VIEW_TAB = 'sidebar.workspaces.view.tab'
+export const CLASSIFIED_VIEW_BODY = 'sidebar.workspaces.view'
+export const CLASSIFIED_VIEW_NS = 'plugin.dev-kit-classified-view'
+
+const en = {
+  tab: 'Classified',
+  title: 'Classification prototype',
+  description: 'Session organization will be connected in a later stage.',
+  boundary: 'This is an empty view. No sessions are read, classified or changed.',
+}
+export type ClassifiedViewLocaleKey = keyof typeof en
+export const CLASSIFIED_VIEW_COPY = {
+  en,
+  zh: {
+    tab: '分类',
+    title: '分类整理原型，后续接入',
+    description: '会话分类整理将在后续阶段接入。',
+    boundary: '当前仅为空视图，不读取、分类或修改任何会话。',
+  } satisfies Record<ClassifiedViewLocaleKey, string>,
+}
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface LocaleNamespaceMap {
+    'plugin.dev-kit-classified-view': ClassifiedViewLocaleKey
+  }
+}
+
+/** A narrow value contract, structurally compatible with the existing DevKit ViewConfig. */
+export interface ClassifiedViewConfig {
+  /** Only an accepted true enables the prototype; omitted values stay disabled. */
+  sessionOrganization?: boolean
+  /** Secondary information is opt-in and never activates a listed Session. */
+  sessionOrganizationDetails?: boolean
+}
+
+/** Derived presentation and viewport props only; no Context, ConfigForm or Session services. */
+export type ClassifiedViewEmptyProps = Pick<PropsRuntime<typeof CLASSIFIED_VIEW_BODY>, 'wide' | 'useSectionScroller'> &
+  PropsLocale<typeof CLASSIFIED_VIEW_NS>
+
+/** Stable, module-owned empty component; it starts no requests, stores or background work. */
+export function ClassifiedViewEmpty({ wide, useSectionScroller, t }: ClassifiedViewEmptyProps) {
+  const { bindScrollerRef } = useSectionScroller()
+  const titleId = React.useId()
+  if (!wide) return null
+  return (
+    <section ref={bindScrollerRef} className={css.scroller} aria-labelledby={titleId}>
+      <div className={css.empty}>
+        <h2 id={titleId} className={css.title}>
+          {t('title')}
+        </h2>
+        <p className={css.description}>{t('description')}</p>
+        <p className={css.boundary}>{t('boundary')}</p>
+      </div>
+    </section>
+  )
+}
+
+/** The adapter renders the tab label from metadata; this stable stub adds no fake control. */
+export function ClassifiedViewTab(): null {
+  return null
+}
+
+type Dispose = () => void
+type ReadableForm = Pick<ConfigForm<ClassifiedViewConfig>, 'getSnapshot' | 'subscribe'>
+const registrations = new WeakMap<Context, { form: ReadableForm | undefined; dispose: Dispose }>()
+
+/** Own both declaration-aware controllers as one reversible registration transaction. */
+function registerPair(ctx: Context, form: ReadableForm): Dispose {
+  const contextMenus = ctx.contextMenus
+  if (!contextMenus) throw new Error('DevKit organization requires the public contextMenus service')
+  /** Public Workspace registry; resolved lazily so a late service still enables the control. */
+  const workspaceRegistry = () =>
+    (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
+      | {
+          create?: (input: { path: string }) => Promise<unknown>
+          insertBefore?: (workspaceId: string, beforeWorkspaceId?: string) => Promise<unknown>
+        }
+      | undefined
+  const cleanups: Dispose[] = []
+  const organizationURL = () => organizationUrl(document.baseURI, window.location.origin)
+  const controller = createOrganizationController({
+    url: organizationURL,
+    fetch: (...args) => window.fetch(...args),
+    document,
+  })
+  cleanups.push(controller.dispose)
+  const states = createTaskStateController({
+    url: () => organizationStateUrl(organizationURL()),
+    fetch: (...args) => window.fetch(...args),
+    document,
+  })
+  cleanups.push(states.dispose)
+  const batchController = createOrganizationBatchController({
+    url: () => organizationBatchUrl(organizationURL()),
+    fetch: (...args) => window.fetch(...args),
+    document,
+    storage: browserStorage(),
+  })
+  // This releases only owned HTTP waits/polling; durable Host jobs have their own owner.
+  cleanups.push(batchController.dispose)
+  const modelCatalog = createOrganizationCatalogController({
+    url: () => organizationCatalogUrl(document.baseURI, window.location.origin),
+    fetch: (...args) => window.fetch(...args),
+    document,
+  })
+  cleanups.push(modelCatalog.dispose)
+  // Renderer synthesizes useDetails from this bare observable; no form or Hook closure enters the leaf.
+  const detailsSource = {
+    getSnapshot: (): boolean => {
+      const snapshot = form.getSnapshot()
+      return snapshot.status === 'ready' && snapshot.value?.sessionOrganizationDetails === true
+    },
+    subscribe: (listener: () => void): Dispose => form.subscribe(listener),
+  }
+  let ownedMenu: Parameters<typeof ctx.contextMenus.open>[0] | undefined
+  const closeOwnedMenu = (): void => {
+    if (ownedMenu && contextMenus.active.getSnapshot() === ownedMenu) contextMenus.close()
+    ownedMenu = undefined
+  }
+  cleanups.push(closeOwnedMenu)
+  let stopped = false
+  const dispose = (): void => {
+    if (stopped) return
+    stopped = true
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+  }
+  const own = (install: () => Dispose): void => {
+    const cleanup = install()
+    if (stopped) cleanup()
+    else cleanups.push(cleanup)
+  }
+  // A delayed declaration can fail after the other seat is installed. Roll the
+  // sibling back too; slots.inject owns diagnostics and retires the failing wait.
+  const guarded = (install: () => Dispose): Dispose => {
+    if (stopped) return () => {}
+    try {
+      return install()
+    } catch (error) {
+      dispose()
+      throw error
+    }
+  }
+  try {
+    own(() =>
+      ctx.slots.inject(CLASSIFIED_VIEW_BODY, () =>
+        guarded(() => {
+          const releaseBody = ctx.slots.register(
+            {
+              name: CLASSIFIED_VIEW_BODY,
+              key: CLASSIFIED_VIEW_ID,
+              locale: ORGANIZATION_NS,
+              children: {
+                [ORGANIZATION_SECONDARY]: { kind: 'list', scope: 'root' },
+                [ORGANIZATION_TOOLBAR]: { kind: 'list', scope: 'root' },
+              },
+              inject: () => ({
+                controller,
+                states,
+                hooks: { details: detailsSource },
+                closeOwnedMenu,
+                resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
+                  contextMenus.resolve(target),
+                rememberMenu: (target: Parameters<typeof ctx.contextMenus.open>[0]) => {
+                  ownedMenu = target
+                },
+                onOpenSession: (sessionId: string) =>
+                  ctx.uiWorkspace.openSession(sessionId as Parameters<typeof ctx.uiWorkspace.openSession>[0]),
+                onReportWaiting: (sessionId: string, waiting: boolean) => {
+                  void states.reportWaiting(sessionId, waiting)
+                },
+                onViewSession: (sessionId: string) => {
+                  void states.view(sessionId)
+                },
+                onStartSession: (workspaceId: string) =>
+                  ctx.uiWorkspace.startSession(workspaceId as Parameters<typeof ctx.uiWorkspace.startSession>[0]),
+                // The header's add control mirrors the native flow: pick a directory,
+                // then let the public Workspace registry create it. No private picker.
+                ...(typeof workspaceRegistry()?.insertBefore === 'function'
+                  ? {
+                      onReorderWorkspace: async (workspaceId: string, beforeWorkspaceId?: string): Promise<boolean> => {
+                        const registry = workspaceRegistry()
+                        if (typeof registry?.insertBefore !== 'function') return false
+                        await registry.insertBefore(workspaceId, beforeWorkspaceId)
+                        return true
+                      },
+                    }
+                  : {}),
+                ...(typeof workspaceRegistry()?.create === 'function'
+                  ? {
+                      onAddWorkspace: async (): Promise<boolean> => {
+                        const registry = workspaceRegistry()
+                        if (typeof registry?.create !== 'function') return false
+                        const path = await ctx.uiWorkspace.pickDirectory()
+                        if (path === null) return false
+                        await registry.create({ path })
+                        return true
+                      },
+                    }
+                  : {}),
+              }),
+            },
+            OrganizationBody,
+          )
+          const bodyResources: Dispose[] = [releaseBody]
+          const releaseBodyTree = (): void => {
+            for (const release of bodyResources.splice(0).reverse()) release()
+          }
+          try {
+            bodyResources.push(
+              ctx.slots.register(
+                {
+                  name: ORGANIZATION_SECONDARY,
+                  id: ORGANIZATION_SECONDARY_DEFAULT,
+                  locale: ORGANIZATION_NS,
+                  inject: () => ({ controller }),
+                },
+                OrganizationSecondary,
+              ),
+            )
+            bodyResources.push(
+              ctx.slots.register(
+                {
+                  name: ORGANIZATION_TOOLBAR,
+                  id: ORGANIZATION_TOOLBAR_DEFAULT,
+                  locale: ORGANIZATION_BATCH_NS,
+                  inject: () => ({ controller: batchController, catalog: modelCatalog }),
+                },
+                BatchPanel,
+              ),
+            )
+            return releaseBodyTree
+          } catch (error) {
+            releaseBodyTree()
+            throw error
+          }
+        }),
+      ),
+    )
+    // The left composer tools and sidebar share the same Host-state mirror. An
+    // acknowledgement from either seat publishes once to both, without a second
+    // controller, native Session activation or a permanently empty toolbar cell.
+    // One Session's reclassify entry lives in the shared Session menu; the dialog it
+    // opens belongs to the category list, so the request travels through a store.
+    own(() =>
+      ctx.contextMenus.register({
+        id: 'dev-kit:reclassify',
+        target: 'session',
+        order: 520,
+        resolve: (target) => {
+          const sessionId = (target as { readonly sessionId?: unknown }).sessionId
+          if (typeof sessionId !== 'string') return []
+          const t = ctx.locale.bind(ORGANIZATION_NS)
+          return [
+            {
+              id: 'reclassify',
+              label: t('reclassify'),
+              run: () => requestReclassify(sessionId),
+            },
+          ]
+        },
+      }),
+    )
+    own(() =>
+      ctx.slots.inject('conversation.input.left', () =>
+        guarded(() =>
+          ctx.slots.register(
+            {
+              name: 'conversation.input.left',
+              id: 'dev-kit:mark-session-done',
+              order: 30,
+              locale: ORGANIZATION_NS,
+              inject: () => ({ states }),
+            },
+            CompletionButton,
+          ),
+        ),
+      ),
+    )
+    const t = ctx.locale.bind(CLASSIFIED_VIEW_NS)
+    own(() =>
+      ctx.slots.inject(CLASSIFIED_VIEW_TAB, () =>
+        guarded(() =>
+          ctx.slots.register(
+            {
+              name: CLASSIFIED_VIEW_TAB,
+              id: CLASSIFIED_VIEW_ID,
+              label: () => t('tab'),
+              order: 100,
+              locale: CLASSIFIED_VIEW_NS,
+            },
+            ClassifiedViewTab,
+          ),
+        ),
+      ),
+    )
+  } catch (error) {
+    dispose()
+    throw error
+  }
+  return dispose
+}
+
+/** Watch accepted Host snapshots, not a draft or a locally invented default. */
+function watchForm(ctx: Context, form: ReadableForm | undefined): Dispose {
+  let stopped = false
+  let release: Dispose | undefined
+  const sync = (): void => {
+    if (stopped) return
+    const snapshot = form?.getSnapshot()
+    const enabled = snapshot?.status === 'ready' && snapshot.value?.sessionOrganization === true
+    if (enabled && release === undefined && form) release = registerPair(ctx, form)
+    else if (!enabled && release !== undefined) {
+      const cleanup = release
+      release = undefined
+      cleanup()
+    }
+  }
+  const unsubscribe = form?.subscribe(sync)
+  const dispose = (): void => {
+    if (stopped) return
+    stopped = true
+    unsubscribe?.()
+    const cleanup = release
+    release = undefined
+    cleanup?.()
+  }
+  try {
+    sync()
+  } catch (error) {
+    dispose()
+    throw error
+  }
+  return dispose
+}
+
+/**
+ * Register the prototype from DevKit's apply layer, whose service inject declares
+ * slots and locale. The caller can pass its existing ConfigForm<ViewConfig>.
+ *
+ * The setting removes both contributions and pending declaration waits when off;
+ * it does not merely hide a rendered body. Missing/loading/unavailable forms fail
+ * closed. Calling twice with the same Context/form is idempotent; replacing the
+ * form first releases the previous lifetime. Context disposal releases everything.
+ */
+export function registerClassifiedView<T extends ClassifiedViewConfig>(
+  ctx: Context,
+  form: ConfigForm<T> | undefined,
+): Dispose {
+  const previous = registrations.get(ctx)
+  if (previous && previous.form === form) return previous.dispose
+  previous?.dispose()
+  let stopped = false
+  let releaseEffect: (() => unknown) | undefined
+  const forget = (): void => {
+    stopped = true
+    if (registrations.get(ctx)?.dispose === dispose) registrations.delete(ctx)
+  }
+  const dispose = (): void => {
+    if (stopped) return
+    forget()
+    void releaseEffect?.()
+  }
+  releaseEffect = ctx.effect(function* () {
+    yield ctx.locale.register(CLASSIFIED_VIEW_NS, CLASSIFIED_VIEW_COPY)
+    yield ctx.locale.register(ORGANIZATION_NS, ORGANIZATION_COPY)
+    yield ctx.locale.register(ORGANIZATION_BATCH_NS, ORGANIZATION_BATCH_COPY)
+    yield watchForm(ctx, form)
+    yield forget
+  }, 'dev-kit: classified view')
+  registrations.set(ctx, { form, dispose })
+  return dispose
+}

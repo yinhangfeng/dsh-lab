@@ -1,0 +1,253 @@
+/*
+ * Adapted from the official WorkspaceBrowser session row
+ * (`@deepseek-ai/dsh-client-ui-workspace`, Rows.module.css, MIT, DSH 0.2.2-rc.5).
+ * Only the session-row subset is kept: the surrounding category chrome stays owned.
+ * The `--dsh-sidebar-*` values come from the native sidebar shell this body mounts in.
+ */
+.sessionRow {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  gap: 0;
+  border-radius: var(--dsw-radius-md);
+  border-inline: var(--dsh-sidebar-paint-inset) solid transparent;
+  background-clip: padding-box;
+  box-sizing: border-box;
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  color: var(--dsw-alias-label-primary);
+}
+@media (hover: hover) {
+  .sessionRow:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+.sessionRow:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.slot {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* Reuse StateDot's hollow warning-step geometry, but keep both completed states
+   on the theme's success color. This alias is local to the confirmation ring;
+   waiting-for-input dots and the official list retain their warning color. */
+.confirmationRing {
+  --dsw-alias-state-warn-primary: var(--dsw-alias-state-success-primary);
+}
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0 6px 0 var(--dsh-sidebar-label-gap);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 20px;
+}
+.title[data-scrolled] {
+  mask-image: linear-gradient(to right, transparent, #000 12px);
+}
+.title[data-clipped] {
+  mask-image: linear-gradient(to left, transparent, #000 12px);
+}
+.title[data-scrolled][data-clipped] {
+  mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+}
+.title[data-title-pending] {
+  /* The placeholder owns the cell; a marquee on a bar would be meaningless. */
+  text-overflow: clip;
+}
+/* A title that has not arrived yet: a quiet bar the width of a short name, not the word
+   "Untitled". It pulses only while the projection is missing, so a slow list reads as
+   loading rather than as a row with no name. */
+.titleSkeleton {
+  display: block;
+  width: min(60%, 180px);
+  height: 10px;
+  margin: 5px 0;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-interactive-bg-hover);
+  animation: titleSkeletonPulse 1.4s var(--ds-ease-in-out, ease-in-out) infinite;
+}
+@keyframes titleSkeletonPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .titleSkeleton {
+    animation: none;
+  }
+}
+.sessionRow.archived .title {
+  color: var(--dsw-alias-label-caption);
+}
+.rowResting {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.time {
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  margin-inline-end: -1px;
+}
+.pinIndicator {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-caption);
+}
+.rowActions {
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 13px;
+}
+.iconButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-tertiary);
+}
+.iconButton:focus-visible {
+  outline-offset: -2px;
+}
+/* Clearing the finished state is the positive action on a done row: success green,
+   not the tertiary grey every other row action uses. */
+.markDone {
+  color: var(--dsw-alias-state-success-primary);
+}
+@media (hover: hover) {
+  .iconButton:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+  .sessionRow:hover .rowActions,
+  :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
+    display: inline-flex;
+  }
+  .sessionRow:hover .rowResting,
+  :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
+    display: none;
+  }
+  .sessionRow:hover .title {
+    text-overflow: clip;
+  }
+}
+@media (hover: none) {
+  .sessionRow .rowActions {
+    display: inline-flex;
+  }
+  .sessionRow .time {
+    display: none;
+  }
+}
+/* Insert marker between rows: a leading chevron and a 2px rule, like the native list.
+   `dropAfter` mirrors it below the row, so the pointer's half decides the placement. */
+.sessionRow.dropBefore,
+.sessionRow.dropAfter {
+  position: relative;
+}
+.sessionRow.dropBefore::before,
+.sessionRow.dropAfter::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  left: calc(-1 * var(--dsh-sidebar-paint-inset));
+  right: calc(4px - var(--dsh-sidebar-paint-inset));
+  height: 12px;
+  pointer-events: none;
+  background:
+    linear-gradient(
+        55deg,
+        transparent calc(50% - 1px),
+        var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),
+        transparent calc(50% + 1px)
+      )
+      0 0 / 5px 7px no-repeat,
+    linear-gradient(
+        125deg,
+        transparent calc(50% - 1px),
+        var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),
+        transparent calc(50% + 1px)
+      )
+      0 5px / 5px 7px no-repeat,
+    linear-gradient(var(--dsw-alias-state-business-primary) 0 0) 4px 5px / calc(100% - 4px) 2px no-repeat;
+}
+.sessionRow.dropBefore::before {
+  top: -7px;
+}
+.sessionRow.dropAfter::after {
+  bottom: -7px;
+}
+
+/* Main arc and child orbit share ONE status cell. Child presence never shifts a title. */
+.stateGraphic {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.orbitTrack,
+.childOrbit {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+/* Official StateDot geometry: 24-unit viewBox, radius 9.5, stroke 2, track opacity .25. */
+.orbitTrack {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  opacity: 0.25;
+}
+.childOrbit {
+  color: var(--dsw-alias-label-secondary);
+  fill: currentColor;
+  transform-origin: center;
+  animation: child-orbit 1.5s linear infinite;
+}
+@keyframes child-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .childOrbit {
+    animation: none;
+  }
+}

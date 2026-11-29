@@ -1,0 +1,162 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// Static source contracts belong to the default Node suite, not Client tests.
+// These assertions do not certify computed browser layout, sticky behavior or motion.
+const organizationStyles = readFileSync(
+  resolve(import.meta.dirname, '../src/client/organization/organization.module.css'),
+  'utf8',
+)
+const workspaceStyles = readFileSync(
+  resolve(import.meta.dirname, '../src/client/organization/workspace-header.module.css'),
+  'utf8',
+)
+const sessionRowStyles = readFileSync(
+  resolve(import.meta.dirname, '../src/client/organization/session-row.module.css'),
+  'utf8',
+)
+const organizationView = readFileSync(
+  resolve(import.meta.dirname, '../src/client/organization/OrganizationView.tsx'),
+  'utf8',
+)
+const rule = (stylesheet: string, name: string) =>
+  stylesheet.match(new RegExp(`\\.${name}\\s*\\{([^}]+)\\}`))?.[1] ?? ''
+
+describe('workspace hierarchy stylesheet contracts', () => {
+  it('declares native 32px density, ellipsis, always-visible actions and reduced-motion triangle styling', () => {
+    expect(workspaceStyles).toMatch(/height:\s*32px/)
+    // One step above the 14px category rows: without their indent the type step is the
+    // only remaining marker of the Workspace level.
+    expect(workspaceStyles).toMatch(/font-size:\s*15px/)
+    expect(workspaceStyles).not.toMatch(/font-size:\s*14px/)
+    expect(workspaceStyles).toMatch(/text-overflow:\s*ellipsis/)
+    expect(workspaceStyles).toMatch(/white-space:\s*nowrap/)
+    expect(workspaceStyles).toMatch(/transform:\s*rotate\(90deg\)/)
+    expect(workspaceStyles).toMatch(/prefers-reduced-motion:\s*reduce/)
+    expect(workspaceStyles).toMatch(/transition:\s*none/)
+    expect(rule(workspaceStyles, 'actions')).not.toMatch(/display:\s*none/)
+    expect(workspaceStyles).not.toMatch(/#[0-9a-f]{3,8}\b/i)
+  })
+
+  it('uses native hover/focus icon replacement and moves only the category header out', () => {
+    expect(workspaceStyles).toMatch(/\.iconSlot\[data-folder\] \.arrow\s*\{\s*display:\s*none/)
+    expect(workspaceStyles).toMatch(/hover:\s*hover/)
+    expect(workspaceStyles).toMatch(/\.row:hover \.iconSlot\[data-folder\] \.arrow/)
+    expect(workspaceStyles).toMatch(/\.row:hover \.folder/)
+    expect(workspaceStyles).toMatch(/\.disclosure:focus-visible \.iconSlot\[data-folder\] \.arrow/)
+    // The category header takes the Workspace row's inset; its Sessions keep the step the
+    // header gave up, so the tree still nests without the header spending the room.
+    expect(rule(organizationStyles, 'workspaceContents')).toMatch(/padding-inline-start:\s*0/)
+    expect(organizationStyles).not.toMatch(/padding-inline-start:\s*[1-9]\d*px/)
+    expect(rule(organizationStyles, 'rows')).toMatch(/margin-inline-start:\s*6px/)
+    expect(organizationStyles).toMatch(/max-width:\s*640px/)
+    expect(organizationStyles).toMatch(/@media \(max-width: 640px\) \{\s*\.rows \{\s*margin-inline-start:\s*4px/)
+    // The seat, not the tree, owns the horizontal paint room: rows keep the official inset.
+    expect(rule(organizationStyles, 'workspaceTree')).toMatch(/padding:\s*0 0 16px/)
+  })
+  it('paints the current Workspace folder with the official business color', () => {
+    // The official ProjectRow turns its folder into `state-business-primary` while the row
+    // holds the Session the main view is showing; DevKit's folder must use the same token
+    // instead of staying on the tertiary label step.
+    expect(rule(workspaceStyles, 'folder\\[data-current\\]')).toMatch(
+      /color:\s*var\(--dsw-alias-state-business-primary\)/,
+    )
+    // Chevrons ride the caption step, one step lighter than the folder glyph.
+    expect(rule(organizationStyles, 'groupArrow')).toMatch(/color:\s*var\(--dsw-alias-label-caption\)/)
+  })
+  it('never paints a horizontal scrollbar and keeps the header inside the scroller', () => {
+    expect(rule(organizationStyles, 'scroller')).toMatch(/overflow-x:\s*hidden/)
+    expect(rule(organizationStyles, 'scroller')).toMatch(/overflow-y:\s*auto/)
+    // The strip is reserved so the list cannot shift when it starts scrolling.
+    expect(rule(organizationStyles, 'scroller')).toMatch(/scrollbar-gutter:\s*stable/)
+    // Reading the reserved width is fine; overriding the scrollbar's own presentation is not.
+    expect(rule(organizationStyles, 'scroller')).not.toMatch(/scrollbar-width:\s*(none|thin|auto|inherit)/)
+    expect(rule(organizationStyles, 'scroller')).not.toMatch(/overflow:\s*auto/)
+    expect(rule(organizationStyles, 'workspaceTree')).toMatch(/box-sizing:\s*border-box/)
+  })
+  it('adopts the native list seat so rows land on the official inline edges', () => {
+    // The official list area reaches 4px past the content edge on the left and 2px short
+    // of the sidebar's own edge on the right, then cancels both with padding: rows and the
+    // section header start at the content edge while insert markers still paint outside.
+    expect(rule(organizationStyles, 'scroller')).toMatch(/margin-left:\s*-4px/)
+    expect(rule(organizationStyles, 'scroller')).toMatch(
+      /margin-right:\s*calc\(2px - var\(--dsh-sidebar-inline-padding, 8px\)\)/,
+    )
+    expect(rule(organizationStyles, 'scroller')).toMatch(/padding-left:\s*4px/)
+    expect(rule(organizationStyles, 'scroller')).toMatch(
+      /padding-right:\s*calc\(var\(--dsh-sidebar-inline-padding, 8px\) - var\(--dsh-scrollbar-width, 5px\) - 2px\)/,
+    )
+    // The native cluster ends 1px inside the list's own right edge.
+    expect(rule(organizationStyles, 'sectionHeader')).toMatch(/padding-right:\s*1px/)
+    expect(rule(organizationStyles, 'sectionHeader')).not.toMatch(/margin-right:\s*-/)
+    expect(rule(organizationStyles, 'sectionHeader')).toMatch(/padding-left:\s*var\(--dsh-sidebar-row-padding, 12px\)/)
+    // An expanded search drops the overhang, exactly like the native header.
+    expect(rule(organizationStyles, 'sectionHeader\\[data-expanded\\]')).toMatch(/margin-right:\s*0/)
+  })
+  it('keeps the native 32px row pitch with 2px between stacked Sessions', () => {
+    // The official list leaves 2px between rows in one section, so its pitch is 34px.
+    expect(rule(organizationStyles, 'rows > li \\+ li')).toMatch(/margin-top:\s*2px/)
+    expect(rule(organizationStyles, 'groupRow')).toMatch(/height:\s*32px/)
+  })
+  it('lines the show-more label up with a Session title', () => {
+    // A Session title starts after the row padding, its 16px leading slot and the label gap.
+    expect(rule(sessionRowStyles, 'title')).toMatch(/margin:\s*0 6px 0 var\(--dsh-sidebar-label-gap\)/)
+    expect(rule(sessionRowStyles, 'slot')).toMatch(/width:\s*16px/)
+    expect(rule(sessionRowStyles, 'sessionRow')).toMatch(
+      /padding-inline-start:\s*calc\(var\(--dsh-sidebar-row-padding\) - var\(--dsh-sidebar-paint-inset\)\)/,
+    )
+    // The preview's last row and the empty line both stand in for those rows, so their text
+    // takes the same inset instead of reading as siblings of the category.
+    const titleInset =
+      /padding-inline-start:\s*calc\(var\(--dsh-sidebar-row-padding,\s*12px\) \+ 16px \+ var\(--dsh-sidebar-label-gap,\s*6px\)\)/
+    expect(rule(organizationStyles, 'overflow')).toMatch(titleInset)
+    expect(rule(organizationStyles, 'emptyGroup')).toMatch(titleInset)
+  })
+  it('paints the section title on the native tertiary step', () => {
+    expect(rule(organizationStyles, 'sectionHeader')).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\)/)
+    expect(rule(organizationStyles, 'sectionHeader')).not.toMatch(/--dsw-alias-label-secondary/)
+  })
+  it('reserves one common exit viewport rather than one viewport per Workspace', () => {
+    expect(rule(organizationStyles, 'workspaceTree')).toMatch(/position:\s*relative/)
+    expect(rule(organizationStyles, 'workspaceTree')).toMatch(
+      /min-height:\s*max\(32px,\s*calc\(100cqh - var\(--dev-kit-view-strip,\s*0px\) - 53px\)\)/,
+    )
+    expect(
+      organizationStyles.match(
+        /min-height:\s*max\(32px,\s*calc\(100cqh - var\(--dev-kit-view-strip,\s*0px\) - 53px\)\)/g,
+      ),
+    ).toHaveLength(1)
+    for (const name of ['list', 'treeMotion']) {
+      expect(rule(organizationStyles, name)).not.toMatch(/\bposition\s*:/)
+      expect(rule(organizationStyles, name)).not.toMatch(/\bmin-height\s*:/)
+    }
+  })
+
+  it('places 32px category sticky chrome below the topmost workspace header', () => {
+    expect(rule(workspaceStyles, 'header')).toMatch(/position:\s*sticky/)
+    expect(rule(workspaceStyles, 'header')).toMatch(/top:\s*0/)
+    expect(rule(workspaceStyles, 'header')).toMatch(/z-index:\s*2/)
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(/position:\s*sticky/)
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(/top:\s*32px/)
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(/z-index:\s*1/)
+    expect(rule(organizationStyles, 'groupRow')).toMatch(/height:\s*32px/)
+  })
+
+  it('resolves every class the view names, and stacks each dialog field under its label', () => {
+    // `css.missing` is undefined at runtime: the element renders unstyled instead of
+    // failing, so only an explicit contract keeps a renamed selector from going silent.
+    const declared = new Set([...organizationStyles.matchAll(/\.([a-z][\w-]*)/gi)].map((match) => match[1]))
+    const used = [...new Set([...organizationView.matchAll(/\bcss\.([A-Za-z]\w*)/g)].map((match) => match[1]))]
+    expect(used.length).toBeGreaterThan(20)
+    expect(used.filter((name) => !declared.has(name))).toEqual([])
+    // The label owns the column that stacks the control and stretches the Input, which
+    // carries no width of its own.
+    expect(rule(organizationStyles, 'field')).toMatch(/flex-direction:\s*column/)
+    expect(rule(organizationStyles, 'field')).toMatch(/gap:\s*4px/)
+    expect(rule(organizationStyles, 'input')).toMatch(/width:\s*100%/)
+    // Modal caps no height itself; the consumer caps the card and scrolls the body.
+    expect(organizationStyles).toMatch(/\.dialog\.dialog\s*\{\s*max-height:\s*100%/)
+    expect(rule(organizationStyles, 'dialogContent')).toMatch(/overflow-y:\s*auto/)
+  })
+})

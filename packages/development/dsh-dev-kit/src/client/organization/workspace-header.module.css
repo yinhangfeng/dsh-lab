@@ -1,0 +1,158 @@
+/* Native ProjectRow geometry (MIT, DSH 0.2.2-rc.5); owner-local sticky chrome. */
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--dsw-specific-sidebar-fill);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--dsh-sidebar-label-gap, 4px);
+  height: 32px;
+  min-width: 0;
+  border-radius: var(--dsw-radius-md);
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  background-clip: padding-box;
+  box-sizing: border-box;
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  -webkit-user-select: none;
+  user-select: none;
+}
+.row[data-menu-open] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.disclosure {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--dsh-sidebar-label-gap, 4px);
+  align-self: stretch;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  /* One step above the category rows: a category header now sits at this row's own inset,
+     so the type step is what keeps the Workspace level readable. */
+  font-size: 15px;
+  line-height: 20px;
+}
+.iconSlot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.arrow,
+.folder {
+  display: inline-flex;
+}
+.arrow {
+  color: var(--dsw-alias-label-caption);
+  transition: transform 150ms var(--ds-ease-in-out, ease-in-out);
+}
+/* Both glyphs occupy one slot: synthetic roots keep the arrow, real Workspaces
+   show their folder until the row is hovered or its disclosure has keyboard focus. */
+.iconSlot[data-folder] .arrow {
+  display: none;
+}
+/* The official ProjectRow turns the folder into the business color while the row holds
+   the Session the main view is showing; hover still swaps it for the chevron. */
+.folder[data-current] {
+  color: var(--dsw-alias-state-business-primary);
+}
+.disclosure:focus-visible .iconSlot[data-folder] .arrow {
+  display: inline-flex;
+}
+.disclosure:focus-visible .folder {
+  display: none;
+}
+.arrow[data-expanded] {
+  transform: rotate(90deg);
+}
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.counts {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Keep native creation and the owned menu discoverable without hover, also on touch. */
+.actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 13px;
+  height: 20px;
+}
+.extraActions {
+  /* The slot owns no box of its own: its contributions join the strip directly, so a slot
+     that renders nothing cannot cost a second strip gap. With a wrapper box it pushed the
+     menu and creation 13px apart where the native row keeps 5px. */
+  display: contents;
+}
+/* An idle slot renders one empty element; keeping it as a flex item restores that gap. */
+.extraActions > :empty {
+  display: none;
+}
+.iconButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.disclosure:focus-visible,
+.iconButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.iconButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (hover: hover) {
+  .row:hover .iconSlot[data-folder] .arrow {
+    display: inline-flex;
+  }
+  .row:hover .folder {
+    display: none;
+  }
+  .row:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+  .iconButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .arrow {
+    transition: none;
+  }
+}

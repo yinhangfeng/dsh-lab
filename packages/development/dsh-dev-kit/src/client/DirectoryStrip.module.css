@@ -1,0 +1,63 @@
+/* Ambient strip below the composer: one row, one click target, no own palette. */
+.strip {
+  display: flex;
+  justify-content: center;
+  /* The entry now leads the row, so it must not be the first thing squeezed away:
+     it keeps its width up to a share of the row and the metadata ellipsizes instead. */
+  flex: 0 0 auto;
+  max-width: 45%;
+  min-width: 0;
+  padding: 2px 8px 4px;
+}
+/* Narrow layout: the strip owns a full-width row above the composer, so it starts at
+   the composer card's own left edge and keeps only the control's height — no extra
+   vertical band above the input. */
+.stripRow {
+  justify-content: flex-start;
+  /* This seat owns its row: the desktop metadata share must not cap it. Include
+     side clearance in the row width so long names still ellipsize without overflow. */
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding: 0 var(--dsh-composer-side-clearance, 16px);
+}
+.stripRow .stripButton.stripButton {
+  height: 24px;
+}
+.stripButton.stripButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.repo,
+.branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.branch {
+  color: var(--dsw-alias-label-secondary);
+}
+.separator {
+  flex: none;
+  /* The @ glyph carries its own side bearings; the row gap alone reads as a gap. */
+  margin-inline: -1px;
+  opacity: 0.7;
+}
+.git {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.lock {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}

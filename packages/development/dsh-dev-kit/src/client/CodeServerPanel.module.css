@@ -1,0 +1,78 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  padding: 3px 6px;
+  min-width: 0;
+  flex: none;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.trigger.trigger {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  color: var(--dsw-alias-label-primary);
+}
+.path {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.notice {
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.dialog.dialog {
+  width: min(680px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: 100%;
+}
+.dialogContent {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+.tree {
+  display: flex;
+  height: min(50dvh, 440px);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.selectedPath {
+  max-height: 64px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
