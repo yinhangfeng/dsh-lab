@@ -112,7 +112,8 @@ describe('sidebar width memory', () => {
     const { frame, events } = mountShell()
     const controller = createSidebarWidthMemory({ form: form(true), storage: memory('360'), document, schedule: run })
     await vi.waitFor(() => expect(frame.style.gridTemplateColumns.startsWith('360px')).toBe(true))
-    expect(events).toEqual(['down', 'move', 'up'])
+    // pointerup 与宽度更新不在同一次调度里，慢机器上会晚一拍到达
+    await vi.waitFor(() => expect(events).toEqual(['down', 'move', 'up']))
     controller.dispose()
   })
   it('does nothing while the switch is off', async () => {

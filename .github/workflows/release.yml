@@ -50,8 +50,9 @@ jobs:
       - name: Check
         run: pnpm check
 
+      # Check 已经跑过完整门禁（含 build），这里只做打包与全新导入校验
       - name: Pack and verify fresh import
-        run: pnpm run pack
+        run: pnpm run pack:verify
 
       # fail-closed：tag 去掉 v 之后必须与所有可发布包版本完全一致。
       - name: Validate release tag

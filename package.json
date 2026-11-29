@@ -33,7 +33,8 @@
     "pack": "pnpm run check && node scripts/pack.mjs",
     "pack:fast": "pnpm run build:fast && node scripts/pack.mjs",
     "hooks:install": "lefthook install",
-    "pack:artifacts": "node scripts/pack.mjs"
+    "pack:artifacts": "node scripts/pack.mjs",
+    "pack:verify": "node scripts/pack.mjs"
   },
   "devDependencies": {
     "pnpm": "12.22.0",
