@@ -23,7 +23,7 @@
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "vitest run --coverage --testTimeout=180000",
     "check": "pnpm run format:check && pnpm run build && pnpm run typecheck:built && pnpm run lint && pnpm run test && pnpm run verify:packages",
     "verify:packages": "node scripts/verify-packages.mjs",
     "host:compat": "node scripts/host-compat-watch.mjs",
