@@ -1,6 +1,6 @@
 {
   "name": "@vuact/dsh-dev-kit",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-alpha.2",
   "type": "module",
   "scripts": {
     "bundle": "tsdown --config-loader native",
@@ -143,8 +143,8 @@
     "@deepseek-ai/dsh-workspace": "0.2.2-rc.5"
   },
   "dependencies": {
-    "@vuact/gwm": "^0.3.0-alpha.1",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "@vuact/gwm": ">=0.0.36"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-client-product-analytics": "0.2.2-rc.5",

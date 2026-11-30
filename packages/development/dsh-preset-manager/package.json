@@ -1,6 +1,6 @@
 {
   "name": "@vuact/dsh-preset-manager",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-alpha.2",
   "type": "module",
   "scripts": {
     "bundle": "tsdown --config-loader native",
