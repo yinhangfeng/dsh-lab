@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from dsh-better-sidebar 0.32.1 (src/client/ui/kit.tsx).
+// @ts-nocheck — vendored from dsh-better-sidebar 0.33.0 (src/client/ui/kit.tsx).
 // Regenerate with `node scripts/sync-better-sidebar-tree.mjs`; CI runs the same
 // script with --check, so a manual edit fails instead of drifting. Upstream does
 // not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.
@@ -21,7 +21,7 @@
  */
 import { type MouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './kit.module.css'
 
 /**

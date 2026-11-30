@@ -1,7 +1,11 @@
 // Adapted from @deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.5.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
-import { IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import {
+  IconNewChatOutlineRegular,
+  IconPanelLeftOutlineRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SidebarRootInjected } from './contract/slots.ts'
 import css from './HeaderLeadingControls.module.css'

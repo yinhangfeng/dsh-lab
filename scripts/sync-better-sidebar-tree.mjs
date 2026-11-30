@@ -869,6 +869,36 @@ async function runtimeClosure() {
   return [...seen].sort()
 }
 
+/**
+ * Alpha-line specifier adaptation.
+ *
+ * Upstream `0.33.0` imports Client components from the bare package roots, which is
+ * correct on the `0.2.2-rc` Host line. Newer Hosts keep the root as a Client-row stub
+ * (`apply` only) and publish the components at `/client`; importing the root there
+ * yields `undefined` at runtime. This rewrite is applied to the vendored copy so the
+ * tree matches the Host line this checkout targets, and `--check` stays authoritative
+ * because the output is regenerated from here rather than edited in place.
+ *
+ * Keep this list to packages whose root is a stub on the target line.
+ */
+const ALPHA_CLIENT_ROOTS = [
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-session',
+  '@deepseek-ai/dsh-client-ui-workspace',
+  '@deepseek-ai/dsh-client-locale',
+  '@deepseek-ai/dsh-client-ui-conversation',
+]
+
+/** Point bare Client-package specifiers at the `/client` entry the target Host publishes. */
+function alphaClientSpecifiers(source) {
+  let result = source
+  for (const name of ALPHA_CLIENT_ROOTS) {
+    result = result.replaceAll(`'${name}'`, `'${name}/client'`)
+  }
+  return result
+}
+
 const HEADER = (rel, version) =>
   `// @ts-nocheck — vendored from dsh-better-sidebar ${version} (src/${rel}).\n` +
   `// Regenerate with \`node scripts/sync-better-sidebar-tree.mjs\`; CI runs the same\n` +
@@ -903,7 +933,7 @@ async function build() {
       files.set(rel, source)
       continue
     }
-    files.set(rel, HEADER(rel, version) + applyPatches(rel, source))
+    files.set(rel, HEADER(rel, version) + alphaClientSpecifiers(applyPatches(rel, source)))
   }
   return files
 }

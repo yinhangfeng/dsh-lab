@@ -8,7 +8,8 @@
  * stays open on a failed write so the reader can retry without reopening the menu.
  */
 import * as React from 'react'
-import { Button, Input, Modal, rankByName } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { rankByName } from './rank-by-name.ts'
 import type { OrganizationClientState, OrganizationSnapshot } from '../../session-organization/types.ts'
 import type { OrganizationLocaleKey } from './locale.ts'
 import css from './move-to-category.module.css'

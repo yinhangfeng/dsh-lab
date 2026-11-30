@@ -17,7 +17,7 @@ import {
   StateDot,
   Tooltip,
   relativeTime,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { OrganizationLocaleKey } from './locale.ts'

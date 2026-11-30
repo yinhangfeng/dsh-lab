@@ -19,7 +19,7 @@ import {
   Tooltip,
   focusWithoutRing,
   useAnchoredMaxHeight,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DEFAULT_FAILURE_HINT, DEFAULT_SUCCESS_HINT, type QuickCommand } from '../quick-commands/types.js'
 import type { LocaleKey, Translate } from './locale.ts'
 import { validPath } from './directory-validation.ts'

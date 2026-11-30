@@ -10,7 +10,7 @@ import {
   IconFolderOpenOutlineRegular,
   IconWarningTriangleOutlineRegular,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CheckoutState } from '../types.js'
 import type { LocaleKey, Translate } from './locale.ts'
 import { validPath, validTracking } from './directory-validation.ts'

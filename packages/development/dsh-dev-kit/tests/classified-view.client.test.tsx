@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react'
 import { cleanup, render, screen } from '@testing-library/react'
-import { SlotCore, type PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore, type PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SidebarWorkspaceViewInjected } from '../src/client/sidebar-shell/index.ts'
 import { BatchPanel } from '../src/client/organization/BatchPanel.tsx'
 import { CompletionButton } from '../src/client/organization/CompletionButton.tsx'

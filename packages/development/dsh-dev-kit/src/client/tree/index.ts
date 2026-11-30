@@ -1,6 +1,6 @@
 /** On-demand Agent explorer. The tab and original mobile Modal share one TreePanel body. */
 import * as React from 'react'
-import { Button, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '@deepseek-ai/cordis'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'

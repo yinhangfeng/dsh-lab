@@ -40,7 +40,7 @@ export async function harness() {
     imports.push(name)
     if (name === 'react') return hooks.react
     if (name === 'react/jsx-runtime') return { jsx: hooks.react.createElement, jsxs: hooks.react.createElement }
-    if (name === '@deepseek-ai/dsh-client-ui-primitives')
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client')
       return {
         Button: 'Button',
         Menu: 'Menu',

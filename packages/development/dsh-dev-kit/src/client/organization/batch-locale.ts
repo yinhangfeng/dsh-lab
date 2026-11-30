@@ -1,4 +1,4 @@
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** Independent namespace; the registration owner may register this beside organization copy. */
 export const ORGANIZATION_BATCH_NS = 'plugin.dev-kit-organization-batch'
@@ -270,7 +270,7 @@ export const ORGANIZATION_BATCH_COPY = {
     'code-unknown-dispatch': '请求结果未知，不可重试',
   } satisfies Record<OrganizationBatchLocaleKey, string>,
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit-organization-batch': OrganizationBatchLocaleKey
   }

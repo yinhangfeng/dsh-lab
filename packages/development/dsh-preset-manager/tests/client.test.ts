@@ -419,7 +419,7 @@ async function fixture(
   }
   const plugin = loaded.factory((name) => {
     if (name === 'react') return renderer.React
-    expect(name).toBe('@deepseek-ai/dsh-client-ui-primitives')
+    expect(name).toBe('@deepseek-ai/dsh-client-ui-primitives/client')
     return primitives
   })
   const ctx = new Context()

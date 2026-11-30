@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from dsh-better-sidebar 0.32.1 (src/client/FileTree.tsx).
+// @ts-nocheck — vendored from dsh-better-sidebar 0.33.0 (src/client/FileTree.tsx).
 // Regenerate with `node scripts/sync-better-sidebar-tree.mjs`; CI runs the same
 // script with --check, so a manual edit fails instead of drifting. Upstream does
 // not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.
@@ -54,7 +54,7 @@ import {
   IconDownloadOutlineRegular,
   IconEditOutlineRegular, IconFolderOpenRegular, IconLinkOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular,
   Menu, type MenuEntry, type MenuItem, writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SiCursor, SiZedindustries } from 'react-icons/si'
 import { VscFolderOpened, VscLinkExternal, VscPin, VscPinned } from 'react-icons/vsc'
 import { api, archiveBuild, archiveDownloadUrl, archiveStatus, downloadUrl, SidebarApiError, type FsEntry, type FsLevel } from './api.ts'
@@ -428,7 +428,7 @@ const DirRow = memo(function DirRow(props: DirRowProps): ReactNode {
   // the user sees expanded (`a/b/c`), so dropping into it, renaming it or
   // opening a menu on it must address `c`, not the fold head `a`.
   const target = chain[chain.length - 1]!
-  const icon = service !== undefined ? service.folderIcon(target.path, expanded, 14) : builtinFolderIcon(expanded, 14)
+  const icon = service !== undefined ? service.folderIcon(target.path, expanded, 14) : builtinFolderIcon(14)
   return (
     <div
       role="button"
@@ -509,7 +509,7 @@ interface RootRowProps {
 const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {
   const { path, iconsVersion, service, dropTarget, gitChanged, copied, actions } = props
   void iconsVersion
-  const icon = service !== undefined ? service.folderIcon(path, true, 14) : builtinFolderIcon(true, 14)
+  const icon = service !== undefined ? service.folderIcon(path, true, 14) : builtinFolderIcon(14)
   return (
     <div
       className={clsx(css.explorerRow, dropTarget && css.explorerRowDropTarget, props.selected && css.explorerRowSelected)}
@@ -734,7 +734,7 @@ export function FileTree(props: {
   /** One directory's leading glyph for the surfaces WITHOUT a memoized row
    *  (the inline rename and new-folder editors). */
   const dirRowIcon = (path: string, open: boolean): ReactNode =>
-    service !== undefined ? service.folderIcon(path, open, 14) : builtinFolderIcon(open, 14)
+    service !== undefined ? service.folderIcon(path, open, 14) : builtinFolderIcon(14)
   const dataRef = useRef(data)
   /** Bumped whenever the cache is wiped: a response from an older generation is dropped. */
   const generationRef = useRef(0)

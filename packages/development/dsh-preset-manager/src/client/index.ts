@@ -10,7 +10,7 @@ import {
   SettingsValueField,
   Switch,
   Toast,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './Settings.module.css'
 import type { Context } from '@deepseek-ai/cordis'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
@@ -320,7 +320,7 @@ const dicts = {
 }
 type LocaleKey = keyof typeof dicts.en
 type Translate = (key: LocaleKey) => string
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'preset.manager': LocaleKey
   }

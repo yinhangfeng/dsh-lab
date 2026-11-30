@@ -17,7 +17,7 @@ import {
   SegmentedControl,
   SettingsForm,
   SettingsValueField,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import { gwmStatusText, gwmStatusView, type GwmStatusView } from './gwm-status.ts'

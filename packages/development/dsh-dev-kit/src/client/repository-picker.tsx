@@ -25,7 +25,7 @@ import {
   Tooltip,
   focusWithoutRing,
   useAnchoredMaxHeight,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { RepositoryCheckout, RepositoryEntry } from '../repositories/types.js'
 import type { DirectorySummaryStore } from './directory-types.ts'
 import { useDirectorySummary } from './directory-store.ts'

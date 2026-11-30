@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from dsh-better-sidebar 0.32.1 (src/client/file-icons.tsx).
+// @ts-nocheck — vendored from dsh-better-sidebar 0.33.0 (src/client/file-icons.tsx).
 // Regenerate with `node scripts/sync-better-sidebar-tree.mjs`; CI runs the same
 // script with --check, so a manual edit fails instead of drifting. Upstream does
 // not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.
@@ -23,7 +23,7 @@
  * `ctx.betterSidebar.registerFileIcon`; their registrations win over these.
  */
 import type { ReactNode } from 'react'
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * A file row: the host's own classifier and artwork for any path. Unknown
@@ -46,11 +46,10 @@ export function builtinFileIcon(path: string, size: number): ReactNode {
  * its own. The expansion state is already legible from the tree's own chevron
  * and row affordances, so this deliberately does not invent a second folder
  * drawing.
- * @param _open - whether the row is expanded (accepted for API compatibility).
  * @param size - the square edge in px.
  * @returns the host's folder glyph.
  */
-export function builtinFolderIcon(_open: boolean, size: number): ReactNode {
+export function builtinFolderIcon(size: number): ReactNode {
   return <FileTypeIcon kind="folder" size={size} />
 }
 

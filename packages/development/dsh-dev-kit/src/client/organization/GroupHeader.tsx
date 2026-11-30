@@ -17,7 +17,7 @@ import {
   IconTriangleRightFillRegular,
   Menu,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBodyProps } from './contracts.ts'
 import type { OrganizationDropEdge } from './drag.ts'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { IconProjectAddOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconProjectAddOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBodyProps } from './contracts.ts'
 import { WorkspaceDirectoryDialog } from './WorkspaceDirectoryDialog.tsx'
 import css from './organization.module.css'

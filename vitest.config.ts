@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 // The Client build injects the package version (scripts/tsdown-preset.ts). Client tests that
@@ -8,8 +9,86 @@ const devKitVersion = JSON.parse(
   readFileSync(new URL('./packages/development/dsh-dev-kit/package.json', import.meta.url), 'utf8'),
 ).version as string
 
+/**
+ * Host Client packages publish `/client` as a ModuleLoader factory that needs the Host's
+ * shared rolldown runtime chunk, so importing that entry from a test worker throws before
+ * any test runs. The packages ship their sources too; resolving the specifier to `src`
+ * keeps suites on the real components of the Host line under test instead of a stub.
+ */
+function hostClientSource(specifier: string, file: string): string {
+  return fileURLToPath(new URL(`./node_modules/${specifier}/src/client/${file}`, import.meta.url))
+}
+
 export default defineConfig({
   define: { __DSH_PACKAGE_VERSION__: JSON.stringify(devKitVersion) },
+  resolve: {
+    alias: [
+      {
+        find: '@deepseek-ai/dsh-client-ui-primitives/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-primitives', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-slots/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-slots', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-session/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-session', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-workspace/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-workspace', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-locale/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-locale', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-conversation/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-conversation', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-settings/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-settings', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-context-menu/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-context-menu', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-renderer/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-renderer', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-api-session-controller/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-api-session-controller', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-api-remote-access/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-api-remote-access', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-layout/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-layout', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-shortcuts/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-shortcuts', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-sidebar/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-sidebar', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-ui-sidebar-right/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-ui-sidebar-right', 'index.ts'),
+      },
+      {
+        find: '@deepseek-ai/dsh-client-store/client',
+        replacement: hostClientSource('@deepseek-ai/dsh-client-store', 'index.ts'),
+      },
+    ],
+  },
   test: {
     include: ['packages/**/tests/**/*.test.{ts,tsx}', 'scripts/tests/**/*.test.{ts,tsx}'],
     // The whole suite runs in parallel workers on shared CI machines: several Check and

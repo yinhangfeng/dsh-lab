@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { Button, Input, Modal, rankByName, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { rankByName } from './rank-by-name.ts'
 import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
 import type { OrganizationPresetsState } from './presets-controller.ts'
 import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'

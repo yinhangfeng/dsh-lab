@@ -179,9 +179,13 @@ export async function verifyPacked(tarball) {
         if (name === 'react/jsx-dev-runtime') return rootRequire('react/jsx-runtime')
         if (name === 'react-dom') return { createPortal: (node) => node }
         if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+        // Newer Hosts publish the Client exports at `/client`; both specifiers must load.
+        if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return {}
         // The merged sidebar shell resolves localized view labels through the platform
         // slot helper; the packed check only needs the factory to load.
         if (name === '@deepseek-ai/dsh-client-ui-slots') return { resolveSlotLabel: (entry) => entry?.label ?? '' }
+        if (name === '@deepseek-ai/dsh-client-ui-slots/client')
+          return { resolveSlotLabel: (entry) => entry?.label ?? '' }
         throw new Error(`Unexpected packed factory import: ${name}`)
       }
       for (const [id, method] of [

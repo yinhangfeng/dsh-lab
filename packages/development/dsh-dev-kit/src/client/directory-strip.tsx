@@ -6,10 +6,10 @@
  * nothing while the pin is still loading, so the leading row never changes on screen
  * after the first paint.
  */
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { element as h } from './element.ts'
 import css from './DirectoryStrip.module.css'
-import { IconPinFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconPinFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { gitIndicators } from './markers.ts'
 import { pathKey } from './directory-model.ts'
 import type { ClientSnapshot } from './directory-types.ts'

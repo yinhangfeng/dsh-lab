@@ -34,7 +34,7 @@ export const en = {
   'views.interaction': 'Close the directory picker or finish dragging before switching views.',
 } satisfies Record<SidebarAdapterKey, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit.sidebar-shell': SidebarAdapterKey
   }

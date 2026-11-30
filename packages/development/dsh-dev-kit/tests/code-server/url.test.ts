@@ -8,7 +8,7 @@ describe('Dev Kit code-server public configuration and URL', () => {
     expect(definition.id).toBe('@vuact/dsh-dev-kit/code-server')
     expect(client.apply).toBeUndefined()
     expect(client.inject).toBeUndefined()
-    expect([...imports].sort()).toEqual(['@deepseek-ai/dsh-client-ui-primitives', 'react', 'react/jsx-runtime'])
+    expect([...imports].sort()).toEqual(['@deepseek-ai/dsh-client-ui-primitives/client', 'react', 'react/jsx-runtime'])
     expect(CodeServerConfig({} as any)).toEqual({ origin: '', port: 8080, basePath: '/' })
     expect(() => CodeServerConfig({ origin: '', basePath: '/', port: 0 })).toThrow()
     expect(() => CodeServerConfig({ origin: '', basePath: '/', port: 65536 })).toThrow()

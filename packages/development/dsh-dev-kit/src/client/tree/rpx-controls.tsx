@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, IconChevronDownOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'
 import {

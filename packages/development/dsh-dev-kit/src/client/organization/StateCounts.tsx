@@ -1,4 +1,4 @@
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBodyProps } from './contracts.ts'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import css from './organization.module.css'

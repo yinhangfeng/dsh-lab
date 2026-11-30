@@ -5,12 +5,13 @@ import type {
   PropsRenderFactories,
   PropsRenderSlots,
   PropsRuntime,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { MenuResolution } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { TaskStateController } from './task-state-controller.ts'
 import type { OrganizationPresetsController } from './presets-controller.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '../session-status.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '../sidebar-shell/contract/slots.ts'
 import type {} from '../sidebar-shell/contract/views.ts'
@@ -44,7 +45,7 @@ export interface OrganizationToolbarOwnerProps {
   /** Refresh the owned list after acknowledged Host application, never roll back assignments. */
   readonly onApplied: () => void
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Owned classified rows only. Root scope deliberately establishes no Session binding. */
     'dev-kit.session-organization.row.secondary': {
@@ -78,6 +79,12 @@ export interface OrganizationViewInjected {
     readonly details: HostObservable<boolean>
     /** Add operations are available while the composed picker and public registry are live. */
     readonly workspaceAddAvailable: HostObservable<boolean>
+    /**
+     * Session UI status, supplied from `uiSession.sessionStatus`. The Host no longer
+     * publishes this as a standard prop on newer versions, so the renderer synthesizes
+     * `useSessionStatus` from this observable instead.
+     */
+    readonly sessionStatus: HostObservable<SessionStatusSnapshot>
   }
   readonly onOpenSession: (sessionId: string) => void
   /**
@@ -139,7 +146,7 @@ export interface OrganizationViewInjected {
 }
 export type OrganizationBodyProps = Pick<
   PropsRuntime<'sidebar.workspaces.view'>,
-  'wide' | 'active' | 'useSectionScroller' | 'useWorkspaces' | 'useSessions' | 'useSessionStatus' | 'useContextMenu'
+  'wide' | 'active' | 'useSectionScroller' | 'useWorkspaces' | 'useSessions' | 'useContextMenu'
 > &
   PropsLocale<typeof ORGANIZATION_NS> &
   PropsRenderFactories &

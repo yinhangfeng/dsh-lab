@@ -10,7 +10,7 @@
  * New Session, the official WorkspaceBrowser and the footer actions.
  */
 import type { ReactNode } from 'react'
-import { FishLogo, IconNewChatOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FishLogo, IconNewChatOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarRootComponentProps } from './contract/slots.ts'
 import type { SidebarSectionHookContext } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import css from './SidebarFallback.module.css'

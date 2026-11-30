@@ -352,7 +352,7 @@ export async function loadClient(
   if (!definition) throw new Error('No ModuleLoader registration')
   const require = Object.assign(
     (name: string) => {
-      if (name === '@deepseek-ai/dsh-client-ui-primitives')
+      if (name === '@deepseek-ai/dsh-client-ui-primitives/client')
         return {
           Menu: 'Menu',
           MenuSurface: 'MenuSurface',
@@ -392,7 +392,7 @@ export async function loadClient(
       // The merged sidebar shell resolves localized view labels through the platform
       // slot helper. Tests never assert its formatting, so a passthrough keeps the
       // bundle loadable without pretending to implement the registry.
-      if (name === '@deepseek-ai/dsh-client-ui-slots')
+      if (name === '@deepseek-ai/dsh-client-ui-slots/client')
         return {
           resolveSlotLabel: (entry: { label?: unknown }, fallback?: unknown) => entry?.label ?? fallback ?? '',
         }

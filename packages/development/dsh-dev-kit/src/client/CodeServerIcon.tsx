@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** code-server's MIT favicon (Coder C + cursor), adapted to the Host's currentColor.
  * Source and copyright: the package's THIRD-PARTY-NOTICES.md.

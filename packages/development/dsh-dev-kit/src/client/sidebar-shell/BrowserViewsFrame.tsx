@@ -9,8 +9,8 @@ import {
   type ReactNode,
 } from 'react'
 import { reclassifyRequest, subscribeReclassify } from '../organization/reclassify-request.ts'
-import { isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SidebarSectionOwnerProps } from './contract/slots.ts'
 import type { BrowserViewsSnapshot } from './view-model.ts'
 import { CLASSIFIED_VIEW, NATIVE_VIEW } from './view-model.ts'

@@ -23,7 +23,7 @@ import {
   Modal,
   Tag,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createAgentPress, formatWrittenTime, type AgentInfoTarget } from './agent-info.ts'
 import type { Context } from '@deepseek-ai/cordis'

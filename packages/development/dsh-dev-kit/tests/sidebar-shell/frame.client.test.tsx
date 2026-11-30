@@ -14,7 +14,7 @@ import {
 import { createScrollHandoff } from '../../src/client/sidebar-shell/scroll-handoff.ts'
 import { en } from '../../src/client/sidebar-shell/locales.ts'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ isBehindModal: () => false }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ isBehindModal: () => false }))
 afterEach(() => {
   cleanup()
   vi.useRealTimers()

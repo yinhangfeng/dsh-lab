@@ -14,11 +14,11 @@ import {
   IconQueueOutlineRegular,
   IconSearchOutlineRegular,
   IconSlidersTwoOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionTaskState } from '../../session-organization/task-state-types.ts'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '../session-status.ts'
 import {
   ORGANIZATION_LIMITS,
   validTaskSetDraft,
@@ -1822,8 +1822,10 @@ function OrganizationList({
         name={rowLabel(row)}
         t={t}
         getTriggerProps={(target, handlers) => useContextMenu().getTriggerProps(target, handlers)}
-        renderMenuTrigger={({ target, label, className }) =>
-          renderFactorySlot('contextMenu.button', { target, label, className })
+        renderMenuTrigger={({ target, label }) =>
+          // Newer Hosts replace the trigger's `className` with a `size` token; forward only
+          // the facts every Host line shares and let the row's own CSS own the geometry.
+          renderFactorySlot('contextMenu.button', { target, label })
         }
         rememberMenu={rememberMenu}
         onOpen={() => {
@@ -2200,8 +2202,8 @@ function OrganizationList({
                                 getTriggerProps={(target, handlers) =>
                                   useContextMenu().getTriggerProps(target, handlers)
                                 }
-                                renderMenuTrigger={({ target, label, className }) =>
-                                  renderFactorySlot('contextMenu.button', { target, label, className })
+                                renderMenuTrigger={({ target, label }) =>
+                                  renderFactorySlot('contextMenu.button', { target, label })
                                 }
                                 rememberMenu={rememberMenu}
                                 onOpen={() => {

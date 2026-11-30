@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './organization.module.css'
 import { SearchableModelPicker, type ModelPickerOption } from './SearchableModelPicker.tsx'
 import type { OrganizationPresetsController } from './presets-controller.ts'

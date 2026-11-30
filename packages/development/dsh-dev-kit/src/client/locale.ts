@@ -4,7 +4,7 @@
  * Kept in its own module so extracted client modules can resolve the same fallback
  * text without importing the plugin entry.
  */
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 export const NS = 'plugin.dev-kit'
 
@@ -1003,7 +1003,7 @@ export const text = {
 export type LocaleKey = keyof typeof text.en
 export type Translate = (key: LocaleKey) => string
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit': LocaleKey
   }

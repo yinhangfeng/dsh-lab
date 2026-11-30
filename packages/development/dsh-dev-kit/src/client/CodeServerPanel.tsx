@@ -5,7 +5,7 @@ import {
   IconFolderOpenOutlineRegular,
   Modal,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { CodeServerFrame, type CodeServerFrameProps } from './CodeServerFrame.tsx'
 import {
   KIND,

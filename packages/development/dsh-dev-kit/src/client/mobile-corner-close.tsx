@@ -10,7 +10,7 @@
  * phone never produces hover, so `:active` is what tells a finger it landed.
  */
 import type { ReactNode } from 'react'
-import { Button, IconChevronRightOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronRightOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './mobile-corner-close.module.css'
 
 /** What one corner control needs: the tooltip text and the accessible name. */

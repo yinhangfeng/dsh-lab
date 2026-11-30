@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { BrowserViewsFrame, type BrowserViewsFrameProps } from '../../src/client/sidebar-shell/BrowserViewsFrame.tsx'
 import { createBrowserViewsModel, CLASSIFIED_VIEW, NATIVE_VIEW } from '../../src/client/sidebar-shell/view-model.ts'
 import { createScrollHandoff } from '../../src/client/sidebar-shell/scroll-handoff.ts'

@@ -6,7 +6,7 @@ import {
   Tooltip,
   IconRefreshOutlineRegular,
   type MarkdownPathImages,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { isHostRouteProtocol } from './host-origin.ts'
 import { parseFrontmatterFields, splitFrontmatter } from './docs-frontmatter.ts'
 import { markdownImageUrl } from './docs-images.ts'

@@ -14,7 +14,7 @@ import {
   IconClockOutlineRegular,
   IconRefreshOutlineRegular,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { VscSparkleCompact } from 'react-icons/vsc'
 import { IconButton } from './upstream/client/ui/index.ts'
 import { setTreeFilterEnabled, useTreeFilterEnabled } from './filter-pref.ts'
@@ -118,6 +118,19 @@ export interface AgentTreeBodyProps {
 
 const noop = (): void => {}
 
+/** How many times a still-initializing snapshot is re-read before giving up. */
+const INITIALIZING_ATTEMPTS = 20
+
+/** Raised when the route answered "still building the snapshot"; the caller retries. */
+class SnapshotInitializing extends Error {
+  /** Seconds the route asked the caller to wait before asking again. */
+  readonly retryAfterMs: number
+  constructor(retryAfterMs: number) {
+    super('directories initializing')
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
 /** One read of the session's snapshot, reduced to its present checkouts. */
 async function readCheckouts(sessionId: string, signal: AbortSignal): Promise<TreeSnapshotData> {
   const url = new URL(hostUrl('dev-kit/api/directories'))
@@ -128,7 +141,17 @@ async function readCheckouts(sessionId: string, signal: AbortSignal): Promise<Tr
     cache: 'no-store',
     signal,
   })
-  if (!response.ok) throw new Error(`directories ${response.status}`)
+  if (!response.ok) {
+    // The route builds a Session's snapshot on first demand and says so with
+    // `X-DevKit-State: initializing` plus `Retry-After`. Failing here left the tab
+    // permanently empty for a Session that was simply not indexed yet, because
+    // nothing re-read the route until the user pressed retry or reopened the tab.
+    if (response.status === 503 && response.headers.get('X-DevKit-State') === 'initializing') {
+      const seconds = Number(response.headers.get('Retry-After') ?? '1')
+      throw new SnapshotInitializing(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000)
+    }
+    throw new Error(`directories ${response.status}`)
+  }
   const body: unknown = await response.json()
   if (!validSnapshot(body, sessionId)) throw new Error('directories invalid')
   return treeSnapshotData(sessionId, body as ClientSnapshot, 'ready')
@@ -148,14 +171,31 @@ function useAgentCheckouts(sessionId: string, visible: boolean, attempt: number)
     if (!visible) return
     setRoots({ sessionId, status: 'loading', workspaceRoot: null, checkouts: [] })
     const controller = new AbortController()
-    void readCheckouts(sessionId, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setRoots(data)
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setRoots({ sessionId, status: 'failed', workspaceRoot: null, checkouts: [] })
-      })
-    return () => controller.abort()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // An initializing snapshot keeps the tab in `loading` and re-reads after the
+    // delay the route named, so a first look at a fresh Session converges instead
+    // of needing a manual retry. Bounded so a stuck snapshot still surfaces.
+    let remaining = INITIALIZING_ATTEMPTS
+    const read = (): void => {
+      void readCheckouts(sessionId, controller.signal)
+        .then((data) => {
+          if (!controller.signal.aborted) setRoots(data)
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return
+          if (error instanceof SnapshotInitializing && remaining > 0) {
+            remaining -= 1
+            timer = setTimeout(read, error.retryAfterMs)
+            return
+          }
+          setRoots({ sessionId, status: 'failed', workspaceRoot: null, checkouts: [] })
+        })
+    }
+    read()
+    return () => {
+      controller.abort()
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [sessionId, visible, attempt])
   return roots.sessionId === sessionId ? roots : empty
 }

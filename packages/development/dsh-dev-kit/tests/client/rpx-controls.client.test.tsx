@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { afterEach, expect, it, vi } from 'vitest'
 
 const captured = vi.hoisted(() => ({ modal: {} as Record<string, any>, chain: ['/workspace/app'] }))
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Modal: (props: Record<string, any>) => {
     captured.modal = props
     return !props.open ? null : (

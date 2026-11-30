@@ -7,7 +7,7 @@ import {
   IconPlusOutlineRegular,
   Input,
   Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { OrganizationBodyProps } from './contracts.ts'
 import css from './workspace-directory.module.css'

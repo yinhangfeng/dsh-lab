@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionTaskState } from '../../session-organization/task-state-types.ts'
 import type { OrganizationClientController, OrganizationClientState } from '../../session-organization/types.ts'
 import type { OrganizationBodyProps } from './contracts.ts'

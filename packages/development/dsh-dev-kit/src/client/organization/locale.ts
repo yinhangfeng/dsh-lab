@@ -370,7 +370,7 @@ export const ORGANIZATION_COPY = {
     later: '分类下移',
   } satisfies Record<OrganizationLocaleKey, string>,
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit-organization': OrganizationLocaleKey
   }

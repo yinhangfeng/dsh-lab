@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, IconListPenOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconListPenOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBatchJobDTO, OrganizationBatchItemDTO } from '../../session-organization/batch-types.ts'
 import type { OrganizationCatalogController } from './catalog-controller.ts'
 import type { OrganizationBatchClientState, OrganizationBatchController } from './batch-controller.ts'

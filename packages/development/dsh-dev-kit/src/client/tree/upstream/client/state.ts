@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from dsh-better-sidebar 0.32.1 (src/client/state.ts).
+// @ts-nocheck — vendored from dsh-better-sidebar 0.33.0 (src/client/state.ts).
 // Regenerate with `node scripts/sync-better-sidebar-tree.mjs`; CI runs the same
 // script with --check, so a manual edit fails instead of drifting. Upstream does
 // not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.
@@ -99,7 +99,6 @@ export interface SidebarState {
   bottomSplits: SplitNode
 }
 
-export const TAB_MAX_WIDTH = 160
 /** Bottom panel geometry contract (the upper bound is the viewport, enforced
  *  by {@link setBottomHeight}). */
 export const BOTTOM_MIN = 120

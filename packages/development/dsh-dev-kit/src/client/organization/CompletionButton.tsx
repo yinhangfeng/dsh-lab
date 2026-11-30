@@ -1,21 +1,24 @@
 /** Composer-only acknowledgement of the shared, Host-owned completion reminder. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, IconCheckCircleOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconCheckCircleOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ORGANIZATION_NS } from './locale.ts'
 import { sessionTitleOf } from './model.ts'
 import type { TaskStateController, TaskStateSnapshot } from './task-state-controller.ts'
+import type { SessionStatusSelector } from '../session-status.ts'
 import css from './completion-button.module.css'
 
 export type CompletionButtonProps = Pick<
   PropsRuntime<'conversation.input.left'>,
-  'sessionId' | 'useSession' | 'useSessions' | 'useSessionStatus' | 'useWorkspaces'
+  'sessionId' | 'useSession' | 'useSessions' | 'useWorkspaces'
 > &
   PropsLocale<typeof ORGANIZATION_NS> & {
     readonly states: TaskStateController
     readonly visible?: boolean
+    /** Synthesized from the injected `hooks.sessionStatus` observable; see `session-status.ts`. */
+    readonly useSessionStatus: SessionStatusSelector
   }
 
 const documentVisible = (): boolean => typeof document !== 'undefined' && document.visibilityState === 'visible'

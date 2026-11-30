@@ -15,7 +15,7 @@ export const ID = '@vuact/dsh-dev-kit/outline'
 export const BODY = 'sidebar.right.pane.tab'
 export const NS = 'plugin.dev-kit-outline'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit-outline': LocaleKey
   }

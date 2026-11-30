@@ -34,7 +34,7 @@ import {
 } from './code-server-model.ts'
 export { KIND, failureMessage, __constants, __pure }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit-code-server': LocaleKey
   }

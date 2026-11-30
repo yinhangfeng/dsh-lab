@@ -45,6 +45,31 @@ afterEach(() => {
   capture.external.mockReset()
   capture.update.mockReset()
 })
+it('re-reads a snapshot the route reports as still initializing instead of failing the tab', async () => {
+  const body = { ...snapshot(), sessionId: 'one' }
+  const fetch = vi
+    .fn()
+    // The route builds a Session's snapshot on first demand and answers
+    // `503 + X-DevKit-State: initializing` until it is ready.
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'X-DevKit-State': 'initializing', 'Retry-After': '0' }),
+    })
+    .mockResolvedValue({ ok: true, status: 200, headers: new Headers(), json: async () => body })
+  vi.stubGlobal('fetch', fetch)
+  render(<AgentTreeBody {...fixture()} />)
+  const directories = (): URL[] =>
+    fetch.mock.calls
+      .map((call) => new URL(call[0] as string))
+      .filter((url) => url.pathname === '/dev-kit/api/directories')
+  // The initializing answer is re-read instead of being treated as a failure.
+  await waitFor(() => expect(directories()).toHaveLength(2), { timeout: 4000 })
+  expect(directories()[1]!.searchParams.get('git')).toBe('1')
+  // Converged on the ready snapshot: the tab is not left in its failed state.
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+})
+
 it('passes exclude, expansion, icons and file/reference callbacks through, and uses supplied checkout data without a request', async () => {
   const fetch = vi.fn(),
     toggle = vi.fn(),

@@ -2,7 +2,7 @@
 import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from './sidebar-shell/contract/slots.ts'
@@ -28,6 +28,7 @@ import { requestMoveToCategory } from './organization/move-to-category-request.t
 import { moveToCategoryActions, type WorkspaceListFace } from './organization/move-to-category.ts'
 import { MoveToCategoryEntry } from './organization/MoveToCategoryEntry.tsx'
 import { CompletionButton } from './organization/CompletionButton.tsx'
+import { sessionStatusObservable, sessionStatusSourceOf } from './session-status.ts'
 import { createOrganizationBatchController, organizationBatchUrl } from './organization/batch-controller.ts'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
 import { createOrganizationPresetsController, organizationPresetsUrl } from './organization/presets-controller.ts'
@@ -73,7 +74,7 @@ export const CLASSIFIED_VIEW_COPY = {
   } satisfies Record<ClassifiedViewLocaleKey, string>,
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'plugin.dev-kit-classified-view': ClassifiedViewLocaleKey
   }
@@ -294,6 +295,9 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
   cleanups.push(ctx.on('connection/reset', () => presets.invalidate()))
   const renameRuntime = sessionRenameRuntime(ctx)
   // Renderer synthesizes useDetails from this bare observable; no form or Hook closure enters the leaf.
+  // Newer Hosts dropped the `useSessionStatus` standard prop but keep the service, so the
+  // observable is injected under `hooks` and the renderer synthesizes the same hook.
+  const sessionStatusSource = sessionStatusObservable(sessionStatusSourceOf(ctx))
   const detailsSource = {
     getSnapshot: (): boolean => {
       const snapshot = form.getSnapshot()
@@ -397,7 +401,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               controller,
               states,
               presets,
-              hooks: { details: detailsSource, workspaceAddAvailable },
+              hooks: { details: detailsSource, workspaceAddAvailable, sessionStatus: sessionStatusSource },
               workspaceDirectory,
               closeOwnedMenu,
               resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
@@ -639,7 +643,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               id: 'dev-kit:mark-session-done',
               order: 30,
               locale: ORGANIZATION_NS,
-              inject: () => ({ states }),
+              inject: () => ({ states, hooks: { sessionStatus: sessionStatusSource } }),
             },
             CompletionButton,
           ),

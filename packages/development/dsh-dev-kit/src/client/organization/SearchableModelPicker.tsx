@@ -7,8 +7,8 @@ import {
   Menu,
   MenuItemButton,
   observeComposition,
-  rankByName,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { rankByName } from './rank-by-name.ts'
 import css from './searchable-model-picker.module.css'
 
 export interface ModelPickerOption {

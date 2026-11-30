@@ -22,7 +22,7 @@ import type {
   PropsRenderFactories,
   PropsRenderSlots,
   PropsRuntime,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SidebarRootInjected } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SnapshotSource } from '../snapshot.ts'
 import type { BrowserViewsSnapshot } from '../view-model.ts'

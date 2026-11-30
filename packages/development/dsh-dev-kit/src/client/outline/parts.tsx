@@ -1,5 +1,5 @@
 /** 面板子组件与内联图标（14px、currentColor，随 DSH 主题变色）。 */
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OutlineNode } from './model/types.ts'
 import css from './outline.module.css'
 

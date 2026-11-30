@@ -4,7 +4,7 @@ import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import * as JsxRuntime from 'react/jsx-runtime'
-import * as SlotCore from '@deepseek-ai/dsh-client-ui-slots'
+import * as SlotCore from '@deepseek-ai/dsh-client-ui-slots/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import rendererBundle from '@deepseek-ai/dsh-client-ui-renderer/client?raw'
 import { Context } from '@deepseek-ai/cordis'
@@ -219,7 +219,7 @@ it('uses the published SlotRegistry/Core renderer for catalog inject, locale and
     'react-dom': ReactDOM,
     'react-dom/client': ReactDOMClient,
     'react/jsx-runtime': JsxRuntime,
-    '@deepseek-ai/dsh-client-ui-slots': SlotCore,
+    '@deepseek-ai/dsh-client-ui-slots/client': SlotCore,
     '@deepseek-ai/cordis': Cordis,
   }
   if (!definition) throw new Error('Published renderer did not register a factory')

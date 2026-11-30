@@ -1,4 +1,4 @@
-import type { SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   SidebarSectionHookContext,
   SidebarSectionOwnerProps,
@@ -27,7 +27,7 @@ export interface SidebarWorkspaceViewInjected {
   hooks: { sectionScroller: SlotHookFactory<'sidebar.workspaces.view', UseSectionScroller> }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** id/label/order metadata; optional occupant draws only an icon (null is valid). Native is reserved. */
     'sidebar.workspaces.view.tab': {

@@ -8,7 +8,7 @@
  * no poller behind, so a menu click costs nothing once it is dismissed.
  */
 import * as React from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { OrganizationClientController, OrganizationClientState } from '../../session-organization/types.ts'
 import { organizationRequestId } from './controller.ts'
 import type { ORGANIZATION_NS } from './locale.ts'
