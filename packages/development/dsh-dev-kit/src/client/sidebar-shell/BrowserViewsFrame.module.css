@@ -9,14 +9,15 @@
   gap: 2px;
   /* The strip is the topmost control of the view it selects, so it starts flush with its
      own seat instead of carrying a second gap above the one the shell already leaves. */
-  padding: 0 4px 6px;
+  padding: 0 4px 4px;
   /* An extension view sizes against the room it actually gets, so the strip's height
-     is published rather than guessed by every body. */
-  height: 38px;
+     is published rather than guessed by every body. It is view chrome that must stay
+     visible while the list scrolls, so it is one native row tall instead of a toolbar. */
+  height: 32px;
   box-sizing: border-box;
 }
 .frame:has(> .tabs) {
-  --dev-kit-view-strip: 38px;
+  --dev-kit-view-strip: 32px;
 }
 .frame {
   --dev-kit-view-strip: 0px;
@@ -28,8 +29,8 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 32px;
-  padding: 4px 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
@@ -70,6 +71,15 @@
 }
 .pane[hidden] {
   display: none;
+}
+/* The pane, not each body, owns the room under the strip. A size container makes `100cqh`
+   mean "the room this view actually gets", so the official WorkspaceBrowser — which sizes
+   itself against the shell viewport — no longer overflows by the strip's own height and
+   scrolls the tab strip out of view. The rail keeps its content-sized seat: a collapsed
+   shell publishes no size container, so the height must not apply there. */
+.frame[data-wide] .pane {
+  height: calc(100cqh - var(--dev-kit-view-strip, 0px));
+  container-type: size;
 }
 .notice {
   margin: 4px 8px;

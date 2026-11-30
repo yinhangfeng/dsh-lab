@@ -150,6 +150,9 @@ export function BrowserViewsFrame({
     <div
       className={css.frame}
       ref={frame}
+      // The wide shell is the only layout that publishes a size container for the panes;
+      // the rail keeps its content-sized seat.
+      data-wide={wide ? '' : undefined}
       onDragStartCapture={(event) => {
         dragging.current = true
         dragSource.current = event.target instanceof Node ? event.target : null

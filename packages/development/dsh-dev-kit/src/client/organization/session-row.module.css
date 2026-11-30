@@ -25,6 +25,11 @@
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
 }
+/* The row holding the Session the main view is showing, on the same token the official
+   list uses, so switching views does not change which row reads as current. */
+.sessionRow.selected {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
 .sessionRow:focus-visible {
   outline: 2px solid var(--dsw-alias-label-primary);
   outline-offset: -2px;
@@ -164,12 +169,29 @@
     text-overflow: clip;
   }
 }
+/* A pinned row keeps its unpin button without hover — the native rule — and gives up the
+   separate pin indicator so the same fact is not drawn twice. */
+@media (hover: hover) {
+  .sessionRow:has(.pinnedAction) .rowActions {
+    display: inline-flex;
+  }
+}
+.sessionRow:has(.pinnedAction) .pinIndicator {
+  display: none;
+}
 @media (hover: none) {
   .sessionRow .rowActions {
     display: inline-flex;
   }
   .sessionRow .time {
     display: none;
+  }
+  /* Touch keeps only the pinned toggle in the quick actions, exactly like the native strip. */
+  .sessionRow .rowActions > :global([data-slot]) > :not(.pinnedAction) {
+    display: none;
+  }
+  .sessionRow .pinnedAction {
+    order: -1;
   }
 }
 /* Insert marker between rows: a leading chevron and a 2px rule, like the native list.

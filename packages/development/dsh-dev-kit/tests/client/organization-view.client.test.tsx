@@ -269,7 +269,19 @@ function harness(
     secondary = vi.fn(),
     toolbar = vi.fn(),
     closeOwnedMenu = vi.fn(),
-    context = vi.fn()
+    context = vi.fn(),
+    rename = vi.fn(async () => undefined),
+    searchContent = vi.fn(async (_query: string, _signal: AbortSignal) => ({
+      ids: [] as string[],
+      hasMore: false,
+      limit: 50,
+    })),
+    archiveSession = vi.fn(async (_sessionId: string): Promise<'archived' | 'busy' | 'failed'> => 'archived'),
+    stopAndArchive = vi.fn(async (_sessionId: string) => true),
+    unarchiveSession = vi.fn(async (_sessionId: string) => undefined),
+    pinSession = vi.fn(async (_sessionId: string) => undefined),
+    unpinSession = vi.fn(async (_sessionId: string) => undefined),
+    rowSlot = vi.fn()
   // Host-owned task markers: an in-memory mirror with a recorded acknowledgement.
   const tasks = new Map<string, 'running' | 'waiting' | 'unviewed' | 'unacknowledged' | 'idle'>()
   const reportWaiting = vi.fn()
@@ -340,6 +352,13 @@ function harness(
     onReorderWorkspace: vi.fn(async () => true),
     onReportWaiting: reportWaiting,
     onViewSession: viewSession,
+    onRenameSession: rename,
+    onSearchSessions: searchContent,
+    onArchiveSession: archiveSession,
+    onStopAndArchiveSession: stopAndArchive,
+    onUnarchiveSession: unarchiveSession,
+    onPinSession: pinSession,
+    onUnpinSession: unpinSession,
     rememberMenu: vi.fn(),
     closeOwnedMenu,
     resolveWorkspaceMenu,
@@ -362,6 +381,14 @@ function harness(
           />
         )
       }
+      // The official row decoration seats render here too; this harness registers no
+      // third-party entries, so they are empty exactly like an unused seat.
+      if (name !== ORGANIZATION_SECONDARY) {
+        // The official decoration seats render here too; record them so a test can see the
+        // same owner facts the native row passes.
+        rowSlot(name, owner)
+        return null
+      }
       secondary(name, owner)
       return (
         <OrganizationSecondary
@@ -381,6 +408,14 @@ function harness(
     nativeMenu,
     secondary,
     toolbar,
+    rename,
+    searchContent,
+    archiveSession,
+    stopAndArchive,
+    unarchiveSession,
+    pinSession,
+    unpinSession,
+    rowSlot,
     closeOwnedMenu,
     context,
     resolveWorkspaceMenu,
@@ -1114,6 +1149,56 @@ describe('owned classified source adapter UI', () => {
     expect(screen.getByText('Title d')).toBeTruthy()
     expect(counters()).toBe('2/1/4')
   })
+  it('adds Host content matches to the list without leaving its grouping', async () => {
+    const h = harness()
+    // The Host matched this Session inside its messages; its title contains none of it.
+    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: false, limit: 50 })
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
+    await waitFor(() => expect(document.querySelector('[data-row-key="session:a"]')).not.toBeNull(), { timeout: 4000 })
+    expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything())
+    // A content hit keeps the row where it was filed: the category header and its section
+    // are still the ones the list always renders.
+    expect(
+      document
+        .querySelector('[data-row-key="session:a"]')
+        ?.closest('[data-task-set-id]')
+        ?.getAttribute('data-task-set-id'),
+    ).toBe('g')
+    expect(screen.getByText('Category')).toBeTruthy()
+    // Title-only rows stay hidden, and the notice says why the visible row is here.
+    expect(document.querySelector('[data-row-key="session:b"]')).toBeNull()
+    expect(document.querySelector('[data-search-status]')?.textContent).toBe(
+      ORGANIZATION_COPY.en.searchContentHits.replace('{n}', '1'),
+    )
+  })
+  it('reports the Host result bound instead of pretending the content search is complete', async () => {
+    const h = harness()
+    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: true, limit: 20 })
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
+    await waitFor(
+      () =>
+        expect(document.querySelector('[data-search-status]')?.textContent).toBe(
+          ORGANIZATION_COPY.en.searchHasMore.replace('{n}', '20'),
+        ),
+      { timeout: 4000 },
+    )
+  })
+  it('keeps a title match when the Host content search fails', async () => {
+    const h = harness()
+    h.searchContent.mockRejectedValue(new Error('offline'))
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'title a' } })
+    await waitFor(
+      () => expect(document.querySelector('[data-search-status]')?.textContent).toBe(ORGANIZATION_COPY.en.searchFailed),
+      { timeout: 4000 },
+    )
+    expect(screen.getByText('Title a')).toBeTruthy()
+  })
   it('filters by title and hides archived sessions until asked', () => {
     const h = harness()
     h.workspaces.archivedSessionIds.push('b')
@@ -1135,7 +1220,7 @@ describe('owned classified source adapter UI', () => {
     expect(search.getAttribute('aria-expanded')).toBe('false')
     // Collapsed, the input leaves the accessibility tree and is cleared. A hidden
     // node has no computed name, so the query uses its placeholder instead.
-    const hidden = screen.getByPlaceholderText('Search titles') as HTMLInputElement
+    const hidden = screen.getByPlaceholderText('Search titles and content') as HTMLInputElement
     expect(hidden.value).toBe('')
     expect(hidden.getAttribute('aria-hidden')).toBe('true')
     expect(hidden.tabIndex).toBe(-1)
@@ -1156,9 +1241,13 @@ describe('owned classified source adapter UI', () => {
     expect(screen.queryByRole('treeitem', { name: /^Title b, Running$/ })).toBeNull()
     const row = screen.getByRole('treeitem', { name: /^Title a, Needs confirmation$/ })
     const actions = within(row).getAllByRole('button')
-    expect(actions.slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual([
+    // Native order: the menu trigger leads the strip, then archive, then pin. DevKit's own
+    // done action sits in front of them.
+    expect(actions.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Mark Title a done',
       'Session actions for Title a',
+      'Archive session Title a',
+      'Pin session Title a',
     ])
     // Each category advertises its own counts (a is in Category, b is uncategorized).
     expect(screen.getByLabelText('To handle 1 / Running 0 / Total 1').textContent).toBe('1/0/1')
@@ -1764,6 +1853,74 @@ describe('owned classified source adapter UI', () => {
     // A title that never arrives stops being "loading" and falls back to the honest label.
     await waitFor(() => expect(row().textContent).toContain('Untitled'), { timeout: 4000 })
     expect(row().querySelector('[data-title-pending]')).toBeNull()
+  })
+  it('archives from the row button and offers the native undo', async () => {
+    const h = harness()
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]')!
+    await waitFor(() => expect(row()).not.toBeNull())
+    fireEvent.click(within(row() as HTMLElement).getByRole('button', { name: 'Archive session Title a' }))
+    await waitFor(() => expect(h.archiveSession).toHaveBeenCalledWith('a'))
+    // The native toast becomes an in-list notice with an undo that restores the row.
+    const undo = await screen.findByRole('button', { name: ORGANIZATION_COPY.en.undo })
+    expect(screen.getByText(ORGANIZATION_COPY.en.archivedUndo.replace('{name}', 'Title a'))).toBeTruthy()
+    fireEvent.click(undo)
+    await waitFor(() => expect(h.unarchiveSession).toHaveBeenCalledWith('a'))
+  })
+  it('asks before stopping running work, then archives', async () => {
+    const h = harness()
+    h.archiveSession.mockResolvedValue('busy')
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]')!
+    await waitFor(() => expect(row()).not.toBeNull())
+    fireEvent.click(within(row() as HTMLElement).getByRole('button', { name: 'Archive session Title a' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(ORGANIZATION_COPY.en.archiveRunningTitle)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: ORGANIZATION_COPY.en.archiveStopAndArchive }))
+    await waitFor(() => expect(h.stopAndArchive).toHaveBeenCalledWith('a'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByRole('button', { name: ORGANIZATION_COPY.en.undo })).toBeTruthy()
+  })
+  it('toggles the pin from the row button', async () => {
+    const h = harness()
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]')!
+    await waitFor(() => expect(row()).not.toBeNull())
+    fireEvent.click(within(row() as HTMLElement).getByRole('button', { name: 'Pin session Title a' }))
+    await waitFor(() => expect(h.pinSession).toHaveBeenCalledWith('a'))
+  })
+  it('renames a Session from a title double-click, with the native arming rule', async () => {
+    const h = harness()
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]')!
+    await waitFor(() => expect(row().textContent).toContain('Title a'), { timeout: 4000 })
+    const title = () => row().querySelector('[class*="title"]') as HTMLElement
+    // The official rule: a double-click whose first press did not start in this window is
+    // not a rename — otherwise the click that focuses the window would rename a row.
+    fireEvent.doubleClick(title())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.mouseDown(title(), { detail: 1 })
+    fireEvent.doubleClick(title())
+    const dialog = screen.getByRole('dialog')
+    const field = within(dialog).getByRole('textbox') as HTMLInputElement
+    // The draft seeds from the raw title, so the reader edits what the Host holds.
+    expect(field.value).toBe('Title a')
+    fireEvent.change(field, { target: { value: '  Renamed  ' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: ORGANIZATION_COPY.en.rename }))
+    // The Host write is the same hop the native dialog takes, and the title is trimmed.
+    await waitFor(() => expect(h.rename).toHaveBeenCalledWith('a', 'Renamed'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+  it('marks the row holding the Session the main view shows as selected', async () => {
+    const h = harness()
+    // The official list highlights the row whose Session the main view holds; the folder
+    // already reads the same fact, so the two levels cannot disagree.
+    h.sessions.byId.b = { ...h.summary('b'), retainedBy: { mainView: 1 } } as never
+    mount(h.props)
+    const row = (id: string) =>
+      document.querySelector(`[data-row-key="session:${id}"] [role="treeitem"]`) as HTMLElement
+    await waitFor(() => expect(row('b').getAttribute('aria-selected')).toBe('true'))
+    expect(row('a').getAttribute('aria-selected')).toBe('false')
   })
   it('returns a row to the placeholder when a delivered title regresses', async () => {
     const h = harness()

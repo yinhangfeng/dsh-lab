@@ -35,7 +35,14 @@ describe('workspace hierarchy stylesheet contracts', () => {
     expect(workspaceStyles).toMatch(/transform:\s*rotate\(90deg\)/)
     expect(workspaceStyles).toMatch(/prefers-reduced-motion:\s*reduce/)
     expect(workspaceStyles).toMatch(/transition:\s*none/)
-    expect(rule(workspaceStyles, 'actions')).not.toMatch(/display:\s*none/)
+    // Native rule: the trailing strip is hover chrome, not a permanent second column, so it
+    // hides by default and appears on hover, while its menu is open, on keyboard focus and
+    // always on touch.
+    expect(rule(workspaceStyles, 'actions')).toMatch(/display:\s*none/)
+    expect(workspaceStyles).toMatch(/\.row:hover \.actions\s*\{\s*display:\s*inline-flex/)
+    expect(workspaceStyles).toMatch(/\.row\[data-menu-open\] \.actions/)
+    expect(workspaceStyles).toMatch(/data-input-modality='keyboard'[^}]*\.row:focus-within \.actions/)
+    expect(workspaceStyles).toMatch(/@media \(hover: none\)[^}]*\{[^}]*\.actions\s*\{\s*display:\s*inline-flex/)
     expect(workspaceStyles).not.toMatch(/#[0-9a-f]{3,8}\b/i)
   })
 
@@ -94,6 +101,16 @@ describe('workspace hierarchy stylesheet contracts', () => {
     // An expanded search drops the overhang, exactly like the native header.
     expect(rule(organizationStyles, 'sectionHeader\\[data-expanded\\]')).toMatch(/margin-right:\s*0/)
   })
+  it('gives the category the same hover strip as the native Workspace row', () => {
+    // The new-session button is an action, not permanent chrome: it lives inside the strip
+    // that hover, keyboard focus, an open menu and touch reveal.
+    const groupHeader = readFileSync(resolve(import.meta.dirname, '../src/client/organization/GroupHeader.tsx'), 'utf8')
+    const strip = groupHeader.slice(groupHeader.indexOf('className={css.groupActions}'))
+    expect(strip).toContain("t('newSessionHere'")
+    expect(rule(organizationStyles, 'groupActions')).toMatch(/display:\s*none/)
+    expect(organizationStyles).toMatch(/\.groupRow:hover \.groupActions\s*\{\s*display:\s*inline-flex/)
+    expect(organizationStyles).toMatch(/@media \(hover: none\)[^}]*\{[^}]*\.groupActions\s*\{\s*display:\s*inline-flex/)
+  })
   it('keeps the native 32px row pitch with 2px between stacked Sessions', () => {
     // The official list leaves 2px between rows in one section, so its pitch is 34px.
     expect(rule(organizationStyles, 'rows > li \\+ li')).toMatch(/margin-top:\s*2px/)
@@ -119,28 +136,36 @@ describe('workspace hierarchy stylesheet contracts', () => {
   })
   it('reserves one common exit viewport rather than one viewport per Workspace', () => {
     expect(rule(organizationStyles, 'workspaceTree')).toMatch(/position:\s*relative/)
-    expect(rule(organizationStyles, 'workspaceTree')).toMatch(
-      /min-height:\s*max\(32px,\s*calc\(100cqh - var\(--dev-kit-view-strip,\s*0px\) - 53px\)\)/,
-    )
-    expect(
-      organizationStyles.match(
-        /min-height:\s*max\(32px,\s*calc\(100cqh - var\(--dev-kit-view-strip,\s*0px\) - 53px\)\)/g,
-      ),
-    ).toHaveLength(1)
+    // The pane already subtracted the view strip, so the tree must not subtract it twice.
+    expect(rule(organizationStyles, 'workspaceTree')).toMatch(/min-height:\s*max\(32px,\s*calc\(100cqh - 53px\)\)/)
+    expect(organizationStyles).not.toMatch(/100cqh - var\(--dev-kit-view-strip/)
     for (const name of ['list', 'treeMotion']) {
       expect(rule(organizationStyles, name)).not.toMatch(/\bposition\s*:/)
       expect(rule(organizationStyles, name)).not.toMatch(/\bmin-height\s*:/)
     }
   })
 
-  it('places 32px category sticky chrome below the topmost workspace header', () => {
+  it('pins the toolbar, the Workspace row and the category header as one band', () => {
+    // The toolbar is chrome, not list content: it stays at the top of the scroller.
+    expect(rule(organizationStyles, 'toolbarSeat')).toMatch(/position:\s*sticky/)
+    expect(rule(organizationStyles, 'toolbarSeat')).toMatch(/top:\s*0/)
+    expect(rule(organizationStyles, 'toolbarSeat')).toMatch(/z-index:\s*3/)
+    expect(rule(organizationStyles, 'toolbarSeat')).toMatch(/background:\s*var\(--dsw-specific-sidebar-fill\)/)
+    // The scroller publishes the offsets; the Workspace row lives in another stylesheet.
+    expect(rule(organizationStyles, 'scroller')).toMatch(/--dev-kit-pinned-toolbar:\s*36px/)
+    expect(rule(organizationStyles, 'scroller')).toMatch(/--dev-kit-pinned-workspace:\s*32px/)
     expect(rule(workspaceStyles, 'header')).toMatch(/position:\s*sticky/)
-    expect(rule(workspaceStyles, 'header')).toMatch(/top:\s*0/)
+    expect(rule(workspaceStyles, 'header')).toMatch(/top:\s*var\(--dev-kit-pinned-toolbar,\s*36px\)/)
     expect(rule(workspaceStyles, 'header')).toMatch(/z-index:\s*2/)
     expect(rule(organizationStyles, 'groupHeader')).toMatch(/position:\s*sticky/)
-    expect(rule(organizationStyles, 'groupHeader')).toMatch(/top:\s*32px/)
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(
+      /top:\s*calc\(var\(--dev-kit-pinned-toolbar,\s*36px\) \+ var\(--dev-kit-pinned-workspace,\s*32px\)\)/,
+    )
     expect(rule(organizationStyles, 'groupHeader')).toMatch(/z-index:\s*1/)
     expect(rule(organizationStyles, 'groupRow')).toMatch(/height:\s*32px/)
+    // The scroller's own height is the pane's room; reading the strip here again is what
+    // made the classified view and the official view disagree.
+    expect(rule(organizationStyles, 'scroller')).toMatch(/max-height:\s*100cqh/)
   })
 
   it('resolves every class the view names, and stacks each dialog field under its label', () => {

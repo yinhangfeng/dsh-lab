@@ -103,6 +103,51 @@ type ReadableForm = Pick<ConfigForm<ClassifiedViewConfig>, 'getSnapshot' | 'subs
 const registrations = new WeakMap<Context, { form: ReadableForm | undefined; dispose: Dispose }>()
 
 /** Own both declaration-aware controllers as one reversible registration transaction. */
+/**
+ * The client Session runtime, narrowed to the one write this view needs. The official
+ * browser reaches the same binding through `sessions.using(…)`, and a Session title is the
+ * only Session mutation DevKit performs, so no wider surface is taken from the private
+ * runtime than that call.
+ */
+interface SessionRenameRuntime {
+  using(
+    sessionId: string,
+    options: { readonly source: 'workspaceOperation' },
+    use: (reference: {
+      readonly binding: { readonly session: { rename(title: string): Promise<unknown> } }
+    }) => Promise<unknown>,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: { readonly message: string } }>
+  /** The Host's own result bound for one content search. */
+  readonly searchResultLimit: number
+  search(
+    query: string,
+    signal: AbortSignal,
+  ): Promise<
+    | {
+        readonly ok: true
+        readonly value: { readonly items: readonly { readonly sessionId: string }[]; readonly hasMore: boolean }
+      }
+    | { readonly ok: false; readonly error: { readonly message: string } }
+  >
+}
+/**
+ * Whether an archive failure is the Host's "this Session still has work" refusal. The class
+ * identity check goes by name and code, exactly like the official browser: client bundles do
+ * not share error-class identity.
+ */
+function archiveRefusal(reason: unknown): boolean {
+  if (!(reason instanceof Error) || reason.name !== 'WorkspaceArchiveError') return false
+  const { rpcError } = reason as { readonly rpcError?: { readonly code?: string } }
+  return rpcError?.code === 'workspace/session-active'
+}
+/** Absent when the runtime is not mounted, which keeps the row title inert instead of lying. */
+function sessionRenameRuntime(ctx: Context): SessionRenameRuntime | undefined {
+  const holder = ctx as unknown as { get?: (name: string) => unknown }
+  const candidate = holder.get?.('sessions')
+  return typeof candidate === 'object' && candidate !== null && 'using' in candidate && 'search' in candidate
+    ? (candidate as SessionRenameRuntime)
+    : undefined
+}
 function registerPair(ctx: Context, form: ReadableForm): Dispose {
   const contextMenus = ctx.contextMenus
   if (!contextMenus) throw new Error('DevKit organization requires the public contextMenus service')
@@ -142,6 +187,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     document,
   })
   cleanups.push(modelCatalog.dispose)
+  const renameRuntime = sessionRenameRuntime(ctx)
   // Renderer synthesizes useDetails from this bare observable; no form or Hook closure enters the leaf.
   const detailsSource = {
     getSnapshot: (): boolean => {
@@ -209,6 +255,73 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
                 onViewSession: (sessionId: string) => {
                   void states.view(sessionId)
                 },
+                // A Session title is the one Session write this view performs. It takes the
+                // same binding the official title double-click uses, so a rename made here
+                // and one made in the native list are indistinguishable to the Host.
+                ...(renameRuntime
+                  ? {
+                      onRenameSession: async (sessionId: string, title: string) => {
+                        const result = await renameRuntime.using(
+                          sessionId,
+                          { source: 'workspaceOperation' },
+                          (reference) => reference.binding.session.rename(title),
+                        )
+                        if (!result.ok) throw new Error(result.error.message)
+                      },
+                      // Session content search, the same call the official browser makes.
+                      // The classified list keeps its own grouping, so it takes the ids and
+                      // the Host's bound rather than the flat result rows.
+                      // The native row's hover actions, through the same public Workspace
+                      // service its slot entries call. A Host refusal for running work is
+                      // reported as `busy` so the view can ask before stopping anything.
+                      onArchiveSession: async (sessionId: string) => {
+                        try {
+                          await ctx.uiWorkspace.archiveSession(
+                            sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                          )
+                          return 'archived' as const
+                        } catch (reason) {
+                          if (archiveRefusal(reason)) return 'busy' as const
+                          console.warn('session archive rejected:', reason)
+                          return 'failed' as const
+                        }
+                      },
+                      onStopAndArchiveSession: async (sessionId: string) => {
+                        try {
+                          await ctx.uiWorkspace.archiveSession(
+                            sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                            { stopActivity: true },
+                          )
+                          return true
+                        } catch (reason) {
+                          console.warn('session archive rejected:', reason)
+                          return false
+                        }
+                      },
+                      onUnarchiveSession: async (sessionId: string) => {
+                        await ctx.uiWorkspace.unarchiveSession(
+                          sessionId as Parameters<typeof ctx.uiWorkspace.unarchiveSession>[0],
+                        )
+                      },
+                      onPinSession: async (sessionId: string) => {
+                        await ctx.uiWorkspace.pinSession(sessionId as Parameters<typeof ctx.uiWorkspace.pinSession>[0])
+                      },
+                      onUnpinSession: async (sessionId: string) => {
+                        await ctx.uiWorkspace.unpinSession(
+                          sessionId as Parameters<typeof ctx.uiWorkspace.unpinSession>[0],
+                        )
+                      },
+                      onSearchSessions: async (query: string, signal: AbortSignal) => {
+                        const result = await renameRuntime.search(query, signal)
+                        if (!result.ok) throw new Error(result.error.message)
+                        return {
+                          ids: result.value.items.map((item) => item.sessionId),
+                          hasMore: result.value.hasMore,
+                          limit: renameRuntime.searchResultLimit,
+                        }
+                      },
+                    }
+                  : {}),
                 onStartSession: (workspaceId: string) =>
                   ctx.uiWorkspace.startSession(workspaceId as Parameters<typeof ctx.uiWorkspace.startSession>[0]),
                 // The header's add control mirrors the native flow: pick a directory,

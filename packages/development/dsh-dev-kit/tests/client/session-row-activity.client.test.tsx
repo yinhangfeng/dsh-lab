@@ -170,3 +170,26 @@ describe('shared main/child activity cell', () => {
     }
   })
 })
+
+describe('official row parity', () => {
+  it('reports an archived row instead of opening it', () => {
+    const base = props()
+    const open = vi.fn()
+    const blocked = vi.fn()
+    render(<SessionRow {...base} archived onOpen={open} onArchivedBlocked={blocked} />)
+    fireEvent.click(screen.getByRole('treeitem'))
+    // The native list refuses the open and says why; opening nothing would read as a bug.
+    expect(blocked).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('never renames an archived row', () => {
+    const base = props()
+    const rename = vi.fn()
+    render(<SessionRow {...base} archived onRenameRequest={rename} />)
+    const title = screen.getByText('Task')
+    fireEvent.mouseDown(title, { detail: 1 })
+    fireEvent.doubleClick(title)
+    expect(rename).not.toHaveBeenCalled()
+  })
+})

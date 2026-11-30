@@ -1,7 +1,9 @@
 /* Native ProjectRow geometry (MIT, DSH 0.2.2-rc.5); owner-local sticky chrome. */
 .header {
   position: sticky;
-  top: 0;
+  /* The search toolbar above this row is pinned too, so the Workspace row stacks under it
+     instead of taking the top edge. The offset is published by the scroller. */
+  top: var(--dev-kit-pinned-toolbar, 36px);
   z-index: 2;
   background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-primary);
@@ -95,13 +97,30 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* Keep native creation and the owned menu discoverable without hover, also on touch. */
+/* Native rule: the trailing strip is hover chrome. It appears on hover, while this row's own
+   menu is open, on keyboard focus, and always on touch — never as a permanent second column
+   that eats the title's room. The counts stay visible: they are this view's own read, not an
+   action. */
 .actions {
   flex: none;
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 13px;
   height: 20px;
+}
+:global(html[data-input-modality='keyboard']) .row:focus-within .actions,
+.row[data-menu-open] .actions {
+  display: inline-flex;
+}
+@media (hover: hover) {
+  .row:hover .actions {
+    display: inline-flex;
+  }
+}
+@media (hover: none) {
+  .actions {
+    display: inline-flex;
+  }
 }
 .extraActions {
   /* The slot owns no box of its own: its contributions join the strip directly, so a slot

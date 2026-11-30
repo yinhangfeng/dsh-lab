@@ -147,6 +147,28 @@ function pendingKindOf(status: { readonly pendingInteraction?: unknown } | undef
   const kind = (status?.pendingInteraction as { readonly kind?: unknown } | undefined)?.kind
   return kind === 'approval' || kind === 'plan-review' || kind === 'question' ? kind : undefined
 }
+/**
+ * Host content search beside the local title filter. The list keeps its grouping, so a
+ * content hit contributes nothing but its id: the row still renders in the category it was
+ * filed into. The debounce matches the official browser's, and every keystroke aborts the
+ * previous request instead of letting a stale result win.
+ */
+const CONTENT_SEARCH_DEBOUNCE_MS = 250
+const NO_HITS: ReadonlySet<string> = new Set()
+interface ContentSearchState {
+  readonly needle: string
+  readonly status: 'idle' | 'loading' | 'ready' | 'failed'
+  readonly ids: ReadonlySet<string>
+  readonly hasMore: boolean
+  readonly limit: number
+}
+const IDLE_CONTENT_SEARCH: ContentSearchState = {
+  needle: '',
+  status: 'idle',
+  ids: NO_HITS,
+  hasMore: false,
+  limit: 0,
+}
 type Dialog =
   | { kind: 'create'; rosterRevision: number }
   | { kind: 'edit' | 'delete'; group: TaskSet; rosterRevision: number }
@@ -184,6 +206,52 @@ export function OrganizationBody(props: OrganizationBodyProps) {
   }, [])
   const [archivedFilter, setArchivedFilter] = React.useState<ArchivedFilter>('default')
   const [query, setQuery] = React.useState('')
+  /** The archive the native toast would offer to undo; it expires on its own. */
+  const [undoArchive, setUndoArchive] = React.useState<{ sessionId: string; title: string }>()
+  React.useEffect(() => {
+    if (undoArchive === undefined) return
+    const timer = window.setTimeout(() => setUndoArchive(undefined), 6000)
+    return () => window.clearTimeout(timer)
+  }, [undoArchive])
+  const [content, setContent] = React.useState<ContentSearchState>(IDLE_CONTENT_SEARCH)
+  // The injected search arrives as a fresh closure on every composition pass; keeping it in
+  // a ref means a re-render never re-runs a search for the same needle.
+  const searchSessions = React.useRef(props.onSearchSessions)
+  searchSessions.current = props.onSearchSessions
+  React.useEffect(() => {
+    const needle = query.trim()
+    if (!enabled || needle === '' || searchSessions.current === undefined) {
+      setContent(IDLE_CONTENT_SEARCH)
+      return
+    }
+    const controller = new AbortController()
+    setContent({ needle, status: 'loading', ids: NO_HITS, hasMore: false, limit: 0 })
+    const timer = window.setTimeout(() => {
+      void searchSessions.current?.(needle, controller.signal).then(
+        (result) => {
+          if (controller.signal.aborted) return
+          setContent({
+            needle,
+            status: 'ready',
+            ids: new Set(result.ids),
+            hasMore: result.hasMore,
+            limit: result.limit,
+          })
+        },
+        (reason: unknown) => {
+          if (controller.signal.aborted) return
+          // Title matching still works, so a failed content search degrades instead of
+          // emptying the list; the reason stays in the console for diagnosis.
+          console.warn('session content search failed:', reason)
+          setContent({ needle, status: 'failed', ids: NO_HITS, hasMore: false, limit: 0 })
+        },
+      )
+    }, CONTENT_SEARCH_DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [query, enabled])
   React.useEffect(() => {
     if (!enabled) return
     return statesController.retain().dispose
@@ -289,19 +357,51 @@ export function OrganizationBody(props: OrganizationBodyProps) {
       },
     }
   }
+  // A result for a newer needle than the one on screen is not a match yet.
+  const contentMatches = content.needle === query.trim() ? content.ids : NO_HITS
+  const contentRows =
+    contentMatches.size === 0
+      ? 0
+      : [...rows.values()].filter(
+          (row) =>
+            contentMatches.has(row.summary.id) && !row.summary.blank && archivedVisible(archivedFilter, row.archived),
+        ).length
+  const searchNotice =
+    query.trim() === '' || content.status === 'idle'
+      ? undefined
+      : content.status === 'loading'
+        ? t('searchPending')
+        : content.status === 'failed'
+          ? t('searchFailed')
+          : contentRows === 0
+            ? undefined
+            : content.hasMore
+              ? t('searchHasMore', { n: content.limit })
+              : t('searchContentHits', { n: contentRows })
   return (
     <section ref={bindScrollerRef} className={css.scroller} aria-label={t('title')} data-organization-sort={sort}>
-      <OrganizationToolbar
-        enabled={enabled}
-        sort={sort}
-        archivedFilter={archivedFilter}
-        query={query}
-        onSort={chooseSort}
-        onArchivedFilter={setArchivedFilter}
-        onQuery={setQuery}
-        onAddWorkspace={props.onAddWorkspace}
-        t={t}
-      />
+      {/* The seat, not the header, carries the pin: the toolbar slot can be replaced by a
+          composition that renders its own header, and the pinned band must not depend on it. */}
+      <div className={css.toolbarSeat}>
+        <OrganizationToolbar
+          enabled={enabled}
+          sort={sort}
+          archivedFilter={archivedFilter}
+          query={query}
+          onSort={chooseSort}
+          onArchivedFilter={setArchivedFilter}
+          onQuery={setQuery}
+          onAddWorkspace={props.onAddWorkspace}
+          t={t}
+        />
+      </div>
+      {/* Search runs beside the pinned band, so its own state scrolls away with the list
+          instead of pushing the toolbar or the Workspace row around. */}
+      {searchNotice !== undefined && (
+        <p className={css.searchStatus} role="status" data-search-status="">
+          {searchNotice}
+        </p>
+      )}
       <div className={css.workspaceTree}>
         {workspaces.items.map((workspace: WorkspaceView) => (
           <WorkspaceOrganization
@@ -316,6 +416,8 @@ export function OrganizationBody(props: OrganizationBodyProps) {
             sort={sort}
             archivedFilter={archivedFilter}
             query={query}
+            contentMatches={contentMatches}
+            onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
             taskStates={taskStates.states}
             onAcknowledge={(id) => void statesController.acknowledge(id)}
           />
@@ -336,6 +438,8 @@ export function OrganizationBody(props: OrganizationBodyProps) {
             sort={sort}
             archivedFilter={archivedFilter}
             query={query}
+            contentMatches={contentMatches}
+            onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
             taskStates={taskStates.states}
             onRefresh={() => props.controller.refresh(UNGROUPED_SCOPE)}
             onMutate={(operation) => props.controller.mutate(operation)}
@@ -344,15 +448,38 @@ export function OrganizationBody(props: OrganizationBodyProps) {
           />
         )}
       </div>
+      {/* The native archive notice with its undo, pinned to the bottom of the list so it stays
+          reachable while the reader keeps scrolling. */}
+      {undoArchive !== undefined && (
+        <div className={css.undoBar} role="status">
+          <span className={css.undoText}>{t('archivedUndo', { name: undoArchive.title })}</span>
+          <button
+            type="button"
+            className={css.undoButton}
+            onClick={() => {
+              const target = undoArchive
+              setUndoArchive(undefined)
+              // The native undo path only warns: the row stays archived and the archived
+              // filter still shows it, so nothing is lost by not raising a second notice.
+              void props.onUnarchiveSession?.(target.sessionId).catch((reason: unknown) => {
+                console.warn('session unarchive rejected:', reason)
+              })
+            }}
+          >
+            {t('undo')}
+          </button>
+        </div>
+      )}
       {query.trim() &&
         ![...rows.values()].some(
           (row) =>
             !row.summary.blank &&
             row.summary.origin !== 'subagent' &&
             archivedVisible(archivedFilter, row.archived) &&
-            (sessionTitleOf(row.summary) || t('untitled'))
-              .toLocaleLowerCase()
-              .includes(query.trim().toLocaleLowerCase()),
+            (contentMatches.has(row.summary.id) ||
+              (sessionTitleOf(row.summary) || t('untitled'))
+                .toLocaleLowerCase()
+                .includes(query.trim().toLocaleLowerCase())),
         ) && <p className={css.notice}>{t('noMatch')}</p>}
       {!workspaces.items.length && !membership.ungrouped.length && (
         <p className={css.notice}>
@@ -715,6 +842,16 @@ type ListProps = OrganizationBodyProps & {
   onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tell the Host this Session was opened (`unviewed` → `unacknowledged`). */
   onViewSession: (sessionId: string) => void
+  /** Absent when the Host cannot rename, which leaves every row title inert. */
+  onRenameSession?: ((sessionId: string, title: string) => Promise<void>) | undefined
+  /** The row's own archive and pin buttons; absent when the Workspace service is unavailable. */
+  onArchiveSession?: ((sessionId: string) => Promise<'archived' | 'busy' | 'failed'>) | undefined
+  onStopAndArchiveSession?: ((sessionId: string) => Promise<boolean>) | undefined
+  onUnarchiveSession?: ((sessionId: string) => Promise<void>) | undefined
+  onPinSession?: ((sessionId: string) => Promise<void>) | undefined
+  onUnpinSession?: ((sessionId: string) => Promise<void>) | undefined
+  /** Report an archive so the view can offer the same undo the native toast offers. */
+  onArchived: (sessionId: string, title: string) => void
   /** Blank Sessions already in this workspace; a new id means one was just created. */
   blankIds: readonly string[]
   /** Drag bag for this section's own header; absent for the synthetic bucket. */
@@ -722,6 +859,8 @@ type ListProps = OrganizationBodyProps & {
   sort: OrganizationSort
   archivedFilter: ArchivedFilter
   query: string
+  /** Session ids the Host matched in message content for the current search. */
+  contentMatches: ReadonlySet<string>
 }
 function OrganizationList({
   workspace,
@@ -743,6 +882,7 @@ function OrganizationList({
   sort,
   archivedFilter,
   query,
+  contentMatches,
   closeOwnedMenu,
   taskStates,
   onAcknowledge,
@@ -750,6 +890,13 @@ function OrganizationList({
   blankIds,
   onReportWaiting,
   onViewSession,
+  onRenameSession,
+  onArchiveSession,
+  onStopAndArchiveSession,
+  onUnarchiveSession,
+  onPinSession,
+  onUnpinSession,
+  onArchived,
   workspaceDrag,
   resolveWorkspaceMenu,
 }: ListProps) {
@@ -761,6 +908,31 @@ function OrganizationList({
   const [workspaceExpanded, setWorkspaceExpanded] = React.useState(true)
   const workspaceContentId = React.useId()
   const [dialog, setDialog] = React.useState<Dialog>()
+  /** The row whose title was double-clicked; it owns the draft until the dialog settles. */
+  const [renameTarget, setRenameTarget] = React.useState<{ sessionId: string; title: string }>()
+  /** A Session the Host refused to archive because it is still working. */
+  const [archiveTarget, setArchiveTarget] = React.useState<{ sessionId: string; title: string }>()
+  const toggleArchive = (row: Row): void => {
+    const sessionId = row.summary.id
+    const title = sessionTitleOf(row.summary) || t('untitled')
+    if (row.archived) {
+      void onUnarchiveSession?.(sessionId).catch(() => setAnnouncement(t('archiveFailed')))
+      return
+    }
+    void onArchiveSession?.(sessionId).then(
+      (result) => {
+        if (result === 'archived') onArchived(sessionId, title)
+        // The Host names the work it would stop; asking first is the native behaviour.
+        else if (result === 'busy') setArchiveTarget({ sessionId, title })
+        else setAnnouncement(t('archiveFailed'))
+      },
+      () => setAnnouncement(t('archiveFailed')),
+    )
+  }
+  const togglePin = (row: Row): void => {
+    const call = row.pinned ? onUnpinSession : onPinSession
+    void call?.(row.summary.id).catch(() => setAnnouncement(t('pinFailed')))
+  }
   /** Category whose description is open for reading; it owns no edit state. */
   const [info, setInfo] = React.useState<TaskSet>()
   const [drag, setDrag] = React.useState<OrganizationDrag>()
@@ -952,9 +1124,11 @@ function OrganizationList({
       (row) =>
         !row.summary.blank &&
         archivedVisible(archivedFilter, row.archived) &&
-        (!needle || (sessionTitleOf(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
+        (!needle ||
+          contentMatches.has(row.summary.id) ||
+          (sessionTitleOf(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
     )
-  }, [rows, archivedFilter, query])
+  }, [rows, archivedFilter, query, contentMatches])
   const grouped = React.useMemo(() => {
     const validGroups = new Set(classificationEnabled ? snapshot?.taskSets.map((group) => group.id) : [])
     const order = new Map(snapshot?.sessionOrder.map((id, index) => [id, index]))
@@ -1662,6 +1836,16 @@ function OrganizationList({
                                   onViewSession(row.summary.id)
                                   onOpenSession(row.summary.id)
                                 }}
+                                {...(onRenameSession
+                                  ? {
+                                      onRenameRequest: (sessionId: string, currentTitle: string) =>
+                                        setRenameTarget({ sessionId, title: currentTitle }),
+                                    }
+                                  : {})}
+                                selected={(row.summary.retainedBy?.mainView ?? 0) > 0}
+                                onArchivedBlocked={() => setAnnouncement(t('archivedNotOpenable'))}
+                                {...(onArchiveSession ? { onToggleArchive: () => toggleArchive(row) } : {})}
+                                {...(onPinSession ? { onTogglePin: () => togglePin(row) } : {})}
                                 onKeyMove={(direction) => keyboardMove(row, direction)}
                                 onAcknowledge={() => onAcknowledge(row.summary.id)}
                               />
@@ -1761,6 +1945,46 @@ function OrganizationList({
             setDialog(undefined)
           }}
           submit={submit}
+        />
+      )}
+      {renameTarget && onRenameSession && enabled && (
+        <SessionRenameDialog
+          key={renameTarget.sessionId}
+          target={renameTarget}
+          onRename={onRenameSession}
+          onClose={() => setRenameTarget(undefined)}
+          t={t}
+        />
+      )}
+      {archiveTarget && onStopAndArchiveSession && enabled && (
+        <Modal
+          open
+          onClose={() => setArchiveTarget(undefined)}
+          closeLabel={t('close')}
+          title={t('archiveRunningTitle')}
+          description={t('archiveRunningHint')}
+          className={css.dialog}
+          contentClassName={css.dialogContent}
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setArchiveTarget(undefined)}>
+                {t('cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  const target = archiveTarget
+                  setArchiveTarget(undefined)
+                  void onStopAndArchiveSession(target.sessionId).then(
+                    (ok) => (ok ? onArchived(target.sessionId, target.title) : setAnnouncement(t('archiveFailed'))),
+                    () => setAnnouncement(t('archiveFailed')),
+                  )
+                }}
+              >
+                {t('archiveStopAndArchive')}
+              </Button>
+            </>
+          }
         />
       )}
       {info && enabled && (
@@ -1873,6 +2097,105 @@ function OrganizationDialog({
           </label>
           <p className={css.hint}>{t('draftRules')}</p>
         </div>
+      )}
+    </Modal>
+  )
+}
+
+/**
+ * Session title rename, opened by a title double-click. It mirrors the official dialog's
+ * rules: the draft seeds from the current title, an unchanged title is allowed, an unnamed
+ * Session opens an empty draft and needs a name, and Enter commits unless an IME
+ * composition is still open. The write itself is the Host's, so the native list and this
+ * one can never disagree about a title.
+ */
+function SessionRenameDialog({
+  target,
+  onRename,
+  onClose,
+  t,
+}: {
+  target: { readonly sessionId: string; readonly title: string }
+  onRename: (sessionId: string, title: string) => Promise<void>
+  onClose: () => void
+  t: OrganizationBodyProps['t']
+}) {
+  const [draft, setDraft] = React.useState(target.title)
+  const [renaming, setRenaming] = React.useState(false)
+  const [error, setError] = React.useState<string>()
+  const composing = React.useRef(false)
+  const trimmed = draft.trim()
+  const blocked = renaming || trimmed === ''
+  const close = (): void => {
+    if (renaming) return
+    onClose()
+  }
+  const confirm = (): void => {
+    if (blocked) return
+    setRenaming(true)
+    setError(undefined)
+    void onRename(target.sessionId, trimmed).then(
+      () => {
+        setRenaming(false)
+        onClose()
+      },
+      (reason: unknown) => {
+        setRenaming(false)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      },
+    )
+  }
+  return (
+    <Modal
+      open
+      onClose={close}
+      closeLabel={t('close')}
+      title={t('renameSession')}
+      className={css.dialog}
+      contentClassName={css.dialogContent}
+      footer={
+        <>
+          <Button variant="outline" disabled={renaming} onClick={close}>
+            {t('cancel')}
+          </Button>
+          <Button variant="primary" disabled={blocked} onClick={confirm}>
+            {renaming ? t('busy') : t('rename')}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.fields}>
+        <label className={css.field}>
+          {t('name')}
+          <Input
+            className={css.input}
+            data-modal-autofocus
+            value={draft}
+            disabled={renaming}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setError(undefined)
+            }}
+            onCompositionStart={() => {
+              composing.current = true
+            }}
+            onCompositionEnd={() => {
+              composing.current = false
+            }}
+            onKeyDown={(event) => {
+              // Enter that commits an IME composition must not submit the dialog.
+              if (event.key !== 'Enter' || composing.current) return
+              event.preventDefault()
+              confirm()
+            }}
+          />
+        </label>
+      </div>
+      {error !== undefined && (
+        <p className={css.renameError} role="alert">
+          {error}
+        </p>
       )}
     </Modal>
   )

@@ -501,10 +501,23 @@ not a private import: the row is an owned, MIT-attributed adaptation of the offi
 drop markers) driven by DevKit data, not DOM relocation. Rows are dragged onto a category
 header to change membership, or onto another row in the same category to set the owned manual
 order; dropping on a row of a different category moves it there. Alt+Up/Down reorders and
-Alt+Left/Right changes category from the keyboard. The view adds a title search, a manual/recent
+Alt+Left/Right changes category from the keyboard. The view adds a search, a manual/recent
 ordering selector and an archived-session filter; pin, rename, fork, copy ID, recent directories
 and archive stay in the shared Session menu. Manual order is owned data: it never rewrites the
 native browser's own ordering.
+
+Search covers titles **and Session content**: a local title match and the Host's own
+`sessions.search` result are merged into the same row set, and the list keeps its grouping — a
+content hit renders in the category it was filed into, never in a flat result list. The Host's
+own bound is reported rather than hidden (`会话内容命中 N 条`, plus a "narrow the search" line when
+the result was cut at that bound), a failed content search degrades to title matching with a
+notice, and every keystroke aborts the previous request after the same 250ms debounce the official
+browser uses.
+
+Content search needs the Host deployment to open its session index: the shipped base bundle sets
+`session-query-sqlite` to `openAt: never`, and a profile can override it to `first-search` or
+`startup`. Without that override both the native list and this one match titles only, and this view
+says so instead of silently returning fewer rows.
 
 A row is named by the Session's own durable `title`, the same field the official browser projects.
 An untitled Session reads **Untitled** (`未命名`) and a blank one reads **New Session**. The Host's
@@ -669,8 +682,30 @@ That is the native `@container scroll-state(scrollable: bottom)` rule, reproduce
 the shell's own scroll container.
 
 The tab strip above the view is part of that viewport, so the shell publishes its height
-(`--dev-kit-view-strip`) and the body sizes itself against the room it actually gets
-instead of the whole container.
+(`--dev-kit-view-strip`, one 32px row) and the **pane** — not each body — owns the room
+under it: every pane is a size container of `100cqh - strip`, so a body's `100cqh` means
+"the room this view actually gets". That is what keeps the strip visible in both views.
+The official browser sizes itself against the shell viewport and knows nothing about the
+strip, so without the pane rule the native view was exactly one strip taller than its
+room and scrolled the tab strip out of view the moment its own list started scrolling.
+
+### The pinned band
+
+Scrolling never takes the top of the sidebar away. Both views keep the tab strip; each
+view then keeps its own chrome under it, and only the levels that stand for a scope are
+replaced as the list moves on:
+
+| Level | Classified view | Sessions view | Replaced by |
+| --- | --- | --- | --- |
+| View strip | `会话 / 分类` | `会话 / 分类` | never |
+| Toolbar | search, sort, archive filter | the official search and view options | never |
+| Workspace row | sticky under the toolbar | native row, not sticky | the next Workspace (push-up) |
+| Category header | sticky under the Workspace row | — | the next category (push-up) |
+
+The pinned band is therefore 32 + 36 + 32 + 32 = 132px in the classified view and
+32 + 36 = 68px in the Sessions view. The Sessions view keeps the native row behaviour: the
+official list has no sticky rows, and DevKit does not reach into the plugin's DOM to add
+one.
 
 ### Row markers follow the official precedence
 
@@ -703,6 +738,36 @@ Durable `running` and `waiting` records are never drawn on their own: they outli
 moment they described (an interrupted turn, an answered approval), so without live evidence
 they mean nothing. The Host also demotes every `running` record to `idle` at startup, since
 no turn survives a restart.
+
+### Rows behave like the native list
+
+A classified row is the official row plus a category, so everything the native list offers a
+row is available here too:
+
+| Interaction | Behaviour |
+| --- | --- |
+| Double-click the title | Opens the rename dialog, seeded with the current title. Only a press that started after the window last lost focus arms it, exactly like the native rule, so the click that focuses the window never renames a row. Archived and blank rows never rename. |
+| Rename write | The Host's Session controller (`sessions.using(…, 'workspaceOperation')`), the same hop the native dialog takes, so both lists always agree about a title. Enter commits unless an IME composition is still open; an empty title is refused. |
+| Selected row | The row holding the Session the main view shows carries `aria-selected` and the official hover background — the same fact the Workspace folder's business colour reads. |
+| Archived row | A click reports that an archived Session cannot be opened (the view's live region) instead of opening nothing. |
+| Context menu | The shared `contextMenu.button` factory slot, so the menu is the same one the native row opens. |
+| Archive / pin buttons | The native hover strip: menu trigger, then archive (100), then pin (200). DevKit draws them itself because a sibling view cannot render the native slot, but the calls behind them are the same public Workspace service the native entries use. A pinned row keeps its unpin button without hover and drops the separate pin indicator. |
+| Archive refusal | The Host refuses to archive a Session that is still working; the view asks first and offers **Stop and archive** (`archiveSession(id, { stopActivity: true })`). The native dialog names the running work; this one states it generically. |
+| Archive notice | The native toast becomes an in-list notice pinned to the bottom of the list, with an undo that unarchives the Session. It expires after 6s. |
+
+**Hover chrome follows the native rule.** A row's action strip is `display: none` until the row is
+hovered, its menu is open, keyboard focus is inside it, or the pointer is a touch one — the same four
+conditions the official rows use. The Workspace row and the category header follow that rule too, so
+their `…` and new-session controls no longer sit permanently beside the title; the header counts stay
+visible because they are this view's own read rather than an action.
+
+**Known gap: the three row-decoration seats are not available here.** `sidebar.session.row.leading`,
+`sidebar.session.row.trailing` and `sidebar.workspaces.session.row.action` are declared as children
+of the `sidebar.workspaces` entry, and a slot may be declared only once. Re-declaring them from this
+view is rejected (`slot "…" is already declared`), and rendering them without declaring them crashes
+the entry (`slot "…" is not declared by this entry's children`). A plugin that decorates a native row
+therefore decorates the Sessions view only, until `ui-workspace` exposes a seat a sibling view can
+render.
 
 ### Confirm completion beside the composer
 
@@ -1338,9 +1403,9 @@ checkout references describe the chosen directory and known current branch, not 
 instruction or a persistent Session target:
 
 ```text
-@acme/dsh-lab@dev-kit-sidebar/ （worktree，当前分支 dev-kit-sidebar）
+@yinhangfeng/dsh-lab@dev-kit-sidebar/ （worktree，当前分支 dev-kit-sidebar）
 @workspace/ （主 checkout，当前分支 main）
-@acme/dsh-lab@dev-kit-sidebar/ (worktree, current branch dev-kit-sidebar)
+@yinhangfeng/dsh-lab@dev-kit-sidebar/ (worktree, current branch dev-kit-sidebar)
 @workspace/ (primary checkout, current branch main)
 ```
 
@@ -1367,7 +1432,7 @@ to EOF; changed or unreadable metadata is not treated as a complete Git fact.
 
 A repository row expands in place (one card height, one scrolling list) instead of
 replacing the list with a second level, so descending never resizes the panel. Each row
-names the repository and its workspace-relative path (`acme/devkit`), then the
+names the repository and its workspace-relative path (`yinhangfeng/devkit`), then the
 checkout count. Expanded checkouts lead with the Session's own checkout, then the ones it
 used most recently (the directory summary already ranks them), then the primary, then the
 rest by branch; the primary carries a `primary` tag, and the list closes with
@@ -1383,10 +1448,10 @@ optional fields. Missing fields are omitted, with no automatic confirmation requ
 guessed destination path, assertion that a branch is absent, or mandated creation tool:
 
 ```text
-为 @acme/dsh-lab/ 新建 worktree
-为 @acme/dsh-lab/ 新建 worktree（分支 feat/x，起点 main）
-Create a new worktree for @acme/dsh-lab/
-Create a new worktree for @acme/dsh-lab/ (branch feat/x, start point main)
+为 @yinhangfeng/dsh-lab/ 新建 worktree
+为 @yinhangfeng/dsh-lab/ 新建 worktree（分支 feat/x，起点 main）
+Create a new worktree for @yinhangfeng/dsh-lab/
+Create a new worktree for @yinhangfeng/dsh-lab/ (branch feat/x, start point main)
 ```
 
 The reference names the repository's known primary directory, or a discovered linked

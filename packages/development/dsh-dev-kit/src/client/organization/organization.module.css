@@ -7,9 +7,15 @@
   flex: none;
   min-width: 0;
   min-height: 0;
-  /* The tab strip above this view is part of the same viewport, so the room this
-     section may take is the viewport minus that strip. */
-  max-height: calc(100cqh - var(--dev-kit-view-strip, 0px));
+  /* The pane above this section already subtracted the view strip, so its own height is
+     the room the list actually gets. Reading the strip a second time here is what made the
+     two views disagree: the official browser subtracted nothing and scrolled the strip away. */
+  max-height: 100cqh;
+  /* The pinned band: the search toolbar stays at the top of this scroller, the Workspace row
+     sits directly under it and every category header under that. Offsets are published here
+     because the Workspace row lives in its own stylesheet and inherits them. */
+  --dev-kit-pinned-toolbar: 36px;
+  --dev-kit-pinned-workspace: 32px;
   /* The same seat the official browser gives its list area: the box reaches 4px past the
      content edge on the left and 2px short of the sidebar's own edge on the right, so a
      row can paint its insert marker outside itself and the reserved scrollbar strip sits
@@ -76,7 +82,7 @@
      guard keeps fractional viewport heights from producing a scrollbar that the
      overlay only paints once the pointer enters the list. */
   box-sizing: border-box;
-  min-height: max(32px, calc(100cqh - var(--dev-kit-view-strip, 0px) - 53px));
+  min-height: max(32px, calc(100cqh - 53px));
   /* No inline padding: the seat above already owns the paint room, so rows keep the
      official inset instead of sitting 4px in from it. */
   padding: 0 0 16px;
@@ -93,6 +99,15 @@
    step plus the leading icon slot already carry the level. */
 .workspaceContents {
   padding-inline-start: 0;
+}
+/* The search toolbar belongs to the pinned band, not to the list content: it stays at the
+   top of the scroller and the Workspace row sticks directly under it, which is the same
+   stack the native view shows (view strip, toolbar, rows). Opaque because rows pass behind. */
+.toolbarSeat {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--dsw-specific-sidebar-fill);
 }
 /* Section header mirrors the native one: 36px, 4px gaps, trailing action cluster,
    and an inline search that grows out of its icon. */
@@ -369,7 +384,7 @@
 }
 .groupHeader {
   position: sticky;
-  top: 32px;
+  top: calc(var(--dev-kit-pinned-toolbar, 36px) + var(--dev-kit-pinned-workspace, 32px));
   z-index: 1;
   background: var(--dsw-specific-sidebar-fill);
 }
@@ -519,7 +534,7 @@
   opacity: 0.5;
   cursor: default;
 }
-.groupRow:focus-within .groupActions,
+:global(html[data-input-modality='keyboard']) .groupRow:focus-within .groupActions,
 .groupRow[data-menu-open] .groupActions {
   display: inline-flex;
 }
@@ -647,6 +662,60 @@
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* Host content search reports itself under the pinned band: it explains why rows whose
+   titles do not contain the needle are on screen. It scrolls with the list on purpose. */
+.searchStatus {
+  margin: 4px 0 0;
+  padding-inline-start: var(--dsh-sidebar-row-padding, 12px);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+/* The archive notice the native list shows as a toast, kept inside the list so it never
+   covers the sidebar's own footer: pinned to the bottom of the scroller and opaque. */
+.undoBar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.undoText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.undoButton {
+  flex: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.undoButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+/* A rejected rename keeps the draft so the reader can correct it; only the message appears. */
+.renameError {
+  margin: 8px 0 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 16px;
   overflow-wrap: anywhere;
 }
 /* A category description is free text with the author's own line breaks. */

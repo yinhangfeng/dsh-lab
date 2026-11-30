@@ -75,6 +75,34 @@ export interface OrganizationViewInjected {
   readonly onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tells the Host a Session was opened (`unviewed` → `unacknowledged`). */
   readonly onViewSession: (sessionId: string) => void
+  /**
+   * Renames one Session through the Host's Session controller, the same hop the official
+   * title double-click uses. Absent when the client Session runtime is unavailable, which
+   * leaves the row's title inert instead of opening a dialog that cannot write.
+   */
+  readonly onRenameSession?: ((sessionId: string, title: string) => Promise<void>) | undefined
+  /**
+   * Searches Session *content* through the Host, the same call the official browser makes.
+   * The classified list keeps its own grouping, so it only needs the matching ids plus the
+   * Host's own bound. Absent when the client Session runtime is unavailable, which leaves
+   * the search matching titles only.
+   */
+  /**
+   * The row's own archive and pin buttons. They are the same public Workspace calls the
+   * native row-action slot entries make; DevKit renders the buttons itself because a sibling
+   * view cannot render that slot.
+   */
+  readonly onArchiveSession?: ((sessionId: string) => Promise<'archived' | 'busy' | 'failed'>) | undefined
+  readonly onStopAndArchiveSession?: ((sessionId: string) => Promise<boolean>) | undefined
+  readonly onUnarchiveSession?: ((sessionId: string) => Promise<void>) | undefined
+  readonly onPinSession?: ((sessionId: string) => Promise<void>) | undefined
+  readonly onUnpinSession?: ((sessionId: string) => Promise<void>) | undefined
+  readonly onSearchSessions?:
+    | ((
+        query: string,
+        signal: AbortSignal,
+      ) => Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }>)
+    | undefined
   readonly rememberMenu: (target: ContextMenuTarget) => void
   readonly closeOwnedMenu: () => void
   /**

@@ -9,8 +9,11 @@ import { useEffect, useMemo, useRef } from 'react'
 import type { PointerEvent, RefObject } from 'react'
 import clsx from 'clsx'
 import {
+  IconArchiveOutlineRegular,
   IconCheckCircleOutlineRegular,
   IconPinFillRegular,
+  IconPinOutlineRegular,
+  IconUnarchiveOutlineRegular,
   StateDot,
   Tooltip,
   relativeTime,
@@ -136,6 +139,11 @@ export interface SessionRowProps {
   readonly runningSubagents?: number
   readonly pinned: boolean
   readonly archived: boolean
+  /**
+   * The Session the main view is showing, i.e. the official row's `selected` state. It is
+   * the same fact the Workspace folder's business color reads.
+   */
+  readonly selected?: boolean
   /** Pointer half during a drag: the insert marker sits above or below this row. */
   readonly dropEdge?: OrganizationDropEdge | undefined
   readonly disabled: boolean
@@ -160,7 +168,22 @@ export interface SessionRowProps {
     label: string
     className: string
   }) => React.ReactNode
+  /** An archived row cannot be opened; the view says so instead of opening nothing. */
+  readonly onArchivedBlocked?: (() => void) | undefined
+  /**
+   * The two hover actions the native row gets from the row-action slot. DevKit renders them
+   * itself because a sibling view cannot render that slot; the calls behind them are the same
+   * public Workspace service the native buttons use.
+   */
+  readonly onToggleArchive?: (() => void) | undefined
+  readonly onTogglePin?: (() => void) | undefined
   readonly onOpen: () => void
+  /**
+   * Title double-click, exactly like the official row: the request carries the current
+   * title so the dialog can seed its draft. Absent when the Host cannot rename, which
+   * leaves the title inert rather than opening a dialog that cannot write.
+   */
+  readonly onRenameRequest?: ((sessionId: string, currentTitle: string) => void) | undefined
   readonly onKeyMove: (direction: 'up' | 'down' | 'previous' | 'next') => void
   /** Acknowledges either finished state (`unviewed` or `unacknowledged`) as `idle`. */
   readonly onAcknowledge: () => void
@@ -185,6 +208,7 @@ export function SessionRow({
   runningSubagents = 0,
   pinned,
   archived,
+  selected = false,
   dropEdge,
   disabled,
   orderable = true,
@@ -195,6 +219,10 @@ export function SessionRow({
   renderMenuTrigger,
   rememberMenu,
   onOpen,
+  onRenameRequest,
+  onArchivedBlocked,
+  onToggleArchive,
+  onTogglePin,
   onKeyMove,
   onAcknowledge,
   onDragStart,
@@ -205,6 +233,13 @@ export function SessionRow({
 }: SessionRowProps) {
   const titleRef = useRef<HTMLSpanElement>(null)
   const marquee = useTitleMarquee(titleRef)
+  // The official double-click rule: only a press that started after this window last lost
+  // focus may arm a rename, so the click that brought the window forward can never turn
+  // into an accidental rename of the row it landed on.
+  const renameArmed = useRef(false)
+  const disarmRename = useRef(() => {
+    renameArmed.current = false
+  }).current
   // A blank row is the New Session affordance; an untitled Session is real history the Host
   // has not named yet, so it reads "Untitled" instead of borrowing the Workspace folder name
   // that `displayTitle` falls back to. While the title is still in flight the cell shows a
@@ -256,11 +291,12 @@ export function SessionRow({
       className={clsx(
         css.sessionRow,
         archived && css.archived,
+        selected && css.selected,
         dropEdge === 'before' && css.dropBefore,
         dropEdge === 'after' && css.dropAfter,
       )}
       role="treeitem"
-      aria-selected={false}
+      aria-selected={selected}
       aria-label={`${titlePending ? t('titleLoading') : title}, ${stateLabel}${childRunning ? `, ${t('subagentsRunning', { count: runningSubagents })}` : ''}`}
       aria-description={t('dragHint')}
       data-session-id={summary.id}
@@ -273,7 +309,9 @@ export function SessionRow({
       onDrop={onDrop}
       onPointerEnter={marquee.enter}
       onPointerLeave={marquee.leave}
-      onClick={onOpen}
+      // An archived row is real history that cannot be opened: the official list says so
+      // instead of opening nothing, and this one keeps that answer.
+      onClick={archived && onArchivedBlocked !== undefined ? onArchivedBlocked : onOpen}
       {...getTriggerProps(summary.blank ? undefined : target, {
         // The trigger runs these before it opens the menu: record the exact target
         // so the owning view can close only its own portal.
@@ -305,43 +343,67 @@ export function SessionRow({
       })}
     >
       <span className={css.slot}>
-        <span className={css.stateGraphic} aria-hidden="true">
-          {!archived && dot !== 'idle' && (
-            <StateDot
-              state={dot}
-              appearance={marker === 'unacknowledged' ? 'step' : 'dot'}
-              className={marker === 'unacknowledged' ? css.confirmationRing : undefined}
-            />
-          )}
-          {/* Same 24-unit circle as the official 14px loading: one dot per running child,
+        {!archived && (dot !== 'idle' || childRunning) && (
+          <span className={css.stateGraphic} aria-hidden="true">
+            {dot !== 'idle' && (
+              <StateDot
+                state={dot}
+                appearance={marker === 'unacknowledged' ? 'step' : 'dot'}
+                className={marker === 'unacknowledged' ? css.confirmationRing : undefined}
+              />
+            )}
+            {/* Same 24-unit circle as the official 14px loading: one dot per running child,
               never a second arc. With a main loading its track is reused; child-only gets a
               quiet static track. */}
-          {childRunning && (
-            <>
-              {dot !== 'ongoing' && (
-                <svg className={css.orbitTrack} width={14} height={14} viewBox="0 0 24 24" data-child-track="">
-                  <circle cx={12} cy={12} r={CHILD_ORBIT_RADIUS} />
+            {childRunning && (
+              <>
+                {dot !== 'ongoing' && (
+                  <svg className={css.orbitTrack} width={14} height={14} viewBox="0 0 24 24" data-child-track="">
+                    <circle cx={12} cy={12} r={CHILD_ORBIT_RADIUS} />
+                  </svg>
+                )}
+                <svg
+                  ref={syncChildOrbit}
+                  onAnimationStart={(event) => syncChildOrbit(event.currentTarget)}
+                  className={css.childOrbit}
+                  width={14}
+                  height={14}
+                  viewBox="0 0 24 24"
+                  data-child-orbit=""
+                  data-child-dots={childDots.length}
+                >
+                  {childDots.map((seat, index) => (
+                    <circle key={index} cx={seat.cx} cy={seat.cy} r={CHILD_DOT_RADIUS} />
+                  ))}
                 </svg>
-              )}
-              <svg
-                ref={syncChildOrbit}
-                onAnimationStart={(event) => syncChildOrbit(event.currentTarget)}
-                className={css.childOrbit}
-                width={14}
-                height={14}
-                viewBox="0 0 24 24"
-                data-child-orbit=""
-                data-child-dots={childDots.length}
-              >
-                {childDots.map((seat, index) => (
-                  <circle key={index} cx={seat.cx} cy={seat.cy} r={CHILD_DOT_RADIUS} />
-                ))}
-              </svg>
-            </>
-          )}
-        </span>
+              </>
+            )}
+          </span>
+        )}
       </span>
-      <span ref={titleRef} className={css.title} data-title-pending={titlePending ? '' : undefined}>
+      <span
+        ref={titleRef}
+        className={css.title}
+        data-title-pending={titlePending ? '' : undefined}
+        onMouseDown={(event) => {
+          if (event.detail !== 1) return
+          renameArmed.current = true
+          // One shared function and options: repeated presses add one listener.
+          window.addEventListener('blur', disarmRename, { once: true })
+        }}
+        onDoubleClick={
+          summary.blank || archived || onRenameRequest === undefined
+            ? undefined
+            : (event) => {
+                event.stopPropagation()
+                if (!renameArmed.current) return
+                renameArmed.current = false
+                // The raw title, not the display fallback: an untitled Session opens an
+                // empty draft instead of one pre-filled with "Untitled".
+                onRenameRequest(summary.id, summary.title?.trim() ?? '')
+              }
+        }
+      >
         {titlePending ? <span className={css.titleSkeleton} aria-hidden="true" /> : title}
       </span>
       {!summary.blank && (
@@ -374,6 +436,39 @@ export function SessionRow({
             </Tooltip>
           )}
           {renderMenuTrigger({ target, label: t('actions', { name: title }), className: css.iconButton })}
+          {/* Native order: the menu trigger leads the strip, then archive, then pin. */}
+          {onToggleArchive !== undefined && (
+            <Tooltip
+              label={t(archived ? 'unarchiveSession' : 'archiveSession')}
+              side="bottom"
+              align="end"
+              delayMs={500}
+              portal
+            >
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t(archived ? 'unarchiveSession' : 'archiveSession', { name: title })}
+                disabled={disabled}
+                onClick={onToggleArchive}
+              >
+                {archived ? <IconUnarchiveOutlineRegular size={14} /> : <IconArchiveOutlineRegular size={14} />}
+              </button>
+            </Tooltip>
+          )}
+          {onTogglePin !== undefined && (
+            <Tooltip label={t(pinned ? 'unpinSession' : 'pinSession')} side="bottom" align="end" delayMs={500} portal>
+              <button
+                type="button"
+                className={clsx(css.iconButton, pinned && css.pinnedAction)}
+                aria-label={t(pinned ? 'unpinSession' : 'pinSession', { name: title })}
+                disabled={disabled}
+                onClick={onTogglePin}
+              >
+                {pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />}
+              </button>
+            </Tooltip>
+          )}
         </span>
       )}
     </div>

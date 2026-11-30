@@ -184,20 +184,20 @@ export function GroupHeader({
               }
             />
           )}
+          {/* Creating a Session here joins the same hover strip as the menu, exactly like the
+              native Workspace row: the category spends its permanent room on its name. */}
+          <Tooltip label={t('newSessionHere', { name })} side="bottom" align="end" delayMs={500} portal>
+            <button
+              type="button"
+              className={css.groupIconButton}
+              disabled={disabled}
+              aria-label={t('newSessionHere', { name })}
+              onClick={onCreate}
+            >
+              <IconNewChatOutlineRegular size={14} />
+            </button>
+          </Tooltip>
         </span>
-        {/* Creating a Session here is a primary action on the category, so it stays
-            visible instead of joining the hover-revealed cluster. */}
-        <Tooltip label={t('newSessionHere', { name })} side="bottom" align="end" delayMs={500} portal>
-          <button
-            type="button"
-            className={css.groupIconButton}
-            disabled={disabled}
-            aria-label={t('newSessionHere', { name })}
-            onClick={onCreate}
-          >
-            <IconNewChatOutlineRegular size={14} />
-          </button>
-        </Tooltip>
       </div>
     </header>
   )

@@ -43,7 +43,8 @@ Porting an upstream change means re-applying it **around** these, not reverting 
 | Browser seat | `BrowserViewsFrame.tsx` replaces the single browser outlet with a fixed native pane plus keyed extension panes | The whole point: a second view without copying the browser |
 | View seats | `contract/views.ts` declares `sidebar.workspaces.view.tab` and `.view` | Public registration surface for other plugins |
 | Tab strip | Rendered only while `views.tabs.length > 0` | With no extension view the shell must be indistinguishable from official |
-| Tab strip geometry | The strip carries no top padding and publishes its own 38px height; while `[data-view-strip]` is present the shell's 8px gap above the region tightens to 4px | The strip is DevKit-only, so its own gap doubled the shell's and read as a hole between two stacked controls; the published height must equal the room every body subtracts |
+| Tab strip geometry | The strip carries no top padding, is one 32px row tall and publishes that height; while `[data-view-strip]` is present the shell's 8px gap above the region tightens to 4px | The strip is DevKit-only, so its own gap doubled the shell's and read as a hole between two stacked controls; the published height must equal the room every body subtracts. It is view chrome that stays visible while a list scrolls, so it spends a row, not a toolbar |
+| Pane room | `.frame[data-wide] .pane` is `height: calc(100cqh - var(--dev-kit-view-strip))` and `container-type: size`, so a body's `100cqh` is the room under the strip | The official browser sizes itself against the shell viewport and cannot know about the strip; without the pane owning the subtraction it was one strip taller than its room and scrolled the tab strip away |
 | Scrollers | `scroller-broker.ts` arbitrates two section-scroller binders, active pane only | Two panes cannot both own the wheel handoff |
 | Faults | `ViewBoundary` isolates extension view/icon assembly errors; a tab without a live body is disabled | A third-party view must not take the shell down |
 | Locale | Own namespace `plugin.dev-kit.sidebar-shell`, inline `locales.ts` | DevKit's dictionaries, not the sidebar plugin's |
@@ -87,7 +88,7 @@ Run on the preview Host after any sync; all of it, not a subset.
 | Classification on | `会话` / `分类` tabs; rows render; no page errors |
 | Collapsed rail | Rail width, icon order, fade settle unchanged |
 | Phone drawer | Full-width drawer, no tab strip inside it |
-| Scroll | Wheel handoff continues from the shell into the list; no stray scrollbar on hover |
+| Scroll | Wheel handoff continues from the shell into the list; the tab strip stays visible in both views; the classified toolbar, Workspace row and category header stay pinned under it; no stray scrollbar on hover |
 | Compatibility | An `engines.dsh` mismatch skips the whole bundle and leaves the official sidebar |
 
 ## Failure behaviour, stated plainly
