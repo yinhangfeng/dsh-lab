@@ -12,10 +12,12 @@ export default defineConfig({
   define: { __DSH_PACKAGE_VERSION__: JSON.stringify(devKitVersion) },
   test: {
     include: ['packages/**/tests/**/*.test.{ts,tsx}', 'scripts/tests/**/*.test.{ts,tsx}'],
-    // Unit tests keep a tight bound. Files that drive real git, tarball or subprocess work
-    // declare their own budget with `vi.setConfig({ testTimeout })`, because a loaded CI
-    // runner (several Check runs share the machine) legitimately needs longer than this.
-    testTimeout: 10_000,
+    // The whole suite runs in parallel workers on shared CI machines: several Check and
+    // release runs can overlap, and a 10s bound made unrelated heavy tests fail at random
+    // (package gates, preset-manager fixtures, DevKit collection and audit stores). 30s still
+    // fails a real hang; files that drive git, tarball or subprocess work declare a larger
+    // budget of their own with `vi.setConfig({ testTimeout })`.
+    testTimeout: 30_000,
     // Published primitives carry CSS side effects; Client tests must transform them through Vite.
     server: { deps: { inline: [/@deepseek-ai\/dsh-client-ui-primitives/] } },
     coverage: {
