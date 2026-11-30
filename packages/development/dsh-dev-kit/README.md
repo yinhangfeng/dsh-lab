@@ -533,6 +533,11 @@ instead of a second implementation. The shared popup is not opened: the resoluti
 menu, which keeps the tab's geometry and keyboard model. A Host without the registry keeps the
 DevKit actions only, and the synthetic ungrouped bucket never receives official actions.
 
+The list's status line reports outcomes, not work in progress: a write that is still in flight
+stays out of it (the surface carries `aria-busy` and its controls disable themselves), so quick
+Host mutations such as the category reserve behind `+` no longer flash a "Saving…" line. Failures,
+conflicts and limits still land there, and a dialog's own submit button keeps its saving label.
+
 A category previews the first ten Sessions and ends with **Show {n} more sessions** / **Show less**,
 the same wording the official browser's list uses. The label names how many rows are still hidden and
 one press reveals the next ten, which is also how the official list steps (`SESSION_WATERMARK_BASE`

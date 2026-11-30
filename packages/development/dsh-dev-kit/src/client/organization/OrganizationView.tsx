@@ -67,7 +67,9 @@ import css from './organization.module.css'
 type WorkspaceMenuTarget = Extract<ContextMenuTarget, { kind: 'workspace' }>
 
 export function organizationMessage(state: OrganizationClientState): OrganizationLocaleKey | undefined {
-  if (state.pending) return 'busy'
+  // A write in flight is not announced here: these mutations settle in one round trip, and the
+  // list already reports the truth through `aria-busy` and disabled controls. Only outcomes that
+  // need the reader's attention (a failure, a conflict, a limit) reach the status line.
   if (state.error === 'conflict') return 'conflict'
   if (state.error === 'name-exists') return 'nameExists'
   if (state.error === 'not-found') return 'notFound'
@@ -166,11 +168,6 @@ const DRAG_SCROLL_MAX_PX = 18
 const DRAG_SCROLL_STALE_MS = 900
 /** How long a dragged row must rest on a folded category before it opens under the pointer. */
 const DRAG_SPRING_OPEN_MS = 400
-/**
- * A mutation that settles inside this window never paints the "saving" line. Category creation
- * reserves the category first, so clicking `+` used to flash a status line for one round trip.
- */
-const PENDING_NOTICE_DELAY_MS = 400
 const NO_HITS: ReadonlySet<string> = new Set()
 interface ContentSearchState {
   readonly needle: string
@@ -1772,18 +1769,7 @@ function OrganizationList({
     ]
   })
   const now = Date.now()
-  // Paint the busy line only once the write has outlived a round trip: a fast mutation that
-  // already finished needs no notice, and showing one made `+` on a category flash.
-  const [slowPending, setSlowPending] = React.useState(false)
-  React.useEffect(() => {
-    if (!state.pending) {
-      setSlowPending(false)
-      return
-    }
-    const timer = window.setTimeout(() => setSlowPending(true), PENDING_NOTICE_DELAY_MS)
-    return () => window.clearTimeout(timer)
-  }, [state.pending])
-  const message = organizationMessage(state.pending && !slowPending ? { ...state, pending: false } : state)
+  const message = organizationMessage(state)
   return (
     <section
       ref={listElement}
