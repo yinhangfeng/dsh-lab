@@ -112,6 +112,10 @@ export interface ViewConfig {
   agentFileTree?: boolean
   showTerminalAction?: boolean
   showCodeServerAction?: boolean
+  /** Right-panel tab for code-server; on unless the profile turns it off. */
+  codeServerSidebarTab?: boolean
+  /** Conversation View tab for code-server; opt-in because it joins every Session's strip. */
+  codeServerView?: boolean
   codeServer?: CodeSettings
   idleRestart?: IdleRestartSettings
   gwm?: GwmSettings
@@ -146,6 +150,8 @@ export interface SettingsValues {
   agentFileTree: boolean
   showTerminalAction: boolean
   showCodeServerAction: boolean
+  codeServerSidebarTab: boolean
+  codeServerView: boolean
   codeOrigin: string
   codePort: string
   codeBasePath: string
@@ -254,6 +260,8 @@ export function settingsValues(
     agentFileTree: config?.agentFileTree !== false,
     showTerminalAction: config?.showTerminalAction !== false,
     showCodeServerAction: config?.showCodeServerAction !== false,
+    codeServerSidebarTab: config?.codeServerSidebarTab !== false,
+    codeServerView: config?.codeServerView === true,
     codeOrigin: code?.origin ?? '',
     codePort: String(code?.port ?? 8080),
     codeBasePath: code?.basePath ?? '/',
@@ -560,6 +568,8 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   agentFileTree: ['agentFileTree'],
   showTerminalAction: ['showTerminalAction'],
   showCodeServerAction: ['showCodeServerAction'],
+  codeServerSidebarTab: ['codeServerSidebarTab'],
+  codeServerView: ['codeServerView'],
   codeOrigin: ['codeServer', 'origin'],
   codePort: ['codeServer', 'port'],
   codeBasePath: ['codeServer', 'basePath'],
@@ -1119,6 +1129,8 @@ export function DevKitSettings({
     | 'agentFileTree'
     | 'showTerminalAction'
     | 'showCodeServerAction'
+    | 'codeServerSidebarTab'
+    | 'codeServerView'
     | 'directoryMenu'
     | 'gitStatus'
     | 'agentMarkers'
@@ -1455,6 +1467,8 @@ export function DevKitSettings({
         ]),
         group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
           check('showCodeServerAction', 'moduleEnabled'),
+          check('codeServerSidebarTab', 'codeServerSidebarTab', !value.showCodeServerAction),
+          check('codeServerView', 'codeServerView', !value.showCodeServerAction),
           field('codeOrigin', 'codeOrigin', 'codeOriginHelp', 'https://host:8080', {}, !value.showCodeServerAction),
           field(
             'codePort',

@@ -14,6 +14,7 @@ export const COPY = {
       'The directory tree is unavailable. Check that the task directory tree is enabled in DevKit settings.',
     cancelSwitch: 'Cancel',
     closeSwitch: 'Close',
+    viewTitle: 'Editor',
     'directory-unavailable': 'The session directory is unavailable. Open a folder from Task directories instead.',
     'invalid-folder': 'The selected folder is invalid.',
     'invalid-config': 'Check the code-server origin, port and mount path in Dev Kit settings.',
@@ -37,6 +38,7 @@ export const COPY = {
     directoryTreeUnavailable: '目录树暂不可用，请确认 DevKit 设置中的任务目录树已启用。',
     cancelSwitch: '取消',
     closeSwitch: '关闭',
+    viewTitle: '编辑器',
     'directory-unavailable': '无法读取此会话的目录，请从「任务目录」中打开文件夹。',
     'invalid-folder': '所选文件夹无效。',
     'invalid-config': '请检查 Dev Kit 设置中的 code-server 地址、端口和挂载路径。',
@@ -63,6 +65,7 @@ export type FailureReason = Exclude<
   | 'directoryTreeUnavailable'
   | 'cancelSwitch'
   | 'closeSwitch'
+  | 'viewTitle'
 >
 export type Failure = { ok: false; reason: FailureReason }
 export type Result<T> = ({ ok: true } & T) | Failure

@@ -84,6 +84,10 @@ export interface Config {
   idleRestart?: IdleRestartConfigValue
   showTerminalAction?: boolean
   showCodeServerAction?: boolean
+  /** Right-panel tab for code-server. */
+  codeServerSidebarTab?: boolean
+  /** Conversation View tab for code-server; opt-in. */
+  codeServerView?: boolean
   quickCommands?: boolean
   gwm?: GwmConfigValue
   /** RPX read-only service entry inside the Agent file tree. */
@@ -142,6 +146,10 @@ export const Config = z.object({
   idleRestart: IdleRestartConfigSchema.volatile(),
   showTerminalAction: z.boolean().default(true).volatile(),
   showCodeServerAction: z.boolean().default(true).volatile(),
+  // Browser-only surfaces: the client draws both, the Host keeps the leaves readable so the
+  // settings form and the plugin snapshot see the same values.
+  codeServerSidebarTab: z.boolean().default(true).volatile(),
+  codeServerView: z.boolean().default(false).volatile(),
   quickCommands: z.boolean().default(true).volatile(),
   gwm: GwmConfigSchema.volatile(),
   rpx: RpxConfigSchema.volatile(),

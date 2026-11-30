@@ -46,6 +46,7 @@ function fixture(treeEnabled = true) {
     releases: Array<ReturnType<typeof vi.fn>> = [],
     descriptors: any[] = [],
     bodies: React.ComponentType<any>[] = [],
+    options: any[] = [],
     openTab = vi.fn()
   let mounted = 'seat',
     registered = true
@@ -103,7 +104,8 @@ function fixture(treeEnabled = true) {
   })
   install('slots', {
     inject: (_name: string, acquire: () => () => void) => ctx.effect(acquire),
-    register: (_options: unknown, body: React.ComponentType<any>) => {
+    register: (registerOptions: unknown, body: React.ComponentType<any>) => {
+      options.push(registerOptions)
       bodies.push(body)
       const release = vi.fn()
       releases.push(release)
@@ -131,6 +133,7 @@ function fixture(treeEnabled = true) {
     launcher,
     descriptors,
     bodies,
+    options,
     openTab,
     listeners,
     mountedListeners,
@@ -153,6 +156,28 @@ function fixture(treeEnabled = true) {
     },
   }
 }
+
+describe('code-server surfaces', () => {
+  it('keeps the conversation View off until its own switch is on', async () => {
+    const f = fixture()
+    await Promise.resolve()
+    const viewOptions = () => f.options.filter((item) => item?.name === 'conversation.view')
+    expect(viewOptions()).toHaveLength(0)
+    f.set({ codeServer: { origin: window.location.origin, port: 8080, basePath: '/' }, codeServerView: true })
+    await waitFor(() => expect(viewOptions().length).toBeGreaterThan(0))
+    expect(viewOptions().at(-1)).toMatchObject({ id: 'dev-kit-code-server', order: 30 })
+  })
+  it('unregisters the right-panel tab when its own switch is off', async () => {
+    const f = fixture()
+    await Promise.resolve()
+    expect(f.descriptors).toHaveLength(1)
+    const release = f.releases.at(-1)
+    f.set({ codeServer: { origin: window.location.origin, port: 8080, basePath: '/' }, codeServerSidebarTab: false })
+    await waitFor(() => expect(release).toHaveBeenCalled())
+    // The conversation View stays off, so nothing replaces the tab.
+    expect(f.options.filter((item) => item?.name === 'conversation.view')).toHaveLength(0)
+  })
+})
 
 describe('typed code-server launcher source', () => {
   it('offers a localized guide and renders its no-param tab using only the captured Session workspace', () => {

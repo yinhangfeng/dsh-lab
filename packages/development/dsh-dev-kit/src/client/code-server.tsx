@@ -7,6 +7,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { CodeServerFrameProps } from './CodeServerFrame.tsx'
 import { CodeServerPanel } from './CodeServerPanel.tsx'
+import { CodeServerView, releaseCodeServerFrames } from './CodeServerView.tsx'
 import { useCodeServerDirectories } from './code-server-directories.ts'
 import { treeSnapshotData } from './tree/snapshot.ts'
 import type { AgentTreeView } from './tree/index.ts'
@@ -251,78 +252,155 @@ export function createLauncher(ctx: Context, host?: { tree?: CodeServerTreeHost 
   if (sidebar?.mounted?.subscribe) own(() => sidebar.mounted.subscribe(publish), 'dev-kit code-server: session')
   for (const id of ['dev-kit', 'code-server']) {
     const form = forms?.get<unknown>(id)
-    if (form?.subscribe) own(() => form.subscribe(publish), `dev-kit code-server: ${id} settings`)
-  }
-  if (
-    typeof types?.register === 'function' &&
-    typeof slots?.inject === 'function' &&
-    typeof slots?.register === 'function'
-  ) {
-    try {
-      own(() => {
-        const release = types.register({
-          id: ID,
-          kind: KIND,
-          multiple: true,
-          keepMounted: true,
-          priority: 'extension',
-          title: () => t('title'),
-          guide: [
-            {
-              id: 'code-server',
-              order: 25,
-              title: () => t('title'),
-              description: () => t('description'),
-              icon: codeServerTabIcon,
-            },
-          ],
-        })
-        registered = true
-        return () => {
-          registered = false
-          release()
-        }
-      }, 'dev-kit code-server: type')
+    if (form?.subscribe)
       own(
         () =>
-          slots.inject(BODY, () =>
-            slots.register(
-              { name: BODY, key: ID, ...(locale ? { locale: 'plugin.dev-kit-code-server' as const } : {}) },
-              (props) => {
-                const { tab } = props.useTabInfo()
-                const workspaceRoot = props.useSessions((sessions) => sessions.byId[props.sessionId]?.cwd)
-                React.useSyncExternalStore(subscribe, getSnapshot)
-                return (
-                  <CodeServerSeat
-                    key={`${props.sessionId}:${tab.id}`}
-                    sessionId={props.sessionId}
-                    translate={props.t}
-                    frame={{
-                      tab,
-                      current: current(props.sessionId),
-                      disposed,
-                      config: config(),
-                      defaultRoot: workspaceRoot,
-                      pageOrigin: pageOrigin(),
-                      t: props.t,
-                      language: window.navigator?.language,
-                    }}
-                  />
-                )
-              },
-            ),
-          ),
-        'dev-kit code-server: body',
+          form.subscribe(() => {
+            publish()
+            mountSurfaces()
+          }),
+        `dev-kit code-server: ${id} settings`,
       )
-    } catch {
-      registered = false
-      for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+  }
+  /**
+   * The two surfaces are separate switches: the right-panel tab and the conversation View. Each
+   * registration is torn down and rebuilt when the switches change, so turning one off removes the
+   * tab instead of hiding a dead entry.
+   */
+  function mountSidebarTab(): () => void {
+    if (
+      typeof types?.register !== 'function' ||
+      typeof slots?.inject !== 'function' ||
+      typeof slots?.register !== 'function'
+    )
+      return () => undefined
+    const releases: Array<() => void> = []
+    // A body registration that throws must not leave the tab type registered.
+    try {
+      const release = types.register({
+        id: ID,
+        kind: KIND,
+        multiple: true,
+        keepMounted: true,
+        priority: 'extension',
+        title: () => t('title'),
+        guide: [
+          {
+            id: 'code-server',
+            order: 25,
+            title: () => t('title'),
+            description: () => t('description'),
+            icon: codeServerTabIcon,
+          },
+        ],
+      })
+      registered = true
+      releases.push(() => {
+        registered = false
+        release()
+      })
+      releases.push(
+        slots.inject(BODY, () =>
+          slots.register(
+            { name: BODY, key: ID, ...(locale ? { locale: 'plugin.dev-kit-code-server' as const } : {}) },
+            (props) => {
+              const { tab } = props.useTabInfo()
+              const workspaceRoot = props.useSessions((sessions) => sessions.byId[props.sessionId]?.cwd)
+              React.useSyncExternalStore(subscribe, getSnapshot)
+              return (
+                <CodeServerSeat
+                  key={`${props.sessionId}:${tab.id}`}
+                  sessionId={props.sessionId}
+                  translate={props.t}
+                  frame={{
+                    tab,
+                    current: current(props.sessionId),
+                    disposed,
+                    config: config(),
+                    defaultRoot: workspaceRoot,
+                    pageOrigin: pageOrigin(),
+                    t: props.t,
+                    language: window.navigator?.language,
+                  }}
+                />
+              )
+            },
+          ),
+        ),
+      )
+    } catch (error) {
+      for (const releaseSurface of releases.splice(0).reverse()) releaseSurface()
+      throw error
+    }
+    return () => {
+      for (const disposeSurface of releases.splice(0).reverse()) disposeSurface()
     }
   }
+  function mountConversationView(): () => void {
+    if (typeof slots?.inject !== 'function' || typeof slots?.register !== 'function') return () => undefined
+    const sessions = ctx.get('sessions') ?? ctx.sessions
+    return slots.inject('conversation.view', () =>
+      slots.register(
+        {
+          name: 'conversation.view',
+          id: 'dev-kit-code-server',
+          // After the shipped chat (0), trajectory (10) and stats (40) tabs.
+          order: 30,
+          ...(locale ? { locale: 'plugin.dev-kit-code-server' as const } : {}),
+          label: () => t('viewTitle'),
+        },
+        (props) => {
+          const root = React.useSyncExternalStore(
+            (notify: () => void) => (sessions === undefined ? () => undefined : sessions.list.subscribe(notify)),
+            () => (sessions === undefined ? undefined : sessions.list.getSnapshot().byId[props.sessionId]?.cwd),
+            () => undefined,
+          )
+          return (
+            <CodeServerView
+              sessionId={props.sessionId}
+              root={root}
+              pageOrigin={pageOrigin()}
+              config={config()}
+              translate={(key) => t(key)}
+              language={window.navigator?.language}
+            />
+          )
+        },
+      ),
+    )
+  }
+  let releaseSurfaces: (() => void) | undefined
+  let mountedSwitches: string | undefined
+  function mountSurfaces(): void {
+    const view = forms?.get<ViewConfig>('dev-kit').getSnapshot().value
+    const switches = `${view?.codeServerSidebarTab !== false}:${view?.codeServerView === true}`
+    // Both form ids publish the same snapshot, so ignore the repeat instead of churning tabs.
+    if (switches === mountedSwitches) return
+    mountedSwitches = switches
+    releaseSurfaces?.()
+    releaseSurfaces = undefined
+    const surfaces: Array<() => void> = []
+    try {
+      if (view?.codeServerSidebarTab !== false) surfaces.push(mountSidebarTab())
+      if (view?.codeServerView === true) surfaces.push(mountConversationView())
+    } catch (error) {
+      registered = false
+      for (const release of surfaces.splice(0).reverse()) release()
+      // eslint-disable-next-line no-console
+      console.warn('dev-kit code-server: surface registration failed', error)
+    }
+    releaseSurfaces = () => {
+      for (const release of surfaces.splice(0).reverse()) release()
+    }
+  }
+  mountSurfaces()
   function dispose(): void {
     if (disposed) return
     disposed = true
     registered = false
+    releaseSurfaces?.()
+    releaseSurfaces = undefined
+    releaseCodeServerFrames()
     publish()
     for (const cleanup of cleanups.splice(0).reverse()) cleanup()
     listeners.clear()

@@ -178,6 +178,20 @@ const MODULES: Array<[string, string]> = [
   [en.idleSettings, en.idleSettings],
 ]
 
+describe('code-server surfaces', () => {
+  it('keeps the right-panel tab on and the conversation View opt-in', () => {
+    expect(settingsValues(undefined, undefined)).toMatchObject({ codeServerSidebarTab: true, codeServerView: false })
+    expect(settingsValues({ codeServerSidebarTab: false, codeServerView: true }, undefined)).toMatchObject({
+      codeServerSidebarTab: false,
+      codeServerView: true,
+    })
+    expect(settingsOperations({ codeServerView: true })).toEqual([{ op: 'set', path: ['codeServerView'], value: true }])
+    expect(settingsOperations({ codeServerSidebarTab: false })).toEqual([
+      { op: 'set', path: ['codeServerSidebarTab'], value: false },
+    ])
+  })
+})
+
 describe('RPX settings leaf model', () => {
   it('preserves the old enabled default and displays only the explicit state directory', () => {
     expect(settingsValues(undefined, undefined)).toMatchObject({ rpxEnabled: true, rpxStateDirectory: '' })

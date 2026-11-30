@@ -1142,6 +1142,21 @@ Embedding is offered only for same-host, same-scheme placement so
 code-server's SameSite login can work; mixed content and cross-site embeds are not disguised as
 working.
 
+Two surfaces can show it, each with its own switch under the DevKit **code-server** group (both
+grey out when the module switch is off):
+
+| switch | surface | default |
+| --- | --- | --- |
+| **Right panel tab** | the right Sidebar tab and its guide entry | on |
+| **Conversation tab (Editor)** | a view beside 对话 / 轨迹 / 统计 in the Session header | off |
+
+The conversation View joins every Session's strip, so it is opt-in. It shows the Session workspace
+only — choosing another folder belongs to the right-panel tab, which owns that navigation. The
+conversation renders one View at a time, so a component-owned frame would boot code-server again on
+every return to the tab: the View therefore keeps its frame outside React and parks it in a hidden
+vault while another View is selected (moving an iframe keeps its browsing context; only plugin
+disposal releases it). Turning a switch off unregisters that surface instead of hiding a dead entry.
+
 Same host, different port still means a **different origin**, so the frame is cross-origin: the
 `clipboard-read` and `clipboard-write` policies default to `self` and are denied inside it. The
 frame therefore delegates both (`allow="fullscreen; clipboard-read; clipboard-write"`); without it
