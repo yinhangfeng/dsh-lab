@@ -122,6 +122,12 @@ export interface Config {
   questionJump?: boolean
   /** Remember the desktop left Sidebar width in this browser across reloads. */
   sidebarWidthMemory?: boolean
+  /**
+   * Draw the official session list in a minimal shell instead of DevKit's sidebar shell.
+   * The registry allows one occupant per seat, so this is the manual escape hatch when
+   * DevKit's shell misbehaves; it does not depend on that shell's code working.
+   */
+  officialSidebar?: boolean
   /** Classified view, owned task sets and assignment data. Off unregisters and drains them. */
   sessionOrganization?: boolean
   /** Show root-scope secondary row metadata; off keeps the native single-line density. */
@@ -187,6 +193,8 @@ export const Config = z.object({
   questionJump: z.boolean().default(true).volatile(),
   // Off by default: it overrides a shell layout value, so it is a choice.
   sidebarWidthMemory: z.boolean().default(false).volatile(),
+  // Off by default: DevKit's shell is the product; the minimal one is the escape hatch.
+  officialSidebar: z.boolean().default(false).volatile(),
 })
 
 /**
@@ -204,6 +212,17 @@ function liveValue<T>(value: T | undefined, fallback: T): T {
 
 export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   if (config.enabled === false) return
+  // The sidebar seat has one occupant and the client must choose it before first paint,
+  // while the settings form is still `loading`. The same shape the shipped plugins use
+  // (`ctx.on('webserver/index-inject')`) carries the boot value; a live toggle still
+  // arrives through the client's config form.
+  ctx.on('webserver/index-inject', (table) => {
+    table.push({
+      kind: 'global',
+      name: '__DSH_DEV_KIT__',
+      value: { officialSidebar: liveValue(config.officialSidebar, false) },
+    })
+  })
   // Every module reads its own live switch: the settings form commits volatile leaves
   // into these references, so a saved toggle takes effect without a plugin reload.
   const on = {

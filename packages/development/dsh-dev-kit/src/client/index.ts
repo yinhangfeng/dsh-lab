@@ -127,6 +127,19 @@ import {
 
 const LIMITS = CLIENT_LIMITS
 
+/** The Host's boot-time DevKit switches (`webserver/index-inject`). */
+interface DevKitBoot {
+  readonly officialSidebar?: boolean
+}
+
+/**
+ * Read the injected boot switches.
+ * @returns the Host's boot payload, or undefined when the page carries none
+ */
+function devKitBoot(): DevKitBoot | undefined {
+  return (globalThis as { __DSH_DEV_KIT__?: DevKitBoot }).__DSH_DEV_KIT__
+}
+
 export function createClientPlugin() {
   // Official controls own appearance and interaction. Local CSS only lays out
   // the directory-specific composition; no auto-placed grid cells or shared icon/text sizing.
@@ -155,13 +168,29 @@ export function createClientPlugin() {
     return typeof holder.get === 'function' ? holder.get('betterSidebar') : holder.betterSidebar
   }
   function apply(ctx: Context) {
-    // DevKit's bundle patch disables the official `ui-sidebar`, so this occupant is
-    // what renders the left column. It looks exactly like the official shell until a
-    // browser view registers; see sidebar-shell/index.ts.
-    ctx.effect(() => {
-      sidebarShell.apply(ctx)
-      return () => {}
-    }, 'dev-kit: sidebar shell')
+    const form = ctx.get?.('configForms')?.get<ViewConfig>('dev-kit') ?? ctx.configForms?.get<ViewConfig>('dev-kit')
+    // The registry allows one occupant of the sidebar seat, so the column cannot fall back
+    // to the official shell on its own. The shell claims it and registers a minimal
+    // official-content shell when claiming throws, and this switch asks for that minimal
+    // shell deliberately; see sidebar-shell/index.ts.
+    //
+    // The boot value comes from the Host's `webserver/index-inject` global: the settings
+    // form is `loading` until its namespace is described, which is long after the shell
+    // claims, and the client plugin receives no config of its own.
+    let official = devKitBoot()?.officialSidebar === true
+    ctx.effect(
+      () =>
+        sidebarShell.apply(ctx, {
+          useOfficial: () => official,
+          subscribe: (listener) =>
+            form?.subscribe(() => {
+              if (form.getSnapshot().status !== 'ready') return
+              official = form.getSnapshot().value?.officialSidebar === true
+              listener()
+            }) ?? (() => {}),
+        }),
+      'dev-kit: sidebar shell',
+    )
     ctx.effect(() => ctx.locale.register(NS, text), 'dev-kit: dictionaries')
     const sidebar = ctx.get?.('sidebarRight') ?? ctx.sidebarRight
     // Same defensive read as the side-card face: a test harness (or a Host that
@@ -208,7 +237,6 @@ export function createClientPlugin() {
       () => hostUrl('dev-kit/api/model-usage'),
       (...args: Parameters<typeof window.fetch>) => window.fetch(...args),
     )
-    const form = ctx.get?.('configForms')?.get<ViewConfig>('dev-kit') ?? ctx.configForms?.get<ViewConfig>('dev-kit')
     // The default Sidebar drives the same right column every tab type lives in, so
     // it needs both services and stays out of the way on a Host that lacks either.
     const sidebarTabs = ctx.get?.('sidebarRightTabs') ?? ctx.sidebarRightTabs

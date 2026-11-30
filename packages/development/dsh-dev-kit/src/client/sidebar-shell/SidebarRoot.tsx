@@ -292,6 +292,9 @@ export function SidebarRoot({
       onFocusCapture={(event) => {
         sidebarFocus.current = event.target
       }}
+      // Marks the column as DevKit's full shell, so a fallback to the minimal one is
+      // observable in the DOM (support triage, the desktop-shell harness).
+      data-dev-kit-sidebar-shell="full"
       role={drawer ? 'dialog' : undefined}
       data-shortcut-modal={drawer ? 'sidebar' : undefined}
       aria-modal={drawer && !collapsed ? true : undefined}

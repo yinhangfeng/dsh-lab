@@ -122,6 +122,8 @@ export interface ViewConfig {
   rpx?: RpxSettings
   sidebarDefault?: SidebarDefaultSettings
   sidebarWidthMemory?: boolean
+  /** Draw the official session list in a minimal shell instead of DevKit's sidebar shell. */
+  officialSidebar?: boolean
   directoryMenu?: boolean
   gitStatus?: boolean
   agentMarkers?: boolean
@@ -200,6 +202,7 @@ export interface SettingsValues {
   sidebarDefaultAutoOpen: boolean
   sidebarDefaultTab: string
   sidebarWidthMemory: boolean
+  officialSidebar: boolean
   sessionOrganization: boolean
   sessionOrganizationDetails: boolean
   sessionOrganizationAutomatic: boolean
@@ -313,6 +316,7 @@ export function settingsValues(
     sidebarDefaultAutoOpen: config?.sidebarDefault?.autoOpen !== false,
     sidebarDefaultTab: config?.sidebarDefault?.tab ?? '',
     sidebarWidthMemory: config?.sidebarWidthMemory === true,
+    officialSidebar: config?.officialSidebar === true,
     sessionOrganization: config?.sessionOrganization === true,
     sessionOrganizationDetails: config?.sessionOrganizationDetails === true,
     sessionOrganizationAutomatic: config?.sessionOrganizationAutomatic === true,
@@ -618,6 +622,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   sidebarDefaultAutoOpen: ['sidebarDefault', 'autoOpen'],
   sidebarDefaultTab: ['sidebarDefault', 'tab'],
   sidebarWidthMemory: ['sidebarWidthMemory'],
+  officialSidebar: ['officialSidebar'],
   sessionOrganization: ['sessionOrganization'],
   sessionOrganizationDetails: ['sessionOrganizationDetails'],
   sessionOrganizationAutomatic: ['sessionOrganizationAutomatic'],
@@ -1147,6 +1152,7 @@ export function DevKitSettings({
     | 'sidebarDefaultEnabled'
     | 'sidebarDefaultAutoOpen'
     | 'sidebarWidthMemory'
+    | 'officialSidebar'
     | 'sessionOrganization'
     | 'sessionOrganizationDetails'
     | 'sessionOrganizationAutomatic'
@@ -1560,6 +1566,7 @@ export function DevKitSettings({
         ]),
         group('sidebar-width', 'sidebarWidthSettings', 'sidebarWidthHelp', [
           check('sidebarWidthMemory', 'moduleEnabled'),
+          check('officialSidebar', 'officialSidebarLabel'),
         ]),
         group('model-favorites', 'moduleModelFavorites', 'modelFavoritesHelp', [
           check('modelFavorites', 'moduleEnabled'),

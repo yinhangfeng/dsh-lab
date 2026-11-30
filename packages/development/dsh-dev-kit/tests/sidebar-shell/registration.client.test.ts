@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { apply, inject } from '../../src/client/sidebar-shell/index.ts'
+import { apply, inject, type SidebarShellOptions } from '../../src/client/sidebar-shell/index.ts'
+import { SidebarFallback } from '../../src/client/sidebar-shell/SidebarFallback.tsx'
 import type {
   AdapterRootInjected,
   SidebarRootInjected,
@@ -33,13 +34,22 @@ interface Registration {
     }
   >
 }
-function fixture() {
+interface FixtureSetup {
+  /** Fail the registration of this seat, as a Host with a moved contract would. */
+  fail?: string
+  options?: SidebarShellOptions
+}
+function fixture(setup: FixtureSetup = {}) {
   const entries = new Map<string, Entry[]>()
   const subscriptions = new Map<string, Set<() => void>>()
   const localeListeners = new Set<() => void>()
   const errors = new Set<(key: string, registration: object) => void>()
   const registrations: Registration[] = []
+  const components: unknown[] = []
   const factories: Registration[] = []
+  const released: string[] = []
+  // The injected failure fires once: the fallback then registers the same seat name.
+  let failed = false
   const effects: (() => void)[] = []
   const dictionaries = vi.fn((_namespace: string, _dictionaries: unknown) => () => {})
   const startSession = vi.fn()
@@ -72,14 +82,22 @@ function fixture() {
           errors.delete(listener)
         }
       },
-      inject: (_key: string, callback: () => unknown) => {
+      inject: (key: string, callback: () => unknown) => {
         const result = callback()
         if (result !== null && typeof result === 'object' && Symbol.iterator in result) {
           for (const item of result as Iterable<unknown>) void item
         }
+        return () => {
+          released.push(key)
+        }
       },
-      register: (registration: Registration) => {
+      register: (registration: Registration, component?: unknown) => {
+        if (setup.fail === registration.name && !failed) {
+          failed = true
+          throw new Error(`slot "${registration.name}" is not declared`)
+        }
         registrations.push(registration)
+        components.push(component)
         return () => {}
       },
       registerFactory: (registration: Registration) => {
@@ -96,12 +114,15 @@ function fixture() {
       if (dispose) effects.push(dispose)
     },
   }
-  apply(ctx as unknown as Context)
+  const release = apply(ctx as unknown as Context, setup.options)
   const root = registrations.find(({ name }) => name === 'sidebar')!
   const props = root.inject!()
   return {
     root,
     props,
+    release,
+    components,
+    released,
     registrations,
     factories,
     dictionaries,
@@ -261,6 +282,76 @@ describe('registration/injection regression (Cordis/registry doubles)', () => {
     expect(f.toggleSidebar).toHaveBeenCalledOnce()
     expect(f.selectPanel).toHaveBeenCalledWith('files')
     expect(f.track).toHaveBeenCalledWith('sidebar_menu_click', { menu_name: 'more', position: 'sidebar' })
+    f.dispose()
+  })
+})
+
+describe('sidebar shell fallback', () => {
+  const SEATS = [
+    'sidebar.brand.mark',
+    'sidebar.brand.name',
+    'sidebar.toggle.badge',
+    'sidebar.panellist.actions',
+    'sidebar.workspaces',
+    'sidebar.workspaces.view.tab',
+    'sidebar.workspaces.view',
+    'sidebar.settings',
+    'sidebar.footer.action',
+    'sidebar.session.action',
+  ]
+  it('renders the minimal shell when claiming the seat throws', () => {
+    // The registry allows one occupant, so a failed claim must not leave the column
+    // without a declarer: the entry registers the official session list instead, and says
+    // why in the console so the failure is diagnosable.
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const f = fixture({ fail: 'sidebar' })
+    expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar'])
+    expect(f.components).toEqual([SidebarFallback])
+    expect(reported).toHaveBeenCalledWith(
+      'dev-kit: the sidebar shell could not claim the seat; rendering the official session list instead',
+      expect.any(Error),
+    )
+    reported.mockRestore()
+    f.dispose()
+  })
+  it('declares every seat the full shell declares, so other plugins still register', () => {
+    const full = fixture()
+    const minimal = fixture({ options: { useOfficial: () => true } })
+    expect(Object.keys(minimal.root.children!).sort()).toEqual([...SEATS].sort())
+    expect(Object.keys(minimal.root.children!)).toEqual(Object.keys(full.root.children!))
+    // Panel entries are declared by the icon factory, which several plugins register into.
+    expect(minimal.factories.map(({ name }) => name)).toEqual(['sidebar.panel.icon'])
+    full.dispose()
+    minimal.dispose()
+  })
+  it('renders the minimal shell when the switch asks for the official session list', () => {
+    const f = fixture({ options: { useOfficial: () => true } })
+    expect(f.components).toEqual([SidebarFallback])
+    f.dispose()
+  })
+  it('swaps the claim when the switch changes and restores the full shell when it clears', () => {
+    let official = false
+    const listeners = new Set<() => void>()
+    const f = fixture({
+      options: {
+        useOfficial: () => official,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      },
+    })
+    official = true
+    for (const listener of listeners) listener()
+    expect(f.components.at(-1)).toBe(SidebarFallback)
+    official = false
+    for (const listener of listeners) listener()
+    // A full claim registers the seat and the header controls; the minimal one registers
+    // only the seat.
+    expect(f.components).toHaveLength(5)
+    expect(f.components.at(-1)).not.toBe(SidebarFallback)
     f.dispose()
   })
 })

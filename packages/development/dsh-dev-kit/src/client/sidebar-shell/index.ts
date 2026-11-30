@@ -15,6 +15,7 @@ import { createSnapshot } from './snapshot.ts'
 import { createPanelPins } from './panel-pins.ts'
 import { createBrowserViewsModel, NATIVE_VIEW, type ViewCandidate, type BodyCandidate } from './view-model.ts'
 import { SidebarRoot } from './SidebarRoot.tsx'
+import { SidebarFallback } from './SidebarFallback.tsx'
 import { HeaderLeadingControls } from './HeaderLeadingControls.tsx'
 import { PanelIcon } from './PanelIcon.tsx'
 import { en, zh } from './locales.ts'
@@ -49,24 +50,157 @@ const VIEW_INJECT: SidebarWorkspaceViewInjected = {
   hooks: { sectionScroller: (_standard, { useSectionScroller }) => useSectionScroller },
 }
 /**
+ * Seats the sidebar entry declares. The full shell and the minimal fallback must declare
+ * the same set: the registry lets one entry own a seat, and other plugins (the official
+ * `ui-workspace` Browser among them) register into these keys, so a fallback that declared
+ * less would fail their registrations instead of rendering them.
+ */
+const SHELL_CHILDREN = {
+  'sidebar.brand.mark': { kind: 'single', scope: 'root' },
+  'sidebar.brand.name': { kind: 'single', scope: 'root' },
+  'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
+  'sidebar.panellist.actions': { kind: 'list', scope: 'root' },
+  'sidebar.workspaces': { kind: 'single', scope: 'root', inject: SECTION_INJECT },
+  'sidebar.workspaces.view.tab': { kind: 'list', scope: 'root' },
+  'sidebar.workspaces.view': { kind: 'keyed', scope: 'root', inject: VIEW_INJECT },
+  'sidebar.settings': { kind: 'single', scope: 'root' },
+  'sidebar.footer.action': { kind: 'list', scope: 'root' },
+  'sidebar.session.action': { kind: 'hoc', scope: 'root' },
+} as const
+/**
  * Services this shell needs. The DevKit client entry already injects the first four;
  * `shortcuts` is added for the official session.search convention.
  */
 export const inject = ['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts']
 
+export interface SidebarShellOptions {
+  /**
+   * True when the profile asks for the official session list instead of DevKit's shell.
+   * The registry allows one occupant per seat, so this is the manual escape hatch that
+   * does not depend on DevKit's shell code working.
+   */
+  readonly useOfficial?: () => boolean
+  /** Live re-evaluation of {@link SidebarShellOptions.useOfficial} (the settings form). */
+  readonly subscribe?: (listener: () => void) => () => void
+}
+
 /**
- * Claim the sidebar shell. DevKit's bundle patch disables the official `ui-sidebar`,
- * so this occupant is what renders the left column. It stays visually identical to
- * the official shell until another plugin registers a browser view: the tab strip
- * only appears when `views.tabs` is non-empty.
+ * Claim the sidebar seat, and keep the claim in step with the settings switch.
+ *
+ * DevKit's bundle patch disables the official `ui-sidebar`, because the registry allows a
+ * single declarer per seat and an entry may only render the seats it declared — two shells
+ * cannot take turns on the same column. The column therefore must never depend on the full
+ * shell alone: a claim that throws (a Host whose slot contract moved, an origin this build
+ * rejects, a service that is missing) registers {@link SidebarFallback} instead, which
+ * renders the official WorkspaceBrowser with minimal chrome.
+ * @param ctx - the client Context
+ * @param options - settings gate for the official session list
+ * @returns disposer that releases the claim and the settings subscription
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, options: SidebarShellOptions = {}): () => void {
+  // A Host that dropped the shell contract keeps the rest of DevKit without a sidebar; it
+  // also gets no dictionaries, so nothing is registered for a seat that cannot be claimed.
+  const slots = ctx.slots as Partial<Context['slots']> | undefined
+  if (typeof slots?.entriesOfSlot !== 'function' || typeof slots.subscribe !== 'function') return () => {}
+  // Both claims render localized strings under this namespace, so it is registered once,
+  // before either claim, instead of inside a claim that may throw.
+  const dictionaries = ctx.locale.register(NS, { en, zh })
+  let release: (() => void) | undefined
+  const sync = (): void => {
+    release?.()
+    release = options.useOfficial?.() === true ? claimMinimal(ctx) : claimWithFallback(ctx)
+  }
+  sync()
+  const unsubscribe = options.subscribe?.(sync) ?? (() => {})
+  return () => {
+    unsubscribe()
+    release?.()
+    release = undefined
+    dictionaries()
+  }
+}
+
+/**
+ * Claim the full shell, and register the minimal one if claiming throws.
+ * @param ctx - the client Context
+ * @returns disposer for whichever claim won
+ */
+function claimWithFallback(ctx: Context): () => void {
+  try {
+    return claim(ctx)
+  } catch (error) {
+    console.error(
+      'dev-kit: the sidebar shell could not claim the seat; rendering the official session list instead',
+      error,
+    )
+    return claimMinimal(ctx)
+  }
+}
+
+/**
+ * Register the minimal shell: the official session list with the chrome a Session needs.
+ * @param ctx - the client Context
+ * @returns disposer releasing the registration
+ */
+function claimMinimal(ctx: Context): () => void {
+  const slots = ctx.slots as Partial<Context['slots']> | undefined
+  if (typeof slots?.entriesOfSlot !== 'function' || typeof slots.subscribe !== 'function') return () => {}
+  const panels = createSnapshot<readonly SidebarPanelMetadata[]>([])
+  const panelPins = createPanelPins()
+  const entryActions = createSnapshot(false)
+  const views = createBrowserViewsModel()
+  const noop = (): void => {}
+  const registration = ctx.slots.inject('sidebar', function* () {
+    // `sidebar.panellist` is declared by this factory, and other plugins register panel
+    // entries into it; without it their registrations fail, so the fallback keeps the
+    // factory even though it draws no panel icons.
+    yield ctx.slots.registerFactory(
+      {
+        name: 'sidebar.panel.icon',
+        scope: 'root',
+        children: { 'sidebar.panellist': { kind: 'list', scope: 'root' } },
+      },
+      PanelIcon,
+    )
+    yield ctx.slots.register(
+      {
+        name: 'sidebar',
+        locale: NS,
+        children: { ...SHELL_CHILDREN },
+        inject: (): SidebarRootInjected & AdapterRootInjected => ({
+          startSession: (workspaceId) => {
+            ctx.uiWorkspace.startSession(workspaceId)
+          },
+          toggleSidebar: () => {
+            ctx.layout.toggleSidebar()
+          },
+          selectPanel: noop,
+          setPinned: noop,
+          trackEntryClick: noop,
+          selectView: views.select,
+          faultView: views.faultView,
+          faultTab: views.faultTab,
+          hooks: { panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions, views },
+        }),
+      },
+      SidebarFallback,
+    )
+  })
+  return registration
+}
+
+/**
+ * Claim the sidebar shell. It stays visually identical to the official shell until another
+ * plugin registers a browser view: the tab strip only appears when `views.tabs` is non-empty.
+ * @param ctx - the client Context
+ * @returns disposer releasing every registration this claim owns
+ */
+function claim(ctx: Context): () => void {
   // The platform always provides this surface. A partial stub (unit tests, a host that
   // dropped the shell contract) must not lose the rest of DevKit, so skip the shell
   // instead of throwing half-way through registration.
   const slots = ctx.slots as Partial<Context['slots']> | undefined
-  if (typeof slots?.entriesOfSlot !== 'function' || typeof slots.subscribe !== 'function') return
-  ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'native-sidebar-adapter: dictionaries')
+  if (typeof slots?.entriesOfSlot !== 'function' || typeof slots.subscribe !== 'function') return () => {}
   const panels = createSnapshot<readonly SidebarPanelMetadata[]>([])
   const panelPins = createPanelPins()
   const entryActions = createSnapshot(false)
@@ -170,47 +304,49 @@ export function apply(ctx: Context): void {
     faultTab: views.faultTab,
     hooks: { panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions, views },
   })
-  ctx.slots.inject('sidebar', function* () {
-    yield ctx.slots.registerFactory(
-      {
-        name: 'sidebar.panel.icon',
-        scope: 'root',
-        children: { 'sidebar.panellist': { kind: 'list', scope: 'root' } },
-      },
-      PanelIcon,
+  const disposers: Array<() => void> = []
+  try {
+    disposers.push(
+      ctx.slots.inject('sidebar', function* () {
+        yield ctx.slots.registerFactory(
+          {
+            name: 'sidebar.panel.icon',
+            scope: 'root',
+            children: { 'sidebar.panellist': { kind: 'list', scope: 'root' } },
+          },
+          PanelIcon,
+        )
+        yield ctx.slots.register(
+          {
+            name: 'sidebar',
+            locale: NS,
+            children: { ...SHELL_CHILDREN },
+            inject: injectProps,
+          },
+          SidebarRoot,
+        )
+        syncPanels()
+        syncActions()
+        syncViews()
+      }),
+      ctx.slots.inject('shell.leading', () =>
+        ctx.slots.register(
+          {
+            name: 'shell.leading',
+            locale: NS,
+            inject: injectProps,
+          },
+          HeaderLeadingControls,
+        ),
+      ),
     )
-    yield ctx.slots.register(
-      {
-        name: 'sidebar',
-        locale: NS,
-        children: {
-          'sidebar.brand.mark': { kind: 'single', scope: 'root' },
-          'sidebar.brand.name': { kind: 'single', scope: 'root' },
-          'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
-          'sidebar.panellist.actions': { kind: 'list', scope: 'root' },
-          'sidebar.workspaces': { kind: 'single', scope: 'root', inject: SECTION_INJECT },
-          'sidebar.workspaces.view.tab': { kind: 'list', scope: 'root' },
-          'sidebar.workspaces.view': { kind: 'keyed', scope: 'root', inject: VIEW_INJECT },
-          'sidebar.settings': { kind: 'single', scope: 'root' },
-          'sidebar.footer.action': { kind: 'list', scope: 'root' },
-          'sidebar.session.action': { kind: 'hoc', scope: 'root' },
-        },
-        inject: injectProps,
-      },
-      SidebarRoot,
-    )
-    syncPanels()
-    syncActions()
-    syncViews()
-  })
-  ctx.slots.inject('shell.leading', () =>
-    ctx.slots.register(
-      {
-        name: 'shell.leading',
-        locale: NS,
-        inject: injectProps,
-      },
-      HeaderLeadingControls,
-    ),
-  )
+  } catch (error) {
+    // A half-claimed seat would block the fallback (a `single` seat rejects a second
+    // registration), so hand every partial registration back before rethrowing.
+    for (const dispose of disposers.splice(0).reverse()) dispose()
+    throw error
+  }
+  return () => {
+    for (const dispose of disposers.splice(0).reverse()) dispose()
+  }
 }
