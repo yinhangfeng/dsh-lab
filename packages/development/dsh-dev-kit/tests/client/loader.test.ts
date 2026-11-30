@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadClient } from './harness.ts'
+import { DESKTOP_SHELL_PAGE, appliedClient, loadClient } from './harness.ts'
 
 // The cache key must follow the package version; reading it here keeps the two in step.
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -31,6 +31,26 @@ describe('independent header transport and pure launcher preloading', () => {
     expect(() => url('dev-kit/api/directories', { baseURI: 'https://foreign/' }, { origin: 'https://host' })).toThrow(
       'invalid-origin',
     )
+  })
+  it('resolves the desktop shell page, which is served from its own dsh-app scheme', async () => {
+    // The official desktop shell serves the GUI from `dsh-app://app/` and forwards every
+    // non-static path to the Host same-origin. A http(s)-only whitelist threw
+    // `invalid-origin` there, the throw escaped the client entry's `apply`, and the left
+    // column stayed empty because DevKit's patch disables the official sidebar shell.
+    // Chromium reports `dsh-app://app` as that page's origin; Node's URL keeps a
+    // non-special scheme opaque (`null`) for both the base and the route, so the
+    // same-origin comparison holds in either engine.
+    const { client } = await loadClient(),
+      url = client.__pure.hostUrl
+    expect(
+      url('dev-kit/api/directories', { baseURI: 'dsh-app://app/' }, { href: 'dsh-app://app/', origin: 'null' }),
+    ).toBe('dsh-app://app/dev-kit/api/directories')
+  })
+  it('activates on the desktop shell page instead of throwing the entry away', async () => {
+    // `apply` resolves the directory route eagerly. When that threw, the Host dropped
+    // the whole DevKit entry — and since the bundle patch disables the official
+    // `ui-sidebar`, the left column had nothing left to render.
+    await expect(appliedClient(undefined, DESKTOP_SHELL_PAGE)).resolves.toBeTruthy()
   })
   async function fixture(kind = 'terminal', importer?: (id: string) => Promise<any>) {
     const launcher = { open: vi.fn(), dispose: vi.fn() },

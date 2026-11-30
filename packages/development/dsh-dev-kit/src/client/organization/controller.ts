@@ -8,6 +8,7 @@ import {
   type OrganizationErrorCode,
   type OrganizationSnapshot,
 } from '../../session-organization/types.ts'
+import { isHostRouteProtocol } from '../host-origin.ts'
 
 const EMPTY: OrganizationClientState = Object.freeze({ status: 'loading', pending: false })
 const INVALID: OrganizationClientState = Object.freeze({ status: 'invalid', pending: false, error: 'invalid-request' })
@@ -120,7 +121,7 @@ function freezeOrganizationSnapshot(snapshot: OrganizationSnapshot): Organizatio
 export function organizationUrl(baseURI: string, origin?: string): URL {
   const base = new URL(baseURI),
     url = new URL(ORGANIZATION_ROUTE.slice(1), base)
-  if (!['http:', 'https:'].includes(url.protocol) || url.origin !== base.origin || (origin && url.origin !== origin))
+  if (!isHostRouteProtocol(url.protocol) || url.origin !== base.origin || (origin && url.origin !== origin))
     throw new Error('invalid-origin')
   return url
 }

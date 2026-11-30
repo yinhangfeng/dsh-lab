@@ -6,6 +6,7 @@
  */
 import * as React from 'react'
 import { createSummaryStore } from './summary-store.ts'
+import { isHostRouteProtocol } from './host-origin.ts'
 import { CLIENT_LIMITS, validSnapshot } from './directory-validation.ts'
 import type {
   DirectoryResponse,
@@ -244,7 +245,7 @@ export function hostUrl(
   const base = new URL(doc?.baseURI ?? location?.href)
   const url = new URL(path, base)
   if (
-    !['http:', 'https:'].includes(url.protocol) ||
+    !isHostRouteProtocol(url.protocol) ||
     url.origin !== base.origin ||
     (location?.origin && url.origin !== location.origin)
   )

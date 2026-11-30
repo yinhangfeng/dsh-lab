@@ -381,6 +381,9 @@ describe('organization response boundary validation', () => {
     ])
       expect(validOrganizationSnapshot({ ...initial(), ...patch }, 'ws')).toBe(false)
     expect(() => organizationUrl('https://example.test/prefix/', 'https://other.test')).toThrow('invalid-origin')
+    // The desktop shell page rides its own scheme; the same-origin rule still holds.
+    expect(organizationUrl('dsh-app://app/').href).toBe('dsh-app://app/dev-kit/api/session-organization')
+    expect(() => organizationUrl('dsh-app://other/', 'dsh-app://app')).toThrow('invalid-origin')
   })
   it('rejects oversized, fatal UTF-8 and malformed fallback bodies', async () => {
     await expect(

@@ -68,6 +68,15 @@ describe('routeUrl', () => {
       routeUrl('/dev-kit/api/docs', { sessionId: 's' }, { baseURI: 'https://evil/' } as Document, loc),
     ).toThrow(/invalid-origin/)
   })
+  it('accepts the desktop shell page served from its own dsh-app scheme', () => {
+    // Chromium reports `dsh-app://app` as the shell page's origin; Node's URL keeps a
+    // non-special scheme opaque, so both the base and the route share that origin.
+    const shell = { baseURI: 'dsh-app://app/' } as Document,
+      shellLoc = { origin: 'null', href: 'dsh-app://app/' } as Location
+    expect(routeUrl('/dev-kit/api/docs', { sessionId: 's' }, shell, shellLoc)).toBe(
+      'dsh-app://app/dev-kit/api/docs?sessionId=s',
+    )
+  })
 })
 
 describe('depthOf', () => {

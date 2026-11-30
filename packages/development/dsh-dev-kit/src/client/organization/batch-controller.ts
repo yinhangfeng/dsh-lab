@@ -13,6 +13,7 @@ import {
   type OrganizationBatchRequest,
 } from '../../session-organization/batch-types.ts'
 import { validOrganizationId } from '../../session-organization/types.ts'
+import { isHostRouteProtocol } from '../host-origin.ts'
 
 /** HTTP response resource safety only, not a candidate/model budget; Session logs never cross this seam. */
 export const ORGANIZATION_BATCH_BODY_BYTES = 8 * 1024 * 1024
@@ -138,7 +139,7 @@ const countKeys = [
 /** Compose with organizationUrl/hostUrl; do not resolve against a conversation route or fixed port. */
 export function organizationBatchUrl(organizationURL: URL): URL {
   const url = new URL(organizationURL.href)
-  if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash) throw new Error('invalid-origin')
+  if (!isHostRouteProtocol(url.protocol) || url.search || url.hash) throw new Error('invalid-origin')
   url.pathname = `${url.pathname.replace(/\/$/u, '')}/batch`
   return url
 }

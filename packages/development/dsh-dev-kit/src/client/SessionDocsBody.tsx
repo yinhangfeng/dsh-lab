@@ -6,6 +6,7 @@ import {
   Tooltip,
   IconRefreshOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isHostRouteProtocol } from './host-origin.ts'
 import css from './SessionDocsBody.module.css'
 
 /** Copy for the viewer; the Host skill body is separate. */
@@ -92,7 +93,7 @@ export function routeUrl(path: string, query: Record<string, string>, doc?: Docu
   const base = new URL(doc?.baseURI ?? location?.href ?? 'http://invalid/')
   const url = new URL(path.slice(1), base)
   if (
-    !['http:', 'https:'].includes(url.protocol) ||
+    !isHostRouteProtocol(url.protocol) ||
     url.origin !== base.origin ||
     (location?.origin && url.origin !== location.origin)
   )

@@ -140,6 +140,7 @@ describe('batch demand-scoped immutable HTTP controller', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
     expect(organizationBatchUrl(new URL('https://host.test/base/org')).pathname).toBe('/base/org/batch')
     expect(() => organizationBatchUrl(new URL('file:///org'))).toThrow('invalid-origin')
+    expect(organizationBatchUrl(new URL('dsh-app://app/base/org')).pathname).toBe('/base/org/batch')
   })
   it('serializes a detached batch override and freezes the captured model in the returned job', async () => {
     const selection = { route: 'explicit' as const, provider: 'provider-x', model: 'aux-987' }

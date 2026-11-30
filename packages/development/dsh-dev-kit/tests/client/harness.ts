@@ -236,8 +236,22 @@ export function renderOpenDirectoryMenu(driver: ReturnType<typeof hookDriver>, c
 }
 export const bundleText = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
 
+/** The page the fixture plays by default: a reverse-proxied web deployment. */
+export const WEB_PAGE = Object.freeze({ baseURI: 'https://host/proxy/', origin: 'https://host' })
+/**
+ * The official desktop shell's page: the GUI is served from the shell's own `dsh-app:`
+ * scheme and every non-static path is forwarded to the Host same-origin. Chromium
+ * reports `dsh-app://app` as that page's origin; Node keeps a non-special scheme
+ * opaque, so a spec passes `origin: 'null'` to match its own URL semantics.
+ */
+export const DESKTOP_SHELL_PAGE = Object.freeze({ baseURI: 'dsh-app://app/', origin: 'null' })
+export interface FixturePage {
+  readonly baseURI: string
+  readonly origin: string
+}
+
 /** A factory-owned document model: CSS/script nodes never touch a shared DOM or load URLs. */
-function fixtureDocument() {
+function fixtureDocument(baseURI: string = WEB_PAGE.baseURI) {
   type Node = {
     tagName: string
     dataset: Record<string, string>
@@ -252,7 +266,7 @@ function fixtureDocument() {
     return node
   }
   return {
-    baseURI: 'https://host/proxy/',
+    baseURI,
     visibilityState: 'visible',
     head: { appendChild: vi.fn(append), append: vi.fn((...values: Node[]) => values.forEach(append)) },
     createElement: vi.fn((tagName: string): Node => {
@@ -288,10 +302,14 @@ function fixtureDocument() {
   }
 }
 
-export async function loadClient(react?: unknown, asyncImport?: (name: string) => Promise<any>) {
+export async function loadClient(
+  react?: unknown,
+  asyncImport?: (name: string) => Promise<any>,
+  page: FixturePage = WEB_PAGE,
+) {
   const source = bundleText
   let definition: { id: string; factory: (require: (name: string) => unknown) => any } | undefined
-  const document = fixtureDocument()
+  const document = fixtureDocument(page.baseURI)
   const windowListeners = new Map<string, Set<(event: { type: string }) => void>>()
   const window = {
     __ModuleLoader__: {
@@ -312,7 +330,7 @@ export async function loadClient(react?: unknown, asyncImport?: (name: string) =
       for (const listener of Array.from(windowListeners.get(event.type) ?? [])) listener(event)
     },
     document,
-    location: { href: 'https://host/proxy/', origin: 'https://host' },
+    location: { href: page.baseURI, origin: page.origin },
     navigator: { clipboard: { writeText: vi.fn() } },
   }
   // Supplemental factory tests use synthetic geometry. The primary DOM suite
@@ -378,8 +396,8 @@ export async function loadClient(react?: unknown, asyncImport?: (name: string) =
   const client = definition.factory(require)
   return { client, id: definition.id, window, bundle: source }
 }
-export async function appliedClient(service?: any) {
-  const { client, id, window } = await loadClient()
+export async function appliedClient(service?: any, page: FixturePage = WEB_PAGE) {
+  const { client, id, window } = await loadClient(undefined, undefined, page)
   const disposers: Array<() => void> = []
   const dictionaries: any[] = [],
     providers: any[] = [],
