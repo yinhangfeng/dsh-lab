@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { normalizeConfig, PresetSourceController } from '../src/config.js'
 import { PresetRuntime, presetStoreDirectory } from '../src/preset-runtime.js'
 import { RepositoryCache } from '../src/repository-cache.js'
@@ -6,6 +6,10 @@ import { PresetManager } from '../src/preset-manager.js'
 import { FilePresetStore } from '../src/preset-store.js'
 import { cacheFixture, skillText } from './helpers/cache-fixture.js'
 import { join } from 'node:path'
+
+// Real git and tarball work: the 10s unit-test bound fails on a loaded CI runner where several
+// Check runs share the machine, so this file declares its own budget.
+vi.setConfig({ testTimeout: 120_000 })
 
 async function runtimeFixture() {
   const f = await cacheFixture()

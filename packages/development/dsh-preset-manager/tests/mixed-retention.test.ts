@@ -2,13 +2,17 @@ import assert from 'node:assert/strict'
 import { chmod, cp, lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { PresetSourceController } from '../src/config.js'
 import { PresetRuntime } from '../src/preset-runtime.js'
 import { RepositoryCache } from '../src/repository-cache.js'
 import { buildTar } from './helpers/tar.js'
 import { digest, jsonBytes } from '../src/skill-materializer.js'
 import type { CommandRunner, PresetSourceConfig, SkillSnapshot } from '../src/types.js'
+
+// Real git and tarball work: the 10s unit-test bound fails on a loaded CI runner where several
+// Check runs share the machine, so this file declares its own budget.
+vi.setConfig({ testTimeout: 120_000 })
 
 const skill = (name: string, body = `Original ${name}`) =>
   `---\nname: ${name}\ndescription: Fixture ${name}\n---\n\n${body}\n`

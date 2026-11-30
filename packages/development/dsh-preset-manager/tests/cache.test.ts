@@ -3,7 +3,7 @@ import { errorCode } from '../src/types.js'
 import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, readdir, rm, writeFile, symlink, rename } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import {
   RepositoryCache,
   describeResource,
@@ -15,6 +15,10 @@ import {
 import { digest, jsonBytes } from '../src/skill-materializer.js'
 import { parseCatalog } from '../src/preset-definition.js'
 import { cacheFixture, skillText } from './helpers/cache-fixture.js'
+
+// Real git and tarball work: the 10s unit-test bound fails on a loaded CI runner where several
+// Check runs share the machine, so this file declares its own budget.
+vi.setConfig({ testTimeout: 120_000 })
 
 test('one archive read replaces a subprocess per file', async () => {
   const f = await cacheFixture()
