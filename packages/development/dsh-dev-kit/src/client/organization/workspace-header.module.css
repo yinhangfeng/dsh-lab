@@ -97,6 +97,23 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* The header reads the same states its rows draw: green for what needs the reader, blue for
+   what is running. Zero keeps the inherited grey, so a quiet scope stays quiet. */
+.counts > [data-count='attention'][data-active] {
+  color: var(--dsw-alias-state-success-primary);
+}
+.counts > [data-count='running'][data-active] {
+  color: var(--dsw-alias-state-business-primary);
+}
+/* The saturated state colours are drawn for 14px marks, not for a 10px numeral: on the light
+   sidebar green-500 measures 2.2:1. Mixing 35% of the label colour keeps the hue and lifts it
+   to about 4.5:1, while the dark sidebar keeps the token as-is (7.6:1 there). */
+:global(body:not([data-ds-dark-theme])) .counts > [data-count='attention'][data-active] {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 60%, var(--dsw-alias-label-primary));
+}
+:global(body:not([data-ds-dark-theme])) .counts > [data-count='running'][data-active] {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 60%, var(--dsw-alias-label-primary));
+}
 /* Native rule: the trailing strip is hover chrome. It appears on hover, while this row's own
    menu is open, on keyboard focus, and always on touch — never as a permanent second column
    that eats the title's room. The counts stay visible: they are this view's own read, not an

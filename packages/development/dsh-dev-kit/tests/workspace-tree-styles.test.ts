@@ -130,6 +130,28 @@ describe('workspace hierarchy stylesheet contracts', () => {
     expect(rule(organizationStyles, 'overflow')).toMatch(titleInset)
     expect(rule(organizationStyles, 'emptyGroup')).toMatch(titleInset)
   })
+  it('colours only the non-zero attention and running counters', () => {
+    // The header reads the same states its rows draw: completion green for what needs the
+    // reader, live blue for what is running. Zero keeps the inherited grey.
+    for (const stylesheet of [workspaceStyles, organizationStyles]) {
+      expect(stylesheet).toMatch(
+        /\[data-count='attention'\]\[data-active\]\s*\{\s*color:\s*var\(--dsw-alias-state-success-primary\)/,
+      )
+      expect(stylesheet).toMatch(
+        /\[data-count='running'\]\[data-active\]\s*\{\s*color:\s*var\(--dsw-alias-state-business-primary\)/,
+      )
+    }
+    // The resting colour stays the native tertiary step, so a quiet scope cannot shout.
+    expect(rule(workspaceStyles, 'counts')).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\)/)
+    expect(rule(organizationStyles, 'groupCounts')).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\)/)
+    // Green-500 on the light sidebar is 2.2:1 at 10px, so the light theme mixes it toward the
+    // label colour; the dark theme keeps the saturated token (7.6:1 there).
+    for (const stylesheet of [workspaceStyles, organizationStyles]) {
+      expect(stylesheet).toMatch(
+        /body:not\(\[data-ds-dark-theme\]\)[^{]*\[data-count='attention'\]\[data-active\]\s*\{\s*color:\s*color-mix\(in srgb, var\(--dsw-alias-state-success-primary\) 60%/,
+      )
+    }
+  })
   it('paints the section title on the native tertiary step', () => {
     expect(rule(organizationStyles, 'sectionHeader')).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\)/)
     expect(rule(organizationStyles, 'sectionHeader')).not.toMatch(/--dsw-alias-label-secondary/)

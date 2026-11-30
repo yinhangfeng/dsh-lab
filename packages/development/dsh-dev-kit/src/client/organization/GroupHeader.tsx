@@ -112,7 +112,16 @@ export function GroupHeader({
         </button>
         <Tooltip label={summary} side="bottom" delayMs={500} portal>
           <span className={css.groupCounts} aria-label={summary}>
-            {counts.attention}/{counts.running}/{counts.total}
+            {/* Same colours as the Workspace row and the Session markers: green for what needs
+                the reader, blue for what is running, grey for zero. */}
+            <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
+              {counts.attention}
+            </span>
+            /
+            <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
+              {counts.running}
+            </span>
+            /{counts.total}
           </span>
         </Tooltip>
         <span className={css.groupActions}>

@@ -1251,7 +1251,12 @@ describe('owned classified source adapter UI', () => {
     ])
     // Each category advertises its own counts (a is in Category, b is uncategorized).
     expect(screen.getByLabelText('To handle 1 / Running 0 / Total 1').textContent).toBe('1/0/1')
-    expect(workspaceView('ws').getAllByText('0/0/1')).toHaveLength(1)
+    // Only a non-zero count takes its state colour: zero stays on the resting grey.
+    const categoryCounts = screen.getByLabelText('To handle 1 / Running 0 / Total 1')
+    expect(categoryCounts.querySelector('[data-count="attention"]')?.hasAttribute('data-active')).toBe(true)
+    expect(categoryCounts.querySelector('[data-count="running"]')?.hasAttribute('data-active')).toBe(false)
+    // The counts are three state spans now, so they are found by their described label.
+    expect(workspaceView('ws').getAllByLabelText('To handle 0 / Running 0 / Total 1')).toHaveLength(1)
     expect(workspaceView('ws').getByLabelText('To handle 1 / Running 0 / Total 2').textContent).toBe('1/0/2')
     fireEvent.click(screen.getByRole('button', { name: 'Mark Title a done' }))
     expect(h.acknowledge).toHaveBeenCalledWith('a')

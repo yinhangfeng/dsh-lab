@@ -47,12 +47,11 @@ describe('native-density category header', () => {
   it.each(['en', 'zh'] as const)('keeps attention/running/total in fixed order including zeros (%s)', (language) => {
     const p = props(language),
       view = render(<GroupHeader {...p} />)
-    expect(screen.getByText('0/0/0')).toBeTruthy()
+    // The counters are three state spans, so they are found by their described label.
+    expect(screen.getByLabelText(p.t('groupCounts', { attention: 0, running: 0, total: 0 })).textContent).toBe('0/0/0')
     view.rerender(<GroupHeader {...p} counts={{ running: 12, attention: 3, total: 123 }} />)
-    const counts = screen.getByText('3/12/123')
-    expect(counts.getAttribute('aria-label')).toBe(
-      language === 'zh' ? '待处理 3 / 运行中 12 / 总数 123' : 'To handle 3 / Running 12 / Total 123',
-    )
+    const counts = screen.getByLabelText(p.t('groupCounts', { attention: 3, running: 12, total: 123 }))
+    expect(counts.textContent).toBe('3/12/123')
   })
   it('uses SVG icons, a controlled disclosure and independent create/menu actions', () => {
     const p = props(),
@@ -78,7 +77,7 @@ describe('native-density category header', () => {
     // Sticky chrome must never become a FLIP transform target.
     expect(document.querySelector('header [data-row-key]')).toBeNull()
     expect(screen.getByRole('button', { name: 'Expand Renamed category' }).getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getByText('0/0/0')).toBeTruthy()
+    expect(screen.getByLabelText(p.t('groupCounts', { attention: 0, running: 0, total: 0 })).textContent).toBe('0/0/0')
     expect(document.querySelector('button button')).toBeNull()
   })
   it('keeps the description out of the row and offers it from the owned menu', () => {

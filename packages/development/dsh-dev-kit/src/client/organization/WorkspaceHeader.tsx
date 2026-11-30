@@ -198,7 +198,18 @@ export function WorkspaceHeader({
         </Tooltip>
         <Tooltip label={labels.countsDescription} side="bottom" delayMs={500} portal>
           <span className={css.counts} aria-label={labels.countsDescription}>
-            {counts.attention}/{counts.running}/{counts.total}
+            {/* The same state language the rows use: a non-zero attention count takes the
+                completion green, a non-zero running count the live blue, and zero keeps the
+                resting grey so a quiet scope cannot shout. The whole string is already
+                described by aria-label, so the colour is a redundant cue, never the only one. */}
+            <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
+              {counts.attention}
+            </span>
+            /
+            <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
+              {counts.running}
+            </span>
+            /{counts.total}
           </span>
         </Tooltip>
         <span className={css.actions}>

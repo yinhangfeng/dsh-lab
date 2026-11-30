@@ -807,6 +807,11 @@ ordering, so a header cannot disagree with the rows under it. 待处理 delibera
 already-opened, unhandled state: opening a Session moves it between the two reminders without
 dropping it out of the count.
 
+Only a non-zero count is coloured: attention takes the same completion green the finished rows
+use, running takes the live blue, and zero keeps the resting grey — so a scope with nothing to do
+stays quiet, and the three positions never need a legend. The colours are redundant with the
+described label (`待处理 X / 运行中 Y / 总数 Z`), never the only cue.
+
 Blank Sessions are never counted, and the archived filter decides the rest: the default view leaves
 archived Sessions out of all three numbers, and asking to show them adds them to all three, so a
 header always describes what the list can show and folds exactly when its total reads zero. The

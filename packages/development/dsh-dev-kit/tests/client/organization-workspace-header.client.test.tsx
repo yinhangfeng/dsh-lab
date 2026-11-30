@@ -81,7 +81,8 @@ describe('pure native-density Workspace header', () => {
     (language) => {
       const p = props(language)
       const view = render(<WorkspaceHeader {...p} />)
-      expect(screen.getByText('0/0/0').getAttribute('aria-label')).toBe(p.labels.countsDescription)
+      // The counters are three state spans now, so they are found by their described label.
+      expect(screen.getByLabelText(p.labels.countsDescription).textContent).toBe('0/0/0')
       const countsDescription =
         language === 'en' ? 'To handle 3 / Running 12 / Total 123' : '待处理 3 / 运行中 12 / 总数 123'
       view.rerender(
@@ -92,7 +93,7 @@ describe('pure native-density Workspace header', () => {
           labels={{ ...p.labels, countsDescription }}
         />,
       )
-      expect(screen.getByText('3/12/123').getAttribute('aria-label')).toBe(countsDescription)
+      expect(screen.getByLabelText(countsDescription).textContent).toBe('3/12/123')
       const disclosure = screen.getByRole('button', { name: p.labels.expand })
       expect(disclosure.getAttribute('aria-description')).toBe(countsDescription)
       expect(disclosure.getAttribute('aria-expanded')).toBe('false')
