@@ -81,6 +81,9 @@ const CHECKS = {
         throw new Error('Packed JSON-only legacy source compatibility failed')
     },
     consumer:
+      // The public rename replaced `PresetSourceService` with the two preset services; the
+      // consumer must assert an export the packed entry actually declares, or every Check
+      // fails on a name the reshape removed.
       "import { apply, Config, type PresetSourceService } from './lib/index.js'\nimport { normalizeConfig } from './lib/config.js'\nimport { apply as provider } from './lib/provider.js'\nconst config = Config(normalizeConfig({}))\nconst path: string = config.presetManifestPath\nlet service: PresetSourceService | undefined\nvoid path; void apply; void provider; void service\n",
   },
   '@vuact/dsh-dev-kit': {
