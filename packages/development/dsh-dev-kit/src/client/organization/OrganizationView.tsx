@@ -1291,8 +1291,8 @@ function OrganizationList({
       })
     return buckets
   }, [visible, snapshot, sort, classificationEnabled, taskStates])
-  // Counts ignore the search box and the archived filter, so they are derived from every
-  // row of the scope rather than from `visible`; see `scopeCounts` for the exact rules.
+  // Counts ignore the search box but follow the archived filter, so they are derived from
+  // every row of the scope rather than from `visible`; see `scopeCounts` for the exact rules.
   const countsByGroup = React.useMemo(() => {
     const validGroups = new Set(classificationEnabled ? snapshot?.taskSets.map((group) => group.id) : [])
     const buckets = new Map<string | null, Row[]>()
@@ -1737,7 +1737,11 @@ function OrganizationList({
     )
     const watermark = Math.max(base, previewMore[id] ?? 0)
     const rows = watermark >= members.length ? members : members.slice(0, watermark)
-    return { rows, hidden: members.length - rows.length, expanded: watermark > base, watermark }
+    const hidden = members.length - rows.length
+    // `expanded` means the reader has seen the whole category, not merely that the preview
+    // grew: the official list keeps offering "Show {n} more sessions" until nothing is hidden
+    // and only then offers to collapse.
+    return { rows, hidden, expanded: hidden === 0 && members.length > base, watermark }
   }
   const previews = new Map<string, ReturnType<typeof previewOf>>()
   const previewFor = (id: string, members: readonly Row[]) => {
@@ -2051,6 +2055,9 @@ function OrganizationList({
                             (() => {
                               const preview = previewFor(id, members)
                               if (preview.hidden === 0 && !preview.expanded) return null
+                              // One press adds one preview step, exactly like the official
+                              // browser's "Show {n} more sessions": the label names how many
+                              // rows are still hidden, the press reveals the next ten.
                               const next =
                                 preview.hidden <= CATEGORY_PREVIEW_ROWS
                                   ? Infinity
@@ -2089,6 +2096,7 @@ function OrganizationList({
                   {(() => {
                     const preview = previewFor('uncategorized', grouped.get(null) ?? [])
                     if (preview.hidden === 0 && !preview.expanded) return null
+                    // Same stepping rule as the classified categories.
                     const next =
                       preview.hidden <= CATEGORY_PREVIEW_ROWS ? Infinity : preview.watermark + CATEGORY_PREVIEW_ROWS
                     return (

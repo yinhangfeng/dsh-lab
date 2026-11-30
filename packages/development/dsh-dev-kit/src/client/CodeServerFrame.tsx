@@ -79,7 +79,11 @@ export function CodeServerFrame({
       title="code-server"
       sandbox={SANDBOX}
       referrerPolicy="no-referrer"
-      allow="fullscreen"
+      // code-server sits on the same host as the page but on its own port, so it is a
+      // cross-origin frame: `clipboard-read`/`clipboard-write` default to `self` and would
+      // otherwise be denied inside the frame, which is what makes the embedded VS Code
+      // report "Unable to read from the browser's clipboard" when pasting into a terminal.
+      allow="fullscreen; clipboard-read; clipboard-write"
       allowFullScreen
       hidden={!tab.visible}
       style={{

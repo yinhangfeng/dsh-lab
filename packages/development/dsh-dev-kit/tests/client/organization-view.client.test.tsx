@@ -1824,6 +1824,47 @@ describe('owned classified source adapter UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
     expect(keys().filter((key) => key?.startsWith('session:'))).toHaveLength(10)
   })
+  it('steps the preview by another ten like the official list, naming what is still hidden', () => {
+    const h = harness()
+    for (const id of [
+      'q1',
+      'q2',
+      'q3',
+      'q4',
+      'q5',
+      'q6',
+      'q7',
+      'q8',
+      'q9',
+      'q10',
+      'q11',
+      'q12',
+      'q13',
+      'q14',
+      'q15',
+      'q16',
+      'q17',
+      'q18',
+      'q19',
+      'q20',
+    ])
+      fileSession(h, id, 'g')
+    mount(h.props)
+    const shown = () =>
+      screen.getByRole('list', { name: 'Category' }).querySelectorAll('[data-row-key^="session:"]').length
+    expect(shown()).toBe(10)
+    const more = screen.getByRole('button', { name: /Show \d+ more sessions/ })
+    const hidden = Number(/\d+/.exec(more.textContent ?? '')?.[0])
+    expect(hidden).toBeGreaterThan(10)
+    // Each press adds ten and keeps naming what is still hidden, like the official list.
+    fireEvent.click(more)
+    expect(shown()).toBe(20)
+    fireEvent.click(screen.getByRole('button', { name: `Show ${hidden - 10} more sessions` }))
+    expect(shown()).toBe(10 + hidden)
+    // Only once nothing is hidden does the button offer to collapse.
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(shown()).toBe(10)
+  })
   it('keeps an unread row visible past the preview without unfolding the whole category', () => {
     const h = harness()
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')

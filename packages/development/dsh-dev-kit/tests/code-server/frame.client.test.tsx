@@ -27,6 +27,9 @@ describe('typed code-server Client iframe DOM', () => {
     expect(frame().getAttribute('sandbox')).not.toContain('top-navigation')
     expect(frame().getAttribute('referrerpolicy')).toBe('no-referrer')
     expect(frame().hasAttribute('allowfullscreen')).toBe(true)
+    // Same host, different port: the frame is cross-origin, so both clipboard policies have
+    // to be delegated explicitly or the embedded editor cannot paste.
+    expect(frame().getAttribute('allow')).toBe('fullscreen; clipboard-read; clipboard-write')
     expect(frame().style.width).toBe('100%')
     expect(frame().style.height).toBe('100%')
     expect(Number.parseFloat(frame().style.minHeight)).toBe(0)

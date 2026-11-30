@@ -534,7 +534,9 @@ menu, which keeps the tab's geometry and keyboard model. A Host without the regi
 DevKit actions only, and the synthetic ungrouped bucket never receives official actions.
 
 A category previews the first ten Sessions and ends with **Show {n} more sessions** / **Show less**,
-which raises or resets that category's preview by another ten. The preview is a display rule, not
+the same wording the official browser's list uses. The label names how many rows are still hidden and
+one press reveals the next ten, which is also how the official list steps (`SESSION_WATERMARK_BASE`
+there); **Show less** resets the category to its ten-row preview. The preview is a display rule, not
 a filter: counts, search and drag keep seeing every member. A Session that is running, waiting for
 input, carrying a running subagent or holding an unread completion raises the preview to itself, so
 attention is never folded away; the automatic raise stops at fifty rows, past which the reader asks
@@ -1138,7 +1140,15 @@ the editor opens the Session workspace root again, not the previously selected s
 
 Embedding is offered only for same-host, same-scheme placement so
 code-server's SameSite login can work; mixed content and cross-site embeds are not disguised as
-working. External pages use `noopener,noreferrer` and do not need the same-site condition. Login
+working.
+
+Same host, different port still means a **different origin**, so the frame is cross-origin: the
+`clipboard-read` and `clipboard-write` policies default to `self` and are denied inside it. The
+frame therefore delegates both (`allow="fullscreen; clipboard-read; clipboard-write"`); without it
+the embedded VS Code reports "Unable to read from the browser's clipboard" when pasting into a
+terminal. The first paste still asks for the browser's clipboard permission on the code-server
+origin, and reading requires a user gesture, so a script cannot paste silently. The `sandbox`
+keeps `allow-same-origin`: an opaque origin could never be granted the permission. External pages use `noopener,noreferrer` and do not need the same-site condition. Login
 and certificate trust remain code-server/browser responsibilities. HTTPS3090 now matches this
 machine's HTTPS code-server; actual login/Workbench qualification is recorded separately.
 
