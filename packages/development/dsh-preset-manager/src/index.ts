@@ -1,4 +1,4 @@
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService, Remote, RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { SENSITIVE_ENV_PATTERN } from '@deepseek-ai/dsh-subprocess'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
@@ -161,6 +161,20 @@ async function report<T>(ctx: Context, operation: () => Promise<T>, signal?: Abo
     )
   }
 }
+/**
+ * The application root Context. cordis 4.2 keys it by the static symbol
+ * `ctx[Context.root]`; 4.1 exposed it as the instance property `ctx.root`.
+ * Both shapes are resolved here so one build serves either Host line.
+ */
+function rootContextOf(ctx: Context): Context {
+  const symbol = (Context as unknown as { root?: symbol }).root
+  if (symbol !== undefined) {
+    const root = (ctx as unknown as Record<symbol, Context | undefined>)[symbol]
+    if (root !== undefined) return root
+  }
+  return (ctx as unknown as { root: Context }).root
+}
+
 export class PresetSourceService extends TypertRemoteService {
   readonly controller: PresetSourceController
   readonly runtime: PresetRuntime
@@ -169,7 +183,7 @@ export class PresetSourceService extends TypertRemoteService {
     super(ctx, 'presetSource')
     for (const initialize of skillsInitializers) initialize.call(this)
     this.controller = new PresetSourceController({ ...dependencies, config })
-    this.runtime = new PresetRuntime(this.controller, ctx.root)
+    this.runtime = new PresetRuntime(this.controller, rootContextOf(ctx))
     const beforeActivate = dependencies.beforeActivate
     this.controller.beforeActivate = async (cache, next, signal) => {
       const release = this.runtime.beginSourcePublication()

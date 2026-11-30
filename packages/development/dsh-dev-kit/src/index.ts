@@ -312,6 +312,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       ctx.webServer.register({
         kind: 'exact',
         path: DIRECTORIES_ROUTE,
+        // Newer Hosts default a route to `required`; this plugin admits its own principal
+        // through `ctx.connection`, so the Host must not pre-authenticate the request.
+        auth: 'anonymous',
         handler: observedRoute((service) => directoryRoute(ctx.connection, service)),
       }),
     'dev-kit: directory route',
@@ -321,6 +324,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       ctx.webServer.register({
         kind: 'exact',
         path: DIRECTORY_SUMMARY_ROUTE,
+        auth: 'anonymous',
         handler: observedRoute((service) => directorySummaryRoute(ctx.connection, service)),
       }),
     'dev-kit: directory summary route',
@@ -345,8 +349,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       const service = createSessionDocsService(ctx)
       const routes = docsRoutes(ctx.connection, service)
       const releases = [
-        ctx.webServer.register({ kind: 'exact', path: SITE_ROUTE, handler: routes.site }),
-        ctx.webServer.register({ kind: 'exact', path: DOC_ROUTE, handler: routes.doc }),
+        ctx.webServer.register({ kind: 'exact', path: SITE_ROUTE, auth: 'anonymous', handler: routes.site }),
+        ctx.webServer.register({ kind: 'exact', path: DOC_ROUTE, auth: 'anonymous', handler: routes.doc }),
       ]
       releaseDocs = () => {
         for (const release of releases) release()
@@ -583,6 +587,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       releaseRpx = ctx.webServer.register({
         kind: 'exact',
         path: RPX_ROUTE,
+        auth: 'anonymous',
         handler: rpxRoute(ctx.connection, reader),
       })
       return

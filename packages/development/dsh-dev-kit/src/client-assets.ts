@@ -37,6 +37,8 @@ export function registerClientAssets(ctx: Context): void {
       () =>
         ctx.webServer.register({
           kind: 'exact',
+          // Asset bytes are public by design; the Host's default is `required` on newer lines.
+          auth: 'anonymous',
           path: asset.path,
           handler: async (request, response) => {
             const admission = ctx.connection.admit(request)

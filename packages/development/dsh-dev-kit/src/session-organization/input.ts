@@ -1,5 +1,18 @@
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 
+/**
+ * Origins that mark a Session as not an ordinary top-level one, so session
+ * organization leaves it alone. Spelled out instead of reusing `SessionOrigin`:
+ * `side` (a conversation forked from another Session) only exists on newer
+ * Hosts, and this list has to read the same on every Host line we support.
+ */
+export const NON_ORDINARY_ORIGINS = ['subagent', 'side'] as const
+export type NonOrdinaryOrigin = (typeof NON_ORDINARY_ORIGINS)[number]
+/** Whether a raw origin value is one this model must skip. */
+export function isNonOrdinaryOrigin(value: unknown): value is NonOrdinaryOrigin {
+  return typeof value === 'string' && (NON_ORDINARY_ORIGINS as readonly string[]).includes(value)
+}
+
 export const ORGANIZATION_INPUT_BYTES = 32 * 1024
 export const ORGANIZATION_INPUT_SLOTS = Object.freeze({
   recent: 6,
@@ -40,7 +53,7 @@ export interface OrganizationInputState {
   readonly replacedRanges: readonly { readonly startSeq: number; readonly endSeq: number }[]
   /** Conservatively omit older input after a replacement span leaves the bounded window. */
   readonly excludedBefore: number
-  readonly origin: 'subagent' | null
+  readonly origin: NonOrdinaryOrigin | null
   readonly first: OrganizationInputFragment | null
   readonly recent: readonly OrganizationInputFragment[]
   readonly assistants: readonly OrganizationInputFragment[]
@@ -442,7 +455,7 @@ export function validOrganizationInput(value: unknown): value is OrganizationInp
         value.inheritedEventCount !== 0 ||
         value.ownHumanWatermark !== null ||
         value.truncated !== true)) ||
-    (value.origin !== null && value.origin !== 'subagent') ||
+    (value.origin !== null && !isNonOrdinaryOrigin(value.origin)) ||
     typeof value.truncated !== 'boolean'
   )
     return false

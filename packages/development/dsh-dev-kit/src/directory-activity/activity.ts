@@ -29,6 +29,21 @@ function positionOf(facts: readonly ActivityFact[], fact: ActivityFact): number 
   return lo
 }
 
+/**
+ * Session events that carry the committed working directory.
+ *
+ * The Host renamed the event from `working-directory/change` to `workspace-root/change`
+ * on the `0.2.3-alpha` line; the payload is still `{ cwd }`. Both names are folded so one
+ * build reads the same fact on either Host line, and a future rename shows up as a
+ * failing snapshot instead of a silently wrong directory.
+ */
+export const CWD_EVENT_TYPES: readonly string[] = ['working-directory/change', 'workspace-root/change']
+
+/** Whether a session event announces a committed working-directory change. */
+export function isCwdChangeEvent(type: string): boolean {
+  return CWD_EVENT_TYPES.includes(type)
+}
+
 export interface ActivityFact {
   key: string
   sourceSeq: number
@@ -66,7 +81,7 @@ export function initialActivity(source: SessionSource): ActivityState {
   for (const event of source.events) {
     if (event.seq >= source.inheritedEventCount) break
     const data = record(event.data)
-    if (event.type === 'working-directory/change' && string(data.cwd)) cwd = data.cwd as string
+    if (isCwdChangeEvent(event.type) && string(data.cwd)) cwd = data.cwd as string
   }
   return {
     sessionId: source.sessionId,
@@ -197,13 +212,13 @@ export class ActivityCollector {
     if (event.seq <= this.state.throughSeq) return
     const data = record(event.data)
     if (event.seq < this.state.inheritedEventCount) {
-      if (event.type === 'working-directory/change' && string(data.cwd)) this.state.currentCwd = data.cwd as string
+      if (isCwdChangeEvent(event.type) && string(data.cwd)) this.state.currentCwd = data.cwd as string
       this.state.throughSeq = event.seq
       return
     }
     if (Number.isFinite(event.time) && event.time >= 0)
       this.state.lastActivityTime = Math.max(this.state.lastActivityTime ?? 0, event.time)
-    if (event.type === 'working-directory/change' && string(data.cwd)) {
+    if (isCwdChangeEvent(event.type) && string(data.cwd)) {
       this.state.currentCwd = data.cwd as string
       this.upsert({
         key: `cwd:${event.seq}`,

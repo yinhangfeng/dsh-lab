@@ -36,7 +36,9 @@ describe('vendored sidebar shell baseline', () => {
       engines?: { dsh?: string }
       devDependencies?: Record<string, string>
     }
-    expect(manifest.engines?.dsh).toBe(BASELINE)
+    // `engines.dsh` is a range once a second Host line is supported, so it has to admit the
+    // baseline rather than equal it. The vendored copy still tracks one exact upstream version.
+    expect(manifest.engines?.dsh).toContain(BASELINE)
     expect(manifest.devDependencies?.[PACKAGE]).toBe(BASELINE)
   })
 })

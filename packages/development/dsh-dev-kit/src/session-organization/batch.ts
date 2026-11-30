@@ -46,7 +46,12 @@ import {
   type OrganizationExecutionConfig,
   type OrganizationExecutionDependencies,
 } from './execution.js'
-import { createOrganizationInput, reduceOrganizationInput, type OrganizationInputState } from './input.js'
+import {
+  createOrganizationInput,
+  isNonOrdinaryOrigin,
+  reduceOrganizationInput,
+  type OrganizationInputState,
+} from './input.js'
 import { isUngroupedScope, ungroupedSessionIds } from './ungrouped.js'
 import { prepareUnifiedOrganizationInput } from './prompt.js'
 import { validOrganizationId, type OrganizationFence, type TaskSet } from './types.js'
@@ -283,7 +288,7 @@ export function createOrganizationBatchRunner(
     const live = dependencies.sessions?.get(SessionId(sessionId))
     const origin = live?.header.origin
     const blank = live !== undefined && Number(live.seq) <= Number(live.inheritedEventCount)
-    return !archived && !blank && origin !== 'subagent' && member(workspaceId, sessionId)
+    return !archived && !blank && !isNonOrdinaryOrigin(origin) && member(workspaceId, sessionId)
   }
   /** A Workspace-wide batch only ever offers the Sessions nothing has filed yet. */
   const unfiled = (workspaceId: string, sessionId: string): boolean =>
@@ -508,7 +513,7 @@ export function createOrganizationBatchRunner(
       observation = undefined
       ensureIntent(job, candidate)
       // Navigation-only children and blank roots are not classification tasks.
-      if (cut.header.origin === 'subagent' || input.humanWatermark === null) {
+      if (isNonOrdinaryOrigin(cut.header.origin) || input.humanWatermark === null) {
         await itemUpdate(job, candidate.sessionId, { status: 'unchanged', code: 'keep', retryable: false })
         return
       }
@@ -806,7 +811,7 @@ export function createOrganizationBatchRunner(
       if (selected && !selected.has(sessionId)) continue
       if (!validOrganizationId(sessionId)) throw new OrganizationBatchError('invalid-request')
       const snapshot = stored.get(sessionId)
-      if (snapshot?.header.origin === 'subagent' || snapshot?.eventCount === 0) continue
+      if (isNonOrdinaryOrigin(snapshot?.header.origin) || snapshot?.eventCount === 0) continue
       if (!eligible(workspaceId, sessionId)) continue
       if (!allowFiled && !unfiled(workspaceId, sessionId)) continue
       candidates.push(

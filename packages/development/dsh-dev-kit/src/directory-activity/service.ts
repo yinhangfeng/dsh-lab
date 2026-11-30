@@ -22,7 +22,7 @@ import type {
   PathUse,
   RecentDirectory,
 } from '../types.js'
-import { ActivityCollector, initialActivity, type ActivityFact } from './activity.js'
+import { ActivityCollector, initialActivity, isCwdChangeEvent, type ActivityFact } from './activity.js'
 import { executionReceipt, pathApi, record, resolvePath, string, tracksDirectory, type CallInput } from './adapters.js'
 import { GitResolver, hostGitWorld, type GitIdentityFence } from './git.js'
 import type { BudgetedGitWorld, ProbeBudgetOptions } from './probe-budget.js'
@@ -221,8 +221,7 @@ export class DirectoryActivityService extends Service {
       const data = record(event.data)
       if (!this.liveCwds.has(session.id))
         this.liveCwds.set(session.id, ctx.get('workingDirectory')?.get(session) ?? session.header.cwd ?? null)
-      if (event.type === 'working-directory/change' && string(data.cwd))
-        this.liveCwds.set(session.id, data.cwd as string)
+      if (isCwdChangeEvent(event.type) && string(data.cwd)) this.liveCwds.set(session.id, data.cwd as string)
       if ((event.type as string) === 'tool/call' || (event.type as string) === 'tool/ptc-dispatch-start') {
         const id = string(data.subCallId) ?? string(data.callId),
           name = string(data.name)
@@ -660,7 +659,7 @@ export class DirectoryActivityService extends Service {
         let cwd = state.workspaceRoot
         for (const event of events.slice(0, state.throughSeq + 1)) {
           const data = record(event.data)
-          if (event.type === 'working-directory/change' && string(data.cwd)) cwd = data.cwd as string
+          if (isCwdChangeEvent(event.type) && string(data.cwd)) cwd = data.cwd as string
           if (event.seq < state.inheritedEventCount) continue
           if ((event.type as string) !== 'tool/call' && (event.type as string) !== 'tool/ptc-dispatch-start') continue
           const callId = string(data.subCallId) ?? string(data.callId),

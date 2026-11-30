@@ -9,7 +9,9 @@ import { runChecked, unpackCandidate } from './packed-support.mjs'
 
 const SELF = fileURLToPath(import.meta.url)
 const PACKAGE = '@vuact/dsh-dev-kit'
-const HOST_VERSIONS = ['0.2.2-rc.1', '0.2.2-rc.5']
+// Host releases a built tarball may be qualified against. Alpha joins the list only after the
+// packages declare it; the check stays exact — no range, no exemption.
+const HOST_VERSIONS = ['0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.3']
 const REQUIRED_PEERS = [
   '@deepseek-ai/cordis',
   ...[
@@ -44,7 +46,7 @@ export function parseArguments(argv) {
 
 export function validateHostManifest(manifest) {
   if (manifest?.name !== '@deepseek-ai/dsh' || !HOST_VERSIONS.includes(manifest.version)) {
-    throw new Error('Host verification permits only exact installed DSH 0.2.2-rc.1 or 0.2.2-rc.5')
+    throw new Error(`Host verification permits only exact installed DSH ${HOST_VERSIONS.join(' or ')}`)
   }
   return manifest.version
 }
@@ -373,7 +375,10 @@ async function hostChild(directory, installDirectory, root) {
     const observation = await ctx.sessionQuery.observeSession(session.id, { projectionMode: 'none' })
     try {
       assert.deepEqual(
-        observation.events.filter((event) => event.type === 'working-directory/change').map((event) => event.data.cwd),
+        // The Host renamed this event on the 0.2.3-alpha line; both names carry `{ cwd }`.
+        observation.events
+          .filter((event) => ['working-directory/change', 'workspace-root/change'].includes(event.type))
+          .map((event) => event.data.cwd),
         [first, second, repoB],
       )
     } finally {

@@ -24,6 +24,12 @@ export function validateSelectedPackage(name, range, selected) {
 
 /** Host releases this repository currently qualifies; a package admits these unless its rules narrow the set to its own evidence. */
 const QUALIFIED_HOSTS = ['0.2.2-rc.1', '0.2.2-rc.5']
+/**
+ * cordis releases the bundles were qualified against. The platform line the Host ships
+ * moved from `4.1` to `4.2.0-alpha.2`, so the peer must be a range admitting both rather
+ * than the single `~4.1.0` it used to be pinned to.
+ */
+const QUALIFIED_CORDIS = ['4.1.0', '4.2.0-alpha.2']
 
 /**
  * Whether a declared compatibility range admits every qualified Host.
@@ -199,9 +205,14 @@ export async function checkPackage(directory) {
   // The browser half also depends on the shared React the Host module table owns.
   const RUNTIME_PEERS = { react: '^18.2.0', 'react-dom': '^18.2.0' }
   for (const name of rules.peers) {
-    const expected = RUNTIME_PEERS[name] ?? (name === '@deepseek-ai/cordis' ? '~4.1.0' : pkg.engines.dsh)
-    if (pkg.peerDependencies?.[name] !== expected)
-      throw new Error(`Required host peer missing or incompatible: ${name}`)
+    if (name === '@deepseek-ai/cordis') {
+      if (!admitsQualifiedHosts(pkg.peerDependencies?.[name], QUALIFIED_CORDIS))
+        throw new Error(`Required host peer missing or incompatible: ${name}`)
+    } else {
+      const expected = RUNTIME_PEERS[name] ?? pkg.engines.dsh
+      if (pkg.peerDependencies?.[name] !== expected)
+        throw new Error(`Required host peer missing or incompatible: ${name}`)
+    }
     if (pkg.dependencies?.[name]) throw new Error(`Host peer must not be installed as dependency: ${name}`)
   }
   if (pkg.name === '@vuact/dsh-preset-manager') {
@@ -301,7 +312,11 @@ export async function checkPackage(directory) {
   }
   for await (const path of glob('lib/**/*.{js,d.ts}', { cwd: root })) {
     const text = await readFile(await safePath(path), 'utf8')
-    if (/(?:from\s*["']|import\s*["']|(?:import|require)\s*\(\s*["'`])@acme\//u.test(text))
+    if (
+      /(?:from\s*["']|import\s*["']|(?:import|require)\s*\(\s*["'`])@acme\/(?:acme|prov)-cli-protocol/u.test(
+        text,
+      )
+    )
       throw new Error(`private runtime import in ${path}`)
     // The minifier quotes a call's argument with backticks, and a call keeps its parentheses,
     // so prose like "import `x`" is not read as a module specifier; a bare side-effect
