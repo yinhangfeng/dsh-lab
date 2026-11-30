@@ -169,21 +169,18 @@
     text-overflow: clip;
   }
 }
-/* A pinned row keeps its unpin button without hover — the native rule — and gives up the
-   separate pin indicator so the same fact is not drawn twice. */
-@media (hover: hover) {
-  .sessionRow:has(.pinnedAction) .rowActions {
-    display: inline-flex;
-  }
-}
-.sessionRow:has(.pinnedAction) .pinIndicator {
-  display: none;
-}
+/* A pinned row at rest keeps its time and the pin marker, exactly like the native list: the
+   action strip (including unpin) belongs to hover. Painting the strip permanently pushed the
+   timestamp against the buttons and read as one crowded cluster. */
 @media (hover: none) {
   .sessionRow .rowActions {
     display: inline-flex;
   }
   .sessionRow .time {
+    display: none;
+  }
+  /* Touch keeps the unpin toggle on screen, so the resting marker would draw it twice. */
+  .sessionRow:has(.pinnedAction) .pinIndicator {
     display: none;
   }
   /* Touch keeps only the pinned toggle in the quick actions, exactly like the native strip. */

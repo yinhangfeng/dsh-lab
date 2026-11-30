@@ -18,6 +18,16 @@ describe('shared activity cell stylesheet', () => {
     expect(styles).toMatch(/animation:\s*child-orbit 1\.5s linear infinite/)
   })
 
+  it('keeps a pinned row resting like the native list: time and marker, actions on hover', () => {
+    // The action strip is hover/keyboard only; a pinned row must not paint it permanently, or
+    // the timestamp ends up wedged against the buttons.
+    expect(styles).not.toMatch(/\.sessionRow:has\(\.pinnedAction\) \.rowActions\s*\{/)
+    // The resting marker is the pinned row's only permanent affordance on a mouse device, so the
+    // rule that hides it may only live in the touch block, where the unpin toggle stays visible.
+    const touchBlock = styles.indexOf('@media (hover: none)')
+    expect(touchBlock).toBeGreaterThan(-1)
+    expect(styles.indexOf('.sessionRow:has(.pinnedAction) .pinIndicator')).toBeGreaterThan(touchBlock)
+  })
   it('draws a quiet placeholder for a title the Host has not delivered yet', () => {
     // A pending title must not look like a name: a bar, never text.
     expect(styles).toMatch(/\.titleSkeleton\s*\{[^}]*height:\s*10px/s)
