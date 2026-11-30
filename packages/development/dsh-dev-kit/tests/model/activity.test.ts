@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ActivityCollector, initialActivity } from '../../src/directory-activity/activity.js'
 import {
   executionReceipt,
@@ -8,6 +8,10 @@ import {
 } from '../../src/directory-activity/adapters.js'
 import { enrichFacts, materializeHistory } from '../../src/directory-activity/history.js'
 import type { SessionSource } from '../../src/types.js'
+
+// The coverage step runs the whole suite instrumented and in parallel; on a shared CI runner the
+// heaviest files outlive the global bound. This file declares its own budget instead.
+vi.setConfig({ testTimeout: 120_000 })
 
 const source = (inheritedEventCount = 0): SessionSource => ({
   sessionId: 'owner',

@@ -9,6 +9,10 @@ import type { ActivityCollector, ActivityFact } from '../../src/directory-activi
 import type { ExecutionReceipt, SourceEvent } from '../../src/types.ts'
 import { ActivityStore } from '../../src/directory-activity/store.ts'
 
+// The coverage step runs the whole suite instrumented and in parallel; on a shared CI runner the
+// heaviest files outlive the global bound. This file declares its own budget instead.
+vi.setConfig({ testTimeout: 120_000 })
+
 const contexts: Context[] = []
 afterEach(async () => {
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()

@@ -52,6 +52,10 @@ import {
   type OrganizationBatchJobDTO,
 } from '../../src/session-organization/batch-types.ts'
 
+// The coverage step runs the whole suite instrumented and in parallel; on a shared CI runner the
+// heaviest files outlive the global bound. This file declares its own budget instead.
+vi.setConfig({ testTimeout: 120_000 })
+
 const batchTranslate: OrganizationBatchTranslate = (key, params) => {
   let text = ORGANIZATION_BATCH_COPY.en[key]
   for (const [name, value] of Object.entries(params ?? {})) text = text.replace(`{${name}}`, String(value))

@@ -30,6 +30,10 @@ import {
 } from '../../src/session-organization/batch-types.js'
 import { OrganizationStore } from '../../src/session-organization/store.js'
 
+// The coverage step runs the whole suite instrumented and in parallel; on a shared CI runner the
+// heaviest files outlive the global bound. This file declares its own budget instead.
+vi.setConfig({ testTimeout: 120_000 })
+
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose()

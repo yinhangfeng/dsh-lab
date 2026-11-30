@@ -15,6 +15,10 @@ import {
 } from '../../src/client/settings.tsx'
 import { text } from '../../src/client/locale.ts'
 
+// The coverage step runs the whole suite instrumented and in parallel; on a shared CI runner the
+// heaviest files outlive the global bound. This file declares its own budget instead.
+vi.setConfig({ testTimeout: 120_000 })
+
 beforeEach(() => {
   // Group expansion lives in browser storage; a test that leaves one open must not leak it.
   localStorage.clear()
