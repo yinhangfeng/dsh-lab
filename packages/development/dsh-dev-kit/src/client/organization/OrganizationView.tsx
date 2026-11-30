@@ -166,6 +166,11 @@ const DRAG_SCROLL_MAX_PX = 18
 const DRAG_SCROLL_STALE_MS = 900
 /** How long a dragged row must rest on a folded category before it opens under the pointer. */
 const DRAG_SPRING_OPEN_MS = 400
+/**
+ * A mutation that settles inside this window never paints the "saving" line. Category creation
+ * reserves the category first, so clicking `+` used to flash a status line for one round trip.
+ */
+const PENDING_NOTICE_DELAY_MS = 400
 const NO_HITS: ReadonlySet<string> = new Set()
 interface ContentSearchState {
   readonly needle: string
@@ -1767,7 +1772,18 @@ function OrganizationList({
     ]
   })
   const now = Date.now()
-  const message = organizationMessage(state)
+  // Paint the busy line only once the write has outlived a round trip: a fast mutation that
+  // already finished needs no notice, and showing one made `+` on a category flash.
+  const [slowPending, setSlowPending] = React.useState(false)
+  React.useEffect(() => {
+    if (!state.pending) {
+      setSlowPending(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSlowPending(true), PENDING_NOTICE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [state.pending])
+  const message = organizationMessage(state.pending && !slowPending ? { ...state, pending: false } : state)
   return (
     <section
       ref={listElement}

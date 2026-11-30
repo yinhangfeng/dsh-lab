@@ -2055,6 +2055,46 @@ describe('owned classified source adapter UI', () => {
       }),
     )
   })
+  it('never flashes a saving line for a write that settles inside a round trip', async () => {
+    const h = harness()
+    vi.mocked(h.c.mutate).mockImplementation(async (operation) => {
+      h.publish(operation.workspaceId, { status: 'ready', snapshot: baseline(), pending: true })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      h.publish(operation.workspaceId, { status: 'ready', snapshot: baseline(), pending: false })
+      return true
+    })
+    mount(h.props)
+    // Creating a Session reserves its category first, which used to paint "Saving…" and vanish.
+    fireEvent.click(
+      within(document.querySelector('[data-group-key="task-set:g"]') as HTMLElement).getByRole('button', {
+        name: 'New session in Category',
+      }),
+    )
+    expect(screen.queryByText('Saving…')).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(screen.queryByText('Saving…')).toBeNull()
+  })
+  it('still paints the saving line when the write outlives the delay', async () => {
+    const h = harness()
+    let finish!: (success: boolean) => void
+    vi.mocked(h.c.mutate).mockImplementation((operation) => {
+      h.publish(operation.workspaceId, { status: 'ready', snapshot: baseline(), pending: true })
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    })
+    mount(h.props)
+    fireEvent.click(
+      within(document.querySelector('[data-group-key="task-set:g"]') as HTMLElement).getByRole('button', {
+        name: 'New session in Category',
+      }),
+    )
+    await waitFor(() => expect(screen.getByText('Saving…')).toBeTruthy(), { timeout: 3000 })
+    h.publish('ws', { status: 'ready', snapshot: baseline(), pending: false })
+    finish(true)
+    await flush()
+    expect(screen.queryByText('Saving…')).toBeNull()
+  })
   it('shows pending busy without optimistic rows and hides only owned portals on deactivate', async () => {
     const h = harness()
     let finish!: (success: boolean) => void
