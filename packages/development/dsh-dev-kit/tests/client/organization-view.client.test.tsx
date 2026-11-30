@@ -23,6 +23,7 @@ import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/
 import rowCss from '../../src/client/organization/session-row.module.css'
 import organizationCss from '../../src/client/organization/organization.module.css'
 import { ORGANIZATION_SORT_KEY } from '../../src/client/organization/sort-preference.ts'
+import { ORGANIZATION_FOLDS_KEY } from '../../src/client/organization/fold-preference.ts'
 import {
   ORGANIZATION_SECONDARY,
   ORGANIZATION_TOOLBAR,
@@ -521,6 +522,8 @@ afterEach(() => {
   for (const controller of batchControllers.splice(0)) controller.dispose()
   vi.restoreAllMocks()
   window.localStorage.removeItem(ORGANIZATION_SORT_KEY)
+  // Fold state is persisted now, so one test's explicit fold must not seed the next mount.
+  window.localStorage.removeItem(ORGANIZATION_FOLDS_KEY)
 })
 
 describe('session menu reclassify request', () => {
@@ -2095,6 +2098,99 @@ describe('owned classified source adapter UI', () => {
     )
   })
 
+  it('drops the reminder for the Session the main view is already showing', async () => {
+    const h = harness()
+    // No live turn: the Host marker is the only source here.
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
+    h.tasks.set('a', 'unviewed')
+    h.publishTasks()
+    // `a` is the Session on screen, so its completion needs no reminder.
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    expect(screen.getByRole('treeitem', { name: /^Title a, Needs confirmation$/ })).toBeTruthy()
+    expect(screen.queryByRole('treeitem', { name: /^Title a, Completed, not viewed$/ })).toBeNull()
+  })
+  it('settles the reminder when the reader leaves the Session it was for', async () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
+    h.tasks.set('a', 'unviewed')
+    h.publishTasks()
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    const view = mount(h.props)
+    expect(h.props.onViewSession).not.toHaveBeenCalled()
+    // The main view moves to b: `a` was seen, so the durable record has to follow and the row
+    // must not turn solid green the moment the reader switches away.
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = {}
+    ;(h.sessions.byId.b as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    view.rerender(
+      <>
+        <input aria-label="Native search" defaultValue="kept" />
+        <OrganizationBody {...h.props} />
+      </>,
+    )
+    await flush()
+    expect(h.props.onViewSession).toHaveBeenCalledWith('a')
+  })
+  it('restores a folded category after a remount', async () => {
+    const h = harness()
+    const first = mount(h.props)
+    const header = () => document.querySelector('[data-group-key="task-set:g"]') as HTMLElement
+    fireEvent.click(within(header()).getByRole('button', { name: /Collapse/ }))
+    expect(document.querySelector('[data-session-id="a"]')).toBeNull()
+    first.unmount()
+    mount(h.props)
+    // The fold is a browser preference, so it survives the view being torn down.
+    expect(document.querySelector('[data-session-id="a"]')).toBeNull()
+  })
+  it('opens a folded category when a Session is dropped into it', async () => {
+    const h = harness()
+    mount(h.props)
+    const header = () => document.querySelector('[data-group-key="task-set:g"]') as HTMLElement
+    fireEvent.click(within(header()).getByRole('button', { name: /Collapse/ }))
+    expect(document.querySelector('[data-session-id="a"]')).toBeNull()
+    const { dataTransfer } = dragData()
+    const source = document.querySelector('[data-session-id="b"]')!
+    fireEvent(source, dragEvent('dragstart', dataTransfer))
+    fireEvent(header(), dragEvent('dragover', dataTransfer, 20))
+    fireEvent(header(), dragEvent('drop', dataTransfer, 20))
+    await flush()
+    expect(h.c.mutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: 'move', sessionId: 'b', taskSetId: 'g' }),
+    )
+    // The row must not vanish inside a folded category the reader dropped it into.
+    await waitFor(() => expect(document.querySelector('[data-session-id="a"]')).not.toBeNull())
+  })
+  it('keeps every other category at its preview while a row is dragged', async () => {
+    const h = harness()
+    // Category g holds twelve Sessions, so it renders ten rows plus a show-more line.
+    for (let index = 0; index < 11; index += 1) fileSession(h, `g${index}`, 'g')
+    mount(h.props)
+    const more = () => screen.queryByRole('button', { name: /Show 2 more sessions/ })
+    expect(more()).not.toBeNull()
+    const { dataTransfer } = dragData()
+    fireEvent(document.querySelector('[data-session-id="b"]')!, dragEvent('dragstart', dataTransfer))
+    // Dragging used to bypass every preview and unfold the whole tree under the pointer.
+    expect(more()).not.toBeNull()
+    fireEvent(document.querySelector('[data-session-id="b"]')!, dragEvent('dragend', dataTransfer))
+  })
+  it('spring-opens a folded category after the pointer rests on it, then folds it back', async () => {
+    const h = harness()
+    mount(h.props)
+    const header = () => document.querySelector('[data-group-key="task-set:g"]')!
+    const foldedRow = () => document.querySelector('[data-session-id="a"]')
+    fireEvent.click(within(header() as HTMLElement).getByRole('button', { name: /Collapse/ }))
+    expect(foldedRow()).toBeNull()
+    const { dataTransfer } = dragData()
+    const source = document.querySelector('[data-session-id="b"]')!
+    fireEvent(source, dragEvent('dragstart', dataTransfer))
+    fireEvent(header(), dragEvent('dragover', dataTransfer, 20))
+    // Nothing opens on the first dragover: the pointer has to rest there.
+    expect(foldedRow()).toBeNull()
+    await waitFor(() => expect(foldedRow()).not.toBeNull(), { timeout: 3000 })
+    fireEvent(source, dragEvent('dragend', dataTransfer))
+    // The spring state is the drag's, not the reader's fold choice.
+    await waitFor(() => expect(foldedRow()).toBeNull())
+  })
   it('refuses an in-category drag under an automatic order and says so on screen', async () => {
     const h = harness()
     // a and d share category g, so this is an in-category reorder.

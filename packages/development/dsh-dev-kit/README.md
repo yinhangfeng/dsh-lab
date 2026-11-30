@@ -817,6 +817,35 @@ archived Sessions out of all three numbers, and asking to show them adds them to
 header always describes what the list can show and folds exactly when its total reads zero. The
 search box stays out of it — typing narrows the rows, not the scope.
 
+### The open Session needs no reminder
+
+The Host keeps a finished, unopened Session as `unviewed` until someone opens it, and every browser
+shares that one record. The list therefore drops the reminder for the single row the main view is
+already showing: it renders as `unacknowledged` (hollow ring) instead of `unviewed` (solid). Only
+the marker changes — both states share one attention count and one order tier, so counts, sorting
+and filtering are untouched; the open row also stops raising its category's preview, which is the
+point (the reader is looking at it).
+
+Leaving that Session settles the durable record: the list reports the Session it just left as
+viewed, so the row does not turn solid green the moment the reader switches away. Opening only
+moves `unviewed` to `unacknowledged`; every other state is left alone, so the write is a no-op for
+a Session that is running, waiting or already acknowledged.
+
+This is a display fact per browser, not a Host focus protocol: several tabs connected to one Host
+each judge their own main view and cannot overwrite each other. The trade-off is that a completion
+seen this way is remembered only through the explicit `view` write on leaving, not through a Host
+focus channel.
+
+### Fold state is remembered
+
+Which Workspaces are open and which categories are folded is a browser-local display preference,
+stored under `dev-kit.session-organization.folds.v1` (`workspaces: {key: expanded}`,
+`categories: {key: folded}`). Only explicit choices are written: a category with no entry keeps the
+list's own default, so an empty category still folds itself and a new category never inherits a
+stale fold. Corrupt, blocked or unavailable storage leaves every default intact, and a failed write
+costs the preference on reload, not the current session. The stored keys are Host-generated ids; a
+Workspace or category that no longer exists is simply never looked up.
+
 ### Category folding settles without motion
 
 Folding a category re-lays out the list in one step; only the disclosure arrow animates. The
@@ -847,6 +876,23 @@ An in-category reorder only means something while the list is in manual order. U
 `Last updated` or `Needs attention first` the visible order is not the stored order, so an
 in-category drop is refused with a visible message (the accessible announcement alone is not
 enough on a phone) while a cross-category drop still works.
+
+Dragging a Session no longer unfolds the tree. The preview used to be bypassed while a drag was
+live, so picking up one row re-laid out every category under the pointer. Now only the category
+under the pointer opens, and only after it has been rested on for 400ms (spring-loaded folder); the
+rest of the list keeps its preview. That state belongs to the drag: releasing anywhere folds the
+category back to the reader's own choice.
+
+A folded category is a drop target like any other, and dropping a Session into one opens it — filing
+a row there is an explicit open, the same rule creating a Session in a category follows. Otherwise
+the row would land inside a folded category and appear to vanish.
+
+Desktop drag also scrolls: holding a dragged row within 48px of the list's top or bottom edge scrolls
+the seat, up to 18px per frame and faster closer to the edge. HTML5 drag does not scroll anything by
+itself, so a long list was previously impossible to drag across.
+
+Cross-Workspace dragging is not supported: a Session belongs to the Workspace that owns its working
+directory, and only the category assignment inside that Workspace is DevKit's to write.
 
 `未分类` is the synthetic bucket: it cannot be dragged and always stays last. A Workspace drag
 writes the one registry order the official `Sessions` tab also renders, so the two tabs stay in

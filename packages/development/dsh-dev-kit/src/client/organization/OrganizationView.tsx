@@ -32,6 +32,12 @@ import {
 import { organizationRequestId } from './controller.ts'
 import { browserStorage } from '../sidebar-default.ts'
 import { readOrganizationSort, writeOrganizationSort, type OrganizationSort } from './sort-preference.ts'
+import {
+  readOrganizationFolds,
+  withCategoryFolded,
+  withWorkspaceExpanded,
+  writeOrganizationFolds,
+} from './fold-preference.ts'
 import { SessionRow } from './SessionRow.tsx'
 import { GroupHeader } from './GroupHeader.tsx'
 import {
@@ -154,6 +160,12 @@ function pendingKindOf(status: { readonly pendingInteraction?: unknown } | undef
  * previous request instead of letting a stale result win.
  */
 const CONTENT_SEARCH_DEBOUNCE_MS = 250
+/** Edge band, top speed and staleness for dragging a row toward an off-screen category. */
+const DRAG_SCROLL_EDGE_PX = 48
+const DRAG_SCROLL_MAX_PX = 18
+const DRAG_SCROLL_STALE_MS = 900
+/** How long a dragged row must rest on a folded category before it opens under the pointer. */
+const DRAG_SPRING_OPEN_MS = 400
 const NO_HITS: ReadonlySet<string> = new Set()
 interface ContentSearchState {
   readonly needle: string
@@ -193,6 +205,58 @@ export function OrganizationBody(props: OrganizationBodyProps) {
     statesController.getSnapshot,
   )
   const { bindScrollerRef } = useSectionScroller()
+  /**
+   * Desktop drag cannot reach a category that is scrolled out of view: HTML5 drag does not
+   * scroll anything by itself. Holding a dragged row near the list's top or bottom edge
+   * scrolls the seat, faster the closer the pointer is to the edge.
+   */
+  const scrollerElement = React.useRef<HTMLElement | null>(null)
+  const dragPointer = React.useRef<{ y: number; at: number } | undefined>(undefined)
+  const dragScrollFrame = React.useRef(0)
+  const bindScroller = React.useCallback(
+    (element: HTMLElement | null) => {
+      scrollerElement.current = element
+      bindScrollerRef(element)
+    },
+    [bindScrollerRef],
+  )
+  const dragScrollStep = React.useCallback(() => {
+    dragScrollFrame.current = 0
+    const element = scrollerElement.current
+    const pointer = dragPointer.current
+    if (!element || pointer === undefined) return
+    // A pointer that stopped reporting is no longer hovering the list; stop rather than
+    // scrolling on a stale coordinate.
+    if (Date.now() - pointer.at > DRAG_SCROLL_STALE_MS) return
+    const rect = element.getBoundingClientRect()
+    const fromTop = pointer.y - rect.top
+    const fromBottom = rect.bottom - pointer.y
+    const band = Math.min(DRAG_SCROLL_EDGE_PX, rect.height / 2)
+    // A seat with no measurable height (an unlaid-out host) has no edges to scroll from.
+    if (band <= 0) return
+    const speed = (distance: number): number => Math.ceil((distance / band) * DRAG_SCROLL_MAX_PX)
+    const delta = fromTop < band ? -speed(band - fromTop) : fromBottom < band ? speed(band - fromBottom) : 0
+    if (delta !== 0) {
+      const before = element.scrollTop
+      element.scrollTop = before + delta
+      // A seat already at its end must not keep a frame loop alive.
+      if (element.scrollTop === before) return
+    }
+    dragScrollFrame.current = window.requestAnimationFrame(dragScrollStep)
+  }, [])
+  const trackDragPointer = React.useCallback(
+    (event: React.DragEvent<HTMLElement>) => {
+      dragPointer.current = { y: event.clientY, at: Date.now() }
+      if (dragScrollFrame.current === 0) dragScrollFrame.current = window.requestAnimationFrame(dragScrollStep)
+    },
+    [dragScrollStep],
+  )
+  const stopDragScroll = React.useCallback(() => {
+    dragPointer.current = undefined
+    if (dragScrollFrame.current !== 0) window.cancelAnimationFrame(dragScrollFrame.current)
+    dragScrollFrame.current = 0
+  }, [])
+  React.useEffect(() => stopDragScroll, [stopDragScroll])
   const workspaces = useWorkspaces((value) => value)
   const sessions = useSessions((value) => value)
   const statuses = useSessionStatus((value) => value)
@@ -379,7 +443,15 @@ export function OrganizationBody(props: OrganizationBodyProps) {
               ? t('searchHasMore', { n: content.limit })
               : t('searchContentHits', { n: contentRows })
   return (
-    <section ref={bindScrollerRef} className={css.scroller} aria-label={t('title')} data-organization-sort={sort}>
+    <section
+      ref={bindScroller}
+      className={css.scroller}
+      aria-label={t('title')}
+      data-organization-sort={sort}
+      onDragOver={trackDragPointer}
+      onDragEnd={stopDragScroll}
+      onDrop={stopDragScroll}
+    >
       {/* The seat, not the header, carries the pin: the toolbar slot can be replaced by a
           composition that renders its own header, and the pinned band must not depend on it. */}
       <div className={css.toolbarSeat}>
@@ -905,7 +977,12 @@ function OrganizationList({
   const workspaceName = workspace ? workspace.title || workspace.path : t('ungroupedSessions')
   const classificationEnabled = !!snapshot && snapshot.classificationEnabled !== false
   const disabled = !enabled || (workspaceId !== '' && (state.status !== 'ready' || state.pending || !snapshot))
-  const [workspaceExpanded, setWorkspaceExpanded] = React.useState(true)
+  // Fold state is this browser's preference: read once on mount, then only explicit
+  // toggles write it back.
+  const initialFolds = React.useRef(readOrganizationFolds(browserStorage()))
+  const [workspaceExpanded, setWorkspaceExpanded] = React.useState(
+    () => initialFolds.current.workspaces[workspaceId || 'ungrouped'] ?? true,
+  )
   const workspaceContentId = React.useId()
   const [dialog, setDialog] = React.useState<Dialog>()
   /** The row whose title was double-clicked; it owns the draft until the dialog settles. */
@@ -936,13 +1013,68 @@ function OrganizationList({
   /** Category whose description is open for reading; it owns no edit state. */
   const [info, setInfo] = React.useState<TaskSet>()
   const [drag, setDrag] = React.useState<OrganizationDrag>()
-  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(new Set())
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(
+    () =>
+      new Set(
+        Object.entries(initialFolds.current.categories)
+          .filter(([, folded]) => folded)
+          .map(([key]) => key),
+      ),
+  )
+  /**
+   * Categories opened by hovering them while a row is dragged. They are not the reader's
+   * fold choice: the whole set is dropped when the drag ends, so a drop leaves the list
+   * exactly as it was folded.
+   */
+  const [springOpen, setSpringOpen] = React.useState<ReadonlySet<string>>(new Set())
+  const springTimer = React.useRef(0)
+  const springTarget = React.useRef<string | undefined>(undefined)
+  const cancelSpringOpen = React.useCallback(() => {
+    if (springTimer.current !== 0) window.clearTimeout(springTimer.current)
+    springTimer.current = 0
+    springTarget.current = undefined
+  }, [])
+  /**
+   * Spring-loaded folder: resting a dragged row on a folded category opens that one
+   * category after {@link DRAG_SPRING_OPEN_MS}. Dragging no longer unfolds the whole tree,
+   * which used to move every row out from under the pointer.
+   */
+  const scheduleSpringOpen = React.useCallback(
+    (key: string, folded: boolean) => {
+      if (!folded) {
+        cancelSpringOpen()
+        return
+      }
+      if (springTarget.current === key) return
+      cancelSpringOpen()
+      springTarget.current = key
+      springTimer.current = window.setTimeout(() => {
+        springTimer.current = 0
+        setSpringOpen((previous) => (previous.has(key) ? previous : new Set(previous).add(key)))
+      }, DRAG_SPRING_OPEN_MS)
+    },
+    [cancelSpringOpen],
+  )
   /**
    * Groups the reader opened on purpose. An empty category starts folded, so opening one has
    * to be remembered somewhere other than `collapsed`, or the default would immediately win
    * again on the next render.
    */
-  const [opened, setOpened] = React.useState<ReadonlySet<string>>(new Set())
+  const [opened, setOpened] = React.useState<ReadonlySet<string>>(
+    () =>
+      new Set(
+        Object.entries(initialFolds.current.categories)
+          .filter(([, folded]) => !folded)
+          .map(([key]) => key),
+      ),
+  )
+  /** Persist one explicit choice, merging whatever another Workspace already stored. */
+  const persistFolds = React.useCallback(
+    (update: (folds: ReturnType<typeof readOrganizationFolds>) => ReturnType<typeof readOrganizationFolds>) => {
+      writeOrganizationFolds(update(readOrganizationFolds(browserStorage())), browserStorage())
+    },
+    [],
+  )
   const [batchOpen, setBatchOpen] = React.useState(false)
   const listElement = React.useRef<HTMLElement>(null)
   const batchMenuTrigger = React.useRef<HTMLButtonElement>()
@@ -1020,10 +1152,12 @@ function OrganizationList({
   const dragRef = React.useRef<OrganizationDrag>()
   const dragRevision = React.useRef(0)
   const clearDrag = React.useCallback(() => {
+    cancelSpringOpen()
+    setSpringOpen((previous) => (previous.size === 0 ? previous : new Set()))
     dragRef.current = undefined
     setDrag(undefined)
     setDropTarget(undefined)
-  }, [])
+  }, [cancelSpringOpen])
   /** A refusal has to be visible on a touch screen, where nothing else reports the drop. */
   const refuse = React.useCallback(
     (key: OrganizationLocaleKey) => {
@@ -1222,7 +1356,7 @@ function OrganizationList({
    * A category header accepts two payloads: another category (reorder) or a Session (move
    * into this category). The pointer's half decides where a dragged category lands.
    */
-  const categoryHeaderDrag = (taskSetId: string | null) => {
+  const categoryHeaderDrag = (taskSetId: string | null, foldedId: string) => {
     const key = `category:${taskSetId ?? 'uncategorized'}`
     const marker =
       dropTarget?.key === key && drag !== undefined && drag.id !== (taskSetId ?? '') ? dropTarget.edge : undefined
@@ -1252,6 +1386,9 @@ function OrganizationList({
         event.dataTransfer.dropEffect = 'move'
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
         setDropTarget({ key, edge: organizationDropEdge(rect, event.clientY) })
+        // A dragged Session resting here opens this one category; the pointer can then pick
+        // a position inside it instead of being limited to the header.
+        if (dragRef.current?.kind === 'session') scheduleSpringOpen(foldedId, foldedIds.has(foldedId))
       },
       onDrop: (event: React.DragEvent<HTMLElement>) => {
         event.preventDefault()
@@ -1271,6 +1408,21 @@ function OrganizationList({
         if (row === undefined) return
         const destination = taskSetId
         if (groupOf(row.summary.id) === destination) return
+        // A row dropped into a category the reader had folded must not disappear inside it:
+        // filing it there is an explicit open, exactly like creating one there.
+        if (collapsed.has(foldedId)) {
+          setCollapsed((previous) => {
+            const next = new Set(previous)
+            next.delete(foldedId)
+            return next
+          })
+          setOpened((previous) => {
+            const next = new Set(previous)
+            next.add(foldedId)
+            return next
+          })
+          persistFolds((folds) => withCategoryFolded(folds, foldedId, false))
+        }
         // Dropping onto a header has no row to anchor against, so the row keeps the end.
         announceAfter(move(row, destination, null, dragRevision.current), 'moved', {
           name: rowLabel(row),
@@ -1450,7 +1602,28 @@ function OrganizationList({
     }
   }, [rows, taskStates, onReportWaiting])
   // Do not add another state resolver here: the comparator must see exactly this marker.
-  const markerOf = (row: Row): SessionTaskState => taskStateOf(row, taskStates)
+  const markerOf = (row: Row): SessionTaskState => {
+    const state = taskStateOf(row, taskStates)
+    // A Session this view is showing needs no reminder. The Host keeps its durable record as
+    // `unviewed` until someone opens it, and every browser shares that record, so the reminder
+    // is dropped here for the one row that is already on screen: it is the only place that
+    // knows which Session the main view holds. `unacknowledged` is the same attention bucket
+    // and the same order tier, so nothing but the marker changes.
+    return state === 'unviewed' && (row.summary.retainedBy?.mainView ?? 0) > 0 ? 'unacknowledged' : state
+  }
+  /**
+   * The Session the main view is showing, as this list sees it. Leaving it is what settles the
+   * reminder: the marker above is a display fact, and the durable record has to follow so the
+   * row does not turn solid green the moment the reader switches away.
+   */
+  const watched = rows.find((row) => (row.summary.retainedBy?.mainView ?? 0) > 0)?.summary.id
+  const watchedSession = React.useRef<string | undefined>(watched)
+  React.useEffect(() => {
+    const previous = watchedSession.current
+    watchedSession.current = watched
+    // Opening only moves `unviewed` to `unacknowledged`; every other state is left alone.
+    if (previous !== undefined && previous !== watched) onViewSession(previous)
+  }, [watched, onViewSession])
   // Remember every Session whose title has been visible, and forget the ones that left the
   // list so the set cannot grow with history.
   React.useEffect(() => {
@@ -1539,21 +1712,26 @@ function OrganizationList({
       if (ids.has(key) || opened.has(key)) continue
       if ((filedByGroup.get(taskSetId) ?? 0) === 0) ids.add(key)
     }
+    // A category the pointer is spring-opening is open for this drag only.
+    for (const key of springOpen) ids.delete(key)
     return ids
-  }, [collapsed, opened, classificationEnabled, snapshot, filedByGroup])
+  }, [collapsed, opened, springOpen, classificationEnabled, snapshot, filedByGroup])
   const groupContentPrefix = React.useId()
   // A category previews the rows a reader must see instead of its whole history. Searching
   // and dragging both need the real list, so they bypass it. Running, waiting and unread
   // rows raise the preview by themselves; `unacknowledged` does not, because it stays until
   // the reader presses done and would unfold nearly every category.
-  const previewBypass = query.trim() !== '' || drag !== undefined
+  const previewBypass = query.trim() !== ''
   const previewOf = (id: string, members: readonly Row[]) => {
-    if (previewBypass) return { rows: members, hidden: 0, expanded: false, watermark: members.length }
+    // Searching needs the real list; dragging only needs the one category under the pointer,
+    // which spring-open handles, so a drag no longer lengthens every other category.
+    if (previewBypass || springOpen.has(id))
+      return { rows: members, hidden: 0, expanded: false, watermark: members.length }
     const base = Math.max(
       CATEGORY_PREVIEW_ROWS,
       requiredPreview(members, (row) => {
         if (row.pinned) return true
-        const state = taskStateOf(row, taskStates)
+        const state = markerOf(row)
         return state === 'running' || state === 'waiting' || state === 'unviewed'
       }),
     )
@@ -1643,7 +1821,9 @@ function OrganizationList({
           countsDescription: t('workspaceCounts', { ...workspaceCounts }),
         }}
         onToggle={() => {
-          setWorkspaceExpanded((value) => !value)
+          const next = !workspaceExpanded
+          setWorkspaceExpanded(next)
+          persistFolds((folds) => withWorkspaceExpanded(folds, workspaceId || 'ungrouped', next))
           clearDrag()
           setDialog(undefined)
           closeOwnedMenu()
@@ -1773,6 +1953,7 @@ function OrganizationList({
                             else next.add(id)
                             return next
                           })
+                          persistFolds((folds) => withCategoryFolded(folds, id, fold))
                         }}
                         onCreate={() => {
                           setCollapsed((previous) => {
@@ -1787,6 +1968,7 @@ function OrganizationList({
                             next.add(id)
                             return next
                           })
+                          persistFolds((folds) => withCategoryFolded(folds, id, false))
                           // The Host files the Session it creates next; nothing here
                           // waits for a blank row and moves it afterwards, so the new
                           // Session is never briefly unfiled.
@@ -1805,7 +1987,7 @@ function OrganizationList({
                             : undefined
                         }
                         onReorder={(direction) => group && reorder(group.id, direction)}
-                        {...categoryHeaderDrag(group?.id ?? null)}
+                        {...categoryHeaderDrag(group?.id ?? null, id)}
                       />
                       {!folded && (
                         <ul id={`${groupContentPrefix}-${index}`} className={css.rows} aria-label={name}>
