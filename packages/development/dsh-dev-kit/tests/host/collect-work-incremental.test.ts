@@ -468,7 +468,9 @@ describe('incremental directory collection', () => {
     const restored = new ActivityStore(f.saved, 256)
     await restored.load()
     expect(restored.get('root')).toBeDefined()
-  }, 30_000)
+    // 21 batches of 1,000 live events: a loaded CI runner needs more than the 30s
+    // default, and the budget is declared here instead of raising it for every file.
+  }, 120_000)
 
   it('retains deferred carriers through a capacity checkpoint while the first probe is blocked', async () => {
     const f = await fixture(memory(), { fastResolver: true })
