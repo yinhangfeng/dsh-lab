@@ -712,21 +712,22 @@ describe('IdleRestartService', () => {
     const gate = new Promise<'user'>((resolve) => {
       release = resolve
     })
-    const fake = runtime({
-      scope: async () => (gated ? gate : 'user'),
-    })
-    const running = agent('running')
-    const subject = service(context({ agents: [running] }), fake, await directory())
+    const fake = runtime({ scope: async () => (gated ? gate : 'user') })
+    const holding = agent('running')
+    const subject = service(context({ agents: [holding] }), fake, await directory())
     try {
       await subject.requestRestart({ force: false, wait: true })
       // The restart is already in flight and parked on a service-manager probe when the cancel
       // arrives. Answering "withdrawn" and then restarting anyway is the bug this covers.
       gated = true
-      running.status = 'idle'
+      holding.status = 'idle'
       await vi.advanceTimersByTimeAsync(2_000)
       expect(subject.cancelWait()).toBe(true)
       release('user')
-      await vi.advanceTimersByTimeAsync(10_000)
+      // The maintenance claim is taken synchronously once the probe returns, so this settles
+      // without waiting for the plan write.
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve()
+      expect(holding.runMaintenance).not.toHaveBeenCalled()
       expect(fake.spawned).toEqual([])
       expect((await subject.status()).wait).toBeNull()
     } finally {
