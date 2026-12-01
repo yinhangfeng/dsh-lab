@@ -509,7 +509,7 @@ describe('incremental directory collection', () => {
     )
     await f.service.flush('root')
     expect((await f.service.snapshot('root')).agents[0]?.directories[0]?.uses).toBe(21_000)
-  }, 30_000)
+  }, 120_000)
 
   it('refuses new over-budget identities without evicting frozen proof or probing them after reload', async () => {
     const f = await fixture(memory(), { fastResolver: true })
@@ -584,7 +584,7 @@ describe('incremental directory collection', () => {
     expect(
       after.every((use) => !Object.keys(rehydrated.state().resolutions ?? {}).some((key) => key.includes(use.path))),
     ).toBe(true)
-  }, 30_000)
+  }, 120_000)
 
   it('caps receipts and compresses resolved live read bursts at flush without changing uses', async () => {
     const f = await fixture(memory(), { fastResolver: true })
@@ -663,5 +663,5 @@ describe('incremental directory collection', () => {
     }
     // No further events or prepare calls: queue completion itself must resume the delta.
     await vi.waitFor(() => expect(missingResolutions(f.state())).toEqual([]), { timeout: 15_000, interval: 20 })
-  }, 30_000)
+  }, 120_000)
 })

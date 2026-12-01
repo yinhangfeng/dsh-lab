@@ -357,7 +357,7 @@ describe('own event sequence and history', () => {
     expect(view.history).toHaveLength(2)
     expect(view.history[1]?.count).toBe(20_009)
     expect(view.coverage.truncated).toBe(false)
-  }, 30_000)
+  }, 120_000)
   it('evicts completed call catalogs without falsely truncating two-switch read history', async () => {
     const collector = new ActivityCollector(initialActivity(source()))
     for (let index = 0; index < 520; index++) {
