@@ -233,6 +233,7 @@ export const ROUTES = new Set([
   'dev-kit/api/commands/send',
   'dev-kit/api/maintenance',
   'dev-kit/api/maintenance/restart',
+  'dev-kit/api/maintenance/restart/cancel',
   'dev-kit/api/gwm',
   'dev-kit/api/model-usage',
 ])

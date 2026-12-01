@@ -342,6 +342,8 @@ export const TIMING_KINDS = ['daily', 'weekly', 'cron', 'rrule', 'every', 'at', 
 /** A manual restart is accepted immediately; these bound how long the page waits for it. */
 const RESTART_RECOVERY_INTERVAL_MS = 1_000
 const RESTART_RECOVERY_ATTEMPTS = 60
+/** While a deferred restart is armed the page mirrors the Host's wait state instead of guessing. */
+const WAIT_WATCH_INTERVAL_MS = 2_000
 // The dropdowns and the validators read one vocabulary, so they cannot drift apart.
 export const METHOD_OPTIONS = RESTART_METHODS.map((method) => ({ value: method, label: method }))
 export const KIND_OPTIONS = TIMING_KINDS.map((kind) => ({ value: kind, label: kind }))
@@ -508,12 +510,15 @@ interface MaintenanceView {
   topology: string | null
   wouldRestartVia: string | null
   idle: { idle: boolean; reasons: string[] } | null
+  /** A manual restart armed to follow running work, or null when none is waiting. */
+  wait: { armedAt: string; action: string; busy: string[] } | null
   lastRestart: { planId: string; startedAt: string; status: string } | null
 }
 export function maintenanceView(value: unknown): MaintenanceView | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const source = value as Record<string, unknown>
   const idle = source.idle
+  const wait = source.wait
   return {
     topology: typeof source.topology === 'string' ? source.topology : null,
     wouldRestartVia: typeof source.wouldRestartVia === 'string' ? source.wouldRestartVia : null,
@@ -526,6 +531,18 @@ export function maintenanceView(value: unknown): MaintenanceView | undefined {
               : [],
           }
         : null,
+    wait:
+      typeof wait === 'object' && wait !== null
+        ? {
+            armedAt:
+              typeof (wait as { armedAt?: unknown }).armedAt === 'string' ? (wait as { armedAt: string }).armedAt : '',
+            action:
+              typeof (wait as { action?: unknown }).action === 'string' ? (wait as { action: string }).action : '',
+            busy: Array.isArray((wait as { busy?: unknown }).busy)
+              ? ((wait as { busy: unknown[] }).busy.filter((r) => typeof r === 'string') as string[])
+              : [],
+          }
+        : null,
     lastRestart:
       typeof source.lastRestart === 'object' && source.lastRestart !== null
         ? (source.lastRestart as MaintenanceView['lastRestart'])
@@ -533,15 +550,17 @@ export function maintenanceView(value: unknown): MaintenanceView | undefined {
   }
 }
 /**
- * Ask the Host to restart now.
- * @param force - acknowledge that running work will be interrupted.
- * @returns `accepted` when the Host is going down, otherwise the refusal it reported.
+ * Ask the Host to restart.
+ * @param request - `force` accepts interrupting running work; `wait` defers the restart to the
+ * end of that work and reports `waiting` instead of `accepted`.
+ * @returns `accepted` when the Host is going down now, `waiting` when a deferred restart is
+ * armed, otherwise the refusal it reported.
  */
 export async function requestHostRestart(
-  force: boolean,
+  request: { force: boolean; wait?: boolean },
   fetchImpl: typeof fetch = (...args) => window.fetch(...args),
   route: () => string = () => hostUrl('dev-kit/api/maintenance/restart'),
-): Promise<{ status: 'accepted' } | { status: 'busy' | 'refused' | 'failed'; reason: string }> {
+): Promise<{ status: 'accepted' } | { status: 'waiting' } | { status: 'busy' | 'refused' | 'failed'; reason: string }> {
   let response: Response
   try {
     response = await fetchImpl(route(), {
@@ -549,12 +568,16 @@ export async function requestHostRestart(
       credentials: 'same-origin',
       cache: 'no-store',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force: request.force, wait: request.wait === true }),
     })
   } catch {
     return { status: 'failed', reason: 'transport' }
   }
-  if (response.status === 202) return { status: 'accepted' }
+  if (response.status === 202) {
+    const body = await response.json().catch(() => undefined)
+    const kind = typeof body === 'object' && body !== null ? (body as { kind?: unknown }).kind : undefined
+    return { status: kind === 'waiting' ? 'waiting' : 'accepted' }
+  }
   const body = await response.json().catch(() => undefined)
   const code = typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : undefined
   const reason = typeof body === 'object' && body !== null ? (body as { reason?: unknown }).reason : undefined
@@ -563,6 +586,28 @@ export async function requestHostRestart(
   if (code === 'refused' || code === 'config')
     return { status: 'refused', reason: typeof reason === 'string' ? reason : 'refused' }
   return { status: 'failed', reason: 'failed' }
+}
+/**
+ * Withdraw an armed deferred restart.
+ *
+ * Idempotent on the Host, so a stale page that cancels a wait which already fired gets
+ * `idle` rather than an error it would have to explain.
+ * @returns `cancelled` when a wait was withdrawn, `idle` when none was armed.
+ */
+export async function cancelHostRestart(
+  fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+  route: () => string = () => hostUrl('dev-kit/api/maintenance/restart/cancel'),
+): Promise<'cancelled' | 'idle' | 'failed'> {
+  let response: Response
+  try {
+    response = await fetchImpl(route(), { method: 'POST', credentials: 'same-origin', cache: 'no-store' })
+  } catch {
+    return 'failed'
+  }
+  if (!response.ok) return 'failed'
+  const body = await response.json().catch(() => undefined)
+  const cancelled = typeof body === 'object' && body !== null ? (body as { cancelled?: unknown }).cancelled : undefined
+  return cancelled === true ? 'cancelled' : 'idle'
 }
 export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   menuInHeader: ['menuInHeader'],
@@ -894,7 +939,9 @@ export function DevKitSettings({
   }
   /**
    * Explicit restart control. It ignores the window and `dryRun` on purpose — the click is
-   * the decision — but never bypasses a ladder refusal, and asks twice before interrupting work.
+   * the decision — but never bypasses a ladder refusal. Running work turns the confirmation into
+   * a choice: interrupt it now, or let it finish and restart right after. The second option is a
+   * wait the Host holds and this page can withdraw while it is armed.
    */
   const restartNow = () => {
     const [confirming, setConfirming] = React.useState(false)
@@ -905,24 +952,44 @@ export function DevKitSettings({
     const [status, setStatus] = React.useState<MaintenanceView | undefined>()
     const live = React.useRef(true)
     const poll = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+    /** Whether this page is still mirroring an armed wait; a cancel clears it before asking. */
+    const watching = React.useRef(false)
     const readStatus = (): Promise<unknown> =>
       Promise.resolve(
         window.fetch(hostUrl('dev-kit/api/maintenance'), { credentials: 'same-origin', cache: 'no-store' }),
       ).then((response) => (response?.ok ? response.json() : undefined))
+    const refreshStatus = (): Promise<void> =>
+      readStatus()
+        .then((body) => {
+          if (live.current) setStatus(maintenanceView(body))
+        })
+        .catch(() => undefined)
     React.useEffect(() => {
       live.current = true
       // A Host without this route (older build) simply leaves the control unclassified.
       void readStatus()
         .then((body) => {
-          if (live.current) setStatus(maintenanceView(body))
+          if (!live.current) return
+          const view = maintenanceView(body)
+          setStatus(view)
+          // A wait armed before this page loaded is still running on the Host; mirror it here.
+          if (view?.wait) {
+            watching.current = true
+            watchWait()
+          }
         })
         .catch(() => undefined)
       return () => {
         live.current = false
+        watching.current = false
         if (poll.current !== undefined) clearTimeout(poll.current)
       }
     }, [])
     const running = status?.idle != null && !status.idle.idle
+    /** Waiting only helps when turns or jobs are what is running; an open terminal never ends. */
+    const canWait =
+      status?.idle?.reasons.some((reason) => reason === 'agent-running' || reason === 'jobs-running') ?? false
+    const armed = status?.wait ?? null
     /**
      * Wait for the new process to answer again.
      *
@@ -961,23 +1028,76 @@ export function DevKitSettings({
           })
       }, RESTART_RECOVERY_INTERVAL_MS)
     }
-    const send = async (force: boolean): Promise<void> => {
+    /**
+     * Follow an armed wait until it fires.
+     *
+     * The wait belongs to the Host, not to this page: it survives a reload and ends there, so the
+     * page only mirrors it. Its disappearance means the restart was committed and the process is
+     * about to go down — the same state `awaitRecovery` already knows how to wait out.
+     */
+    const watchWait = (): void => {
+      if (!live.current || !watching.current) return
+      poll.current = setTimeout(() => {
+        void readStatus()
+          .then((body) => {
+            if (!live.current || !watching.current) return
+            const view = maintenanceView(body)
+            if (view === undefined || view.wait === null) {
+              setBusy('accepted')
+              awaitRecovery()
+              return
+            }
+            setStatus(view)
+            watchWait()
+          })
+          .catch(() => {
+            if (!live.current || !watching.current) return
+            setBusy('accepted')
+            awaitRecovery()
+          })
+      }, WAIT_WATCH_INTERVAL_MS)
+    }
+    /** Withdraw the armed wait; the Host answers idempotently, so a stale page cannot get stuck. */
+    const withdraw = async (): Promise<void> => {
       setBusy('sending')
       setDetail('')
-      const result = await requestHostRestart(force)
+      // Stop mirroring before the Host answers: a cancelled wait and a fired one both disappear
+      // from the status, and only this page knows which of the two just happened.
+      watching.current = false
+      if (poll.current !== undefined) clearTimeout(poll.current)
+      const result = await cancelHostRestart()
       if (!live.current) return
+      setBusy(undefined)
+      if (result === 'failed') {
+        setDetail('cancel-failed')
+        watching.current = true
+        watchWait()
+        return
+      }
+      await refreshStatus()
+    }
+    const send = async (mode: 'now' | 'wait'): Promise<void> => {
+      setBusy('sending')
+      setDetail('')
+      const result = await requestHostRestart({ force: mode === 'now' && running, wait: mode === 'wait' })
+      if (!live.current) return
+      // Close the dialog immediately: leaving it open would look frozen while the Host is down.
+      setConfirming(false)
       if (result.status === 'accepted') {
-        // Close the dialog immediately: leaving it open would look frozen while the Host is down.
-        setConfirming(false)
         setBusy('accepted')
         awaitRecovery()
         return
       }
-      setBusy(result.status)
-      if (result.status === 'busy' || result.status === 'refused' || result.status === 'failed') {
-        setDetail(result.reason)
+      if (result.status === 'waiting') {
+        // Armed on the Host from here on; the control becomes a cancel while it holds.
+        setBusy(undefined)
+        watching.current = true
+        await refreshStatus()
+        watchWait()
+        return
       }
-      setConfirming(false)
+      setBusy(result.status)
+      setDetail(result.reason)
     }
     return h(
       'div',
@@ -991,16 +1111,45 @@ export function DevKitSettings({
             variant: 'primary',
             size: 'sm',
             // A manual restart is an explicit request: the schedule switch does not gate it.
-            disabled: disabled || busy === 'sending' || busy === 'accepted',
+            // While a wait is armed the button reports that state instead of offering a second
+            // meaning for the same click; withdrawing the wait has its own control.
+            disabled: disabled || busy === 'sending' || busy === 'accepted' || armed !== null,
             onClick: () => {
               setDetail('')
               setBusy(undefined)
               setConfirming(true)
             },
           },
-          t(busy === 'accepted' ? 'restarting' : busy === 'done' ? 'restartDone' : 'restartNow'),
+          t(
+            busy === 'accepted'
+              ? 'restarting'
+              : busy === 'done'
+                ? 'restartDone'
+                : armed !== null
+                  ? 'restartWaiting'
+                  : 'restartNow',
+          ),
         ),
+        armed === null
+          ? null
+          : h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                disabled: disabled || busy === 'sending' || busy === 'accepted',
+                onClick: () => void withdraw(),
+              },
+              t('restartWaitCancel'),
+            ),
       ),
+      armed === null
+        ? null
+        : h(
+            'small',
+            { role: 'status', 'data-dev-kit': 'restart-wait' },
+            t('restartWaitArmed').replace('{reasons}', armed.busy.join(', ') || '—'),
+          ),
       h(
         'small',
         null,
@@ -1016,7 +1165,11 @@ export function DevKitSettings({
         ? h(
             'small',
             { role: 'alert', className: css.settingsError },
-            t(detail === 'no-answer' ? 'restartNoAnswer' : 'restartFailed').replace('{reason}', detail),
+            detail === 'no-answer'
+              ? t('restartNoAnswer')
+              : detail === 'cancel-failed'
+                ? t('restartWaitCancelFailed')
+                : t('restartFailed').replace('{reason}', detail),
           )
         : null,
       confirming
@@ -1031,7 +1184,7 @@ export function DevKitSettings({
             },
             [
               h('div', { key: 'heading', className: css.dialogHeading }, h('h2', null, t('restartConfirmTitle'))),
-              h('p', null, t('restartConfirmBody')),
+              h('p', null, t(running ? 'restartConfirmBusyBody' : 'restartConfirmBody')),
               status?.topology ? h('p', null, `${t('restartTopology')}: ${status.topology}`) : null,
               running
                 ? h('p', { role: 'alert' }, `${t('restartBusy')}: ${status?.idle?.reasons.join(', ') ?? ''}`)
@@ -1044,9 +1197,18 @@ export function DevKitSettings({
                   { variant: 'ghost', size: 'sm', disabled: busy === 'sending', onClick: () => setConfirming(false) },
                   t('restartCancel'),
                 ),
+                // Offered only when waiting can actually end: turns and jobs finish, an open
+                // terminal does not, so waiting on one would silently never restart.
+                canWait
+                  ? h(
+                      Button,
+                      { variant: 'ghost', size: 'sm', disabled: busy === 'sending', onClick: () => void send('wait') },
+                      t('restartWait'),
+                    )
+                  : null,
                 h(
                   Button,
-                  { variant: 'primary', size: 'sm', disabled: busy === 'sending', onClick: () => void send(running) },
+                  { variant: 'primary', size: 'sm', disabled: busy === 'sending', onClick: () => void send('now') },
                   t(running ? 'restartAnyway' : 'restartConfirm'),
                 ),
               ),

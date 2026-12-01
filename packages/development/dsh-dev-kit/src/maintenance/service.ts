@@ -12,7 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { RestartMethodName, IdleRestartConfig } from './config.js'
 import { describeTopology, type LaunchTopology } from './topology.js'
 import { describeAction, planRestart, type RestartAction } from './ladder.js'
-import { evaluateIdle, type IdleSignals, type IdleVerdict } from './idle.js'
+import { evaluateDrain, evaluateIdle, type IdleSignals, type IdleVerdict } from './idle.js'
 import { decide, type Decision, type DecisionState } from './state.js'
 import { localClock } from './window.js'
 import { describeTiming, occurrenceWindow, validateTiming, type OccurrenceWindow } from './timing.js'
@@ -31,6 +31,12 @@ const MANUAL_RESTART_DELAY_MS = 150
  * `wait: plan-pending` until the Host is restarted by hand.
  */
 const RESTART_WATCHDOG_MS = 60_000
+/**
+ * Poll spacing while a manual restart waits for running work to finish. Short enough that the
+ * restart follows the last turn within a couple of seconds, cheap enough to keep polling: one
+ * tick reads the in-memory Agent and job registries and never touches the OS.
+ */
+const WAIT_POLL_MS = 2_000
 
 /** Everything irreversible or clock-dependent, injected so tests stay inert. */
 export interface MaintenanceRuntime {
@@ -55,8 +61,17 @@ export type CheckTrigger = 'startup' | 'timer' | 'manual'
 
 /** Outcome of an explicit restart request. */
 export type RestartRequestResult =
-  | { ok: true; planId: string; action: string }
+  | { ok: true; kind: 'restart'; planId: string; action: string }
+  | { ok: true; kind: 'waiting'; action: string; reasons: string[] }
   | { ok: false; code: 'config' | 'refused' | 'busy' | 'plan-failed'; reason: string }
+
+/** What an explicit request asks for; both flags off is a plain "restart now, refuse if busy". */
+export interface RestartRequest {
+  /** Interrupt running work instead of reporting `busy`. */
+  force: boolean
+  /** Defer the restart until running turns and background jobs finish. */
+  wait: boolean
+}
 
 export interface MaintenanceStatus {
   schemaVersion: 1
@@ -75,6 +90,8 @@ export interface MaintenanceStatus {
   nextCheckAt: string | null
   lastDecision: { action: string; reason: string } | null
   lastRestart: { planId: string; startedAt: string; status: string } | null
+  /** A manual restart armed to follow running work, or null when none is waiting. */
+  wait: { armedAt: string; action: string; busy: string[] } | null
 }
 
 interface JobsLike {
@@ -153,6 +170,10 @@ export class IdleRestartService {
   private lastRestart: { planId: string; startedAt: string; status: string } | undefined
   /** Committed restart awaiting an effect; released on failure, never on success. */
   private pendingRestart: { planId: string; release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
+  /** Manual restart waiting for running work to finish; cleared when it fires or is cancelled. */
+  private pendingWait:
+    | { armedAt: number; action: RestartAction; busy: string[]; timer: ReturnType<typeof setTimeout> }
+    | undefined
   private stopped = false
   private readonly journal: MaintenanceJournal
 
@@ -237,6 +258,7 @@ export class IdleRestartService {
   dispose(): void {
     this.stopped = true
     this.stop()
+    this.clearWait()
     if (this.pendingRestart !== undefined) this.abandon(this.pendingRestart.planId, 'disposed')
   }
 
@@ -475,11 +497,12 @@ export class IdleRestartService {
    *
    * The window, grace, cooldown, daily cap, `enabled` and `dryRun` do not gate an explicit
    * request: the user asked for this restart. Topology refusals still apply, and running work
-   * needs `force` so a click cannot silently interrupt a turn.
-   * @param force - allow the restart while Agents, jobs or terminals are busy.
-   * @returns the accepted plan, or the refusal a caller must show instead of restarting.
+   * needs a decision rather than a click that silently interrupts a turn: `force` interrupts it,
+   * `wait` defers the restart until it finishes.
+   * @param request - `force` accepts interrupting running work; `wait` defers the restart.
+   * @returns the accepted plan, the armed wait, or the refusal a caller must show instead.
    */
-  async requestRestart(force: boolean): Promise<RestartRequestResult> {
+  async requestRestart(request: RestartRequest): Promise<RestartRequestResult> {
     if (this.configError !== undefined) return { ok: false, code: 'config', reason: this.configError }
     const now = this.runtime.now()
     const topology = await this.currentTopology()
@@ -500,13 +523,21 @@ export class IdleRestartService {
     if (action.method === 'refuse') return { ok: false, code: 'refused', reason: action.reason }
 
     const signals = await this.gatherSignals(now)
+    // A wait covers turns and background jobs only; open terminals are not work in flight, so
+    // they never arm one. When nothing is in flight the wait is already satisfied and falls
+    // through to the ordinary immediate path.
+    const drain = evaluateDrain(signals)
+    if (!drain.drained && request.wait) return this.armWait(now, action, drain.reasons)
+
     const idle = evaluateIdle(signals, {
       countJobs: this.config.countJobsAsBusy,
       countTerminals: this.config.countTerminalsAsBusy,
       skipIfScheduledWithinMs: this.config.skipIfScheduledWithinMinutes,
     })
-    if (!idle.idle && !force) return { ok: false, code: 'busy', reason: idle.reasons.join(',') }
+    if (!idle.idle && !request.force) return { ok: false, code: 'busy', reason: idle.reasons.join(',') }
 
+    // An immediate restart supersedes a wait that is still armed.
+    this.clearWait()
     const planId = await this.writePlan({
       now,
       action,
@@ -522,7 +553,155 @@ export class IdleRestartService {
     setTimeout(() => {
       this.perform(action, identity, planId)
     }, MANUAL_RESTART_DELAY_MS).unref?.()
-    return { ok: true, planId, action: describeAction(action) }
+    return { ok: true, kind: 'restart', planId, action: describeAction(action) }
+  }
+
+  /**
+   * Arm a deferred restart instead of interrupting running work.
+   *
+   * The wait lives in memory on purpose: a Host that restarts for any other reason has already
+   * delivered what the wait asked for, and a persisted wait would fire into a fresh process that
+   * has nothing left to wait for.
+   * @param now - clock reading the wait is armed at.
+   * @param action - the plan computed for this request; re-planned when it fires.
+   * @param reasons - the work still running, reported to the caller and the status route.
+   */
+  private armWait(now: number, action: RestartAction, reasons: readonly string[]): RestartRequestResult {
+    this.clearWait()
+    const timer = setTimeout(() => void this.pollWait(), WAIT_POLL_MS)
+    timer.unref?.()
+    this.pendingWait = { armedAt: now, action, busy: [...reasons], timer }
+    this.ctx.logger.info(`Dev Kit manual restart waiting for running work: ${reasons.join(',') || 'none'}`)
+    void this.journal
+      .appendDecision(`${new Date(now).toISOString()} wait manual-restart ${reasons.join(',') || '-'}`)
+      .catch(() => undefined)
+    return { ok: true, kind: 'waiting', action: describeAction(action), reasons: [...reasons] }
+  }
+
+  /**
+   * Withdraw an armed deferred restart.
+   *
+   * Idempotent: cancelling after the wait fired, or when none was armed, reports `false` instead
+   * of failing, so a stale page cannot turn "already restarted" into an error.
+   * @returns whether an armed wait was withdrawn.
+   */
+  cancelWait(): boolean {
+    if (!this.clearWait()) return false
+    this.ctx.logger.info('Dev Kit manual restart wait cancelled')
+    void this.journal
+      .appendDecision(`${new Date(this.runtime.now()).toISOString()} cancelled manual-restart-wait`)
+      .catch(() => undefined)
+    return true
+  }
+
+  /** Drop the armed wait, if any; the timer is the only thing that can still act on it. */
+  private clearWait(): boolean {
+    const wait = this.pendingWait
+    if (wait === undefined) return false
+    clearTimeout(wait.timer)
+    this.pendingWait = undefined
+    return true
+  }
+
+  /** Only what a deferred restart must outlive; cheap enough to read every couple of seconds. */
+  private drainSignals(): Pick<IdleSignals, 'runningAgents' | 'runningJobs'> {
+    const agents = this.ctx.get('agents')?.list() ?? []
+    return {
+      runningAgents: agents.filter((agent) => agent.status === 'running').length,
+      runningJobs: this.config.countJobsAsBusy ? countRunningJobs(this.ctx) : 0,
+    }
+  }
+
+  private scheduleWaitPoll(): void {
+    const wait = this.pendingWait
+    if (wait === undefined) return
+    clearTimeout(wait.timer)
+    const timer = setTimeout(() => void this.pollWait(), WAIT_POLL_MS)
+    timer.unref?.()
+    wait.timer = timer
+  }
+
+  /** One wait tick: keep waiting while work is in flight, restart once it is not. */
+  private async pollWait(): Promise<void> {
+    const wait = this.pendingWait
+    if (wait === undefined || this.stopped) return
+    try {
+      const drain = evaluateDrain(this.drainSignals())
+      if (drain.drained) {
+        await this.fireWait()
+        return
+      }
+      wait.busy = [...drain.reasons]
+      this.scheduleWaitPoll()
+    } catch {
+      // A failed read is not evidence that the work finished: try again instead of restarting.
+      this.ctx.logger.warn('Dev Kit manual restart wait check failed')
+      this.scheduleWaitPoll()
+    }
+  }
+
+  /**
+   * Act on a wait whose work has finished.
+   *
+   * The ladder is re-planned here instead of reused from arm time: the launch topology and the
+   * `method` setting can both change while a long turn runs, and restarting through a stale plan
+   * is the failure the ladder exists to prevent.
+   */
+  private async fireWait(): Promise<void> {
+    const wait = this.pendingWait
+    if (wait === undefined) return
+    const now = this.runtime.now()
+    // The wait stays armed through every probe: a probe that fails must leave the restart the
+    // user asked for armed for the next tick instead of silently dropping it.
+    const topology = await this.currentTopology()
+    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
+    const effectiveTopology: LaunchTopology =
+      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
+    const identity = this.runtime.identity()
+    const action = planRestart({
+      topology: effectiveTopology,
+      method: this.config.method,
+      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
+      restartDelaySeconds: this.config.restartDelaySeconds,
+      pid: identity.pid,
+      execPath: identity.execPath,
+      argv: identity.argv,
+    })
+    this.lastAction = action
+    if (action.method === 'refuse') {
+      this.clearWait()
+      this.ctx.logger.warn(`Dev Kit manual restart wait dropped: ${action.reason}`)
+      void this.journal
+        .appendDecision(
+          `${new Date(now).toISOString()} dropped manual-restart-wait ${action.reason.replace(/\s+/g, '_')}`,
+        )
+        .catch(() => undefined)
+      return
+    }
+    // A turn can start between the poll and this point; the maintenance claim is the real gate,
+    // and a lost race means the work is still running, so the wait simply continues.
+    const claims = this.config.holdMaintenance ? await this.claimAgents() : { ok: true, release: () => {} }
+    if (!claims.ok) {
+      this.armWait(now, action, ['agent-running'])
+      return
+    }
+    const signals = await this.gatherSignals(now)
+    const planId = await this.writePlan({
+      now,
+      action,
+      topology,
+      signals,
+      trigger: 'manual',
+      windowLabel: 'manual-wait',
+    })
+    if (planId === undefined) {
+      claims.release()
+      this.clearWait()
+      return
+    }
+    this.clearWait()
+    this.commitRestartState(planId, now, null, claims.release)
+    this.perform(action, identity, planId)
   }
 
   private async writePlan(input: {
@@ -685,7 +864,8 @@ export class IdleRestartService {
    *
    * The launch topology is classified on first read and cached, so a freshly restarted Host can
    * explain what it would do before its first scheduled check. The planned action is derived
-   * from that topology without probing a service manager, which keeps a page read cheap.
+   * from that topology without probing a service manager, which keeps a page read cheap. An
+   * armed deferred restart is reported too, so the page can show it and offer to withdraw it.
    */
   async status(): Promise<MaintenanceStatus> {
     const now = this.runtime.now()
@@ -738,6 +918,14 @@ export class IdleRestartService {
       lastDecision:
         this.lastDecision === undefined ? null : { action: this.lastDecision.action, reason: this.lastDecision.reason },
       lastRestart: this.lastRestart === undefined ? null : { ...this.lastRestart },
+      wait:
+        this.pendingWait === undefined
+          ? null
+          : {
+              armedAt: new Date(this.pendingWait.armedAt).toISOString(),
+              action: describeAction(this.pendingWait.action),
+              busy: [...this.pendingWait.busy],
+            },
     }
   }
 }

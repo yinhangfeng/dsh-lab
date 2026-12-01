@@ -274,7 +274,7 @@ describe('restart-now control', () => {
     await flush()
     expect(fetchMock).toHaveBeenLastCalledWith(
       'https://host/proxy/dev-kit/api/maintenance/restart',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ force: false }) }),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ force: false, wait: false }) }),
     )
     // Accepted: the dialog closes at once and the control reports the restart in progress.
     expect(contents(open())).not.toContain('Restart the Host now?')
@@ -287,6 +287,91 @@ describe('restart-now control', () => {
     expect(elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Restart now')!.props.disabled).toBe(
       false,
     )
+    driver.dispose()
+  })
+  it('defers the restart to the end of running work and lets the wait be withdrawn', async () => {
+    const driver = hookDriver(),
+      { client, window: host } = await loadClient(driver.react)
+    let armed = false
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/restart/cancel')) {
+        armed = false
+        return { ok: true, status: 200, json: async () => ({ ok: true, cancelled: true }) }
+      }
+      if (url.endsWith('/restart')) {
+        armed = true
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({
+            ok: true,
+            kind: 'waiting',
+            action: 'systemd restart dsh.service (user)',
+            reasons: ['agent-running'],
+          }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          topology: 'systemd user unit dsh.service',
+          wouldRestartVia: 'systemd restart dsh.service (user)',
+          idle: { idle: false, reasons: ['agent-running'] },
+          lastRestart: null,
+          wait: armed
+            ? {
+                armedAt: '2026-12-01T11:00:00.000Z',
+                action: 'systemd restart dsh.service (user)',
+                busy: ['agent-running'],
+              }
+            : null,
+        }),
+      }
+    })
+    host.fetch = fetchMock
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, revision: 3, value: {} }),
+      subscribe: () => () => {},
+      mutate: vi.fn(async () => true),
+    }
+    const props = { form, t: (key: string) => client.__pure.text.en[key] ?? key }
+    const open = () => expandedGroup(() => driver.render(client.DevKitSettings, props), 'idle-restart')
+    open()
+    await flush()
+
+    elements(open())
+      .find((e) => e.type === 'Button' && contents(e) === 'Restart now')!
+      .props.onClick()
+    await flush()
+    // Busy Host: the confirmation offers a third choice instead of only force or cancel.
+    expect(contents(open())).toContain('Work is running: agent-running')
+    const wait = elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Wait for the work to finish')
+    expect(wait).toBeDefined()
+    expect(elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Restart anyway')).toBeDefined()
+
+    wait!.props.onClick()
+    await flush()
+    // The control re-reads the status right after arming, so the POST is not the last call.
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://host/proxy/dev-kit/api/maintenance/restart',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ force: false, wait: true }) }),
+    )
+    // Armed on the Host: the control reports the wait and offers to withdraw it.
+    expect(contents(open())).toContain('Waiting for work to finish')
+    expect(contents(open())).toContain('Restarts as soon as nothing is running. Still running: agent-running')
+    const withdraw = elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Cancel the wait')
+    expect(withdraw).toBeDefined()
+
+    withdraw!.props.onClick()
+    await flush()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://host/proxy/dev-kit/api/maintenance/restart/cancel',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    // Withdrawn: nothing is pending any more, so the control returns to a plain restart.
+    expect(contents(open())).toContain('Restart now')
+    expect(contents(open())).not.toContain('Still running:')
     driver.dispose()
   })
   it('keeps the manual restart available while the schedule is off', async () => {

@@ -1738,9 +1738,20 @@ keeps polling inside it, and gives up when it closes.
 The same group carries a **Restart now** control: it asks for confirmation, shows the detected
 launch topology, and posts to the owner-only `POST /dev-kit/api/maintenance/restart`. An explicit
 request ignores the schedule, grace, cooldown, daily cap, `enabled` and `dryRun`, because the click is
-the decision; ladder refusals still apply, and a running Agent/job/terminal needs a second,
-explicit “Restart anyway” (`force`) so a click cannot silently interrupt a turn. The write-ahead
-plan records `trigger: manual` beside scheduled decisions.
+the decision; ladder refusals still apply. When work is running the confirmation offers a choice
+rather than only a second click: **Wait for the work to finish** (`{"wait":true}`) answers 202 with
+`kind: "waiting"` and arms a restart that fires once no turn and no background job is in flight,
+while **Restart anyway** (`{"force":true}`) interrupts the work now. `force` and `wait` together are
+refused as contradictory.
+
+A wait covers turns and background jobs only. An open terminal is a session rather than a task, so
+counting it would postpone the restart for as long as the tab stays open — which reads as "the wait
+never ends" instead of "the wait is working". An armed wait is reported by the status route as
+`wait` and withdrawn with `POST /dev-kit/api/maintenance/restart/cancel`, which is idempotent:
+`{"cancelled":false}` means there was nothing left to withdraw, not that the cancel failed. The wait
+lives in memory, so a Host that restarts for any other reason has already delivered what the wait
+asked for. The write-ahead plan records `trigger: manual` beside scheduled decisions, and a restart
+that follows a wait records `window: manual-wait`.
 
 Every field below is editable in **Settings → DevKit** under “Idle restart” and “Idle restart
 limits”. The row is declared volatile, so a saved change is committed into the running plugin and

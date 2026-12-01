@@ -25,6 +25,7 @@ const status: MaintenanceStatus = {
   nextCheckAt: null,
   lastDecision: null,
   lastRestart: null,
+  wait: null,
 }
 
 describe('maintenance status tool', () => {

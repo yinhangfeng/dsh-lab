@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  MAINTENANCE_CANCEL_ROUTE,
   MAINTENANCE_RESTART_ROUTE,
   MAINTENANCE_ROUTE,
+  maintenanceCancelRoute,
   maintenanceRestartRoute,
   maintenanceRoute,
 } from '../../src/maintenance/routes.js'
@@ -25,6 +27,7 @@ const status: MaintenanceStatus = {
   nextCheckAt: '2026-11-21T03:05:00.000Z',
   lastDecision: { action: 'restart', reason: 'idle-window' },
   lastRestart: null,
+  wait: null,
 }
 
 async function request(method = 'GET', principal = 'owner', rejection?: 401 | 403) {
@@ -80,7 +83,13 @@ describe('manual restart route', () => {
         ? { peer: { principal: { kind: options.principal ?? 'owner' } } }
         : { rejection: options.rejection }
     const requestRestart = vi.fn(
-      async () => options.result ?? { ok: true as const, planId: 'p1', action: 'systemd restart dsh.service (user)' },
+      async () =>
+        options.result ?? {
+          ok: true as const,
+          kind: 'restart' as const,
+          planId: 'p1',
+          action: 'systemd restart dsh.service (user)',
+        },
     )
     const listeners: Record<string, (value?: unknown) => void> = {}
     const request = {
@@ -104,7 +113,7 @@ describe('manual restart route', () => {
   it('restarts the owner only, through POST only', async () => {
     const accepted = await post({ body: '{}' })
     expect(accepted.response.writeHead.mock.calls[0]?.[0]).toBe(202)
-    expect(accepted.requestRestart).toHaveBeenCalledWith(false)
+    expect(accepted.requestRestart).toHaveBeenCalledWith({ force: false, wait: false })
 
     for (const rejection of [401, 403] as const) {
       const refused = await post({ rejection })
@@ -120,17 +129,24 @@ describe('manual restart route', () => {
     expect(get.requestRestart).not.toHaveBeenCalled()
   })
 
-  it('accepts an empty or explicit body and forwards force', async () => {
+  it('accepts an empty or explicit body and forwards force and wait', async () => {
     const empty = await post()
     expect(empty.response.writeHead.mock.calls[0]?.[0]).toBe(202)
-    expect(empty.requestRestart).toHaveBeenCalledWith(false)
+    expect(empty.requestRestart).toHaveBeenCalledWith({ force: false, wait: false })
 
     const forced = await post({ body: '{"force":true}' })
-    expect(forced.requestRestart).toHaveBeenCalledWith(true)
+    expect(forced.requestRestart).toHaveBeenCalledWith({ force: true, wait: false })
+
+    const deferred = await post({
+      body: '{"wait":true}',
+      result: { ok: true, kind: 'waiting', action: 'systemd restart dsh.service (user)', reasons: ['agent-running'] },
+    })
+    expect(deferred.requestRestart).toHaveBeenCalledWith({ force: false, wait: true })
+    expect(deferred.response.writeHead.mock.calls[0]?.[0]).toBe(202)
   })
 
   it('rejects malformed, oversized and mistyped bodies before any restart', async () => {
-    for (const body of ['{', '[]', '{"force":"yes"}']) {
+    for (const body of ['{', '[]', '{"force":"yes"}', '{"wait":"yes"}', '{"force":true,"wait":true}']) {
       const refused = await post({ body })
       expect(refused.response.writeHead.mock.calls[0]?.[0]).toBe(400)
       expect(refused.requestRestart).not.toHaveBeenCalled()
@@ -151,5 +167,51 @@ describe('manual restart route', () => {
 
   it('exposes the restart path next to the read route', () => {
     expect(MAINTENANCE_RESTART_ROUTE).toBe(`${MAINTENANCE_ROUTE}/restart`)
+  })
+})
+
+describe('manual restart cancel route', () => {
+  async function post(
+    options: { method?: string; principal?: string; rejection?: 401 | 403; cancelled?: boolean } = {},
+  ) {
+    const response = { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() }
+    const admission =
+      options.rejection === undefined
+        ? { peer: { principal: { kind: options.principal ?? 'owner' } } }
+        : { rejection: options.rejection }
+    const cancelWait = vi.fn(() => options.cancelled ?? true)
+    const request = { method: options.method ?? 'POST', headers: {}, resume: vi.fn() }
+    await maintenanceCancelRoute({ admit: () => admission } as never, cancelWait)(request as never, response as never)
+    return { response, cancelWait }
+  }
+
+  it('withdraws an armed wait for the owner, over POST only', async () => {
+    const withdrawn = await post()
+    expect(withdrawn.response.writeHead.mock.calls[0]?.[0]).toBe(200)
+    expect(withdrawn.cancelWait).toHaveBeenCalled()
+    expect(JSON.parse(withdrawn.response.end.mock.calls[0]?.[0] as string)).toEqual({ ok: true, cancelled: true })
+
+    for (const rejection of [401, 403] as const) {
+      const refused = await post({ rejection })
+      expect(refused.response.writeHead).toHaveBeenCalledWith(rejection)
+      expect(refused.cancelWait).not.toHaveBeenCalled()
+    }
+    const peer = await post({ principal: 'viewer' })
+    expect(peer.response.writeHead).toHaveBeenCalledWith(403)
+    expect(peer.cancelWait).not.toHaveBeenCalled()
+
+    const get = await post({ method: 'GET' })
+    expect(get.response.writeHead).toHaveBeenCalledWith(405, { Allow: 'POST' })
+    expect(get.cancelWait).not.toHaveBeenCalled()
+  })
+
+  it('answers 200 when nothing was armed, so a stale page cannot get stuck', async () => {
+    const idle = await post({ cancelled: false })
+    expect(idle.response.writeHead.mock.calls[0]?.[0]).toBe(200)
+    expect(JSON.parse(idle.response.end.mock.calls[0]?.[0] as string)).toEqual({ ok: true, cancelled: false })
+  })
+
+  it('exposes the cancel path under the restart route', () => {
+    expect(MAINTENANCE_CANCEL_ROUTE).toBe(`${MAINTENANCE_RESTART_ROUTE}/cancel`)
   })
 })

@@ -498,7 +498,7 @@ describe('IdleRestartService', () => {
     const dir = await directory()
     const fake = runtime({ now: () => Date.parse('2026-11-21T12:00:00+08:00') })
     const subject = service(context(), fake, dir, { dryRun: true, enabled: false })
-    const result = await subject.requestRestart(false)
+    const result = await subject.requestRestart({ force: false, wait: false })
     expect(result).toMatchObject({ ok: true, action: 'systemd restart dsh.service (user)' })
     // The manual path is the user's explicit intent: no window, no dry run, plan still written.
     await new Promise((resolve) => setTimeout(resolve, 200))
@@ -512,17 +512,186 @@ describe('IdleRestartService', () => {
     const dir = await directory()
     const fake = runtime()
     const subject = service(context({ agents: [agent('running')] }), fake, dir)
-    await expect(subject.requestRestart(false)).resolves.toEqual({
+    await expect(subject.requestRestart({ force: false, wait: false })).resolves.toEqual({
       ok: false,
       code: 'busy',
       reason: 'agent-running',
     })
     await expect(readdir(join(dir, 'plans')).catch(() => [])).resolves.toEqual([])
 
-    const forced = await subject.requestRestart(true)
+    const forced = await subject.requestRestart({ force: true, wait: false })
     expect(forced.ok).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(fake.spawned).toHaveLength(1)
+  })
+
+  it('defers a manual restart to the end of running work and reports the wait', async () => {
+    vi.useFakeTimers()
+    const dir = await directory()
+    const fake = runtime()
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, dir)
+    try {
+      const armed = await subject.requestRestart({ force: false, wait: true })
+      expect(armed).toEqual({
+        ok: true,
+        kind: 'waiting',
+        action: 'systemd restart dsh.service (user)',
+        reasons: ['agent-running'],
+      })
+      // Nothing is written yet: the plan belongs to the moment the restart is committed.
+      await expect(readdir(join(dir, 'plans')).catch(() => [])).resolves.toEqual([])
+      expect((await subject.status()).wait).toMatchObject({ busy: ['agent-running'] })
+
+      // Still running: the wait holds instead of restarting on a guess.
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fake.spawned).toEqual([])
+      expect((await subject.status()).wait).toMatchObject({ busy: ['agent-running'] })
+
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(2_000)
+      // The write-ahead plan is a real file write; let it land before asserting the effect.
+      await vi.waitFor(() => expect(fake.spawned).toHaveLength(1))
+      expect((await subject.status()).wait).toBeNull()
+      const pending = await new MaintenanceJournal(dir).readPendingPlan()
+      expect(pending?.decision).toMatchObject({ trigger: 'manual', window: 'manual-wait' })
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('withdraws an armed wait without restarting, and withdraws nothing twice', async () => {
+    vi.useFakeTimers()
+    const fake = runtime()
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      expect(subject.cancelWait()).toBe(true)
+      expect((await subject.status()).wait).toBeNull()
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fake.spawned).toEqual([])
+      // Cancelling again is not an error: there is simply nothing left to withdraw.
+      expect(subject.cancelWait()).toBe(false)
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets an immediate restart supersede an armed wait', async () => {
+    vi.useFakeTimers()
+    const fake = runtime()
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      await expect(subject.requestRestart({ force: true, wait: false })).resolves.toMatchObject({
+        ok: true,
+        kind: 'restart',
+      })
+      expect((await subject.status()).wait).toBeNull()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(fake.spawned).toHaveLength(1)
+      // The withdrawn wait must not fire a second restart later.
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fake.spawned).toHaveLength(1)
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a wait whose plan is refused at the moment it fires', async () => {
+    vi.useFakeTimers()
+    const fake = runtime()
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      // The method can change while a long turn runs; the ladder is re-planned, not replayed.
+      ;(subject as unknown as { reconfigure(next: Partial<IdleRestartConfig>): void }).reconfigure({ method: 'off' })
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fake.spawned).toEqual([])
+      expect((await subject.status()).wait).toBeNull()
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps waiting when a turn starts before the maintenance claim is taken', async () => {
+    vi.useFakeTimers()
+    const fake = runtime()
+    const racing = agent('running')
+    racing.runMaintenance.mockImplementation(() => {
+      throw new Error('busy')
+    })
+    const subject = service(context({ agents: [racing] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      racing.status = 'idle'
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fake.spawned).toEqual([])
+      // The claim is the real gate; losing it means the work is still running.
+      expect((await subject.status()).wait).toMatchObject({ busy: ['agent-running'] })
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps waiting when the probe before the restart fails', async () => {
+    vi.useFakeTimers()
+    let probes = 0
+    const fake = runtime({
+      scope: async () => {
+        probes += 1
+        if (probes > 1) throw new Error('probe-failed')
+        return 'user'
+      },
+    })
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(2_000)
+      // A failed read is not evidence that the work finished.
+      expect(fake.spawned).toEqual([])
+      expect((await subject.status()).wait).not.toBeNull()
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never arms a wait on work that cannot finish by waiting', async () => {
+    const fake = runtime()
+    const subject = service(context({ agents: [agent('idle')], terminals: 1 }), fake, await directory())
+    // An open terminal is busy for a restart, but it is not a task that will end on its own.
+    await expect(subject.requestRestart({ force: false, wait: true })).resolves.toEqual({
+      ok: false,
+      code: 'busy',
+      reason: 'terminals-live',
+    })
+    expect((await subject.status()).wait).toBeNull()
+    subject.dispose()
+  })
+
+  it('counts a running background job as work to wait for', async () => {
+    const fake = runtime()
+    const subject = service(context({ jobs: [{ status: 'running' }] }), fake, await directory())
+    await expect(subject.requestRestart({ force: false, wait: true })).resolves.toMatchObject({
+      ok: true,
+      kind: 'waiting',
+      reasons: ['jobs-running'],
+    })
+    subject.dispose()
   })
 
   it('reports ladder and configuration refusals for a manual restart', async () => {
@@ -531,14 +700,18 @@ describe('IdleRestartService', () => {
       runtime({ topology: async () => ({ kind: 'unknown-supervisor', parent: 'acme' }) }),
       await directory(),
     )
-    await expect(unknown.requestRestart(true)).resolves.toEqual({
+    await expect(unknown.requestRestart({ force: true, wait: false })).resolves.toEqual({
       ok: false,
       code: 'refused',
       reason: 'unknown-supervisor:acme',
     })
 
     const off = service(context(), runtime(), await directory(), { method: 'off' })
-    await expect(off.requestRestart(true)).resolves.toMatchObject({ ok: false, code: 'refused', reason: 'method-off' })
+    await expect(off.requestRestart({ force: true, wait: false })).resolves.toMatchObject({
+      ok: false,
+      code: 'refused',
+      reason: 'method-off',
+    })
 
     const broken = service(context(), runtime(), await directory(), {
       timing: {
@@ -552,7 +725,10 @@ describe('IdleRestartService', () => {
         timeZone: '',
       },
     })
-    await expect(broken.requestRestart(true)).resolves.toMatchObject({ ok: false, code: 'config' })
+    await expect(broken.requestRestart({ force: true, wait: false })).resolves.toMatchObject({
+      ok: false,
+      code: 'config',
+    })
   })
 
   it('waits for the grace period before restarting', async () => {

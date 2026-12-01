@@ -13,7 +13,14 @@ declare module '@deepseek-ai/cordis' {
 }
 import { IdleRestartConfig } from './config.js'
 import { IdleRestartService, type MaintenanceRuntime } from './service.js'
-import { MAINTENANCE_RESTART_ROUTE, MAINTENANCE_ROUTE, maintenanceRestartRoute, maintenanceRoute } from './routes.js'
+import {
+  MAINTENANCE_CANCEL_ROUTE,
+  MAINTENANCE_RESTART_ROUTE,
+  MAINTENANCE_ROUTE,
+  maintenanceCancelRoute,
+  maintenanceRestartRoute,
+  maintenanceRoute,
+} from './routes.js'
 import { registerMaintenanceTool } from './tool.js'
 import { execveSelf, gatherTopology, probeListening, probeSystemdScope, spawnDetached } from './probes.js'
 
@@ -33,9 +40,17 @@ export {
   type CheckTrigger,
   type MaintenanceRuntime,
   type MaintenanceStatus,
+  type RestartRequest,
   type RestartRequestResult,
 } from './service.js'
-export { MAINTENANCE_RESTART_ROUTE, MAINTENANCE_ROUTE, maintenanceRestartRoute, maintenanceRoute } from './routes.js'
+export {
+  MAINTENANCE_CANCEL_ROUTE,
+  MAINTENANCE_RESTART_ROUTE,
+  MAINTENANCE_ROUTE,
+  maintenanceCancelRoute,
+  maintenanceRestartRoute,
+  maintenanceRoute,
+} from './routes.js'
 export { MAINTENANCE_TOOL, registerMaintenanceTool } from './tool.js'
 export {
   classifyTopology,
@@ -46,7 +61,15 @@ export {
   type TopologyInput,
 } from './topology.js'
 export { planRestart, describeAction, systemdRestartArgv, type RestartAction, type RestartPlanInput } from './ladder.js'
-export { evaluateIdle, type IdlePolicy, type IdleSignals, type IdleVerdict } from './idle.js'
+export {
+  evaluateDrain,
+  evaluateIdle,
+  type DrainReason,
+  type DrainVerdict,
+  type IdlePolicy,
+  type IdleSignals,
+  type IdleVerdict,
+} from './idle.js'
 export { decide, type Decision, type DecisionPolicy, type DecisionState } from './state.js'
 export { isValidTimeZone, localClock, parseClock, sameLocalDay } from './window.js'
 export { MaintenanceJournal, planIdFor, type MaintenanceRecord } from './journal.js'
@@ -115,9 +138,18 @@ export async function integrateMaintenance(
       ctx.webServer.register({
         kind: 'exact',
         path: MAINTENANCE_RESTART_ROUTE,
-        handler: maintenanceRestartRoute(ctx.connection, (force) => service.requestRestart(force)),
+        handler: maintenanceRestartRoute(ctx.connection, (request) => service.requestRestart(request)),
       }),
     'dev-kit: maintenance restart route',
+  )
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: MAINTENANCE_CANCEL_ROUTE,
+        handler: maintenanceCancelRoute(ctx.connection, () => service.cancelWait()),
+      }),
+    'dev-kit: maintenance restart cancel route',
   )
   registerMaintenanceTool(ctx, () => service.status())
   await service.start()

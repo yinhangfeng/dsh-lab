@@ -31,6 +31,32 @@ export interface IdleVerdict {
   reasons: IdleReason[]
 }
 
+/** Work a deferred restart must outlive; a narrower set than `IdleReason`. */
+export type DrainReason = 'agent-running' | 'jobs-running'
+
+export interface DrainVerdict {
+  /** No turn and no background job is in flight. */
+  drained: boolean
+  reasons: DrainReason[]
+}
+
+/**
+ * Judge whether the work a deferred restart promised to wait for has finished.
+ *
+ * Only turns and background jobs count. A live terminal is a session that stays open for as
+ * long as the user leaves it open, so including it would postpone the restart indefinitely and
+ * quietly turn "restart when the current task ends" into "never restart". An imminent Schedule
+ * delivery is likewise not work that is running right now.
+ * @param signals - live counts; the caller applies `countJobsAsBusy` while gathering them.
+ * @returns the verdict plus every reason still holding the restart back.
+ */
+export function evaluateDrain(signals: Pick<IdleSignals, 'runningAgents' | 'runningJobs'>): DrainVerdict {
+  const reasons: DrainReason[] = []
+  if (signals.runningAgents > 0) reasons.push('agent-running')
+  if (signals.runningJobs > 0) reasons.push('jobs-running')
+  return { drained: reasons.length === 0, reasons }
+}
+
 /**
  * Judge whether the Host is idle enough to restart.
  * @param signals - live counts gathered from Host services.

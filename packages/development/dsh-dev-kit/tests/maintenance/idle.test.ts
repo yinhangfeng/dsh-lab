@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateIdle, type IdlePolicy, type IdleSignals } from '../../src/maintenance/idle.js'
+import { evaluateDrain, evaluateIdle, type IdlePolicy, type IdleSignals } from '../../src/maintenance/idle.js'
 
 const POLICY: IdlePolicy = { countJobs: true, countTerminals: true, skipIfScheduledWithinMs: 15 }
 
@@ -40,5 +40,27 @@ describe('evaluateIdle', () => {
   it('treats a delivery beyond the lead time as quiet', () => {
     expect(evaluateIdle(signals({ nextScheduledInMs: 16 * 60_000 }), POLICY).idle).toBe(true)
     expect(evaluateIdle(signals({ nextScheduledInMs: 15 * 60_000 }), POLICY).idle).toBe(false)
+  })
+})
+
+describe('evaluateDrain', () => {
+  it('is drained when no turn and no job is in flight', () => {
+    expect(evaluateDrain(signals())).toEqual({ drained: true, reasons: [] })
+  })
+
+  it('reports the work a deferred restart must outlive', () => {
+    expect(evaluateDrain(signals({ runningAgents: 1 }))).toEqual({ drained: false, reasons: ['agent-running'] })
+    expect(evaluateDrain(signals({ runningAgents: 1, runningJobs: 2 }))).toEqual({
+      drained: false,
+      reasons: ['agent-running', 'jobs-running'],
+    })
+  })
+
+  // An open terminal never ends on its own, so waiting on one would silently cancel the restart.
+  it('ignores terminals and an imminent delivery, which are not work in flight', () => {
+    expect(evaluateDrain(signals({ liveTerminals: 4, nextScheduledInMs: 1_000 }))).toEqual({
+      drained: true,
+      reasons: [],
+    })
   })
 })
