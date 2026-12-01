@@ -361,15 +361,20 @@ async function atomicJSON(directory: string, target: string, value: unknown) {
 function validateStagingCleanup(target: string) {
   if (!path.basename(target).startsWith('.staging-')) throw new Error('Invalid staging cleanup target')
 }
-async function seal(directory: string) {
+/**
+ * Seals every entry inside `directory`. The directory itself is left writable because macOS rejects
+ * rename(2) on a directory the caller cannot write, so the caller seals the root once it is published.
+ */
+async function sealContents(directory: string) {
   for (const name of await readdir(directory)) {
     const target = contained(directory, path.join(directory, name))
     const stat = await lstat(target)
     if (stat.isSymbolicLink()) throw new Error('Snapshot link rejected')
-    if (stat.isDirectory()) await seal(target)
-    else if (!stat.isFile()) throw new Error('Snapshot special file rejected')
+    if (stat.isDirectory()) {
+      await sealContents(target)
+      await chmod(target, 0o555)
+    } else if (!stat.isFile()) throw new Error('Snapshot special file rejected')
   }
-  await chmod(directory, 0o555)
 }
 
 /** Recover the version associated with an exact managed resource directory, including old generations. */
@@ -1264,7 +1269,9 @@ export class RepositoryCache {
           staging,
         )
         signal.throwIfAborted()
-        await seal(staging)
+        // The staging root stays writable through the publish: macOS refuses rename(2) on a source
+        // directory whose modes deny writing, which would fail the whole sync there.
+        await sealContents(staging)
         await ordinaryDirectory(staging)
         contained(snapshots, finalRoot)
         try {
@@ -1275,6 +1282,8 @@ export class RepositoryCache {
         }
         await rename(staging, finalRoot)
         staging = null
+        // Sealed only now that the rename cannot be refused; contents were sealed in staging.
+        await chmod(finalRoot, 0o555)
         const parent = await open(snapshots, 'r')
         try {
           await parent.sync()

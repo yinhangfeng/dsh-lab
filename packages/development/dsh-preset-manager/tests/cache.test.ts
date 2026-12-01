@@ -1,7 +1,7 @@
 import type { CommandRunner } from '../src/types.js'
 import { errorCode } from '../src/types.js'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readFile, readdir, rm, writeFile, symlink, rename } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile, symlink, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { test, vi } from 'vitest'
 import {
@@ -34,6 +34,34 @@ test('one archive read replaces a subprocess per file', async () => {
   assert.equal(spawns.filter(({ argv }) => argv[1] === 'cat-file').length, 0)
   const snapshot = selection.current()
   assert.ok(snapshot?.skills[0]?.runtimeFiles.some(({ path }) => path === 'references/deep.md'))
+})
+test('a publish leaves the snapshot sealed read-only without renaming a read-only staging root', async () => {
+  const f = await cacheFixture()
+  await f.put('dsh/skills/sample/SKILL.md', skillText('sample'))
+  await f.put('dsh/skills/sample/references/deep.md', 'deep reference')
+  await f.commit('sealed publish')
+  const cache = new RepositoryCache({ ...f.options, selectedSkills: ['sample'] })
+  const snapshot = await cache.sync()
+  // macOS refuses rename(2) on a directory the caller cannot write, so sealing the staging root
+  // before the publish failed the whole sync there. The seal therefore has to land on the published
+  // root: these assertions fail if it is dropped instead of moved.
+  const root = path.dirname(snapshot.skillRoot)
+  assert.equal((await stat(root)).mode & 0o777, 0o555, 'published root must be read-only')
+  assert.equal((await stat(snapshot.skillRoot)).mode & 0o777, 0o555, 'skills root must be read-only')
+  assert.equal(
+    (await stat(path.dirname(snapshot.skills[0]!.path))).mode & 0o777,
+    0o555,
+    'skill directory must be read-only',
+  )
+  assert.equal((await stat(snapshot.metadataPath)).mode & 0o777, 0o444, 'metadata must be read-only')
+  assert.deepEqual(
+    (await readdir(path.dirname(root))).filter((name) => name.startsWith('.staging-')),
+    [],
+    'a successful publish must not leave a staging directory behind',
+  )
+  // The seal has to stay compatible with reuse: the next sync reads the published generation back
+  // instead of republishing it, so a root sealed too early or too late shows up here.
+  assert.equal((await cache.sync()).id, snapshot.id)
 })
 test('metadata cache discovers standard roots without manifest or resource reads and selections resolve one DSH bundle', async () => {
   const f = await cacheFixture()
