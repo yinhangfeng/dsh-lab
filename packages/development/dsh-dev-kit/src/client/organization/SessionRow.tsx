@@ -151,11 +151,18 @@ export interface SessionRowProps {
   readonly orderable?: boolean
   readonly now: number
   /**
-   * The Host has not delivered this row's title yet, so the name cell shows a placeholder
-   * instead of claiming the Session is untitled. Set for the first load and whenever a title
-   * that was already visible regresses (a control baseline can drop the cached projection).
+   * The Host has not delivered this row's title yet and this list has never shown one, so the
+   * name cell draws a placeholder instead of claiming the Session is untitled. Only the first
+   * load sets it: a name delivered once is kept by the list for the rest of the page, so a later
+   * regression never reaches this state.
    */
   readonly titlePending?: boolean | undefined
+  /**
+   * The name to draw, already resolved by the list: the durable title, the name this page already
+   * delivered for the Session, or the untitled / blank fallback. Resolving it in the caller keeps
+   * the row, the title filter and the drag/reorder announcements reading one rule instead of two.
+   */
+  readonly name: string
   readonly t: (key: OrganizationLocaleKey, params?: Record<string, unknown>) => string
   readonly getTriggerProps: (
     target: ContextMenuTarget | undefined,
@@ -214,6 +221,7 @@ export function SessionRow({
   orderable = true,
   now,
   titlePending = false,
+  name,
   t,
   getTriggerProps,
   renderMenuTrigger,
@@ -240,11 +248,6 @@ export function SessionRow({
   const disarmRename = useRef(() => {
     renameArmed.current = false
   }).current
-  // A blank row is the New Session affordance; an untitled Session is real history the Host
-  // has not named yet, so it reads "Untitled" instead of borrowing the Workspace folder name
-  // that `displayTitle` falls back to. While the title is still in flight the cell shows a
-  // placeholder, so a slow or regressed projection never reads as "this Session has no name".
-  const title = summary.blank ? t('newSession') : sessionTitleOf(summary) || t('untitled')
   const target = useMemo<ContextMenuTarget>(
     () => ({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.title ?? '' } }),
     [summary.id, summary.title],
@@ -297,7 +300,7 @@ export function SessionRow({
       )}
       role="treeitem"
       aria-selected={selected}
-      aria-label={`${titlePending ? t('titleLoading') : title}, ${stateLabel}${childRunning ? `, ${t('subagentsRunning', { count: runningSubagents })}` : ''}`}
+      aria-label={`${titlePending ? t('titleLoading') : name}, ${stateLabel}${childRunning ? `, ${t('subagentsRunning', { count: runningSubagents })}` : ''}`}
       aria-description={t('dragHint')}
       data-session-id={summary.id}
       tabIndex={0}
@@ -404,7 +407,7 @@ export function SessionRow({
               }
         }
       >
-        {titlePending ? <span className={css.titleSkeleton} aria-hidden="true" /> : title}
+        {titlePending ? <span className={css.titleSkeleton} aria-hidden="true" /> : name}
       </span>
       {!summary.blank && (
         <span className={css.rowResting}>
@@ -427,7 +430,7 @@ export function SessionRow({
               <button
                 type="button"
                 className={clsx(css.iconButton, css.markDone)}
-                aria-label={t('markDone', { name: title })}
+                aria-label={t('markDone', { name })}
                 disabled={disabled}
                 onClick={onAcknowledge}
               >
@@ -435,7 +438,7 @@ export function SessionRow({
               </button>
             </Tooltip>
           )}
-          {renderMenuTrigger({ target, label: t('actions', { name: title }), className: css.iconButton })}
+          {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton })}
           {/* Native order: the menu trigger leads the strip, then archive, then pin. */}
           {onToggleArchive !== undefined && (
             <Tooltip
@@ -448,7 +451,7 @@ export function SessionRow({
               <button
                 type="button"
                 className={css.iconButton}
-                aria-label={t(archived ? 'unarchiveSession' : 'archiveSession', { name: title })}
+                aria-label={t(archived ? 'unarchiveSession' : 'archiveSession', { name })}
                 disabled={disabled}
                 onClick={onToggleArchive}
               >
@@ -461,7 +464,7 @@ export function SessionRow({
               <button
                 type="button"
                 className={clsx(css.iconButton, pinned && css.pinnedAction)}
-                aria-label={t(pinned ? 'unpinSession' : 'pinSession', { name: title })}
+                aria-label={t(pinned ? 'unpinSession' : 'pinSession', { name })}
                 disabled={disabled}
                 onClick={onTogglePin}
               >

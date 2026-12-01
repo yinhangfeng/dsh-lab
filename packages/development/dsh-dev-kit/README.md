@@ -526,6 +526,18 @@ directory's basename and then to the raw id, so a category would show its Worksp
 a Session name — and a folder-name search would match every untitled Session. The title search and
 the row's accessible names follow the same field.
 
+A title is not part of the list row on the wire: the Client keeps it in a per-Session projection
+store, and every new connection generation clears all of them before re-pulling the list (installed
+Host `0.2.2-rc.5`: `handleConnected` in `@deepseek-ai/dsh-api-session-controller`). One reconnect
+therefore empties a whole page of names until the next pull fills them back in. This view remembers
+the last name it delivered for each Session and keeps showing it across that window and across a
+remount — in the row, in the title filter and in the drag/reorder announcements — so a refetch never
+turns names into placeholders or into **Untitled**; a newer title from the Host always replaces it.
+Only a Session this page never saw named shows a loading placeholder, and only until the first list
+settles. The memory is display-only, follows the Session catalog (a Session that leaves it is
+forgotten), and is never persisted: a reload re-pulls the list, which carries the rows and their
+titles together, so no cold start has rows without names.
+
 A Workspace header's options menu holds the DevKit actions (new category, organize, classification
 on/off) followed by the Workspace's own actions resolved from the shared `workspace` menu registry,
 so rename and delete appear here with the Host's own permission gate, icons and danger styling

@@ -19,6 +19,7 @@ import {
   readOrganizationDrag,
 } from '../../src/client/organization/OrganizationView.tsx'
 import { clearReclassify, requestReclassify } from '../../src/client/organization/reclassify-request.ts'
+import { clearRememberedSessionTitles } from '../../src/client/organization/title-memory.ts'
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
 import rowCss from '../../src/client/organization/session-row.module.css'
 import organizationCss from '../../src/client/organization/organization.module.css'
@@ -237,7 +238,9 @@ function harness(
     updatedAt: 1,
     retainedBy: [],
   })
-  const sessions = {
+  // A mutable binding: a test can publish a new snapshot the way the Client does when a
+  // reconnect clears the per-Session projection stores.
+  let sessions = {
     ids: ['a', 'b', 'c'],
     byId: { a: summary('a'), b: summary('b'), c: summary('c'), fallback: summary('fallback') } as Record<
       string,
@@ -440,6 +443,10 @@ function harness(
     menuDispose,
     workspaces,
     sessions,
+    /** Publish one new Session list snapshot, as the Client does on a reconnect or a pull. */
+    replaceSessions: (next: typeof sessions) => {
+      sessions = next
+    },
     summary,
     tasks,
     publishTasks,
@@ -509,13 +516,33 @@ function openBatchMenu(workspaceId = 'ws') {
   fireEvent.click(screen.getByRole('menuitem', { name: /^Organize uncategorized \(/ }))
   return view
 }
-const mount = (props: OrganizationBodyProps) =>
-  render(
-    <>
-      <input aria-label="Native search" defaultValue="kept" />
-      <OrganizationBody {...props} />
-    </>,
-  )
+// A native sibling proves the view does not steal the official search box's identity.
+const page = (props: OrganizationBodyProps) => (
+  <>
+    <input aria-label="Native search" defaultValue="kept" />
+    <OrganizationBody {...props} />
+  </>
+)
+const mount = (props: OrganizationBodyProps) => render(page(props))
+/** Re-render one mount after the harness published a new Session list snapshot. */
+const repaint = (view: ReturnType<typeof mount>, props: OrganizationBodyProps) => view.rerender(page(props))
+/**
+ * The list the Client holds right after a reconnect: it clears every per-Session projection
+ * store before re-pulling, so rows keep their identity but lose their titles for one round trip.
+ */
+const withoutTitles = (h: ReturnType<typeof harness>) =>
+  ({
+    ...h.sessions,
+    byId: Object.fromEntries(
+      Object.entries(h.sessions.byId).map(([id, summary]) => [id, { ...summary, title: undefined }]),
+    ),
+  }) as unknown as typeof h.sessions
+/** The list after the Host delivers a newer name for one Session. */
+const renamedSession = (h: ReturnType<typeof harness>, id: string, title: string) =>
+  ({
+    ...h.sessions,
+    byId: { ...h.sessions.byId, [id]: { ...h.sessions.byId[id], title } },
+  }) as unknown as typeof h.sessions
 const workspaceElement = (id = 'ws') => {
   const element = document.querySelector<HTMLElement>(`section[data-workspace-id="${id}"]`)
   if (!element) throw new Error(`Missing workspace section: ${id}`)
@@ -537,6 +564,8 @@ afterEach(() => {
   cleanup()
   for (const controller of batchControllers.splice(0)) controller.dispose()
   vi.restoreAllMocks()
+  // Delivered names outlive one mount on purpose, so one test's rows must not seed the next.
+  clearRememberedSessionTitles()
   window.localStorage.removeItem(ORGANIZATION_SORT_KEY)
   // Fold state is persisted now, so one test's explicit fold must not seed the next mount.
   window.localStorage.removeItem(ORGANIZATION_FOLDS_KEY)
@@ -1919,6 +1948,19 @@ describe('owned classified source adapter UI', () => {
     await waitFor(() => expect(row().textContent).toContain('Untitled'), { timeout: 4000 })
     expect(row().querySelector('[data-title-pending]')).toBeNull()
   })
+  it('remembers a delivered name across a remount', () => {
+    const h = harness()
+    const first = mount(h.props)
+    expect(document.querySelector('[data-row-key="session:a"]')!.textContent).toContain('Title a')
+    first.unmount()
+    // Reopening the list while the Client still has no title must not restart at a placeholder:
+    // this profile already knows the Session's name, so that name is the honest label.
+    h.replaceSessions(withoutTitles(h))
+    mount(h.props)
+    const row = document.querySelector('[data-row-key="session:a"]')!
+    expect(row.textContent).toContain('Title a')
+    expect(row.querySelector('[data-title-pending]')).toBeNull()
+  })
   it('archives from the row button and offers the native undo', async () => {
     const h = harness()
     mount(h.props)
@@ -1987,23 +2029,34 @@ describe('owned classified source adapter UI', () => {
     await waitFor(() => expect(row('b').getAttribute('aria-selected')).toBe('true'))
     expect(row('a').getAttribute('aria-selected')).toBe('false')
   })
-  it('returns a row to the placeholder when a delivered title regresses', async () => {
+  it('keeps the last delivered name when a control baseline drops it', () => {
     const h = harness()
     const view = mount(h.props)
     const row = () => document.querySelector('[data-row-key="session:a"]')!
-    await waitFor(() => expect(row().textContent).toContain('Title a'), { timeout: 4000 })
-    // A control baseline re-seeds the projection store and drops the cached title it omits.
-    h.sessions.byId.a = { ...h.summary('a'), title: undefined } as never
-    // The harness hands the same sessions object back, so the view needs a fresh identity to
-    // observe the regression the way a real snapshot update would deliver it.
-    view.rerender(
-      <OrganizationBody
-        {...h.props}
-        useSessions={((select: (value: unknown) => unknown) => select({ ...h.sessions })) as never}
-      />,
-    )
-    expect(row().querySelector('[data-title-pending]')).toBeTruthy()
+    expect(row().textContent).toContain('Title a')
+    // A control baseline re-seeds the projection store and drops the cached title it omits, so a
+    // whole page of names can vanish at once. The row keeps the name it already showed instead of
+    // falling back to a placeholder or claiming the Session has no name.
+    h.replaceSessions(withoutTitles(h))
+    repaint(view, h.props)
+    expect(row().textContent).toContain('Title a')
+    expect(row().querySelector('[data-title-pending]')).toBeNull()
     expect(row().textContent).not.toContain('Untitled')
+    // Search reads the same name as the row, so the window cannot make a listed Session vanish
+    // from a title match it had a moment ago.
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    fireEvent.change(screen.getByPlaceholderText(ORGANIZATION_COPY.en.searchPlaceholder), {
+      target: { value: 'title a' },
+    })
+    expect(document.querySelector('[data-row-key="session:a"]')).not.toBeNull()
+    fireEvent.change(screen.getByPlaceholderText(ORGANIZATION_COPY.en.searchPlaceholder), {
+      target: { value: '' },
+    })
+    // A newer name from the Host still wins over the remembered one.
+    h.replaceSessions(renamedSession(h, 'a', 'Renamed a'))
+    repaint(view, h.props)
+    expect(row().textContent).toContain('Renamed a')
+    expect(row().textContent).not.toContain('Title a')
   })
   it('stacks the draft fields under their labels and keeps the rules visible as help', () => {
     const h = harness({ status: 'ready', snapshot: { ...baseline(), taskSets: [], assignments: [] }, pending: false })

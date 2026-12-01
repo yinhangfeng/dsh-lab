@@ -17,6 +17,8 @@ function props(): SessionRowProps {
       updatedAt: 1,
       retainedBy: {},
     } as SessionRowProps['summary'],
+    // The list resolves the name; this row only draws it.
+    name: 'Task',
     status: 'idle',
     marker: 'idle',
     runningSubagents: 0,

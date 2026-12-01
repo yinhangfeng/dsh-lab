@@ -53,6 +53,7 @@ import {
   type OrganizationDropEdge,
 } from './drag.ts'
 import { organizationAssignments, organizationCatalog, organizationWorkspaceMembers, sessionTitleOf } from './model.ts'
+import { rememberedSessionTitle, recordSessionTitles } from './title-memory.ts'
 import { WorkspaceHeader } from './WorkspaceHeader.tsx'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import {
@@ -335,6 +336,13 @@ export function OrganizationBody(props: OrganizationBodyProps) {
     return props.closeOwnedMenu
   }, [enabled, props.closeOwnedMenu])
   const catalog = organizationCatalog(sessions)
+  // Remember every name this catalog delivered, and forget the Sessions it no longer holds. The
+  // Client empties its per-Session projection stores on every reconnect, so without this a whole
+  // page of names would drop back to placeholders for one list round trip and only refill after.
+  // This lives here rather than in one section: only the catalog sees every Workspace's members.
+  React.useEffect(() => {
+    recordSessionTitles([...catalog.values()].map((summary) => [summary.id, sessionTitleOf(summary)] as const))
+  }, [catalog])
   const membership = React.useMemo(
     () => organizationWorkspaceMembers(workspaces.items, catalog),
     [workspaces.items, catalog],
@@ -583,6 +591,13 @@ type ArchivedFilter = 'default' | 'show' | 'only'
 const ARCHIVED_IDS = { default: 'hide-archived', show: 'show-archived', only: 'only-archived' } as const
 const archivedVisible = (filter: ArchivedFilter, archived: boolean): boolean =>
   filter === 'default' ? !archived : filter === 'only' ? archived : true
+/**
+ * The name a row carries now: the Host's durable title, else the one this page already delivered.
+ * The row, the title filter and the drag/reorder announcements all read this, so a projection
+ * refetch cannot make a listed Session unfindable or anonymous for the length of one round trip.
+ */
+const deliveredName = (summary: SessionSummary): string =>
+  sessionTitleOf(summary) || rememberedSessionTitle(summary.id) || ''
 function WorkspaceOrganization(
   props: Omit<ListProps, 'state' | 'onRefresh' | 'onMutate' | 'blankIds'> & { workspace: WorkspaceView },
 ) {
@@ -1151,13 +1166,6 @@ function OrganizationList({
    * automatic preview itself, so a fold drops back to it without recomputing anything.
    */
   const [previewMore, setPreviewMore] = React.useState<Readonly<Record<string, number>>>({})
-  /**
-   * Titles that were already visible for a Session and then went missing. A control baseline
-   * seeds a Session's projection store from scratch and drops a cached title the block omits,
-   * so a whole list can lose its names in one step and get them back on the next frame. Such
-   * a row is "not delivered yet", not "untitled": it shows a placeholder instead.
-   */
-  const titledOnce = React.useRef<Set<string>>(new Set())
   /** Short first-load window in which a missing title is still a pending projection. */
   const [titlesSettled, setTitlesSettled] = React.useState(false)
   const epoch = React.useRef(0)
@@ -1294,7 +1302,7 @@ function OrganizationList({
         archivedVisible(archivedFilter, row.archived) &&
         (!needle ||
           contentMatches.has(row.summary.id) ||
-          (sessionTitleOf(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
+          (deliveredName(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
     )
   }, [rows, archivedFilter, query, contentMatches])
   const grouped = React.useMemo(() => {
@@ -1372,9 +1380,12 @@ function OrganizationList({
     taskSetId
       ? (snapshot?.taskSets.find((group) => group.id === taskSetId)?.name ?? t('uncategorized'))
       : t('uncategorized')
-  /** The visible label for a row: the durable title, or the untitled / blank fallback. */
+  /**
+   * The one name a row has: drawn by the row itself and spoken by its announcements, so the two
+   * can never disagree while a projection is in flight.
+   */
   const rowLabel = (row: Row): string =>
-    row.summary.blank ? t('newSession') : sessionTitleOf(row.summary) || t('untitled')
+    row.summary.blank ? t('newSession') : deliveredName(row.summary) || t('untitled')
   /** Announce only what the server accepted; a refused write keeps the previous message. */
   const announceAfter = (
     pending: Promise<boolean> | undefined | false,
@@ -1658,17 +1669,6 @@ function OrganizationList({
     // Opening only moves `unviewed` to `unacknowledged`; every other state is left alone.
     if (previous !== undefined && previous !== watched) onViewSession(previous)
   }, [watched, onViewSession])
-  // Remember every Session whose title has been visible, and forget the ones that left the
-  // list so the set cannot grow with history.
-  React.useEffect(() => {
-    const present = new Set<string>()
-    for (const row of rows) {
-      const id = row.summary.id
-      present.add(id)
-      if (sessionTitleOf(row.summary) !== '') titledOnce.current.add(id)
-    }
-    for (const id of titledOnce.current) if (!present.has(id)) titledOnce.current.delete(id)
-  }, [rows])
   // One timer per Workspace section, not one per row: a title that has not arrived within this
   // window is no longer "loading" and falls back to the localized untitled label.
   React.useEffect(() => {
@@ -1676,13 +1676,11 @@ function OrganizationList({
     return () => clearTimeout(timer)
   }, [])
   /**
-   * A row whose name has not been delivered yet. The placeholder covers the first load and any
-   * later regression; a Session the Host has never named keeps the honest "Untitled" label.
+   * A row whose name has not been delivered yet, during the first-load window only. A name this
+   * list already showed is never a placeholder again: the row keeps it until the Host delivers a
+   * newer one, and a Session the Host has never named keeps the honest "Untitled" label.
    */
-  const titlePending = (row: Row): boolean =>
-    !row.summary.blank &&
-    sessionTitleOf(row.summary) === '' &&
-    (!titlesSettled || titledOnce.current.has(row.summary.id))
+  const titlePending = (row: Row): boolean => !row.summary.blank && deliveredName(row.summary) === '' && !titlesSettled
   const directRow = (row: Row) => (
     <li key={row.summary.id} className={css.rowItem} data-row-key={`session:${row.summary.id}`}>
       <SessionRow
@@ -1698,6 +1696,7 @@ function OrganizationList({
         orderable={!!snapshot && !row.pinned}
         now={Date.now()}
         titlePending={titlePending(row)}
+        name={rowLabel(row)}
         t={t}
         getTriggerProps={(target, handlers) => useContextMenu().getTriggerProps(target, handlers)}
         renderMenuTrigger={({ target, label, className }) =>
@@ -2062,6 +2061,7 @@ function OrganizationList({
                                 orderable={!!snapshot && !row.pinned}
                                 now={now}
                                 titlePending={titlePending(row)}
+                                name={rowLabel(row)}
                                 t={t}
                                 getTriggerProps={(target, handlers) =>
                                   useContextMenu().getTriggerProps(target, handlers)
