@@ -55,6 +55,7 @@ export interface WorkspaceHeaderLabels {
   readonly classificationOn: string
   readonly classificationOff: string
   readonly countsDescription: string
+  readonly editDefaults: string
 }
 
 export interface WorkspaceHeaderProps {
@@ -71,6 +72,8 @@ export interface WorkspaceHeaderProps {
   readonly onClassificationChange: (enabled: boolean) => void
   /** Native creation remains independent of category configuration availability. */
   readonly onCreateSession?: (() => void) | undefined
+  /** Opens the Workspace's own entry defaults; absent for the synthetic bucket. */
+  readonly onEditDefaults?: (() => void) | undefined
   readonly onCreateCategory?: (() => void) | undefined
   readonly extraActions?: ReactNode
   /** The organize action lives in the menu; the panel still renders through the slot. */
@@ -120,6 +123,7 @@ export function WorkspaceHeader({
   onToggle,
   onClassificationChange,
   onCreateSession,
+  onEditDefaults,
   onCreateCategory,
   extraActions,
   organize,
@@ -234,6 +238,9 @@ export function WorkspaceHeader({
                         disabled: !canConfigure,
                       },
                     ]),
+                ...(onEditDefaults === undefined
+                  ? []
+                  : [{ id: 'edit-defaults', label: labels.editDefaults, disabled: !canConfigure }]),
                 ...(classificationConfigurable
                   ? [
                       {
@@ -266,11 +273,17 @@ export function WorkspaceHeader({
                     ]),
               ]}
               onSelect={(id) => {
-                if (id === 'new-category' || id === 'organize' || id === 'classification-toggle') {
+                if (
+                  id === 'new-category' ||
+                  id === 'organize' ||
+                  id === 'classification-toggle' ||
+                  id === 'edit-defaults'
+                ) {
                   closeMenu()
                   if (!active || !canConfigure) return
                   if (id === 'new-category') onCreateCategory?.()
                   else if (id === 'organize') organize?.open()
+                  else if (id === 'edit-defaults') onEditDefaults?.()
                   else onClassificationChange(!classificationEnabled)
                   return
                 }

@@ -48,7 +48,7 @@ the others:
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
 | Phone previous-question button | `questionJump` (true) | — |
 | Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
-| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); requires the separately installed native sidebar adapter |
+| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; requires the separately installed native sidebar adapter |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |
 | RPX (read-only) | `rpx.enabled` (true) | `rpx.stateDirectory` (empty uses `~/.stacks/rpx`) |
 | Idle-window restart | `idleRestart.enabled` (false) | schedule, limits and the explicit restart control |
@@ -532,6 +532,39 @@ so rename and delete appear here with the Host's own permission gate, icons and 
 instead of a second implementation. The shared popup is not opened: the resolution feeds this
 menu, which keeps the tab's geometry and keyboard model. A Host without the registry keeps the
 DevKit actions only, and the synthetic ungrouped bucket never receives official actions.
+
+### Entry prompt and preset
+
+A category and a Workspace can each carry an **entry prompt** and a default **Agent preset**. Starting
+a Session from a category's `+` resolves the two fields independently — the category's value first,
+then the Workspace default — and hands them to the Host's own `startSession`, so the prompt lands in
+the composer as an ordinary unsent draft and the preset composes the Session. Two configured prompts
+are never concatenated, and an unconfigured field is passed as absent, which keeps the call identical
+to the one this view made before the feature existed.
+
+The prompt is the user's own text: it is **not** part of the classifier's input. The category's
+`description` stays the field the classifier reads, and the two have different limits (4000 characters
+for a prompt, 1200 for a description).
+
+Draft conflicts follow the Host's `whenDraftExists: 'keep'`: a blank Session that already has text
+keeps it. To report that honestly rather than drop the prompt silently, the view asks the Host to
+resolve the Session first (`connectWorkspace`), prepares the draft on that exact binding through the
+public `conversation.input.requestDraftInitialization`, and reports `applied` / `kept` / `failed` in
+the list's status line. Without those two services it falls back to the atomic `startSession` call.
+
+The Workspace defaults live behind **Edit workspace** in the Workspace header menu and are editable
+with categories switched off, because they are not part of the category roster. That dialog owns only
+these two fields: the official rename and delete stay in the shared `workspace` menu.
+
+The preset roster is read from `GET /dev-kit/api/session-organization/presets` while a dialog is open;
+a Host without a preset registry answers `available: false` and the field degrades to "use the
+workspace default". A stored preset that has since disappeared or reports `broken` is still listed, and
+starting a Session with it falls back to the Host default instead of failing. primitives ships no
+textarea, so the prompt field is the package's own control (`organization.module.css`), with the same
+label and token vocabulary as the surrounding fields.
+
+The reserved ungrouped bucket draws no create control: a new Session always belongs to a Workspace, so
+its categories cannot start one.
 
 The list's status line reports outcomes, not work in progress: a write that is still in flight
 stays out of it (the surface carries `aria-busy` and its controls disable themselves), so quick

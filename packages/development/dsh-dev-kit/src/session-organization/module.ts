@@ -7,6 +7,8 @@ import { sessionOrganizationRoute, type OrganizationRoute } from './routes.js'
 import { OrganizationError, OrganizationStore, type OrganizationStoreOptions } from './store.js'
 import { isUngroupedScope, ungroupedSessionIds } from './ungrouped.js'
 import { ORGANIZATION_ROUTE } from './types.js'
+import { ORGANIZATION_PRESETS_ROUTE } from './presets-types.js'
+import { sessionOrganizationPresetsRoute, type PresetRegistryFace } from './presets-route.js'
 import { ORGANIZATION_STATE_DESCRIPTOR, ORGANIZATION_STATE_PATHS, SessionTaskStateStore } from './task-state.js'
 import { sessionOrganizationStateRoute, type OrganizationStateRoute } from './state-routes.js'
 
@@ -50,6 +52,8 @@ export async function registerSessionOrganizationData(
   const stateUnit = await backend.kv.open(ORGANIZATION_STATE_DESCRIPTOR)
   const states = new SessionTaskStateStore(stateUnit)
   let release: (() => void) | undefined
+  let releasePresets: (() => void) | undefined
+  let presetsRoute: ReturnType<typeof sessionOrganizationPresetsRoute> | undefined
   let stopReserving: (() => void) | undefined
   /** Workspace path → the category its next created Session belongs to. */
   const reserved = new Map<string, { workspaceId: string; taskSetId: string; at: number }>()
@@ -93,6 +97,11 @@ export async function registerSessionOrganizationData(
           : claimed(workspaceId, sessionId),
     })
     release = ctx.webServer.register({ kind: 'exact', path: ORGANIZATION_ROUTE, handler: route })
+    // The preset roster is optional: a Host without the registry answers available:false.
+    presetsRoute = sessionOrganizationPresetsRoute(ctx.connection, {
+      registry: () => ctx.get('agentPresets') as PresetRegistryFace | undefined,
+    })
+    releasePresets = ctx.webServer.register({ kind: 'exact', path: ORGANIZATION_PRESETS_ROUTE, handler: presetsRoute })
     stateRoute = sessionOrganizationStateRoute(ctx.connection, { states })
     for (const path of ORGANIZATION_STATE_PATHS)
       stateReleases.push(ctx.webServer.register({ ...path, handler: stateRoute }))
@@ -142,6 +151,8 @@ export async function registerSessionOrganizationData(
     await stateRoute?.dispose()
     for (const stop of stateReleases.splice(0)) stop()
     await states.close()
+    releasePresets?.()
+    await presetsRoute?.dispose()
     await route?.dispose()
     await store.close()
     throw error
@@ -155,6 +166,9 @@ export async function registerSessionOrganizationData(
     stopObserving = undefined
     route?.withdraw()
     for (const stop of stateReleases.splice(0)) stop()
+    const stopPresets = releasePresets
+    releasePresets = undefined
+    stopPresets?.()
     const stop = release
     release = undefined
     stop?.()
@@ -170,10 +184,11 @@ export async function registerSessionOrganizationData(
       // this only AFTER model consumers drain. HTTP guards already reject late
       // bodies/queued handlers, while an in-progress put remains authoritative.
       const httpDrain = route?.dispose()
+      const presetsDrain = presetsRoute?.dispose()
       const stateDrain = stateRoute?.dispose()
       const dataDrain = store.close()
       const statesDrain = states.close()
-      disposed = Promise.all([httpDrain, stateDrain, dataDrain, statesDrain]).then(() => undefined)
+      disposed = Promise.all([httpDrain, presetsDrain, stateDrain, dataDrain, statesDrain]).then(() => undefined)
       return disposed
     },
   }

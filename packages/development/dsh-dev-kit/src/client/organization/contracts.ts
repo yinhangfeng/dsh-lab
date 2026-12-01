@@ -9,12 +9,25 @@ import type {
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { MenuResolution } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { TaskStateController } from './task-state-controller.ts'
+import type { OrganizationPresetsController } from './presets-controller.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '../sidebar-shell/contract/slots.ts'
 import type {} from '../sidebar-shell/contract/views.ts'
 import type { OrganizationClientController } from '../../session-organization/types.ts'
 import type { ORGANIZATION_NS } from './locale.ts'
+
+/** Entry template resolved for one creation: a category field, else the Workspace default. */
+export interface EntryTemplate {
+  readonly prompt?: string
+  readonly agentPreset?: string
+}
+/**
+ * What happened to the template's prompt. `kept` means the target blank Session already
+ * had a draft and the prompt was deliberately not inserted; the view says so instead of
+ * letting the text disappear silently.
+ */
+export type EntryTemplateOutcome = 'applied' | 'kept' | 'failed'
 
 export const ORGANIZATION_SECONDARY = 'dev-kit.session-organization.row.secondary'
 export const ORGANIZATION_SECONDARY_DEFAULT = 'dev-kit:assignment-summary'
@@ -67,10 +80,15 @@ export interface OrganizationViewInjected {
   readonly controller: OrganizationClientController
   /** Host-owned working/pending/idle mirror; the browser never owns this marker. */
   readonly states: TaskStateController
+  /** Read-only Agent-preset roster behind the two entry dialogs. */
+  readonly presets: OrganizationPresetsController
   readonly hooks: { readonly details: HostObservable<boolean> }
   readonly onOpenSession: (sessionId: string) => void
-  /** Starts a blank Session in this workspace; the list then assigns it to the category. */
-  readonly onStartSession: (workspaceId: string) => void
+  /**
+   * Starts a blank Session in this workspace, applying the resolved entry template.
+   * Resolves with what happened to the prompt so the list can report a kept draft.
+   */
+  readonly onStartSession: (workspaceId: string, template?: EntryTemplate) => Promise<EntryTemplateOutcome | undefined>
   /** Reports a live approval/input block so the Host can persist `waiting`. */
   readonly onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tells the Host a Session was opened (`unviewed` → `unacknowledged`). */

@@ -3,6 +3,7 @@ import {
   ORGANIZATION_ROUTE,
   validOrganizationId,
   validTaskSetDraft,
+  validWorkspaceDefaults,
   type OrganizationClientController,
   type OrganizationClientState,
   type OrganizationErrorCode,
@@ -29,6 +30,7 @@ export function validOrganizationSnapshot(value: unknown, workspaceId: string): 
     !value.revision ||
     !natural(value.rosterRevision) ||
     (Object.hasOwn(value, 'classificationEnabled') && typeof value.classificationEnabled !== 'boolean') ||
+    (Object.hasOwn(value, 'defaults') && !validWorkspaceDefaults(value.defaults)) ||
     !Array.isArray(value.taskSets) ||
     value.taskSets.length > LIMITS.taskSets ||
     !Array.isArray(value.assignments) ||
@@ -45,7 +47,12 @@ export function validOrganizationSnapshot(value: unknown, workspaceId: string): 
       !record(group) ||
       !validOrganizationId(group.id) ||
       groups.has(group.id) ||
-      !validTaskSetDraft({ name: group.name, description: group.description }) ||
+      !validTaskSetDraft({
+        name: group.name,
+        description: group.description,
+        ...(Object.hasOwn(group, 'prompt') ? { prompt: group.prompt } : {}),
+        ...(Object.hasOwn(group, 'agentPreset') ? { agentPreset: group.agentPreset } : {}),
+      }) ||
       !natural(group.createdAt) ||
       !natural(group.updatedAt)
     )
@@ -95,6 +102,8 @@ function freezeOrganizationSnapshot(snapshot: OrganizationSnapshot): Organizatio
           description: item.description,
           createdAt: item.createdAt,
           updatedAt: item.updatedAt,
+          ...(item.prompt === undefined ? {} : { prompt: item.prompt }),
+          ...(item.agentPreset === undefined ? {} : { agentPreset: item.agentPreset }),
         }),
       ),
     ),
@@ -114,6 +123,7 @@ function freezeOrganizationSnapshot(snapshot: OrganizationSnapshot): Organizatio
       ),
     ),
     sessionOrder: Object.freeze([...snapshot.sessionOrder]),
+    ...(snapshot.defaults === undefined ? {} : { defaults: Object.freeze({ ...snapshot.defaults }) }),
   })
 }
 

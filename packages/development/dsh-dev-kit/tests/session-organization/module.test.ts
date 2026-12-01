@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { OrganizationRoute } from '../../src/session-organization/routes.js'
 import { registerSessionOrganizationData } from '../../src/session-organization/module.js'
 import { ORGANIZATION_ROUTE } from '../../src/session-organization/types.js'
+import { ORGANIZATION_PRESETS_ROUTE } from '../../src/session-organization/presets-types.js'
 
 function setup() {
   const records = new Map<string, unknown>()
@@ -198,7 +199,12 @@ describe('organization owned Host module lifecycle', () => {
       expect.objectContaining({ path: `${ORGANIZATION_ROUTE}/states` }),
     )
     expect([...routes.keys()].sort()).toEqual(
-      [ORGANIZATION_ROUTE, `${ORGANIZATION_ROUTE}/states`, `${ORGANIZATION_ROUTE}/states/`].sort(),
+      [
+        ORGANIZATION_ROUTE,
+        ORGANIZATION_PRESETS_ROUTE,
+        `${ORGANIZATION_ROUTE}/states`,
+        `${ORGANIZATION_ROUTE}/states/`,
+      ].sort(),
     )
     await handle.store.mutate(move)
     expect(onChange).toHaveBeenCalledWith(handle.store.snapshot('ws'))
@@ -243,8 +249,8 @@ describe('organization owned Host module lifecycle', () => {
     await first.dispose()
     const second = await registerSessionOrganizationData(ctx as never, { storageBackend: 'json' })
     expect(second.store.snapshot('ws')).toEqual(saved)
-    // Organization exact route plus the two task-state paths.
-    expect(routes.size).toBe(3)
+    // Organization exact route, the preset roster route and the two task-state paths.
+    expect(routes.size).toBe(4)
     expect(ctx.workspaceRegistry.get).not.toHaveBeenCalled()
     await second.dispose()
     expect(unit.close).toHaveBeenCalledTimes(2)

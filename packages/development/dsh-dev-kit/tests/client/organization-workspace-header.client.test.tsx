@@ -31,6 +31,7 @@ const COPY: Record<'en' | 'zh', WorkspaceHeaderLabels> = {
     menu: 'Workspace actions for Long workspace name',
     classificationOn: 'Enable classification',
     classificationOff: 'Disable classification',
+    editDefaults: 'Edit workspace',
     countsDescription: 'To handle 0 / Running 0 / Total 0',
   },
   zh: {
@@ -42,6 +43,7 @@ const COPY: Record<'en' | 'zh', WorkspaceHeaderLabels> = {
     menu: '长工作区名称的工作区操作',
     classificationOn: '开启分类',
     classificationOff: '关闭分类',
+    editDefaults: '编辑工作区',
     countsDescription: '运行中 0 / 待处理 0 / 总数 0',
   },
 }

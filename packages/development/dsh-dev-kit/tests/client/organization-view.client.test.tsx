@@ -22,6 +22,7 @@ import { clearReclassify, requestReclassify } from '../../src/client/organizatio
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
 import rowCss from '../../src/client/organization/session-row.module.css'
 import organizationCss from '../../src/client/organization/organization.module.css'
+import { createOrganizationPresetsController } from '../../src/client/organization/presets-controller.ts'
 import { ORGANIZATION_SORT_KEY } from '../../src/client/organization/sort-preference.ts'
 import { ORGANIZATION_FOLDS_KEY } from '../../src/client/organization/fold-preference.ts'
 import {
@@ -334,6 +335,17 @@ function harness(
     wide: true,
     active: true,
     controller: owned.c,
+    presets: createOrganizationPresetsController({
+      url: () => new URL('http://host/dev-kit/api/session-organization/presets'),
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({ available: true, presets: [{ id: 'standard', isDefault: true, name: 'Standard' }] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )) as unknown as typeof fetch,
+    }),
     states,
     t: translate(language),
     useDetails: (select: (value: boolean) => unknown) => select(details),
@@ -2831,6 +2843,120 @@ describe('workspace → category → Session hierarchy', () => {
     expect(stages[0]!.querySelectorAll(':scope > section[data-workspace-id]')).toHaveLength(2)
     expect(document.querySelectorAll('header[data-row-key], header [data-row-key]')).toHaveLength(0)
     expect(groupView('Category').getByLabelText('To handle 0 / Running 1 / Total 1').textContent).toBe('0/1/1')
+  })
+
+  it('saves the entry prompt and preset with the category draft, and clears them when emptied', async () => {
+    const h = harness()
+    mount(h.props)
+    pickGroupAction('Category', 'Edit category')
+    const prompt = screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.entryPrompt })
+    fireEvent.change(prompt, { target: { value: '先读 AGENTS.md' } })
+    // The roster is fetched while the dialog is open, so the menu needs that round trip.
+    await flush()
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.entryPresetChoose }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Standard' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Edit category' }))
+    await flush()
+    expect(vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0]).toMatchObject({
+      action: 'update',
+      taskSetId: 'g',
+      draft: { name: 'Category', description: 'User description', prompt: '先读 AGENTS.md', agentPreset: 'standard' },
+    })
+    // A cleared field leaves no key behind, so the Workspace default can apply again.
+    h.publish('ws', {
+      status: 'ready',
+      pending: false,
+      snapshot: { ...baseline(), taskSets: [{ ...group('g', 'Category'), prompt: 'x', agentPreset: 'standard' }] },
+    })
+    pickGroupAction('Category', 'Edit category')
+    fireEvent.change(screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.entryPrompt }), {
+      target: { value: '   ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.entryPresetChoose }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.entryPresetInherit }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Edit category' }))
+    await flush()
+    const draft = (vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0] as unknown as { draft: Record<string, unknown> }).draft
+    expect(draft).toEqual({ name: 'Category', description: '' })
+  })
+
+  it('edits the workspace defaults from the header menu even when categories are off', async () => {
+    const h = harness({
+      status: 'ready',
+      pending: false,
+      snapshot: { ...baseline(), classificationEnabled: false, defaults: { prompt: '旧的' } },
+    })
+    mount(h.props)
+    openCategoryMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.editWorkspace }))
+    const prompt = screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.entryPrompt })
+    expect((prompt as HTMLTextAreaElement).value).toBe('旧的')
+    fireEvent.change(prompt, { target: { value: '新的默认' } })
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: ORGANIZATION_COPY.en.editWorkspace }),
+    )
+    await flush()
+    expect(vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0]).toMatchObject({
+      action: 'set-defaults',
+      workspaceId: 'ws',
+      defaults: { prompt: '新的默认' },
+      expectedRevision: 'one',
+    })
+  })
+
+  it('starts a session from a category with the category template and reports a kept draft', async () => {
+    const h = harness({
+      status: 'ready',
+      pending: false,
+      snapshot: {
+        ...baseline(),
+        defaults: { prompt: '工作区默认', agentPreset: 'minimal' },
+        taskSets: [{ ...group('g', 'Category'), prompt: '分类提示' }],
+      },
+    })
+    vi.mocked(h.props.onStartSession).mockResolvedValue('kept')
+    mount(h.props)
+    fireEvent.click(workspaceView('ws').getByRole('button', { name: 'New session in Category' }))
+    await flush()
+    // The category overrides the prompt and inherits the preset per field.
+    expect(h.props.onStartSession).toHaveBeenCalledWith('ws', { prompt: '分类提示', agentPreset: 'minimal' })
+    expect(screen.getByText(ORGANIZATION_COPY.en.entryPromptKept)).toBeTruthy()
+  })
+
+  it('offers no category creation inside the reserved ungrouped bucket', () => {
+    const h = harness()
+    const state = h.c.getSnapshot('__ungrouped__')
+    // A categorized Session puts a real category header on screen in the bucket.
+    h.cache.set('__ungrouped__', {
+      ...state,
+      snapshot: {
+        ...state.snapshot!,
+        // The bucket starts flat; an explicit switch is what puts category headers on screen.
+        classificationEnabled: true,
+        taskSets: [group('u-g', 'Bucket category')],
+        rosterRevision: 2,
+      },
+    })
+    h.sessions.ids.push('u')
+    h.sessions.byId.u = h.summary('u')
+    mount(h.props)
+    const bucket = within(document.querySelector<HTMLElement>('section[data-ungrouped]')!)
+    const disclosure =
+      bucket.queryByRole('button', { name: 'Collapse Ungrouped sessions' }) ??
+      bucket.queryByRole('button', { name: 'Expand Ungrouped sessions' })
+    if (disclosure) fireEvent.click(disclosure)
+    expect(bucket.getByText('Bucket category')).toBeTruthy()
+    // A new Session always belongs to a Workspace, so the bucket draws no create control.
+    expect(bucket.queryByRole('button', { name: 'New session in Bucket category' })).toBeNull()
+  })
+
+  it('keeps the legacy creation call when nothing is configured and offers no bucket creation', async () => {
+    const h = harness()
+    mount(h.props)
+    fireEvent.click(workspaceView('ws').getByRole('button', { name: 'New session in Category' }))
+    await flush()
+    expect(h.props.onStartSession).toHaveBeenCalledWith('ws')
+    expect(h.props.onStartSession).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -471,6 +471,7 @@ describe('owner session organization route', () => {
     const { deps, medium } = await setup()
     for (const payload of [
       { ...move(), prompt: 'raw' },
+      { ...move(), defaults: {} },
       { ...move(), action: 'attach' },
       { ...move(), expectedAssignmentRevision: undefined },
       {

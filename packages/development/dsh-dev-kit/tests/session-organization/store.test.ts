@@ -842,12 +842,111 @@ describe('organization authoritative workspace record', () => {
     }
     for (const bad of [
       { ...base, surprise: true },
-      { ...base, draft: { ...base.draft, prompt: 'raw' } },
+      { ...base, draft: { ...base.draft, model: 'raw' } },
+      { ...base, draft: { ...base.draft, prompt: 'x'.repeat(ORGANIZATION_LIMITS.prompt + 1) } },
+      { ...base, draft: { ...base.draft, agentPreset: 'bad preset id' } },
       { ...base, draft: { name: '\0', description: '' } },
       { ...base, expectedRosterRevision: -1 },
     ]) {
       expect(() => parseOrganizationMutation(bad)).toThrow('invalid-request')
     }
     expect(ORGANIZATION_LIMITS.assignments).toBe(10_000)
+  })
+})
+
+describe('category entry prompt and preset', () => {
+  it('stores the two optional fields, drops blank ones and keeps the classifier fingerprint stable', async () => {
+    const { store, create, medium } = await setup()
+    const roster = store.snapshot('ws').rosterRevision
+    const created = await create()
+    const id = created.taskSets[0]!.id
+    const updated = await store.mutate({
+      action: 'update',
+      requestId: 'entry-1',
+      workspaceId: 'ws',
+      taskSetId: id,
+      draft: { name: 'Group', description: '', prompt: '先读 AGENTS.md', agentPreset: 'standard' },
+      expectedRosterRevision: store.snapshot('ws').rosterRevision,
+    })
+    expect(updated.taskSets[0]).toMatchObject({ prompt: '先读 AGENTS.md', agentPreset: 'standard' })
+    // Entry fields never reach the classifier's taxonomy fingerprint.
+    expect(updated.rosterRevision).toBe(roster + 1)
+    const before = updated.rosterRevision
+    const cleared = await store.mutate({
+      action: 'update',
+      requestId: 'entry-2',
+      workspaceId: 'ws',
+      taskSetId: id,
+      draft: { name: 'Group', description: '', prompt: '   ', agentPreset: '' },
+      expectedRosterRevision: store.snapshot('ws').rosterRevision,
+    })
+    expect(cleared.taskSets[0]).not.toHaveProperty('prompt')
+    expect(cleared.taskSets[0]).not.toHaveProperty('agentPreset')
+    expect(cleared.rosterRevision).toBe(before)
+    // The durable record keeps only the keys that are configured.
+    const record = medium.records.get(organizationRecordKey('ws')) as { taskSets: Record<string, unknown>[] }
+    expect(Object.keys(record.taskSets[0]!)).toEqual(['id', 'name', 'description', 'createdAt', 'updatedAt'])
+  })
+
+  it('writes workspace defaults independently of classification and clears them as a whole', async () => {
+    const { store } = await setup()
+    await store.mutate({
+      action: 'set-workspace-classification',
+      requestId: 'off',
+      workspaceId: 'ws',
+      enabled: false,
+      expectedRevision: store.snapshot('ws').revision,
+    })
+    const rosterBefore = store.snapshot('ws').rosterRevision
+    const written = await store.mutate({
+      action: 'set-defaults',
+      requestId: 'defaults-1',
+      workspaceId: 'ws',
+      defaults: { prompt: '默认提示', agentPreset: 'minimal' },
+      expectedRevision: store.snapshot('ws').revision,
+    })
+    expect(written.defaults).toEqual({ prompt: '默认提示', agentPreset: 'minimal' })
+    // A defaults write never invalidates in-flight classification work.
+    expect(written.rosterRevision).toBe(rosterBefore)
+    const cleared = await store.mutate({
+      action: 'set-defaults',
+      requestId: 'defaults-2',
+      workspaceId: 'ws',
+      defaults: {},
+      expectedRevision: store.snapshot('ws').revision,
+    })
+    expect(cleared.defaults).toBeUndefined()
+    await expect(
+      store.mutate({
+        action: 'set-defaults',
+        requestId: 'defaults-3',
+        workspaceId: 'ws',
+        defaults: { prompt: 'x' },
+        expectedRevision: written.revision,
+      }),
+    ).rejects.toThrow('conflict')
+  })
+
+  it('reads records written by a newer Host instead of failing the whole workspace', async () => {
+    const { store, create, medium } = await setup()
+    await create()
+    const record = structuredClone(medium.records.get(organizationRecordKey('ws'))) as Record<string, unknown>
+    const taskSets = record.taskSets as Record<string, unknown>[]
+    const newer = {
+      ...record,
+      futureField: { anything: true },
+      defaults: { prompt: '来自新版本' },
+      taskSets: [{ ...taskSets[0], prompt: '入口', futureEntry: 1 }],
+    }
+    const reopened = new OrganizationStore(unit(new Map([[organizationRecordKey('ws'), newer]])) as never)
+    await reopened.load()
+    const snapshot = reopened.snapshot('ws')
+    expect(snapshot.taskSets[0]!.prompt).toBe('入口')
+    expect(snapshot.defaults).toEqual({ prompt: '来自新版本' })
+    // A known key with an unusable value is still corruption.
+    const broken = new OrganizationStore(
+      unit(new Map([[organizationRecordKey('ws'), { ...record, taskSets: [{ ...taskSets[0], prompt: 7 }] }]])) as never,
+    )
+    await expect(broken.load()).rejects.toThrow('unavailable')
   })
 })

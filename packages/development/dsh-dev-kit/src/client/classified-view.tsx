@@ -18,6 +18,8 @@ import {
   ORGANIZATION_SECONDARY_DEFAULT,
   ORGANIZATION_TOOLBAR,
   ORGANIZATION_TOOLBAR_DEFAULT,
+  type EntryTemplate,
+  type EntryTemplateOutcome,
 } from './organization/contracts.ts'
 import { ORGANIZATION_COPY, ORGANIZATION_NS } from './organization/locale.ts'
 import { BatchPanel } from './organization/BatchPanel.tsx'
@@ -25,6 +27,7 @@ import { requestReclassify } from './organization/reclassify-request.ts'
 import { CompletionButton } from './organization/CompletionButton.tsx'
 import { createOrganizationBatchController, organizationBatchUrl } from './organization/batch-controller.ts'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
+import { createOrganizationPresetsController, organizationPresetsUrl } from './organization/presets-controller.ts'
 import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from './organization/batch-locale.ts'
 export type { OrganizationSecondaryOwnerProps, OrganizationToolbarOwnerProps } from './organization/contracts.ts'
 export {
@@ -140,6 +143,28 @@ function archiveRefusal(reason: unknown): boolean {
   const { rpcError } = reason as { readonly rpcError?: { readonly code?: string } }
   return rpcError?.code === 'workspace/session-active'
 }
+/**
+ * The two public faces a template needs: the Session runtime that retains the exact
+ * binding, and the Conversation input registry that prepares a draft before navigation.
+ */
+interface EntryDraftRuntime {
+  using(
+    sessionId: string,
+    options: { readonly source: 'workspaceOperation' },
+    use: (reference: { readonly binding: unknown }) => Promise<unknown>,
+  ): Promise<
+    | { readonly ok: true; readonly value?: unknown }
+    | { readonly ok: false; readonly error: { readonly message: string } }
+  >
+}
+interface ConversationInputFace {
+  readonly input?: {
+    requestDraftInitialization?: (
+      binding: never,
+      options: { readonly prompt?: string; readonly whenDraftExists?: 'replace' | 'append' | 'keep' },
+    ) => 'applied' | 'preserved' | 'blocked'
+  }
+}
 /** Absent when the runtime is not mounted, which keeps the row title inert instead of lying. */
 function sessionRenameRuntime(ctx: Context): SessionRenameRuntime | undefined {
   const holder = ctx as unknown as { get?: (name: string) => unknown }
@@ -147,6 +172,70 @@ function sessionRenameRuntime(ctx: Context): SessionRenameRuntime | undefined {
   return typeof candidate === 'object' && candidate !== null && 'using' in candidate && 'search' in candidate
     ? (candidate as SessionRenameRuntime)
     : undefined
+}
+/**
+ * Start a Session under an entry template.
+ *
+ * Without a prompt this is the plain `startSession`, which is the official atomic path.
+ * With a prompt the Host is asked to resolve the Session first, so the draft can be
+ * prepared on that exact binding and its outcome observed: a kept draft is reported back
+ * instead of the configured text vanishing silently. Any failure before the Session exists
+ * falls back to the same atomic call, so the click never does nothing.
+ */
+async function startSessionWithTemplate(
+  ctx: Context,
+  runtime: SessionRenameRuntime | undefined,
+  workspaceId: string,
+  template: EntryTemplate | undefined,
+): Promise<EntryTemplateOutcome | undefined> {
+  const preset = template?.agentPreset,
+    prompt = template?.prompt
+  const options = {
+    ...(preset === undefined ? {} : { agentPreset: preset }),
+    ...(prompt === undefined ? {} : { prompt, whenDraftExists: 'keep' as const }),
+  }
+  const start = (extra: typeof options) =>
+    ctx.uiWorkspace.startSession(
+      workspaceId as Parameters<typeof ctx.uiWorkspace.startSession>[0],
+      extra as Parameters<typeof ctx.uiWorkspace.startSession>[1],
+    )
+  if (prompt === undefined) {
+    start(options)
+    return undefined
+  }
+  const conversation = (ctx as unknown as { get?: (name: string) => unknown }).get?.('conversation') as
+    | ConversationInputFace
+    | undefined
+  const initialize = conversation?.input?.requestDraftInitialization
+  if (runtime === undefined || typeof initialize !== 'function') {
+    start(options)
+    return undefined
+  }
+  let sessionId: string
+  try {
+    sessionId = (await ctx.uiWorkspace.connectWorkspace(
+      workspaceId as Parameters<typeof ctx.uiWorkspace.connectWorkspace>[0],
+      (preset === undefined ? undefined : { agentPreset: preset }) as Parameters<
+        typeof ctx.uiWorkspace.connectWorkspace
+      >[1],
+    )) as unknown as string
+  } catch {
+    // The Host refused to resolve a Session; the atomic call reports its own failure.
+    start(options)
+    return undefined
+  }
+  try {
+    const result = (await runtime.using(sessionId, { source: 'workspaceOperation' }, async (reference) =>
+      initialize(reference.binding as never, { prompt, whenDraftExists: 'keep' }),
+    )) as { readonly ok: true; readonly value?: unknown } | { readonly ok: false }
+    if (!result.ok) return 'failed'
+    const outcome = (result as { readonly value?: unknown }).value
+    if (outcome === 'applied') return 'applied'
+    if (outcome === 'preserved') return 'kept'
+    return 'failed'
+  } catch {
+    return 'failed'
+  }
 }
 function registerPair(ctx: Context, form: ReadableForm): Dispose {
   const contextMenus = ctx.contextMenus
@@ -187,6 +276,11 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     document,
   })
   cleanups.push(modelCatalog.dispose)
+  const presets = createOrganizationPresetsController({
+    url: () => organizationPresetsUrl(document.baseURI, window.location.origin),
+    fetch: (...args) => window.fetch(...args),
+  })
+  cleanups.push(presets.dispose)
   const renameRuntime = sessionRenameRuntime(ctx)
   // Renderer synthesizes useDetails from this bare observable; no form or Hook closure enters the leaf.
   const detailsSource = {
@@ -240,6 +334,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               inject: () => ({
                 controller,
                 states,
+                presets,
                 hooks: { details: detailsSource },
                 closeOwnedMenu,
                 resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
@@ -322,8 +417,8 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
                       },
                     }
                   : {}),
-                onStartSession: (workspaceId: string) =>
-                  ctx.uiWorkspace.startSession(workspaceId as Parameters<typeof ctx.uiWorkspace.startSession>[0]),
+                onStartSession: (workspaceId: string, template?: EntryTemplate) =>
+                  startSessionWithTemplate(ctx, renameRuntime, workspaceId, template),
                 // The header's add control mirrors the native flow: pick a directory,
                 // then let the public Workspace registry create it. No private picker.
                 ...(typeof workspaceRegistry()?.insertBefore === 'function'

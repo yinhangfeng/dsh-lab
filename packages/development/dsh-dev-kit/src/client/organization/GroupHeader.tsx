@@ -41,7 +41,8 @@ export interface GroupHeaderProps {
   readonly onDragEnd?: (() => void) | undefined
   readonly t: OrganizationBodyProps['t']
   readonly onToggle: () => void
-  readonly onCreate: () => void
+  /** Absent in the reserved ungrouped bucket: a new Session always belongs to a Workspace. */
+  readonly onCreate?: (() => void) | undefined
   readonly onEdit?: (() => void) | undefined
   /** Show this category's description; the header keeps no permanent info control. */
   readonly onShowInfo?: (() => void) | undefined
@@ -194,18 +195,21 @@ export function GroupHeader({
             />
           )}
           {/* Creating a Session here joins the same hover strip as the menu, exactly like the
-              native Workspace row: the category spends its permanent room on its name. */}
-          <Tooltip label={t('newSessionHere', { name })} side="bottom" align="end" delayMs={500} portal>
-            <button
-              type="button"
-              className={css.groupIconButton}
-              disabled={disabled}
-              aria-label={t('newSessionHere', { name })}
-              onClick={onCreate}
-            >
-              <IconNewChatOutlineRegular size={14} />
-            </button>
-          </Tooltip>
+              native Workspace row: the category spends its permanent room on its name. The
+              reserved bucket has no Workspace to create in, so it draws no such control. */}
+          {onCreate && (
+            <Tooltip label={t('newSessionHere', { name })} side="bottom" align="end" delayMs={500} portal>
+              <button
+                type="button"
+                className={css.groupIconButton}
+                disabled={disabled}
+                aria-label={t('newSessionHere', { name })}
+                onClick={onCreate}
+              >
+                <IconNewChatOutlineRegular size={14} />
+              </button>
+            </Tooltip>
+          )}
         </span>
       </div>
     </header>

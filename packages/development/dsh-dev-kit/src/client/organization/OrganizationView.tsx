@@ -28,7 +28,10 @@ import {
   type OrganizationSnapshot,
   type SessionAssignment,
   type TaskSet,
+  type WorkspaceDefaults,
 } from '../../session-organization/types.ts'
+import { PresetPicker, type PresetPickerLabels } from './PresetPicker.tsx'
+import type { OrganizationPresetsController } from './presets-controller.ts'
 import { organizationRequestId } from './controller.ts'
 import { browserStorage } from '../sidebar-default.ts'
 import { readOrganizationSort, writeOrganizationSort, type OrganizationSort } from './sort-preference.ts'
@@ -55,6 +58,8 @@ import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import {
   ORGANIZATION_SECONDARY,
   ORGANIZATION_TOOLBAR,
+  type EntryTemplate,
+  type EntryTemplateOutcome,
   type OrganizationBodyProps,
   type OrganizationSecondaryProps,
 } from './contracts.ts'
@@ -186,6 +191,8 @@ const IDLE_CONTENT_SEARCH: ContentSearchState = {
 type Dialog =
   | { kind: 'create'; rosterRevision: number }
   | { kind: 'edit' | 'delete'; group: TaskSet; rosterRevision: number }
+  /** Workspace-wide entry defaults; independent of the category roster and its switch. */
+  | { kind: 'workspace-defaults'; defaults: WorkspaceDefaults | undefined; revision: string }
 
 /** Active-body lease gates all owned fetches; native Browser remains outside this subtree. */
 export function OrganizationBody(props: OrganizationBodyProps) {
@@ -194,6 +201,7 @@ export function OrganizationBody(props: OrganizationBodyProps) {
     active,
     controller,
     states: statesController,
+    presets,
     useDetails,
     useSectionScroller,
     useWorkspaces,
@@ -911,7 +919,7 @@ type ListProps = OrganizationBodyProps & {
   /** Host-owned task markers for the rows and their group headers. */
   taskStates: ReadonlyMap<string, SessionTaskState>
   onAcknowledge: (sessionId: string) => void
-  onStartSession: (workspaceId: string) => void
+  onStartSession: (workspaceId: string, template?: EntryTemplate) => Promise<EntryTemplateOutcome | undefined>
   /** Report a live approval/input block so the Host can persist `waiting`. */
   onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tell the Host this Session was opened (`unviewed` → `unacknowledged`). */
@@ -946,6 +954,7 @@ function OrganizationList({
   toolbarActive,
   wide,
   t,
+  presets,
   renderSlot,
   renderFactorySlot,
   useContextMenu,
@@ -977,6 +986,29 @@ function OrganizationList({
   const snapshot = state.snapshot
   const workspaceId = workspace?.workspaceId ?? scopeId ?? ''
   const workspaceName = workspace ? workspace.title || workspace.path : t('ungroupedSessions')
+  // Entry template: each field independently prefers the category and falls back to the
+  // Workspace default. Two configured prompts are never concatenated.
+  const entryTemplateOf = (group: TaskSet | undefined): EntryTemplate | undefined => {
+    const defaults = snapshot?.defaults
+    const prompt = group?.prompt ?? defaults?.prompt
+    const agentPreset = group?.agentPreset ?? defaults?.agentPreset
+    // Nothing configured anywhere: call the Host exactly as before this feature existed.
+    if (prompt === undefined && agentPreset === undefined) return undefined
+    return {
+      ...(prompt === undefined ? {} : { prompt }),
+      ...(agentPreset === undefined ? {} : { agentPreset }),
+    }
+  }
+  const [entryNotice, setEntryNotice] = React.useState<OrganizationLocaleKey>()
+  const startSession = (workspace: string, template: EntryTemplate | undefined): void => {
+    setEntryNotice(undefined)
+    void Promise.resolve(template === undefined ? onStartSession(workspace) : onStartSession(workspace, template))
+      .then((outcome: EntryTemplateOutcome | undefined) => {
+        if (outcome === 'kept') setEntryNotice('entryPromptKept')
+        else if (outcome === 'failed') setEntryNotice('entryPromptFailed')
+      })
+      .catch(() => setEntryNotice('entryPromptFailed'))
+  }
   const classificationEnabled = !!snapshot && snapshot.classificationEnabled !== false
   const disabled = !enabled || (workspaceId !== '' && (state.status !== 'ready' || state.pending || !snapshot))
   // Fold state is this browser's preference: read once on mount, then only explicit
@@ -1825,6 +1857,7 @@ function OrganizationList({
           classificationOn: t('enableClassification', { name: workspaceName }),
           classificationOff: t('disableClassification', { name: workspaceName }),
           countsDescription: t('workspaceCounts', { ...workspaceCounts }),
+          editDefaults: t('editWorkspace'),
         }}
         onToggle={() => {
           const next = !workspaceExpanded
@@ -1846,7 +1879,18 @@ function OrganizationList({
               expectedRevision: snapshot.revision,
             })
         }}
-        {...(workspace ? { onCreateSession: () => onStartSession(workspaceId) } : {})}
+        {...(workspace
+          ? {
+              onCreateSession: () => startSession(workspaceId, entryTemplateOf(undefined)),
+              // Entry defaults are the Workspace's own, so the bucket has no such item.
+              onEditDefaults: () =>
+                setDialog({
+                  kind: 'workspace-defaults',
+                  defaults: snapshot?.defaults,
+                  revision: snapshot?.revision ?? '',
+                }),
+            }
+          : {})}
         {...(classificationEnabled
           ? {
               onCreateCategory: () => {
@@ -1961,26 +2005,32 @@ function OrganizationList({
                           })
                           persistFolds((folds) => withCategoryFolded(folds, id, fold))
                         }}
-                        onCreate={() => {
-                          setCollapsed((previous) => {
-                            const next = new Set(previous)
-                            next.delete(id)
-                            return next
-                          })
-                          // Creating in an empty category is an explicit open: the new
-                          // Session must land in a group the reader can see.
-                          setOpened((previous) => {
-                            const next = new Set(previous)
-                            next.add(id)
-                            return next
-                          })
-                          persistFolds((folds) => withCategoryFolded(folds, id, false))
-                          // The Host files the Session it creates next; nothing here
-                          // waits for a blank row and moves it afterwards, so the new
-                          // Session is never briefly unfiled.
-                          if (group) void reserveCategory(group.id)
-                          onStartSession(workspaceId)
-                        }}
+                        // The reserved bucket owns no Workspace: a new Session always belongs
+                        // to one, so the bucket offers no creation control at all.
+                        {...(workspace
+                          ? {
+                              onCreate: () => {
+                                setCollapsed((previous) => {
+                                  const next = new Set(previous)
+                                  next.delete(id)
+                                  return next
+                                })
+                                // Creating in an empty category is an explicit open: the new
+                                // Session must land in a group the reader can see.
+                                setOpened((previous) => {
+                                  const next = new Set(previous)
+                                  next.add(id)
+                                  return next
+                                })
+                                persistFolds((folds) => withCategoryFolded(folds, id, false))
+                                // The Host files the Session it creates next; nothing here
+                                // waits for a blank row and moves it afterwards, so the new
+                                // Session is never briefly unfiled.
+                                if (group) void reserveCategory(group.id)
+                                startSession(workspaceId, entryTemplateOf(group ?? undefined))
+                              },
+                            }
+                          : {})}
                         onEdit={
                           group
                             ? () => setDialog({ kind: 'edit', group, rosterRevision: snapshot!.rosterRevision })
@@ -2125,12 +2175,37 @@ function OrganizationList({
           </div>
         </div>
       )}
-      {dialog && enabled && snapshot && classificationEnabled && workspaceExpanded && (
-        <OrganizationDialog
-          key={dialog.kind + ('group' in dialog ? dialog.group.id : '')}
-          dialog={dialog}
-          snapshot={snapshot}
+      {dialog &&
+        dialog.kind !== 'workspace-defaults' &&
+        enabled &&
+        snapshot &&
+        classificationEnabled &&
+        workspaceExpanded && (
+          <OrganizationDialog
+            key={dialog.kind + ('group' in dialog ? dialog.group.id : '')}
+            dialog={dialog}
+            snapshot={snapshot}
+            disabled={disabled}
+            presets={presets}
+            t={t}
+            close={() => {
+              epoch.current++
+              setDialog(undefined)
+            }}
+            submit={submit}
+          />
+        )}
+      {/* Workspace defaults are independent of categories: the switch being off must not
+          hide the only place that configures them. */}
+      {dialog?.kind === 'workspace-defaults' && enabled && snapshot && (
+        <WorkspaceDefaultsDialog
+          key={`defaults:${workspaceId}`}
+          workspaceId={snapshot.workspaceId}
+          name={workspaceName}
+          defaults={dialog.defaults}
+          revision={dialog.revision}
           disabled={disabled}
+          presets={presets}
           t={t}
           close={() => {
             epoch.current++
@@ -2179,6 +2254,11 @@ function OrganizationList({
           }
         />
       )}
+      {entryNotice && (
+        <p className={css.notice} role="status">
+          {t(entryNotice)}
+        </p>
+      )}
       {info && enabled && (
         <Modal
           open
@@ -2194,24 +2274,51 @@ function OrganizationList({
     </section>
   )
 }
+/** One vocabulary for the preset menu, shared by both dialogs. */
+function presetPickerLabels(t: OrganizationBodyProps['t']): PresetPickerLabels {
+  return {
+    inherit: t('entryPresetInherit'),
+    unavailable: t('entryPresetUnavailable'),
+    broken: (reason: string) => t('entryPresetBroken', { reason }),
+    choose: t('entryPresetChoose'),
+    search: t('entryPresetSearch'),
+    empty: t('entryPresetEmpty'),
+  }
+}
+/** Optional entry fields travel only while configured; a cleared field removes the key. */
+function draftOfEntry(name: string, description: string, prompt: string, agentPreset: string) {
+  return {
+    name,
+    description,
+    ...(prompt.trim() === '' ? {} : { prompt }),
+    ...(agentPreset === '' ? {} : { agentPreset }),
+  }
+}
 function OrganizationDialog({
   dialog,
   snapshot,
   disabled,
+  presets,
   t,
   close,
   submit,
 }: {
-  dialog: Dialog
+  dialog: Extract<Dialog, { kind: 'create' | 'edit' | 'delete' }>
   snapshot: OrganizationSnapshot
   disabled: boolean
+  presets: OrganizationPresetsController
   t: OrganizationBodyProps['t']
   close: () => void
   submit: (operation: OrganizationMutation) => Promise<boolean>
 }) {
-  const [name, setName] = React.useState('group' in dialog ? dialog.group.name : '')
-  const [description, setDescription] = React.useState('group' in dialog ? dialog.group.description : '')
-  const valid = validTaskSetDraft({ name, description })
+  const dialogId = React.useId()
+  const seeded = 'group' in dialog ? dialog.group : undefined
+  const [name, setName] = React.useState(seeded?.name ?? '')
+  const [description, setDescription] = React.useState(seeded?.description ?? '')
+  const [prompt, setPrompt] = React.useState(seeded?.prompt ?? '')
+  const [agentPreset, setAgentPreset] = React.useState(seeded?.agentPreset ?? '')
+  const draft = draftOfEntry(name, description, prompt, agentPreset)
+  const valid = validTaskSetDraft(draft)
   const title = t(dialog.kind === 'create' ? 'create' : dialog.kind === 'edit' ? 'edit' : 'delete')
   const commit = () => {
     if (disabled) return
@@ -2229,7 +2336,7 @@ function OrganizationDialog({
     const common = {
       requestId: organizationRequestId(),
       workspaceId: snapshot.workspaceId,
-      draft: { name, description },
+      draft,
       expectedRosterRevision: dialog.rosterRevision,
     }
     void submit(
@@ -2287,9 +2394,117 @@ function OrganizationDialog({
               onChange={(event) => setDescription(event.target.value)}
             />
           </label>
+          <label className={css.field}>
+            {t('entryPrompt')}
+            <textarea
+              className={css.promptInput}
+              value={prompt}
+              maxLength={ORGANIZATION_LIMITS.prompt}
+              disabled={disabled}
+              placeholder={t('entryPromptPlaceholder')}
+              aria-label={t('entryPrompt')}
+              aria-describedby={`${dialogId}-prompt-rules`}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+            <span className={css.promptCount} id={`${dialogId}-prompt-rules`}>
+              {t('entryPromptRules')}
+            </span>
+          </label>
+          <PresetPicker
+            id={`${dialogId}-preset`}
+            controller={presets}
+            value={agentPreset}
+            onChange={setAgentPreset}
+            disabled={disabled}
+            t={t}
+            labels={presetPickerLabels(t)}
+          />
           <p className={css.hint}>{t('draftRules')}</p>
         </div>
       )}
+    </Modal>
+  )
+}
+
+/** Workspace-wide entry defaults; the same two fields, no category roster involved. */
+function WorkspaceDefaultsDialog({
+  workspaceId,
+  name,
+  defaults,
+  revision,
+  disabled,
+  presets,
+  t,
+  close,
+  submit,
+}: {
+  workspaceId: string
+  name: string
+  defaults: WorkspaceDefaults | undefined
+  revision: string
+  disabled: boolean
+  presets: OrganizationPresetsController
+  t: OrganizationBodyProps['t']
+  close: () => void
+  submit: (operation: OrganizationMutation) => Promise<boolean>
+}) {
+  const [prompt, setPrompt] = React.useState(defaults?.prompt ?? '')
+  const [agentPreset, setAgentPreset] = React.useState(defaults?.agentPreset ?? '')
+  const commit = () => {
+    if (disabled) return
+    void submit({
+      action: 'set-defaults',
+      requestId: organizationRequestId(),
+      workspaceId,
+      defaults: draftOfEntry('', '', prompt, agentPreset) as WorkspaceDefaults,
+      expectedRevision: revision,
+    })
+  }
+  return (
+    <Modal
+      open
+      onClose={close}
+      closeLabel={t('close')}
+      title={t('editWorkspace')}
+      description={t('workspaceDefaults', { name })}
+      className={css.dialog}
+      contentClassName={css.dialogContent}
+      footer={
+        <>
+          <Button disabled={disabled} onClick={close}>
+            {t('cancel')}
+          </Button>
+          <Button variant="primary" disabled={disabled} onClick={commit}>
+            {disabled ? t('busy') : t('editWorkspace')}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.fields}>
+        <label className={css.field}>
+          {t('entryPrompt')}
+          <textarea
+            className={css.promptInput}
+            data-modal-autofocus
+            value={prompt}
+            maxLength={ORGANIZATION_LIMITS.prompt}
+            disabled={disabled}
+            placeholder={t('entryPromptPlaceholder')}
+            aria-label={t('entryPrompt')}
+            onChange={(event) => setPrompt(event.target.value)}
+          />
+          <span className={css.promptCount}>{t('entryPromptRules')}</span>
+        </label>
+        <PresetPicker
+          controller={presets}
+          value={agentPreset}
+          onChange={setAgentPreset}
+          disabled={disabled}
+          t={t}
+          labels={presetPickerLabels(t)}
+        />
+        <p className={css.hint}>{t('workspaceDefaultsHint')}</p>
+      </div>
     </Modal>
   )
 }

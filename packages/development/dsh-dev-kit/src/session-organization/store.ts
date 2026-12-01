@@ -13,6 +13,7 @@ import {
   taskSetNameKey,
   validOrganizationId,
   validTaskSetDraft,
+  validWorkspaceDefaults,
   type AutomaticAssignmentInput,
   type AutomaticAssignmentResult,
   type OrganizationErrorCode,
@@ -36,6 +37,7 @@ const auditActions: ReadonlySet<string> = new Set([
   'unlock',
   'order-session',
   'set-workspace-classification',
+  'set-defaults',
   'ensure',
   'assign',
 ])
@@ -71,9 +73,36 @@ function increment(value: number): number {
   if (value >= Number.MAX_SAFE_INTEGER) fail('capacity')
   return value + 1
 }
+/** Every key a TaskSetDraft may carry on the wire; unknown keys are rejected, not ignored. */
+const DRAFT_KEYS: readonly string[] = ['name', 'description', 'prompt', 'agentPreset']
 function draftOf(value: unknown): TaskSetDraft {
-  if (!validTaskSetDraft(value)) fail('invalid-request')
-  return { name: normalizedTaskSetName(value.name), description: value.description.trim() }
+  if (!object(value)) fail('invalid-request')
+  const raw = value as Record<string, unknown>
+  if (!Object.keys(raw).every((key) => DRAFT_KEYS.includes(key))) fail('invalid-request')
+  if (Object.hasOwn(raw, 'prompt') && typeof raw.prompt !== 'string') fail('invalid-request')
+  if (Object.hasOwn(raw, 'agentPreset') && typeof raw.agentPreset !== 'string') fail('invalid-request')
+  // A blank field means "not configured", so clearing it removes the key instead of
+  // storing whitespace that would shadow the Workspace default.
+  const prompt = typeof raw.prompt === 'string' && raw.prompt.trim() !== '' ? raw.prompt : undefined
+  const agentPreset = typeof raw.agentPreset === 'string' && raw.agentPreset !== '' ? raw.agentPreset : undefined
+  const draft: TaskSetDraft = {
+    name: raw.name as string,
+    description: raw.description as string,
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(agentPreset === undefined ? {} : { agentPreset }),
+  }
+  if (!validTaskSetDraft(draft)) fail('invalid-request')
+  return { ...draft, name: normalizedTaskSetName(draft.name), description: draft.description.trim() }
+}
+/** Optional entry fields exist only while configured; JSON never stores an `undefined` key. */
+function entryFields(value: { readonly prompt?: string; readonly agentPreset?: string }): {
+  readonly prompt?: string
+  readonly agentPreset?: string
+} {
+  return {
+    ...(value.prompt === undefined ? {} : { prompt: value.prompt }),
+    ...(value.agentPreset === undefined ? {} : { agentPreset: value.agentPreset }),
+  }
 }
 /** Canonical, detached, strict union input shared by direct callers and the HTTP boundary. */
 export function parseOrganizationMutation(value: unknown): OrganizationMutation {
@@ -168,6 +197,21 @@ export function parseOrganizationMutation(value: unknown): OrganizationMutation 
         beforeSessionId: nullableId(value.beforeSessionId),
         expectedRevision: id(value.expectedRevision),
       }
+    case 'set-defaults': {
+      fields('defaults', 'expectedRevision')
+      if (!validWorkspaceDefaults(value.defaults)) fail('invalid-request')
+      const defaults = value.defaults
+      const prompt = typeof defaults.prompt === 'string' && defaults.prompt.trim() !== '' ? defaults.prompt : undefined
+      return {
+        ...base,
+        action: 'set-defaults',
+        defaults: {
+          ...(prompt === undefined ? {} : { prompt }),
+          ...(defaults.agentPreset === undefined ? {} : { agentPreset: defaults.agentPreset }),
+        },
+        expectedRevision: id(value.expectedRevision),
+      }
+    }
     default:
       return fail('invalid-request')
   }
@@ -326,30 +370,24 @@ export function organizationRecordKey(workspaceId: string): string {
 function fingerprint(operation: OrganizationMutation): string {
   return createHash('sha256').update(JSON.stringify(operation)).digest('hex')
 }
+/**
+ * Forward-tolerant read of a stored record.
+ *
+ * A key this version does not know is ignored rather than treated as corruption: without
+ * that, a record written by a newer Host bricks the whole organization feature on
+ * downgrade instead of losing only the unknown fields. Known keys are still validated
+ * individually, so a known key with an unusable value stays corruption. Wire input stays
+ * exact — this tolerance is only for records this package itself wrote earlier.
+ */
 function validRecord(value: unknown, key: string): value is WorkspaceRecord {
-  if (
-    !object(value) ||
-    !exact(value, [
-      'schemaVersion',
-      'workspaceId',
-      ...(Object.hasOwn(value, 'classificationEnabled') ? ['classificationEnabled'] : []),
-      'revision',
-      'rosterRevision',
-      'taskSets',
-      'assignments',
-      'sessionOrder',
-      'audit',
-      'idempotencyTail',
-      ...(Object.hasOwn(value, 'applyReceipts') ? ['applyReceipts'] : []),
-    ])
-  )
-    return false
+  if (!object(value)) return false
   if (
     value.schemaVersion !== 1 ||
     !validOrganizationId(value.workspaceId) ||
     organizationRecordKey(value.workspaceId) !== key ||
     !validOrganizationId(value.revision) ||
     (Object.hasOwn(value, 'classificationEnabled') && typeof value.classificationEnabled !== 'boolean') ||
+    (Object.hasOwn(value, 'defaults') && !validWorkspaceDefaults(value.defaults)) ||
     !integer(value.rosterRevision)
   )
     return false
@@ -368,9 +406,13 @@ function validRecord(value: unknown, key: string): value is WorkspaceRecord {
   for (const item of value.taskSets) {
     if (
       !object(item) ||
-      !exact(item, ['id', 'name', 'description', 'createdAt', 'updatedAt']) ||
       !validOrganizationId(item.id) ||
-      !validTaskSetDraft({ name: item.name, description: item.description }) ||
+      !validTaskSetDraft({
+        name: item.name,
+        description: item.description,
+        ...(Object.hasOwn(item, 'prompt') ? { prompt: item.prompt } : {}),
+        ...(Object.hasOwn(item, 'agentPreset') ? { agentPreset: item.agentPreset } : {}),
+      }) ||
       !integer(item.createdAt) ||
       !integer(item.updatedAt) ||
       item.updatedAt < item.createdAt ||
@@ -469,6 +511,7 @@ function materialize(record: WorkspaceRecord): Entry {
     taskSets,
     assignments,
     sessionOrder,
+    ...(record.defaults === undefined ? {} : { defaults: Object.freeze({ ...record.defaults }) }),
   })
   const durable = Object.freeze({
     ...snapshot,
@@ -670,6 +713,7 @@ export class OrganizationStore {
     if (entry.taskSets.size >= ORGANIZATION_LIMITS.taskSets) fail('capacity')
     const taskSetId = id(this.mintId())
     if (entry.taskSets.has(taskSetId)) fail('unavailable')
+    // `draftOf` already dropped unconfigured entry fields, so the spread stores no key.
     return { id: taskSetId, ...draft, createdAt: at, updatedAt: at }
   }
   private row(entry: Entry, sessionId: string, changes: Partial<SessionAssignment>, at: number): SessionAssignment {
@@ -707,7 +751,9 @@ export class OrganizationStore {
     const operation = parseOrganizationMutation(candidate)
     if (this.closing || !this.loaded || this.failed) return Promise.reject(new OrganizationError('unavailable'))
     const classificationOperation =
-      operation.action !== 'order-session' && operation.action !== 'set-workspace-classification'
+      operation.action !== 'order-session' &&
+      operation.action !== 'set-workspace-classification' &&
+      operation.action !== 'set-defaults'
     const admitted = this.current(operation.workspaceId)
     if (classificationOperation && admitted.snapshot.classificationEnabled === false)
       return Promise.reject(new OrganizationError('unavailable'))
@@ -727,7 +773,7 @@ export class OrganizationStore {
         this.assignmentIntents.set(operation.workspaceId, intents)
       }
       intents.set(operation.sessionId, increment(intents.get(operation.sessionId) ?? 0))
-    } else if (operation.action !== 'order-session') {
+    } else if (operation.action !== 'order-session' && operation.action !== 'set-defaults') {
       this.rosterIntents.set(operation.workspaceId, increment(this.rosterIntents.get(operation.workspaceId) ?? 0))
     }
     return this.enqueue(async () => {
@@ -762,12 +808,24 @@ export class OrganizationStore {
           this.uniqueName(entry, operation.draft, operation.taskSetId)
           next = {
             ...next,
-            taskSets: next.taskSets.map((row) =>
-              row.id === operation.taskSetId &&
-              (row.name !== operation.draft.name || row.description !== operation.draft.description)
-                ? { ...row, ...operation.draft, updatedAt: Math.max(row.updatedAt, at) }
-                : row,
-            ),
+            taskSets: next.taskSets.map((row) => {
+              if (row.id !== operation.taskSetId) return row
+              const updated: TaskSet = {
+                id: row.id,
+                name: operation.draft.name,
+                description: operation.draft.description,
+                createdAt: row.createdAt,
+                updatedAt: Math.max(row.updatedAt, at),
+                ...entryFields(operation.draft),
+              }
+              const unchanged =
+                row.name === updated.name &&
+                row.description === updated.description &&
+                row.prompt === updated.prompt &&
+                row.agentPreset === updated.agentPreset
+              // A cleared entry field removes the key, so an unchanged save writes nothing.
+              return unchanged ? row : updated
+            }),
           }
           break
         case 'delete':
@@ -831,6 +889,14 @@ export class OrganizationStore {
           order.splice(position, 0, operation.sessionId)
           if (new Set([...entry.assignments.keys(), ...order]).size > ORGANIZATION_LIMITS.assignments) fail('capacity')
           next = { ...next, sessionOrder: order }
+          break
+        }
+        case 'set-defaults': {
+          if (operation.expectedRevision !== next.revision) fail('conflict')
+          // Clearing both fields drops the key instead of storing an empty object.
+          const { defaults: _previous, ...rest } = next
+          next =
+            Object.keys(operation.defaults).length === 0 ? rest : { ...next, defaults: entryFields(operation.defaults) }
           break
         }
       }

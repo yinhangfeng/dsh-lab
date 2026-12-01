@@ -16,6 +16,7 @@ export const ORGANIZATION_LIMITS = Object.freeze({
   id: 256,
   name: 80,
   description: 1200,
+  prompt: 4000,
   reason: 240,
   bodyBytes: 16 * 1024,
   snapshotBytes: 8 * 1024 * 1024,
@@ -27,10 +28,21 @@ export interface TaskSet {
   readonly description: string
   readonly createdAt: number
   readonly updatedAt: number
+  /** Entry prompt a Session started from this category adopts as its draft. */
+  readonly prompt?: string
+  /** Agent preset a Session started from this category runs; the Host default when absent. */
+  readonly agentPreset?: string
 }
 export interface TaskSetDraft {
   readonly name: string
   readonly description: string
+  readonly prompt?: string
+  readonly agentPreset?: string
+}
+/** Workspace-wide fallback for the same two fields; a category overrides it per field. */
+export interface WorkspaceDefaults {
+  readonly prompt?: string
+  readonly agentPreset?: string
 }
 export interface SessionAssignment {
   readonly workspaceId: string
@@ -56,6 +68,8 @@ export interface OrganizationSnapshot {
   readonly assignments: readonly SessionAssignment[]
   /** Native Session order is not mutated; this owned order projects within task sets. */
   readonly sessionOrder: readonly string[]
+  /** Absent when neither field is configured; a category still overrides either one. */
+  readonly defaults?: WorkspaceDefaults
 }
 
 export type OrganizationMutation = { readonly requestId: string } & (
@@ -128,6 +142,16 @@ export type OrganizationMutation = { readonly requestId: string } & (
       readonly beforeSessionId: string | null
       readonly expectedRevision: string
     }
+  | {
+      /**
+       * Replace the Workspace-wide entry defaults. Independent of classification: a
+       * Workspace with categories switched off still starts Sessions from its "+".
+       */
+      readonly action: 'set-defaults'
+      readonly workspaceId: string
+      readonly defaults: WorkspaceDefaults
+      readonly expectedRevision: string
+    }
 )
 
 export type OrganizationErrorCode =
@@ -187,17 +211,46 @@ export function normalizedTaskSetName(value: string): string {
 export function taskSetNameKey(value: string): string {
   return normalizedTaskSetName(value).toLowerCase()
 }
+/**
+ * One entry prompt: plain text, bounded, no NUL. Blank-only text is treated as "not
+ * configured" by the caller, so a cleared field removes the key instead of storing spaces.
+ */
+export function validEntryPrompt(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= ORGANIZATION_LIMITS.prompt &&
+    !value.includes('\0') &&
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)
+  )
+}
+/** A preset is referenced by its roster id; existence is checked where the roster is read. */
+export function validAgentPresetId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:@-]{1,256}$/.test(value)
+}
+export function validWorkspaceDefaults(value: unknown): value is WorkspaceDefaults {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return (
+    Object.keys(item).every((key) => key === 'prompt' || key === 'agentPreset') &&
+    (!Object.hasOwn(item, 'prompt') || validEntryPrompt(item.prompt)) &&
+    (!Object.hasOwn(item, 'agentPreset') || validAgentPresetId(item.agentPreset))
+  )
+}
 export function validTaskSetDraft(value: unknown): value is TaskSetDraft {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const item = value as Record<string, unknown>
   return (
-    Object.keys(item).every((key) => key === 'name' || key === 'description') &&
+    Object.keys(item).every(
+      (key) => key === 'name' || key === 'description' || key === 'prompt' || key === 'agentPreset',
+    ) &&
     typeof item.name === 'string' &&
     normalizedTaskSetName(item.name).length > 0 &&
     normalizedTaskSetName(item.name).length <= ORGANIZATION_LIMITS.name &&
     !item.name.includes('\0') &&
     typeof item.description === 'string' &&
     item.description.length <= ORGANIZATION_LIMITS.description &&
-    !item.description.includes('\0')
+    !item.description.includes('\0') &&
+    (!Object.hasOwn(item, 'prompt') || validEntryPrompt(item.prompt)) &&
+    (!Object.hasOwn(item, 'agentPreset') || validAgentPresetId(item.agentPreset))
   )
 }
