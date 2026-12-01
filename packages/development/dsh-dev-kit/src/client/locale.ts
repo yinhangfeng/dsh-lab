@@ -48,7 +48,7 @@ export const text = {
     moduleAgentTreeHelp:
       'A file tree tab in the side card that opens on the directories this task has used, with the full explorer behind it. Requires the better-sidebar plugin; without it the tab stays absent and nothing else changes.',
     agentTreeMissingSidebar:
-      'The better-sidebar plugin is not installed, so this tab cannot appear. Install it and reload; the rest of Dev Kit is unaffected.',
+      'The better-sidebar plugin is not installed, so this tab cannot appear and its switch stays off. Install it and reload; the rest of Dev Kit is unaffected.',
     agentTreeTitle: 'Task directories',
     agentTreeCwdBadge: 'cwd',
     copyBranch: 'Copy branch name',
@@ -538,7 +538,7 @@ export const text = {
     moduleAgentTreeHelp:
       '在侧边栏里提供一个文件树标签页，默认只显示这个任务用过的目录，能力与原版 explorer 一致。依赖 better-sidebar 插件：未安装时该标签页不会出现，其它功能不受影响。',
     agentTreeMissingSidebar:
-      '未检测到 better-sidebar 插件，该标签页无法出现。安装后重新加载即可；DevKit 其它功能不受影响。',
+      '未检测到 better-sidebar 插件，该标签页无法出现，这个开关也保持关闭。安装后重新加载即可；DevKit 其它功能不受影响。',
     agentTreeTitle: '任务目录',
     agentTreeCwdBadge: 'cwd',
     copyBranch: '复制分支名',

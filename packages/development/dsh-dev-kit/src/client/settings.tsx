@@ -1087,7 +1087,11 @@ export function DevKitSettings({
    */
   const group = (key: string, title: LocaleKey, help: LocaleKey, children: React.ReactNode[]) => {
     const [moduleSwitch, ...options] = children
-    const open = expanded.has(key) || optionsHoldError(options)
+    // A group whose switch is disabled by a missing dependency opens itself: the
+    // reason lives in its body, and a disabled control with no visible reason reads
+    // as a bug rather than as an unmet requirement.
+    const blocked = key === 'agent-file-tree' && !hasBetterSidebar
+    const open = expanded.has(key) || blocked || optionsHoldError(options)
     const bodyId = `dev-kit-group-${key}`
     return h(
       'section',
@@ -1468,7 +1472,10 @@ export function DevKitSettings({
           check('agentMarkers', 'agentMarkersLabel', !value.directoryMenu),
         ]),
         group('agent-file-tree', 'moduleAgentTree', 'moduleAgentTreeHelp', [
-          check('agentFileTree', 'moduleEnabled'),
+          // The tab registers through better-sidebar, so without it the module has
+          // nothing to mount: the switch stays off-limits and says why instead of
+          // letting someone turn on a module that cannot appear.
+          check('agentFileTree', 'moduleEnabled', !hasBetterSidebar),
           ...(hasBetterSidebar ? [] : [missingSidebarWarning('agent-tree-missing-sidebar')]),
         ]),
         group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
