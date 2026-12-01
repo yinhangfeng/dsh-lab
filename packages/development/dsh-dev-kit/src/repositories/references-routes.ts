@@ -7,7 +7,7 @@
  * filesystem nor stuff arbitrary strings into Host storage.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type { RequestAdmission } from '../admission.js'
 import type { RepositoryIndex } from './types.js'
 import {
   REFERENCE_LIMITS,
@@ -25,7 +25,7 @@ export interface ReferenceRecorder {
 export type ReferenceRootResolver = (sessionId: string) => string | undefined
 export type ReferenceIndexReader = (root: string) => Promise<RepositoryIndex>
 
-type Connection = Pick<HostConnectionHandle, 'admit'>
+type Connection = RequestAdmission
 
 const sessionIdPattern = /^[A-Za-z0-9_.:@-]{1,256}$/
 
@@ -101,10 +101,6 @@ export function repositoryReferencesRoute(
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
       response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      json(response, 403, { error: 'forbidden' })
       return
     }
     if (request.method !== 'GET' && request.method !== 'POST') {

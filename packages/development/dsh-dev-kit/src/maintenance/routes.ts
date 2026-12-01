@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type { RequestAdmission } from '../admission.js'
 import type { MaintenanceStatus, RestartRequest, RestartRequestResult } from './service.js'
 
 export const MAINTENANCE_ROUTE = '/dev-kit/api/maintenance'
@@ -12,21 +12,13 @@ const MAX_BODY_BYTES = 512
  * Read-only maintenance snapshot. Authentication precedes any read; only the owner sees
  * process topology, so the route cannot be used to fingerprint another peer's Host.
  */
-export function maintenanceRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
-  read: () => Promise<MaintenanceStatus>,
-) {
+export function maintenanceRoute(connection: RequestAdmission, read: () => Promise<MaintenanceStatus>) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }
@@ -53,7 +45,7 @@ export function maintenanceRoute(
  * refused together rather than resolved by a precedence rule the caller cannot see.
  */
 export function maintenanceRestartRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   requestRestart: (request: RestartRequest) => Promise<RestartRequestResult>,
 ) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -62,11 +54,6 @@ export function maintenanceRestartRoute(
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }
@@ -123,18 +110,13 @@ export function maintenanceRestartRoute(
  * either way: the caller's intent — "no restart is pending" — holds whether or not a wait was
  * still armed, and a wait that already fired is not an error to report to a stale page.
  */
-export function maintenanceCancelRoute(connection: Pick<HostConnectionHandle, 'admit'>, cancelWait: () => boolean) {
+export function maintenanceCancelRoute(connection: RequestAdmission, cancelWait: () => boolean) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

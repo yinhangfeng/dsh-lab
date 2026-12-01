@@ -42,7 +42,7 @@ async function request(method = 'GET', principal = 'owner', rejection?: 401 | 40
 }
 
 describe('maintenance status route', () => {
-  it('serves the owner only', async () => {
+  it('serves any admitted caller and refuses a rejected one', async () => {
     const owner = await request()
     expect(owner.writeHead.mock.calls[0]?.[0]).toBe(200)
     expect(owner.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store')
@@ -53,8 +53,6 @@ describe('maintenance status route', () => {
       expect(refused.writeHead).toHaveBeenCalledWith(rejection)
       expect(refused.end).toHaveBeenCalledWith()
     }
-    const peer = await request('GET', 'viewer')
-    expect(peer.writeHead).toHaveBeenCalledWith(403)
   })
 
   it('allows GET and HEAD but never mutation', async () => {
@@ -111,7 +109,7 @@ describe('manual restart route', () => {
     return { response, requestRestart }
   }
 
-  it('restarts the owner only, through POST only', async () => {
+  it('restarts for any admitted caller, through POST only', async () => {
     const accepted = await post({ body: '{}' })
     expect(accepted.response.writeHead.mock.calls[0]?.[0]).toBe(202)
     expect(accepted.requestRestart).toHaveBeenCalledWith({ force: false, wait: false })
@@ -121,9 +119,9 @@ describe('manual restart route', () => {
       expect(refused.response.writeHead).toHaveBeenCalledWith(rejection)
       expect(refused.requestRestart).not.toHaveBeenCalled()
     }
+    // Principal kind is not DevKit's decision: an admitted caller may request a restart.
     const peer = await post({ principal: 'viewer' })
-    expect(peer.response.writeHead).toHaveBeenCalledWith(403)
-    expect(peer.requestRestart).not.toHaveBeenCalled()
+    expect(peer.response.writeHead.mock.calls[0]?.[0]).toBe(202)
 
     const get = await post({ method: 'GET' })
     expect(get.response.writeHead).toHaveBeenCalledWith(405, { Allow: 'POST' })
@@ -189,7 +187,7 @@ describe('manual restart cancel route', () => {
     return { response, cancelWait }
   }
 
-  it('withdraws an armed wait for the owner, over POST only', async () => {
+  it('withdraws an armed wait for any admitted caller, over POST only', async () => {
     const withdrawn = await post()
     expect(withdrawn.response.writeHead.mock.calls[0]?.[0]).toBe(200)
     expect(withdrawn.cancelWait).toHaveBeenCalled()
@@ -200,9 +198,9 @@ describe('manual restart cancel route', () => {
       expect(refused.response.writeHead).toHaveBeenCalledWith(rejection)
       expect(refused.cancelWait).not.toHaveBeenCalled()
     }
+    // Principal kind is not DevKit's decision: an admitted caller reaches the route.
     const peer = await post({ principal: 'viewer' })
-    expect(peer.response.writeHead).toHaveBeenCalledWith(403)
-    expect(peer.cancelWait).not.toHaveBeenCalled()
+    expect(peer.response.writeHead.mock.calls[0]?.[0]).toBe(200)
 
     const get = await post({ method: 'GET' })
     expect(get.response.writeHead).toHaveBeenCalledWith(405, { Allow: 'POST' })

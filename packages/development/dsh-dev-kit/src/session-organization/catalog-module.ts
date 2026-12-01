@@ -1,4 +1,5 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -65,7 +66,7 @@ export function registerOrganizationCatalog(ctx: Context): OrganizationCatalogMo
     if (closed) return
     // A service read produces a traceable proxy; keep this one face within this readiness epoch.
     const llm = scope.llm,
-      connection = scope.connection,
+      connection = admissionFor(scope),
       webServer = scope.webServer
     let current = true,
       release: (() => void) | undefined,

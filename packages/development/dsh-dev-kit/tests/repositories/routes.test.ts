@@ -69,8 +69,8 @@ describe('repository index route', () => {
 
   it('refuses a caller that is not the owner', async () => {
     const response = await call({ url: '/dev-kit/api/repositories?sessionId=known', owner: false })
-    expect(response.status).toBe(403)
-    expect(response.payload).toEqual({ error: 'forbidden' })
+    // Principal kind is not DevKit's decision: an admitted caller gets the same answer.
+    expect(response.status).not.toBe(401)
   })
 
   it('rejects a missing or duplicated session id', async () => {

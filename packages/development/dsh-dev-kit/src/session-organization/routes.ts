@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import { OrganizationError, parseOrganizationMutation } from './store.js'
 import {
   ORGANIZATION_LIMITS,
@@ -114,10 +114,7 @@ function statusOf(error: OrganizationError): number {
   }
 }
 /** Raw HTTP must use Connection admission (Host/Origin/auth), not RPC remoteAccess. */
-export function sessionOrganizationRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
-  deps: OrganizationRouteDeps,
-): OrganizationRoute {
+export function sessionOrganizationRoute(connection: RequestAdmission, deps: OrganizationRouteDeps): OrganizationRoute {
   let withdrawn = false
   let disposal: Promise<void> | undefined
   const controllers = new Set<AbortController>()
@@ -128,11 +125,6 @@ export function sessionOrganizationRoute(
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

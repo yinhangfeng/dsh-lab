@@ -1,4 +1,5 @@
 import { homedir } from 'node:os'
+import { admissionFor } from '../admission.js'
 import { join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -129,7 +130,7 @@ export async function integrateMaintenance(
       ctx.webServer.register({
         kind: 'exact',
         path: MAINTENANCE_ROUTE,
-        handler: maintenanceRoute(ctx.connection, () => service.status()),
+        handler: maintenanceRoute(admissionFor(ctx), () => service.status()),
       }),
     'dev-kit: maintenance route',
   )
@@ -138,7 +139,7 @@ export async function integrateMaintenance(
       ctx.webServer.register({
         kind: 'exact',
         path: MAINTENANCE_RESTART_ROUTE,
-        handler: maintenanceRestartRoute(ctx.connection, (request) => service.requestRestart(request)),
+        handler: maintenanceRestartRoute(admissionFor(ctx), (request) => service.requestRestart(request)),
       }),
     'dev-kit: maintenance restart route',
   )

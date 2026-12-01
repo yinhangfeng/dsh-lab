@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { admissionFor } from './admission.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -41,14 +42,9 @@ export function registerClientAssets(ctx: Context): void {
           auth: 'anonymous',
           path: asset.path,
           handler: async (request, response) => {
-            const admission = ctx.connection.admit(request)
+            const admission = admissionFor(ctx).admit(request)
             if ('rejection' in admission) {
               response.writeHead(admission.rejection)
-              response.end()
-              return
-            }
-            if (admission.peer.principal.kind !== 'owner') {
-              response.writeHead(403)
               response.end()
               return
             }

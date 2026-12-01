@@ -1,8 +1,8 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { ModelUsageResponse } from './types.js'
 
-type Connection = Pick<HostConnectionHandle, 'admit'>
+type Connection = RequestAdmission
 
 export interface UsageReader {
   top(count: number): ModelUsageResponse['favorites']
@@ -20,11 +20,6 @@ export function modelUsageRoute(connection: Connection, usage: UsageReader, favo
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

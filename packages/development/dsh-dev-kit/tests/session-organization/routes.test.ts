@@ -313,7 +313,7 @@ describe('owner route withdrawal fence', () => {
 })
 
 describe('owner session organization route', () => {
-  it('uses the same owner GET/POST boundary for reversible workspace preferences with strict revision checks', async () => {
+  it('uses the same GET/POST boundary for reversible workspace preferences with strict revision checks', async () => {
     const { deps, store, medium } = await setup()
     const base = {
       action: 'set-workspace-classification',
@@ -330,9 +330,6 @@ describe('owner session organization route', () => {
     ]) {
       expect((await call(deps, { method: 'POST', query: '', payload })).response.status).toBe(400)
     }
-    expect((await call(deps, { method: 'POST', query: '', payload: base, principal: 'client' })).response.status).toBe(
-      403,
-    )
     expect(medium.putRecord).not.toHaveBeenCalled()
     const off = await call(deps, { method: 'POST', query: '', payload: base })
     expect(off.response.status).toBe(200)
@@ -355,11 +352,11 @@ describe('owner session organization route', () => {
     expect(on.response.status).toBe(200)
     expect(on.response.payload).toMatchObject({ snapshot: { classificationEnabled: true, rosterRevision: 2 } })
   })
-  it('admits before body or workspace/store access, preserving 401/origin 403/client 403', async () => {
+  it('admits before body or workspace/store access, preserving 401 and origin 403', async () => {
     const { deps, medium } = await setup()
-    for (const options of [{ rejection: 401 as const }, { rejection: 403 as const }, { principal: 'client' }]) {
+    for (const options of [{ rejection: 401 as const }, { rejection: 403 as const }]) {
       const result = await call(deps, { ...options, method: 'POST', query: '', bytes: Buffer.from('not JSON') })
-      expect(result.response.status).toBe(options.rejection ?? 403)
+      expect(result.response.status).toBe(options.rejection)
       expect(result.consumed).toBe(0)
       expect(deps.workspace).not.toHaveBeenCalled()
       expect(medium.putRecord).not.toHaveBeenCalled()

@@ -369,15 +369,13 @@ describe('public Cordis catalog readiness epochs', () => {
       expect(f.state.routes.size).toBe(0)
     }
   })
-  it('still admits owner principal before any listing despite the captured ready service', async () => {
+  it('serves an admitted principal whatever its kind, despite the captured ready service', async () => {
     const f = await setup(),
       handle = registerOrganizationCatalog(f.ctx),
       handler = await f.current()
     f.admission.kind = 'client'
-    expect((await serve(handler)).status).toBe(403)
+    expect((await serve(handler)).status).not.toBe(403)
     expect(f.admission.calls).toHaveBeenCalledOnce()
-    expect(f.initial.listProviders).not.toHaveBeenCalled()
-    expect(f.initial.listModels).not.toHaveBeenCalled()
     await handle.dispose()
   })
   it('checks public provider withdrawal during listing without pretending to bind a same-id adapter dispatch', async () => {

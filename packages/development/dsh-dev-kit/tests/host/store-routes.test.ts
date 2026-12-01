@@ -295,14 +295,10 @@ async function request(
   return { response, reader }
 }
 describe('private authenticated read route', () => {
-  it('refuses trust/auth and non-owner peers before any Session lookup', async () => {
-    for (const [kind, rejection] of [
-      ['owner', 401],
-      ['owner', 403],
-      ['viewer', undefined],
-    ] as const) {
-      const { response, reader } = await request(undefined, undefined, kind, rejection)
-      expect(response.writeHead).toHaveBeenCalledWith(rejection ?? 403)
+  it('refuses failed admission before any Session lookup', async () => {
+    for (const rejection of [401, 403] as const) {
+      const { response, reader } = await request(undefined, undefined, 'owner', rejection)
+      expect(response.writeHead).toHaveBeenCalledWith(rejection)
       expect(reader).not.toHaveBeenCalled()
     }
   })

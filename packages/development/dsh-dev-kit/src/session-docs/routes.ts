@@ -1,3 +1,4 @@
+import type { RequestAdmission } from '../admission.js'
 /**
  * Read-only routes for the session documentation viewer.
  *
@@ -6,7 +7,6 @@
  * - `doc`    one document's body, for in-panel navigation
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { DocsSite, DocsError } from './site.js'
 
 /** Route paths, exported so the browser module and tests share one spelling. */
@@ -45,18 +45,13 @@ function send(response: ServerResponse, body: unknown, head: boolean): void {
  * @param connection - host connection providing owner admission.
  * @param reader - documentation reader.
  */
-export function docsRoutes(connection: Pick<HostConnectionHandle, 'admit'>, reader: DocsReader) {
+export function docsRoutes(connection: RequestAdmission, reader: DocsReader) {
   const guard = (request: IncomingMessage, response: ServerResponse): boolean => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return false
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return false
     }

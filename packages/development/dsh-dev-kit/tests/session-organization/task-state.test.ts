@@ -276,7 +276,7 @@ describe('Session task state route', () => {
     expect((await call(states, { method: 'POST', payload: { action: 'live', sessionId: SESSION } })).status).toBe(400)
   })
 
-  it('fails closed for other principals, unknown paths, bad bodies and query parameters', async () => {
+  it('fails closed for unknown paths, bad bodies and query parameters', async () => {
     const states = {
       list: () => [],
       acknowledge: async () => ({}),
@@ -292,7 +292,8 @@ describe('Session task state route', () => {
       missingId: (await call(states, { method: 'POST', payload: { action: 'ack' } })).status,
       badId: (await call(states, { method: 'POST', payload: { action: 'ack', sessionId: '' } })).status,
     }
-    expect(statuses).toEqual({ guest: 403, extra: 400, query: 400, put: 400, missingId: 400, badId: 400 })
+    // An admitted caller is served whatever its principal kind; the rest still fail closed.
+    expect(statuses).toEqual({ guest: 200, extra: 400, query: 400, put: 400, missingId: 400, badId: 400 })
     expect(
       (
         await call(states, {

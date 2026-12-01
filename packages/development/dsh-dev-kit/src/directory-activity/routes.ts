@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { DirectoryReadOptions, DirectorySnapshot, DirectorySummary } from '../types.js'
 import { ActivityInitializing, ActivityNotFound } from './service.js'
 
@@ -12,18 +12,13 @@ export interface SummaryReader {
   summary(id: string): Promise<DirectorySummary>
 }
 
-type Connection = Pick<HostConnectionHandle, 'admit'>
+type Connection = RequestAdmission
 function parseRequest(connection: Connection, request: IncomingMessage, response: ServerResponse, detail: boolean) {
   response.setHeader('Cache-Control', 'no-store')
   response.setHeader('X-Content-Type-Options', 'nosniff')
   const admission = connection.admit(request)
   if ('rejection' in admission) {
     response.writeHead(admission.rejection)
-    response.end()
-    return
-  }
-  if (admission.peer.principal.kind !== 'owner') {
-    response.writeHead(403)
     response.end()
     return
   }

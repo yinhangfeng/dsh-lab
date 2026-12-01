@@ -7,6 +7,7 @@
  * only while the module is on and closes with it.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -51,7 +52,7 @@ export async function integrateRepositories(
     ctx.webServer.register({
       kind: 'exact',
       path: REPOSITORIES_ROUTE,
-      handler: repositoriesRoute(ctx.connection, (root) => service.read(root), rootOf),
+      handler: repositoriesRoute(admissionFor(ctx), (root) => service.read(root), rootOf),
     }),
   ]
   const references = await openReferences(ctx, service, rootOf, options).catch((error: unknown) => {
@@ -89,7 +90,7 @@ async function openReferences(
       kind: 'exact',
       path: REPOSITORY_REFERENCES_ROUTE,
       handler: repositoryReferencesRoute(
-        ctx.connection,
+        admissionFor(ctx),
         store,
         rootOf,
         // The same cached index the picker reads: recording never triggers a second walk.

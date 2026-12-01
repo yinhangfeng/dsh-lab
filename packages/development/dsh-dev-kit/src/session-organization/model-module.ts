@@ -1,4 +1,5 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -338,10 +339,10 @@ export async function registerOrganizationModelModule(
         throw new Error('unavailable')
       }
       const batchRunner = runner
-      route = sessionOrganizationBatchRoute(scope.connection, { runner: batchRunner, canRun: isCurrent })
+      route = sessionOrganizationBatchRoute(admissionFor(scope), { runner: batchRunner, canRun: isCurrent })
       for (const path of ORGANIZATION_BATCH_PATHS) releases.push(scope.webServer.register({ ...path, handler: route }))
       // The automatic mode can be on and still idle; this read-only face says why.
-      const statusRoute = sessionOrganizationStatusRoute(scope.connection, {
+      const statusRoute = sessionOrganizationStatusRoute(admissionFor(scope), {
         status: () => status(mountReason, isCurrent(), isCurrent() && automaticReady),
       })
       for (const path of ORGANIZATION_STATUS_PATHS)

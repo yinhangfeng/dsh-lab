@@ -39,9 +39,10 @@ function call(options: { method?: string; admitted?: boolean; owner?: boolean; b
 }
 
 describe('model usage route', () => {
-  it('requires owner admission before serving the ranking', async () => {
+  it('requires admission before serving the ranking', async () => {
     expect((await call({ admitted: false })).status).toBe(401)
-    expect((await call({ owner: false })).status).toBe(403)
+    // Principal kind is not DevKit's decision: an admitted caller is served.
+    expect((await call({ owner: false })).status).toBe(200)
   })
 
   it('serves the bounded favorites to the owner only', async () => {

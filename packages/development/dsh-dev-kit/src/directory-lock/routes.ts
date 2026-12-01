@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import { LOCK_LIMITS, type DirectoryLock } from './types.js'
 
 export interface LockReader {
@@ -8,7 +8,7 @@ export interface LockReader {
   clear(sessionId: string): Promise<boolean>
 }
 
-type Connection = Pick<HostConnectionHandle, 'admit'>
+type Connection = RequestAdmission
 
 const idPattern = /^[A-Za-z0-9_.:@-]{1,256}$/
 const BODY_BYTES = 8 * 1024
@@ -84,11 +84,6 @@ export function directoryLockRoute(connection: Connection, locks: LockReader, no
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 
 import {
@@ -69,7 +69,7 @@ function providersOf(llm: NonNullable<ReturnType<OrganizationCatalogDependencies
 }
 /** Connection owns Host/origin/auth; admission and owner checks precede all directory work. */
 export function sessionOrganizationCatalogRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   dependencies: OrganizationCatalogDependencies,
 ): OrganizationCatalogRoute {
   let closed = false,
@@ -88,11 +88,6 @@ export function sessionOrganizationCatalogRoute(
     }
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

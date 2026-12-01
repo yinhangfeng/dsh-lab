@@ -1,3 +1,4 @@
+import type { RequestAdmission } from '../admission.js'
 /**
  * Read-only repository index route.
  *
@@ -7,7 +8,6 @@
  * stale tab from an unavailable index.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { RepositoryIndex } from './types.js'
 
 export type RepositoryRootResolver = (sessionId: string) => string | undefined
@@ -15,7 +15,7 @@ export type RepositoryIndexReader = (root: string) => Promise<RepositoryIndex>
 
 const sessionIdPattern = /^[A-Za-z0-9_.:@-]{1,256}$/
 
-type Connection = Pick<HostConnectionHandle, 'admit'>
+type Connection = RequestAdmission
 
 export function repositoriesRoute(connection: Connection, read: RepositoryIndexReader, rootOf: RepositoryRootResolver) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -25,11 +25,6 @@ export function repositoriesRoute(connection: Connection, read: RepositoryIndexR
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
       response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(request.method === 'HEAD' ? undefined : JSON.stringify({ error: 'forbidden' }))
       return
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {

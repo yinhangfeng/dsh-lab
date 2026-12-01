@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import {
   ORGANIZATION_STATE_ROUTE,
   SessionTaskStateError,
@@ -96,7 +96,7 @@ const STATUS: Record<string, number> = {
 }
 /** Exact owned path for Host-owned Session task states; suffixes fail closed. */
 export function sessionOrganizationStateRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   dependencies: OrganizationStateRouteDependencies,
 ): OrganizationStateRoute {
   let closed = false
@@ -109,11 +109,6 @@ export function sessionOrganizationStateRoute(
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

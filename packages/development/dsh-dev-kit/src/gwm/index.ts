@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-skill'
@@ -110,7 +111,7 @@ export async function integrateGwm(ctx: Context, config: GwmConfigSource): Promi
     releaseRoute ??= ctx.webServer.register({
       kind: 'exact',
       path: GWM_ROUTE,
-      handler: gwmStatusRoute(ctx.connection, read),
+      handler: gwmStatusRoute(admissionFor(ctx), read),
     })
   }
   // Declared before mount() uses it: a hoisted function keeps the mount block above readable.

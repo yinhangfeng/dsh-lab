@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import { modelUsageRoute } from './routes.js'
 import { ModelUsageStore } from './store.js'
 import { trackModelUsage } from './tracker.js'
@@ -36,7 +37,7 @@ export async function registerModelUsage(ctx: Context, options: ModelUsageOption
   const release = ctx.webServer.register({
     kind: 'exact',
     path: MODEL_USAGE_ROUTE,
-    handler: modelUsageRoute(ctx.connection, store, options.favoriteCount),
+    handler: modelUsageRoute(admissionFor(ctx), store, options.favoriteCount),
   })
   return () => {
     stopTracking()

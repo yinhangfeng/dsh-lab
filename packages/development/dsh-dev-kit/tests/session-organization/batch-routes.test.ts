@@ -199,7 +199,7 @@ describe('owner cold history batch routes', () => {
     expect(f.runner.start).toHaveBeenCalledTimes(1)
   })
 
-  it('recovers only an exact owner request receipt and rejects ambiguous or unauthorized lookup', async () => {
+  it('recovers only an exact request receipt and rejects ambiguous lookup', async () => {
     const f = fixture()
     const byRequest = vi.fn(async (workspaceId: string, requestId: string) =>
       workspaceId === 'ws' && requestId === 'known' ? job : undefined,
@@ -217,10 +217,11 @@ describe('owner cold history batch routes', () => {
     ])
       expect((await call(deps, { query })).response.status).toBe(400)
     const count = byRequest.mock.calls.length
+    // Principal kind is not DevKit's decision: an admitted caller reads the same receipt.
     expect((await call(deps, { query: '?workspaceId=ws&requestId=known', principal: 'agent' })).response.status).toBe(
-      403,
+      200,
     )
-    expect(byRequest).toHaveBeenCalledTimes(count)
+    expect(byRequest).toHaveBeenCalledTimes(count + 1)
   })
 
   it('declares exact/prefix paths below only the batch base, preserving the CRUD route', () => {
@@ -229,11 +230,11 @@ describe('owner cold history batch routes', () => {
       { kind: 'prefix', path: '/dev-kit/api/session-organization/batch/' },
     ])
   })
-  it('applies public Connection admission and owner principal before any body consumption or owner port', async () => {
+  it('applies public Connection admission before any body consumption or owner port', async () => {
     const f = fixture()
-    for (const options of [{ rejection: 401 as const }, { rejection: 403 as const }, { principal: 'client' }]) {
+    for (const options of [{ rejection: 401 as const }, { rejection: 403 as const }]) {
       const e = await call(f.deps, { ...options, method: 'POST', query: '', bytes: Buffer.from('not-json') })
-      expect(e.response.status).toBe(options.rejection ?? 403)
+      expect(e.response.status).toBe(options.rejection)
       expect(e.consumed()).toBe(0)
     }
     expect(f.runner.list).not.toHaveBeenCalled()

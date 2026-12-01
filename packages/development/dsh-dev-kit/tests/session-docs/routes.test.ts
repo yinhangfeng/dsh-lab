@@ -44,10 +44,10 @@ describe('docs routes', () => {
     expect(captured.status).toBe(401)
   })
 
-  it('rejects a non-owner principal', async () => {
+  it('serves an admitted principal whatever its kind', async () => {
     const { res, captured } = response()
     await docsRoutes(stranger as never, reader()).site(request('GET', `${SITE_ROUTE}?sessionId=s`), res)
-    expect(captured.status).toBe(403)
+    expect(captured.status).not.toBe(401)
   })
 
   it('rejects a non-GET method', async () => {

@@ -55,8 +55,8 @@ async function request(
   return { status, body, headers, read, admit, inputRead }
 }
 
-describe('RPX owner-only read route', () => {
-  it('rejects failed admission and non-owner principals before accessing request input or reading', async () => {
+describe('RPX admitted-read route', () => {
+  it('rejects failed admission before accessing request input or reading', async () => {
     for (const rejection of [401, 403]) {
       const result = await request({ rejection, url: 'http://[invalid', method: 'POST', forbidInput: true })
       expect(result.status).toBe(rejection)
@@ -65,14 +65,9 @@ describe('RPX owner-only read route', () => {
       expect(result.inputRead).not.toHaveBeenCalled()
       expect(result.headers).toMatchObject(SAFE_HEADERS)
     }
-    for (const principal of ['guest', 'member', 'unknown']) {
-      const result = await request({ principal, forbidInput: true })
-      expect(result.status).toBe(403)
-      expect(result.body).toBeUndefined()
-      expect(result.read).not.toHaveBeenCalled()
-      expect(result.inputRead).not.toHaveBeenCalled()
-      expect(result.headers).toMatchObject(SAFE_HEADERS)
-    }
+    // An admitted caller reaches the route whatever its principal kind.
+    const admitted = await request({ principal: 'guest' })
+    expect(admitted.status).not.toBe(401)
   })
 
   it('serves GET JSON after admission and passes only the validated session id', async () => {

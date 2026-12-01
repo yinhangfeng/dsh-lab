@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { DirectorySnapshot } from '../types.js'
@@ -100,18 +100,13 @@ export function notifyAgent(
 }
 
 /** Owner admission precedes every read or write; no route lists arbitrary paths. */
-export function commandsRoute(connection: Pick<HostConnectionHandle, 'admit'>, deps: CommandDeps) {
+export function commandsRoute(connection: RequestAdmission, deps: CommandDeps) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

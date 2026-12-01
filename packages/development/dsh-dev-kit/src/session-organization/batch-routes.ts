@@ -1,5 +1,5 @@
+import type { RequestAdmission } from '../admission.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import { OrganizationAuditError } from './audit-store.js'
 import { OrganizationBatchError, type OrganizationBatchRunner } from './batch.js'
 import { parseOrganizationBatchRequest, type OrganizationBatchJobDTO } from './batch-types.js'
@@ -171,7 +171,7 @@ function safeJob(job: OrganizationBatchJobDTO): OrganizationBatchJobDTO {
   })
 }
 export function sessionOrganizationBatchRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   dependencies: OrganizationBatchRouteDependencies,
 ): OrganizationBatchRoute {
   let closed = false
@@ -184,11 +184,6 @@ export function sessionOrganizationBatchRoute(
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

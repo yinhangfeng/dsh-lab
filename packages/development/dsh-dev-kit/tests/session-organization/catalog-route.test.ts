@@ -111,12 +111,12 @@ describe('owner-only auxiliary model metadata catalog', () => {
     for (const method of [f.llm.prepareCall, f.llm.stream, f.llm.resolveModelInfo, f.llm.discoverModels])
       expect(method).not.toHaveBeenCalled()
   })
-  it.each([{ rejection: 401 as const }, { rejection: 403 as const }, { principal: 'client' }])(
+  it.each([{ rejection: 401 as const }, { rejection: 403 as const }])(
     'admits before parsing/body/optional service: %j',
     async (options) => {
       const f = fixture(),
         e = await call(f.deps, { ...options, method: 'POST', headers: { 'content-length': '999' } })
-      expect(e.response.status).toBe(options.rejection ?? 403)
+      expect(e.response.status).toBe(options.rejection)
       expect(e.consumed()).toBe(0)
       expect(f.deps.llm).not.toHaveBeenCalled()
       expect(f.llm.listModels).not.toHaveBeenCalled()

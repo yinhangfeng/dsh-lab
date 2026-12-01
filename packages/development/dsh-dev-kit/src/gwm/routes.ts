@@ -1,25 +1,20 @@
+import type { RequestAdmission } from '../admission.js'
 /**
  * Read-only GWM status route. Authentication precedes any probe; the handler
  * never changes configuration or the Host environment.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { GwmStatus } from './types.js'
 
 export type GwmStatusReader = () => Promise<GwmStatus>
 
-export function gwmStatusRoute(connection: Pick<HostConnectionHandle, 'admit'>, read: GwmStatusReader) {
+export function gwmStatusRoute(connection: RequestAdmission, read: GwmStatusReader) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     const admission = connection.admit(request)
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

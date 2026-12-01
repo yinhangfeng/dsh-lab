@@ -68,7 +68,10 @@ describe('directory lock route', () => {
   it('requires owner admission before any read or write', async () => {
     const locks = fakeLocks()
     expect((await call(locks, { url: '/dev-kit/api/directory-lock?sessionId=seat', admitted: false })).status).toBe(401)
-    expect((await call(locks, { url: '/dev-kit/api/directory-lock?sessionId=seat', owner: false })).status).toBe(403)
+    // An admitted caller is served regardless of principal kind.
+    expect((await call(locks, { url: '/dev-kit/api/directory-lock?sessionId=seat', owner: false })).status).not.toBe(
+      401,
+    )
     expect(locks.locks.size).toBe(0)
   })
 

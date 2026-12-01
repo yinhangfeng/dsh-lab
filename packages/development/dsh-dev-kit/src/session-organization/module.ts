@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { admissionFor } from '../admission.js'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-storage'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -68,7 +69,7 @@ export async function registerSessionOrganizationData(
       const workspace = registry.get(workspaceId as Parameters<Context['workspaceRegistry']['get']>[0])
       return workspace?.sessionIds.includes(sessionId as never) === true
     }
-    route = sessionOrganizationRoute(ctx.connection, {
+    route = sessionOrganizationRoute(admissionFor(ctx), {
       store,
       // Hold the intent here rather than in the store: it is one pending creation,
       // not durable organization state, and it must not survive a restart.
@@ -98,11 +99,12 @@ export async function registerSessionOrganizationData(
     })
     release = ctx.webServer.register({ kind: 'exact', path: ORGANIZATION_ROUTE, handler: route })
     // The preset roster is optional: a Host without the registry answers available:false.
-    presetsRoute = sessionOrganizationPresetsRoute(ctx.connection, {
+    presetsRoute = sessionOrganizationPresetsRoute(admissionFor(ctx), {
       registry: () => ctx.get('agentPresets') as PresetRegistryFace | undefined,
     })
     releasePresets = ctx.webServer.register({ kind: 'exact', path: ORGANIZATION_PRESETS_ROUTE, handler: presetsRoute })
     stateRoute = sessionOrganizationStateRoute(ctx.connection, { states })
+    stateRoute = sessionOrganizationStateRoute(admissionFor(ctx), { states })
     for (const path of ORGANIZATION_STATE_PATHS)
       stateReleases.push(ctx.webServer.register({ ...path, handler: stateRoute }))
     // A reserved category is applied the moment its Session exists, so the new row is

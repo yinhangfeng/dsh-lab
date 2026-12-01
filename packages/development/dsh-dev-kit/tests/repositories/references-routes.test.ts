@@ -122,16 +122,17 @@ describe('repository references route', () => {
     expect(response.payload).toEqual({ error: 'not-found' })
   })
 
-  it('refuses a caller that is not the owner', async () => {
+  it('serves an admitted caller whatever its principal kind', async () => {
+    // Principal kind is not DevKit's decision: the Host admits the request, the route serves it.
     for (const method of ['GET', 'POST']) {
       const { response } = await call({
         method,
         owner: false,
         body: JSON.stringify({ sessionId: 'known', path: '/workspace/alpha' }),
       })
-      expect(response.status, method).toBe(403)
-      expect(response.payload, method).toEqual({ error: 'forbidden' })
-      // A refusal is not cacheable either: the next owner request must reach this Host.
+      expect(response.status, method).not.toBe(401)
+      expect(response.status, method).not.toBe(403)
+      // The refusal path is what had to stay uncacheable; the served path must be too.
       expect(response.headers['Cache-Control'], method).toBe('no-store')
     }
   })

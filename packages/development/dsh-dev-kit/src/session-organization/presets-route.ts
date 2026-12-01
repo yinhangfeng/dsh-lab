@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type { RequestAdmission } from '../admission.js'
 import {
   ORGANIZATION_PRESETS_ROUTE,
   ORGANIZATION_PRESETS_LIMITS,
@@ -67,7 +67,7 @@ export function projectPresetRoster(value: unknown): readonly OrganizationPreset
  * dialogs then offer no preset choice while the rest of the feature keeps working.
  */
 export function sessionOrganizationPresetsRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   dependencies: OrganizationPresetsDependencies,
 ): OrganizationPresetsRoute {
   let closed = false
@@ -83,11 +83,6 @@ export function sessionOrganizationPresetsRoute(
     }
     if ('rejection' in admission) {
       response.writeHead(admission.rejection)
-      response.end()
-      return
-    }
-    if (admission.peer.principal.kind !== 'owner') {
-      response.writeHead(403)
       response.end()
       return
     }

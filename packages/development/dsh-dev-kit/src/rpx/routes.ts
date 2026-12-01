@@ -1,12 +1,12 @@
+import type { RequestAdmission } from '../admission.js'
 /** 仅公开 owner-only 只读发现；不代理 rpx 配置解析、运行态或启停。 */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { RpxSummaryReader } from './service.js'
 import type { RpxError } from './types.js'
 
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
 type Handler = (request: IncomingMessage, response: ServerResponse) => Promise<void>
-type Admission = Pick<HostConnectionHandle, 'admit'>
+type Admission = RequestAdmission
 
 function json(response: ServerResponse, status: number, body: unknown, head = false): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -18,11 +18,6 @@ function admit(connection: Admission, request: IncomingMessage, response: Server
   const admission = connection.admit(request)
   if ('rejection' in admission) {
     response.writeHead(admission.rejection)
-    response.end()
-    return false
-  }
-  if (admission.peer.principal.kind !== 'owner') {
-    response.writeHead(403)
     response.end()
     return false
   }

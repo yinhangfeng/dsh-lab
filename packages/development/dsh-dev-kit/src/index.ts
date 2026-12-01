@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { admissionFor } from './admission.js'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -315,7 +316,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         // Newer Hosts default a route to `required`; this plugin admits its own principal
         // through `ctx.connection`, so the Host must not pre-authenticate the request.
         auth: 'anonymous',
-        handler: observedRoute((service) => directoryRoute(ctx.connection, service)),
+        handler: observedRoute((service) => directoryRoute(admissionFor(ctx), service)),
       }),
     'dev-kit: directory route',
   )
@@ -325,7 +326,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         kind: 'exact',
         path: DIRECTORY_SUMMARY_ROUTE,
         auth: 'anonymous',
-        handler: observedRoute((service) => directorySummaryRoute(ctx.connection, service)),
+        handler: observedRoute((service) => directorySummaryRoute(admissionFor(ctx), service)),
       }),
     'dev-kit: directory summary route',
   )
@@ -347,7 +348,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     if (on.sessionDocs()) {
       if (releaseDocs) return
       const service = createSessionDocsService(ctx)
-      const routes = docsRoutes(ctx.connection, service)
+      const routes = docsRoutes(admissionFor(ctx), service)
       const releases = [
         ctx.webServer.register({ kind: 'exact', path: SITE_ROUTE, auth: 'anonymous', handler: routes.site }),
         ctx.webServer.register({ kind: 'exact', path: DOC_ROUTE, auth: 'anonymous', handler: routes.doc }),
@@ -588,7 +589,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         kind: 'exact',
         path: RPX_ROUTE,
         auth: 'anonymous',
-        handler: rpxRoute(ctx.connection, reader),
+        handler: rpxRoute(admissionFor(ctx), reader),
       })
       return
     }
@@ -708,7 +709,7 @@ async function registerDirectoryLock(ctx: Context, config: Config): Promise<(() 
   const release = ctx.webServer.register({
     kind: 'exact',
     path: DIRECTORY_LOCK_ROUTE,
-    handler: directoryLockRoute(ctx.connection, store, () => Date.now()),
+    handler: directoryLockRoute(admissionFor(ctx), store, () => Date.now()),
   })
   return () => {
     release()
@@ -737,7 +738,7 @@ async function registerQuickCommands(
   const release = ctx.webServer.register({
     kind: 'prefix',
     path: COMMANDS_ROUTE,
-    handler: commandsRoute(ctx.connection, {
+    handler: commandsRoute(admissionFor(ctx), {
       store,
       // A command needs the working directory of its own Session; the observer is
       // created on that first demand rather than held open by this module.

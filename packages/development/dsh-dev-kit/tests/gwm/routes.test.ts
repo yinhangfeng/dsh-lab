@@ -24,7 +24,7 @@ async function request(method = 'GET', principal = 'owner', rejection?: 401 | 40
 }
 
 describe('gwm status route', () => {
-  it('serves the owner only', async () => {
+  it('serves any admitted caller and refuses a rejected one', async () => {
     const owner = await request()
     expect(owner.writeHead.mock.calls[0]?.[0]).toBe(200)
     expect(owner.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store')
@@ -35,8 +35,6 @@ describe('gwm status route', () => {
       expect(refused.writeHead).toHaveBeenCalledWith(rejection)
       expect(refused.end).toHaveBeenCalledWith()
     }
-    const foreign = await request('GET', 'guest')
-    expect(foreign.writeHead).toHaveBeenCalledWith(403)
   })
 
   it('rejects other methods and omits the HEAD body', async () => {

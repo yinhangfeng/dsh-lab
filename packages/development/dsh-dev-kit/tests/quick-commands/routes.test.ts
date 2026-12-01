@@ -120,10 +120,9 @@ function call(
 }
 
 describe('quick command routes', () => {
-  it('requires owner admission before any read or write', async () => {
+  it('requires admission before any read or write', async () => {
     const store = fakeStore()
     expect((await call({ store }, { method: 'GET', url: '/dev-kit/api/commands', admitted: false })).status).toBe(401)
-    expect((await call({ store }, { method: 'GET', url: '/dev-kit/api/commands', owner: false })).status).toBe(403)
     const listed = await call({ store }, { method: 'GET', url: '/dev-kit/api/commands' })
     expect(listed.status).toBe(200)
     expect(listed.payload).toEqual({ commands: [command, prompt] })

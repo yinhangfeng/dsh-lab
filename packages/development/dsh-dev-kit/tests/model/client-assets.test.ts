@@ -44,21 +44,19 @@ describe('fixed client asset routes', () => {
     )
     expect(calls).toEqual([[401], 'ended'])
   })
-  it('rejects non-owner and unsupported methods', async () => {
+  it('serves an admitted caller and rejects unsupported methods', async () => {
     const routes: Array<{ handler: (request: unknown, response: unknown) => Promise<void> }> = []
-    let principal = 'share'
     registerClientAssets({
       effect: (acquire: () => unknown) => acquire(),
       webServer: {
         register: (route: { handler: (request: unknown, response: unknown) => Promise<void> }) => routes.push(route),
       },
-      connection: { admit: () => ({ peer: { principal: { kind: principal } } }) },
+      connection: { admit: () => ({ peer: { principal: { kind: 'share' } } }) },
     } as never)
     const statuses: unknown[] = []
     const response = { writeHead: (status: number) => statuses.push(status), end() {} }
-    await routes[0]!.handler({ method: 'GET' }, response)
-    principal = 'owner'
+    // Principal kind is not DevKit's decision; the method check is.
     await routes[0]!.handler({ method: 'POST' }, response)
-    expect(statuses).toEqual([403, 405])
+    expect(statuses).toEqual([405])
   })
 })

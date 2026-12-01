@@ -1,10 +1,10 @@
+import type { RequestAdmission } from '../admission.js'
 /**
  * Read-only module status. The automatic classification can be switched on and still
  * do nothing — the session-title provider may already belong to another plugin — and a
  * silent switch is worse than a disabled one. This route exists so the UI can say why.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import { ORGANIZATION_ROUTE } from './types.js'
 
 export const ORGANIZATION_STATUS_ROUTE = `${ORGANIZATION_ROUTE}/status`
@@ -33,7 +33,7 @@ export interface OrganizationStatusRoute {
 }
 
 export function sessionOrganizationStatusRoute(
-  connection: Pick<HostConnectionHandle, 'admit'>,
+  connection: RequestAdmission,
   dependencies: OrganizationStatusRouteDependencies,
 ): OrganizationStatusRoute {
   let closed = false
