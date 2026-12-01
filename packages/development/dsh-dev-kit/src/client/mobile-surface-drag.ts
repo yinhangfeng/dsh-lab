@@ -280,6 +280,12 @@ export function installSurfaceDrag(options: SurfaceDragOptions): () => void {
   }
 
   /** Commit or revert, keeping the painted offset until the frame's state has moved. */
+  /**
+   * Bumped whenever a drag takes the surface over. A settled gesture keeps painting the
+   * surface until the frame's own state has moved; if the finger comes back before that,
+   * the new drag owns the paint and the old handover must not clear it.
+   */
+  let generation = 0
   const settle = (): void => {
     const drag = active
     active = undefined
@@ -303,7 +309,10 @@ export function installSurfaceDrag(options: SurfaceDragOptions): () => void {
       return
     }
     let waits = 0
+    const mine = generation
     const handOver = (): void => {
+      // A newer drag owns the surface now: its paint must survive this handover.
+      if (mine !== generation) return
       if (!drag.spec.settled(drag.closing) && ++waits < HANDOVER_FRAMES) {
         window_.requestAnimationFrame(handOver)
         return
@@ -339,12 +348,23 @@ export function installSurfaceDrag(options: SurfaceDragOptions): () => void {
     if (resolved === undefined) return
     // A closing drag starts on the surface, which is the card's panel or — for the
     // drawer — its scrim, so both are allowed to start one; nothing else changes.
-    if (blocksGesture(target, { insideCard: resolved.closing, closing: resolved.closing })) return
+    // An opening press may start on the scrim too: right after a close it is still
+    // fading out over the content, and refusing that press is what "swiping again right
+    // after closing does nothing" feels like.
+    if (
+      blocksGesture(target, {
+        insideCard: resolved.closing,
+        closing: resolved.closing,
+        allowMask: !resolved.closing,
+      })
+    )
+      return
     // A surface that is not mounted yet still owns its gesture: the release toggles it
     // and the frame animates. The viewport stands in for the width it will have.
     const width = resolved.spec.element()?.getBoundingClientRect().width || window_.innerWidth
     if (!(width > 0)) return
     const surface = closing ?? opening!
+    generation += 1
     active = {
       surface,
       spec: resolved.spec,
@@ -465,6 +485,9 @@ export function installSurfaceDrag(options: SurfaceDragOptions): () => void {
   window_.addEventListener('pointercancel', cancel, true)
   window_.addEventListener('blur', cancel)
   return () => {
+    // A handover scheduled by the last committed gesture must not clear anything after
+    // the engine is gone: it would wipe a successor's paint and the shared drag marker.
+    generation += 1
     document_.removeEventListener('touchstart', touchStart, true)
     document_.removeEventListener('pointerdown', pointerDown, true)
     window_.removeEventListener('touchend', touchEnd, true)

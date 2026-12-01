@@ -5,6 +5,7 @@
  * rules, and the DOM effects a drag has on a fake surface.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { blocksGesture } from '../../src/client/mobile-gesture.ts'
 import {
   DRAG_ATTRIBUTE,
   dragAxis,
@@ -15,7 +16,12 @@ import {
   type SurfaceDragSpec,
 } from '../../src/client/mobile-surface-drag.ts'
 
+/** Engines this file installed; every one of them listens on the shared document. */
+const engines: Array<() => void> = []
 afterEach(() => {
+  // An engine left installed keeps handling the next test's touches and its handover
+  // removes the shared drag attribute, which reads as "the new drag never started".
+  for (const dispose of engines.splice(0)) dispose()
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(DRAG_ATTRIBUTE)
   document.body.innerHTML = ''
@@ -95,6 +101,7 @@ function install(
     otherSurfaceOpen: overrides.other ?? (() => false),
     onCommit,
   })
+  engines.push(dispose)
   return { sessions, sideCard, onCommit, dispose }
 }
 
@@ -342,5 +349,42 @@ describe('surface drag installer', () => {
     dispose()
     expect(document.documentElement.hasAttribute(DRAG_ATTRIBUTE)).toBe(false)
     expect(sessions.spec.elements()[0]!.style.transform).toBe('')
+  })
+})
+
+describe('taking the surface back immediately', () => {
+  it('lets a new drag survive the previous close handover', async () => {
+    stubMedia(true)
+    const sessions = surface(true)
+    const installed = install({ sessions: sessions.spec })
+    // Close it: the commit hands the paint over to the frame until its state settles.
+    document.body.dispatchEvent(touch('touchstart', 320, 400, 1))
+    document.body.dispatchEvent(touch('touchmove', 100, 400, 1))
+    document.body.dispatchEvent(touch('touchend', 100, 400, 0))
+    expect(sessions.state.open).toBe(false)
+    // Swipe open again before that handover has run.
+    document.body.dispatchEvent(touch('touchstart', 32, 400, 1))
+    document.body.dispatchEvent(touch('touchmove', 200, 400, 1))
+    await frames(4)
+    // The old handover must not clear the drag that is now following the finger.
+    expect(document.documentElement.getAttribute(DRAG_ATTRIBUTE)).toBe('sessions')
+    expect(sessions.spec.elements()[0]?.style.transform).not.toBe('')
+    document.body.dispatchEvent(touch('touchend', 200, 400, 0))
+    installed.dispose()
+  })
+
+  it('lets an opening press start on the scrim a closed drawer leaves behind', () => {
+    const mask = document.createElement('div')
+    mask.setAttribute('data-sidebar-mask', '')
+    document.body.append(mask)
+    // A closing surface owns the scrim...
+    expect(blocksGesture(mask, { closing: true })).toBe(false)
+    // ...and an opening press may still start on it, because a closed drawer's scrim is
+    // only the tail of its own exit animation.
+    expect(blocksGesture(mask, { allowMask: true })).toBe(false)
+    // Anything else on the page still owns its own presses.
+    const input = document.createElement('input')
+    document.body.append(input)
+    expect(blocksGesture(input, { allowMask: true })).toBe(true)
   })
 })
