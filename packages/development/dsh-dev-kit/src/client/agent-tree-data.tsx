@@ -15,7 +15,11 @@ export interface AgentTreeDataProps {
 export function AgentTreeDataSeat(
   props: AgentTreeDataProps & { store: DirectoryStore; form?: ConfigForm<ViewConfig> | undefined },
 ) {
-  const data = useDirectorySnapshot(props.store, props.sessionId, props.visible)
+  // The host's `visible` reports its bottom panel (`state.bottomOpen && active`), so a
+  // tab docked in the right sidebar arrives here as "parked" while it is on screen.
+  // Gating the read on it left the explorer on its loading line for good. This seat is
+  // mounted only while its tab exists, so reading here is correct.
+  const data = useDirectorySnapshot(props.store, props.sessionId, true)
   const config = useMenuConfig(props.form)
   return props.render(
     treeSnapshotData(props.sessionId, data.snapshot, data.status, {

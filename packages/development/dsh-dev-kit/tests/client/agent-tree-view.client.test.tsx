@@ -110,6 +110,10 @@ it('registers the original tab body with its real prefs, expansion, visibility a
   }) as React.ReactElement
   render(element)
   expect(renderData).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'one', visible: false }))
+  // The host reports its bottom panel, so a right-sidebar tab arrives parked while it
+  // is on screen; the mounted body still reads and draws the tree.
+  expect(state.body.visible).toBe(true)
+  expect(state.body.tab).toBeUndefined()
   expect(state.body.sidebarStore).toBe(store)
   expect(state.body.onReferenceFile).toBe(reference)
   expect(state.body.expanded).toBe(expanded)

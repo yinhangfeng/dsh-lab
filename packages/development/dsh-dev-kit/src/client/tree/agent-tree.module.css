@@ -32,6 +32,19 @@
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
 }
+/* Inconclusive ownership index: a hint above the browsable tree, never a
+ * replacement for it. The tree keeps its own height budget, so the line costs
+ * one row and the panel stays usable. */
+.indexHint {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
 /* Only our Agent tree rows: never shrink the original 14px file/folder glyph. */
 .view [role='button'] > svg,
 .view div[title] > svg {

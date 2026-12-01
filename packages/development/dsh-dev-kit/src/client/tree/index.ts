@@ -135,6 +135,10 @@ export function createLauncher(scope: Context, host?: { renderData?: (props: Age
           ...tabProps,
           ctx: tabProps.ctx,
           key: sessionId,
+          // Same reason as the data seat: the tab body is mounted only while its tab
+          // exists, and the host's flag would park its own reads and the tree panel.
+          visible: true,
+          tab: undefined,
           sidebarStore: tabProps.store as never,
           service,
           t,

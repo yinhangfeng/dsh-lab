@@ -301,8 +301,23 @@ it('keeps the exact newest marker and filter for historical roots with unresolve
   view.rerender(
     <AgentTreeBody {...fixture({ directoryData: treeSnapshotData('one', wire, 'ready'), filterOverride: true })} />,
   )
-  expect(screen.getByText('agentTreeLoading')).not.toBeNull()
+  // The index is inconclusive, so no row claims history — but a snapshot arrived,
+  // so the panel must stay browsable instead of being replaced by a loading line
+  // that the Host never resolves (it keeps answering "unchanged").
+  expect(screen.getByText('agentTreeFilterEmpty')).not.toBeNull()
+  expect(document.querySelector('[data-dev-kit="agent-tree-index-incomplete"]')).not.toBeNull()
+  expect(document.querySelector('[data-dev-kit="agent-tree-loading"]')).toBeNull()
+  expect(capture.props.bodyNotice).toBeUndefined()
+})
+
+it('still blocks the panel with a loading state while no snapshot has arrived', () => {
+  // No directoryData and no checkouts: the body falls back to its own read, which
+  // starts empty, so the blocking line is the honest state here.
+  const view = render(<AgentTreeBody {...fixture({})} />)
+  expect(document.querySelector('[data-dev-kit="agent-tree-loading"]')).not.toBeNull()
+  expect(document.querySelector('[data-dev-kit="agent-tree-index-incomplete"]')).toBeNull()
   expect(capture.props.bodyNotice).toBeDefined()
+  view.unmount()
 })
 it('keeps the workspace tree body available when the only known directory is the root and history is partial', () => {
   const wire = snapshot()

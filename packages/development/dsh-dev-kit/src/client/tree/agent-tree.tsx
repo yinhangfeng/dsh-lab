@@ -468,8 +468,17 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
   }, [filtering, cwd, checkouts, props.expanded, props.onToggleDir, scope.sessionId])
 
   const retry = props.onRetryDirectories ?? (() => setAttempt((value) => value + 1))
+  /**
+   * A snapshot arrived, but its ownership index is incomplete and reports nothing
+   * used. `treeSnapshotData` deliberately keeps that out of `ready` so no row claims
+   * a never-used task, and the filter stays unavailable — but the workspace itself is
+   * known, so replacing the whole panel with a loading line would strand the reader
+   * there for good: the Host keeps answering "unchanged" and a loading notice offers
+   * no retry. Show it as a hint above the browsable tree instead.
+   */
+  const inconclusive = data.status === 'loading' && data.workspaceRoot !== null
   const directoryNotice =
-    data.status !== 'ready'
+    data.status !== 'ready' && !inconclusive
       ? h(
           'div',
           { role: data.status === 'loading' ? 'status' : 'alert', 'data-dev-kit': 'agent-tree-loading' },
@@ -477,6 +486,14 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
           data.status === 'loading' ? null : h('button', { type: 'button', onClick: retry }, t('retry')),
         )
       : undefined
+  const indexHint = inconclusive
+    ? h(
+        'div',
+        { role: 'status', className: css.indexHint, 'data-dev-kit': 'agent-tree-index-incomplete' },
+        t('agentTreeFilterEmpty'),
+        h('button', { type: 'button', onClick: retry }, t('retry')),
+      )
+    : null
   // A failed refresh is not loss of confirmed history. Keep the same tree/level
   // cache and filter; report retry in the toolbar instead of replacing its body.
   const bodyNotice =
@@ -554,12 +571,14 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
           className: props.directoryPicker ? `${css.view} ${css.pickerView}` : css.view,
           'data-dev-kit': 'agent-tree-view',
         },
+        indexHint,
         panel,
       )
     : h(
         'div',
         { className: css.view, 'data-dev-kit': 'agent-tree-view', 'data-dev-kit-reference': 'unavailable' },
         h('style', null, `[data-dev-kit-reference="unavailable"] .${explorerCss.explorerRef}{display:none!important}`),
+        indexHint,
         panel,
       )
 }
