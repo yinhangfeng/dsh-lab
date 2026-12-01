@@ -1514,14 +1514,25 @@ to EOF; changed or unreadable metadata is not treated as a complete Git fact.
 A repository row expands in place (one card height, one scrolling list) instead of
 replacing the list with a second level, so descending never resizes the panel. Each row
 names the repository and its workspace-relative path (`yinhangfeng/devkit`), then the
-checkout count. Expanded checkouts lead with the Session's own checkout, then the ones it
-used most recently (the directory summary already ranks them), then the primary, then the
-rest by branch; the primary carries a `primary` tag, and the list closes with
-**New worktree…**.
+checkout count. Expanded checkouts lead with the Session's own checkout, then the ones the
+operator **referenced**, then the ones the Session worked in (the directory summary ranks
+those), then the primary, then the rest by branch; the primary carries a `primary` tag, and
+the list closes with **New worktree…**.
 
-Repositories are ordered the same way: the one this Session is inside, then the ones it used
-most recently, then the rest by identity. A workspace's own root checkout is never listed —
-it is the container every other row lives in, not a reference target.
+Repositories are ordered the same way: the one this Session is inside, then the ones the
+operator referenced, then the ones it worked in, then the rest by identity. A workspace's own
+root checkout is never listed — it is the container every other row lives in, not a
+reference target. A reference outranks the directory summary because a pick is what the
+operator asked for while the summary only records where the Agent happened to run, and the
+same order breaks ties between equally good search matches so typing never scatters the
+recent picks.
+
+Picks are Host state, not page state: `GET|POST /dev-kit/api/repository-references` keeps at
+most 24 paths per workspace across at most 8 workspaces, newest first, in the plugin's own
+KV unit. A pick is written only after the reference reached the draft, only for a checkout
+the Host's own index reported (never a path the browser names), and only by the owner.
+Disabling the module closes the record with its routes; an install without a KV backend
+keeps the index and simply falls back to the derived order.
 
 **New worktree** immediately inserts an editable creation intent for that repository; it
 creates nothing. A separate **Specify branch or start point** control offers two independent
@@ -1547,7 +1558,7 @@ ever walked. The Host caches each root for 30 s, coalesces duplicate requests an
 bounded scan at a time. The browser only reuses its catalog for the owning Session: switching
 Sessions clears the old index, aborts the old request and fences late results. Closing the
 panel cancels its request; disabling/unloading the module also invalidates pending Host work.
-Setting `repositories: false` hides the control and unregisters the route.
+Setting `repositories: false` hides the control and unregisters both routes.
 
 ## Phone previous-question button
 

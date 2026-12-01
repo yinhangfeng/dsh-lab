@@ -219,6 +219,7 @@ export const ROUTES = new Set([
   'dev-kit/api/directory-summary',
   'dev-kit/api/directory-lock',
   'dev-kit/api/repositories',
+  'dev-kit/api/repository-references',
   'dev-kit/api/rpx',
   'dev-kit/assets/terminal.js',
   'dev-kit/assets/code-server.js',

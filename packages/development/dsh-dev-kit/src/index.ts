@@ -357,22 +357,38 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   }
   syncSessionDocs()
 
-  // Repository references read the workspace and never write into it. Off means the
-  // index service is never created, no walk ever runs and the route answers 404.
+  // Repository references read the workspace and never write into it; the picker's own
+  // recency record is the only thing written, and only while this module is on. Off
+  // means the index service is never created, no walk ever runs and both routes 404.
   let releaseRepositories: (() => void) | undefined
+  let repositoriesPending = false
   const repositoryIndex = new RepositoryIndexService()
-  const syncRepositories = (): void => {
+  const syncRepositories = async (): Promise<void> => {
     if (on.repositories()) {
-      if (releaseRepositories) return
-      releaseRepositories = integrateRepositories(ctx, repositoryIndex)
-      mounted.push(releaseRepositories)
+      if (releaseRepositories || repositoriesPending) return
+      repositoriesPending = true
+      try {
+        const release = await integrateRepositories(ctx, repositoryIndex, {
+          storageBackend: config.storageBackend ?? 'json',
+        })
+        // A toggle during the await must win over the mount that just finished.
+        if (!on.repositories()) {
+          release()
+          return
+        }
+        releaseRepositories = release
+        mounted.push(release)
+      } finally {
+        // A failed mount must stay retryable: the next toggle re-enters here.
+        repositoriesPending = false
+      }
       return
     }
     if (!releaseRepositories) return
     releaseRepositories()
     releaseRepositories = undefined
   }
-  syncRepositories()
+  await guardedAsync('repositories', () => syncRepositories())
 
   // The convention is a runtime skill: in memory, hidden from the model catalog,
   // so it is cited by other skills rather than advertised on its own.

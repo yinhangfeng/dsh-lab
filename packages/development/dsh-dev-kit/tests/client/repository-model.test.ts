@@ -49,6 +49,18 @@ describe('repository ranking', () => {
   it('drops repositories the query does not name', () => {
     expect(filterRepositories(repos, 'zzz')).toEqual([])
   })
+
+  it('keeps the recency order among equally good matches', () => {
+    const owned = [repo('acme/alpha', [primary('/w/alpha')]), repo('acme/beta', [primary('/w/beta')])]
+    const ordered = filterRepositories(owned, 'acme', { referencedPaths: ['/w/beta'] })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/beta', 'acme/alpha'])
+  })
+
+  it('still lets a better match outrank a reference', () => {
+    const owned = [repo('acme/dsh-lab-tools', [primary('/w/tools')]), repo('acme/dsh-lab', [primary('/w/dsh-lab')])]
+    const ordered = filterRepositories(owned, 'dsh-lab', { referencedPaths: ['/w/tools'] })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/dsh-lab', 'acme/dsh-lab-tools'])
+  })
 })
 
 describe('repository order', () => {
@@ -64,6 +76,32 @@ describe('repository order', () => {
   it('ranks the most recently used repositories next', () => {
     const ordered = orderRepositories([alpha, beta, gamma], { recentPaths: ['/w/gamma', '/w/alpha@a'] })
     expect(ordered.map((entry) => entry.id)).toEqual(['acme/gamma', 'acme/alpha', 'acme/beta'])
+  })
+
+  it('ranks an explicit pick ahead of the directories this session worked in', () => {
+    const ordered = orderRepositories([alpha, beta, gamma], {
+      referencedPaths: ['/w/gamma'],
+      recentPaths: ['/w/alpha'],
+    })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/gamma', 'acme/alpha', 'acme/beta'])
+  })
+
+  it('keeps the session cwd ahead of every reference', () => {
+    const ordered = orderRepositories([alpha, beta, gamma], {
+      currentCwd: '/w/alpha@a',
+      referencedPaths: ['/w/gamma'],
+    })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/alpha', 'acme/gamma', 'acme/beta'])
+  })
+
+  it('takes the best rank among a repository checkouts', () => {
+    const ordered = orderRepositories([alpha, beta, gamma], { referencedPaths: ['/w/alpha@a'] })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/alpha', 'acme/beta', 'acme/gamma'])
+  })
+
+  it('ignores referenced paths no repository contains', () => {
+    const ordered = orderRepositories([gamma, beta, alpha], { referencedPaths: ['/w/gone'] })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/alpha', 'acme/beta', 'acme/gamma'])
   })
 
   it('keeps identity order when nothing has been used yet', () => {
@@ -105,6 +143,16 @@ describe('checkout order', () => {
 
   it('falls back to the primary before untouched worktrees', () => {
     expect(orderCheckouts(checkouts).map((checkout) => checkout.path)).toEqual(['/w/primary', '/w/a', '/w/b', '/w/c'])
+  })
+
+  it('ranks a referenced checkout ahead of the directory activity and the primary', () => {
+    const ordered = orderCheckouts(checkouts, { referencedPaths: ['/w/c'], recentPaths: ['/w/a'] })
+    expect(ordered.map((checkout) => checkout.path)).toEqual(['/w/c', '/w/a', '/w/primary', '/w/b'])
+  })
+
+  it('keeps the session cwd ahead of a referenced checkout', () => {
+    const ordered = orderCheckouts(checkouts, { currentCwd: '/w/b', referencedPaths: ['/w/c'] })
+    expect(ordered.map((checkout) => checkout.path)).toEqual(['/w/b', '/w/c', '/w/primary', '/w/a'])
   })
 
   it('does not mutate the caller array', () => {

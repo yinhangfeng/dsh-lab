@@ -30,6 +30,7 @@ import type { RepositoryCheckout, RepositoryEntry } from '../repositories/types.
 import type { DirectorySummaryStore } from './directory-types.ts'
 import { useDirectorySummary } from './directory-store.ts'
 import { useRepositoryIndex, type RepositoryIndexStore } from './repositories-store.ts'
+import { useRepositoryReferences, type RepositoryReferencesStore } from './repository-references-store.ts'
 import {
   checkoutLabel,
   filterRepositories,
@@ -127,6 +128,8 @@ const MAX_PANEL_HEIGHT = 460
 export interface RepositoryPickerPanelProps {
   t: Translate
   store: RepositoryIndexStore
+  /** The operator's own recent picks; absent on a Host without a KV backend. */
+  referencesStore: RepositoryReferencesStore | undefined
   summaryStore: DirectorySummaryStore | undefined
   panelState: RepositoryPanelState
   sessionId: string
@@ -143,6 +146,7 @@ export interface RepositoryPickerPanelProps {
 export function RepositoryPickerPanel({
   t,
   store,
+  referencesStore,
   summaryStore,
   panelState,
   sessionId,
@@ -156,6 +160,9 @@ export function RepositoryPickerPanel({
   // The walk starts on the first open, not on mount: a reader that never picks a
   // repository should not cost the Host a workspace scan.
   const data = useRepositoryIndex(store, sessionId, active)
+  // The picks live on the Host, so a reload or a new Session keeps the order the
+  // operator built; this read costs one in-memory record, never another workspace walk.
+  const references = useRepositoryReferences(referencesStore, sessionId, active)
   const directory = useDirectorySummary(summaryStore, sessionId, active)
   const summary = directory.status === 'ready' ? directory.summary : undefined
   const [query, setQuery] = React.useState('')
@@ -216,12 +223,19 @@ export function RepositoryPickerPanel({
   const root = data.index?.root
   const currentCwd = summary?.checkoutRoot ?? summary?.currentCwd ?? undefined
   const recentPaths = summary ? (summary.recent ?? []).map((row) => row.path) : []
-  const repos = orderRepositories(data.index?.repos ?? [], { currentCwd, recentPaths })
-  const visibleRepos = filterRepositories(repos, query).slice(0, MAX_ROWS)
-  const insert = (build: () => string): void => {
+  const referencedPaths = references.status === 'ready' ? references.paths : []
+  const ordering = { currentCwd, recentPaths, referencedPaths }
+  const repos = orderRepositories(data.index?.repos ?? [], ordering)
+  const visibleRepos = filterRepositories(repos, query, ordering).slice(0, MAX_ROWS)
+  /** The path a creation intent is about: the primary, else a linked checkout. */
+  const repoLocator = (repo: RepositoryEntry): string | undefined => repo.primary ?? repo.checkouts[0]?.path
+  const insert = (build: () => string, referenced: string | undefined): void => {
     try {
       // Build at click time: locale.bind has stable identity but reads the live language.
       if (onInsert(build())) {
+        // Record only a pick that actually reached the draft, so a refused insertion
+        // never reorders the list the operator is still looking at.
+        if (referenced !== undefined) referencesStore?.record(sessionId, referenced)
         close()
         return
       }
@@ -240,7 +254,7 @@ export function RepositoryPickerPanel({
         className: `${css.row} ${css.child}`,
         title: checkout.path,
         'data-repository-checkout': checkout.kind,
-        onClick: () => insert(() => repositoryReferenceText(checkout, root, t)),
+        onClick: () => insert(() => repositoryReferenceText(checkout, root, t), checkout.path),
       },
       h('span', { className: css.rowIcon, 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 15 })),
       h('span', { className: css.rowName }, checkoutLabel(checkout, t)),
@@ -293,7 +307,7 @@ export function RepositoryPickerPanel({
             variant: 'primary',
             size: 'sm',
             'data-repository-intent-insert': '',
-            onClick: () => insert(() => newWorktreeReferenceText(repo, { branch, start }, root, t)),
+            onClick: () => insert(() => newWorktreeReferenceText(repo, { branch, start }, root, t), repoLocator(repo)),
           },
           t('repoInsert'),
         ),
@@ -304,7 +318,7 @@ export function RepositoryPickerPanel({
     const key = repositoryKey(repo)
     const expanded = key === expandedId
     // The search query names a repository, not a branch or a filesystem substring.
-    const checkouts = orderCheckouts(repo.checkouts, { currentCwd, recentPaths })
+    const checkouts = orderCheckouts(repo.checkouts, ordering)
     return [
       h(
         'button',
@@ -354,7 +368,7 @@ export function RepositoryPickerPanel({
                       type: 'button',
                       className: `${css.row} ${css.child}`,
                       'data-repository-new-worktree': '',
-                      onClick: () => insert(() => newWorktreeReferenceText(repo, {}, root, t)),
+                      onClick: () => insert(() => newWorktreeReferenceText(repo, {}, root, t), repoLocator(repo)),
                     },
                     h('span', { className: css.rowIcon, 'aria-hidden': true }, h(IconPlusOutlineRegular, { size: 15 })),
                     h('span', { className: css.rowName }, t('repoNewWorktree')),

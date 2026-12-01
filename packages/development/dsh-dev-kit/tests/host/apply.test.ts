@@ -72,6 +72,9 @@ function harness(options: Options = {}) {
   const routes: string[] = []
   const unit = options.unit ?? memoryUnit()
   const states = memoryUnit()
+  // The repository reference record is a third owned unit; giving it its own medium
+  // keeps the one-time failure injections below aimed at the unit they describe.
+  const references = memoryUnit()
   for (const key of [
     'sessions',
     'agents',
@@ -152,7 +155,9 @@ function harness(options: Options = {}) {
                 // and the Session task-state unit are separate open() results.
                 open: async (descriptor: { name?: string }) => {
                   if (options.kvOpenFails) throw new Error('kv unavailable')
-                  return descriptor?.name === 'dev_kit_session_task_states' ? states : unit
+                  if (descriptor?.name === 'dev_kit_session_task_states') return states
+                  if (descriptor?.name === 'dev_kit_repository_references') return references
+                  return unit
                 },
               },
             }),

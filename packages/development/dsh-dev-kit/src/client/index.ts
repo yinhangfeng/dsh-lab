@@ -49,6 +49,7 @@ import {
 import { currentDirectorySummary, fitAgentMarkers, gitIndicators, gitStatusTitle } from './markers.ts'
 import { DirectoryStrip } from './directory-strip.tsx'
 import { createRepositoryIndexStore } from './repositories-store.ts'
+import { createRepositoryReferencesStore } from './repository-references-store.ts'
 import { referenceInsertionText } from './repository-model.ts'
 import { createRepositoryPanelState, RepositoryPickerButton, RepositoryPickerPanel } from './repository-picker.tsx'
 import { isNarrowViewport, useNarrowLayout } from './viewport.ts'
@@ -227,7 +228,8 @@ export function createClientPlugin() {
       surfaceState = createMenuSurfaceState((sessionId) => treeNavigation.open(sessionId), treeNavigation.cancel),
       quickPanelState = createQuickPanelState(),
       repositoryPanelState = createRepositoryPanelState(),
-      repositoryIndexStore = createRepositoryIndexStore()
+      repositoryIndexStore = createRepositoryIndexStore(),
+      repositoryReferencesStore = createRepositoryReferencesStore()
     const commandLibrary = createCommandLibrary(
       () => hostUrl('dev-kit/api/commands'),
       (...args: Parameters<typeof window.fetch>) => window.fetch(...args),
@@ -278,6 +280,7 @@ export function createClientPlugin() {
         quickPanelState.dispose()
         repositoryPanelState.dispose()
         repositoryIndexStore.dispose()
+        repositoryReferencesStore.dispose()
         commandLibrary.dispose()
         favoritesStore.dispose()
       },
@@ -512,6 +515,7 @@ export function createClientPlugin() {
           return h(RepositoryPickerPanel, {
             t,
             store: repositoryIndexStore,
+            referencesStore: repositoryReferencesStore,
             summaryStore: lease.summaryStore,
             panelState: repositoryPanelState,
             sessionId: props.sessionId,

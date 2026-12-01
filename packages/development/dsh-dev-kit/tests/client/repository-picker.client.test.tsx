@@ -4,6 +4,10 @@ import { cleanup, fireEvent, render, screen, within, act } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RepositoryPickerPanel, createRepositoryPanelState } from '../../src/client/repository-picker.tsx'
 import type { RepositoryIndexStore, RepositoryIndexState } from '../../src/client/repositories-store.ts'
+import type {
+  RepositoryReferencesState,
+  RepositoryReferencesStore,
+} from '../../src/client/repository-references-store.ts'
 import type { RepositoryIndex } from '../../src/repositories/types.js'
 import { text, type Translate } from '../../src/client/locale.ts'
 
@@ -30,7 +34,27 @@ const INDEX: RepositoryIndex = {
 
 afterEach(cleanup)
 
-function fixture(t: Translate, index = INDEX, accept = true, extra: { phone?: boolean } = {}) {
+function references(paths: readonly string[]): { store: RepositoryReferencesStore; record: ReturnType<typeof vi.fn> } {
+  const state: RepositoryReferencesState = { status: 'ready', paths }
+  const record = vi.fn()
+  return {
+    record,
+    store: {
+      subscribe: () => () => {},
+      getSnapshot: () => state,
+      ensure: vi.fn(),
+      record,
+      dispose: vi.fn(),
+    },
+  }
+}
+
+function fixture(
+  t: Translate,
+  index = INDEX,
+  accept = true,
+  extra: { phone?: boolean; referencesStore?: RepositoryReferencesStore } = {},
+) {
   const state: RepositoryIndexState = { status: 'ready', index }
   const store: RepositoryIndexStore = {
     subscribe: () => () => {},
@@ -44,6 +68,7 @@ function fixture(t: Translate, index = INDEX, accept = true, extra: { phone?: bo
   const props = {
     t,
     store,
+    referencesStore: undefined as RepositoryReferencesStore | undefined,
     summaryStore: undefined,
     panelState,
     sessionId: 'session',
@@ -271,5 +296,64 @@ describe('phone focus', () => {
   it('still focuses the search field where a hardware keyboard is available', () => {
     fixture(t)
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: t('repoSearch') }))
+  })
+})
+
+describe('reference recency', () => {
+  const t: Translate = (key) => text.en[key]
+  const alpha = INDEX.repos[0]!
+  const beta = {
+    ...alpha,
+    id: 'owner/beta',
+    name: 'beta',
+    primary: '/workspace/owner/beta',
+    checkouts: [{ path: '/workspace/owner/beta', kind: 'primary' as const, branch: 'main' }],
+  }
+
+  it('records the checkout the operator picked', () => {
+    const picked = references([])
+    const f = fixture(t, INDEX, true, { referencesStore: picked.store })
+    f.expand()
+    fireEvent.click(f.container.querySelector('[data-repository-checkout="worktree"]')!)
+    expect(picked.record).toHaveBeenCalledWith('session', '/workspace/owner/alpha@feature')
+  })
+
+  it('records the repository locator behind a new-worktree intent', () => {
+    const picked = references([])
+    const f = fixture(t, INDEX, true, { referencesStore: picked.store })
+    f.expand()
+    fireEvent.click(f.container.querySelector('[data-repository-new-worktree]')!)
+    expect(picked.record).toHaveBeenCalledWith('session', '/workspace/owner/alpha')
+  })
+
+  it('never records a pick the draft refused', () => {
+    const picked = references([])
+    const f = fixture(t, INDEX, false, { referencesStore: picked.store })
+    f.expand()
+    fireEvent.click(f.container.querySelector('[data-repository-checkout="primary"]')!)
+    expect(picked.record).not.toHaveBeenCalled()
+  })
+
+  it('ranks a referenced repository ahead of the identity order', () => {
+    const picked = references(['/workspace/owner/beta'])
+    const f = fixture(t, { ...INDEX, repos: [alpha, beta] }, true, { referencesStore: picked.store })
+    const rows = [...f.container.querySelectorAll('[data-repository-row]')]
+    expect(rows.map((row) => row.getAttribute('data-repository-row'))).toEqual(['owner/beta', 'owner/alpha'])
+  })
+
+  it('ranks a referenced checkout ahead of the primary inside its repository', () => {
+    const picked = references(['/workspace/owner/alpha@feature'])
+    const f = fixture(t, INDEX, true, { referencesStore: picked.store })
+    f.expand()
+    const checkouts = [...f.container.querySelectorAll('[data-repository-checkout]')]
+    expect(checkouts.map((row) => row.getAttribute('data-repository-checkout'))).toEqual(['worktree', 'primary'])
+  })
+
+  it('keeps the referenced repository first while searching', () => {
+    const picked = references(['/workspace/owner/beta'])
+    const f = fixture(t, { ...INDEX, repos: [alpha, beta] }, true, { referencesStore: picked.store })
+    fireEvent.change(screen.getByRole('textbox', { name: t('repoSearch') }), { target: { value: 'owner' } })
+    const rows = [...f.container.querySelectorAll('[data-repository-row]')]
+    expect(rows.map((row) => row.getAttribute('data-repository-row'))).toEqual(['owner/beta', 'owner/alpha'])
   })
 })

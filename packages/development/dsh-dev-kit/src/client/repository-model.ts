@@ -15,8 +15,72 @@ export function repositoryKey(repo: RepositoryEntry): string {
 export interface CheckoutOrdering {
   /** The Session's committed cwd, so the checkout it already works in leads. */
   currentCwd?: string | undefined
-  /** Newest-first checkouts this Session already used. */
+  /** Newest-first checkouts the operator referenced from this picker. */
+  referencedPaths?: readonly string[] | undefined
+  /** Newest-first checkouts this Session already worked in. */
   recentPaths?: readonly string[] | undefined
+}
+
+/**
+ * Explicit picks outrank every derived signal, right below the Session's own cwd:
+ * a reference says what the operator asked for, while the directory summary only
+ * says where the Agent happened to work.
+ */
+const REFERENCED_BASE = 1
+/** Leaves room for the whole pick list above the derived signal. */
+const ACTIVITY_BASE = 10_000
+/** Fallback seats below every signal, unchanged from the pre-reference ordering. */
+const PRIMARY_RANK = 1_000_000
+const REMAINDER_RANK = 2_000_000
+
+/** Newest-first paths as a first-seen index; a repeated path keeps its best seat. */
+function firstIndex(paths: readonly string[] | undefined): Map<string, number> {
+  const index = new Map<string, number>()
+  for (const [position, path] of (paths ?? []).entries()) if (!index.has(path)) index.set(path, position)
+  return index
+}
+
+/** Finite ranks sort before the unbounded ones, which then fall back to identity. */
+function compareRank(left: number, right: number): number {
+  if (left === right) return 0
+  if (!Number.isFinite(left)) return 1
+  if (!Number.isFinite(right)) return -1
+  return left - right
+}
+
+/** One rank per checkout, shared by the list order and the checkout order. */
+function checkoutRank(ordering: CheckoutOrdering): (checkout: RepositoryCheckout) => number {
+  const referenced = firstIndex(ordering.referencedPaths)
+  const recent = firstIndex(ordering.recentPaths)
+  return (checkout) => {
+    if (ordering.currentCwd && checkout.path === ordering.currentCwd) return 0
+    const picked = referenced.get(checkout.path)
+    if (picked !== undefined) return REFERENCED_BASE + picked
+    const used = recent.get(checkout.path)
+    if (used !== undefined) return ACTIVITY_BASE + used
+    if (checkout.kind === 'primary') return PRIMARY_RANK
+    return REMAINDER_RANK
+  }
+}
+
+/** A repository takes the best rank among its checkouts; unknown identity ranks last. */
+function repositoryRank(ordering: CheckoutOrdering): (repo: RepositoryEntry) => number {
+  const referenced = firstIndex(ordering.referencedPaths)
+  const recent = firstIndex(ordering.recentPaths)
+  return (repo) => {
+    if (ordering.currentCwd && repo.checkouts.some((checkout) => checkout.path === ordering.currentCwd)) return 0
+    let picked = Number.POSITIVE_INFINITY
+    let used = Number.POSITIVE_INFINITY
+    for (const checkout of repo.checkouts) {
+      const at = referenced.get(checkout.path)
+      if (at !== undefined && at < picked) picked = at
+      const index = recent.get(checkout.path)
+      if (index !== undefined && index < used) used = index
+    }
+    if (Number.isFinite(picked)) return REFERENCED_BASE + picked
+    if (Number.isFinite(used)) return ACTIVITY_BASE + used
+    return Number.POSITIVE_INFINITY
+  }
 }
 
 function subsequence(haystack: string, needle: string): boolean {
@@ -45,43 +109,48 @@ function score(repo: RepositoryEntry, query: string): number | undefined {
  *
  * An empty query keeps the index order (identity order), which is the stable list the
  * user sees before typing; a query ranks by name before owner/name so `dsh` reaches
- * `acme/dsh-lab` without knowing the owner.
+ * `acme/dsh-lab` without knowing the owner. Equally good matches keep the recency
+ * order, so typing does not scatter the repositories the operator just referenced.
  */
-export function filterRepositories(repos: readonly RepositoryEntry[], query: string): RepositoryEntry[] {
+export function filterRepositories(
+  repos: readonly RepositoryEntry[],
+  query: string,
+  ordering: CheckoutOrdering = {},
+): RepositoryEntry[] {
   const needle = query.trim().toLowerCase()
   if (!needle) return [...repos]
-  const scored: { repo: RepositoryEntry; score: number }[] = []
+  const rank = repositoryRank(ordering)
+  const scored: { repo: RepositoryEntry; score: number; rank: number }[] = []
   for (const repo of repos) {
-    const rank = score(repo, needle)
-    if (rank !== undefined) scored.push({ repo, score: rank })
+    const value = score(repo, needle)
+    if (value !== undefined) scored.push({ repo, score: value, rank: rank(repo) })
   }
   return scored
-    .sort((left, right) => left.score - right.score || left.repo.id.localeCompare(right.repo.id))
+    .sort(
+      (left, right) =>
+        left.score - right.score || compareRank(left.rank, right.rank) || left.repo.id.localeCompare(right.repo.id),
+    )
     .map((row) => row.repo)
 }
 
 /**
  * Checkouts in the order the picker offers them: the Session's own checkout, then the
- * ones it used most recently, then the primary, then the rest by branch name.
+ * ones the operator referenced, then the ones it worked in, then the primary, then the
+ * rest by branch name.
  */
 export function orderCheckouts(
   checkouts: readonly RepositoryCheckout[],
   ordering: CheckoutOrdering = {},
 ): RepositoryCheckout[] {
-  const recent = new Map<string, number>()
-  for (const [index, path] of (ordering.recentPaths ?? []).entries()) {
-    if (!recent.has(path)) recent.set(path, index)
-  }
-  const rank = (checkout: RepositoryCheckout): number => {
-    if (ordering.currentCwd && checkout.path === ordering.currentCwd) return 0
-    const index = recent.get(checkout.path)
-    if (index !== undefined) return 1 + index
-    if (checkout.kind === 'primary') return 1_000_000
-    return 2_000_000
-  }
-  return [...checkouts].sort(
-    (left, right) => rank(left) - rank(right) || (left.branch ?? '').localeCompare(right.branch ?? ''),
-  )
+  const rank = checkoutRank(ordering)
+  // Ranks are computed once per row: the panel reorders on every keystroke.
+  return [...checkouts]
+    .map((checkout) => ({ checkout, rank: rank(checkout) }))
+    .sort(
+      (left, right) =>
+        compareRank(left.rank, right.rank) || (left.checkout.branch ?? '').localeCompare(right.checkout.branch ?? ''),
+    )
+    .map((row) => row.checkout)
 }
 
 export interface NewWorktreeIntent {
@@ -174,34 +243,22 @@ export function relativeRepositoryPath(repo: RepositoryEntry, root: string | und
 
 /**
  * Repositories in the order a picker should offer them: the one this Session is
- * already in, then the ones it used most recently, then the rest by identity.
+ * already in, then the ones the operator referenced, then the ones it worked in, then
+ * the rest by identity.
  *
- * Recency comes from the same directory summary the checkout order uses, so a
- * frequently used repository rises without any extra Host work.
+ * References are the operator's own picks, so they outrank the directory summary:
+ * working in a checkout is not the same as asking for it. A repository without either
+ * signal falls back to identity, which keeps the list stable for a new workspace.
  */
 export function orderRepositories(
   repos: readonly RepositoryEntry[],
   ordering: CheckoutOrdering = {},
 ): RepositoryEntry[] {
-  const recent = new Map<string, number>()
-  for (const [index, path] of (ordering.recentPaths ?? []).entries()) {
-    if (!recent.has(path)) recent.set(path, index)
-  }
-  const rank = (repo: RepositoryEntry): number => {
-    if (ordering.currentCwd && repo.checkouts.some((checkout) => checkout.path === ordering.currentCwd)) return 0
-    let best = Number.POSITIVE_INFINITY
-    for (const checkout of repo.checkouts) {
-      const index = recent.get(checkout.path)
-      if (index !== undefined && index < best) best = index
-    }
-    return best === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : 1 + best
-  }
-  return [...repos].sort((left, right) => {
-    const difference = rank(left) - rank(right)
-    if (difference !== 0 && Number.isFinite(difference)) return difference
-    if (Number.isFinite(rank(left)) !== Number.isFinite(rank(right))) return Number.isFinite(rank(left)) ? -1 : 1
-    return left.id.localeCompare(right.id)
-  })
+  const rank = repositoryRank(ordering)
+  return [...repos]
+    .map((repo) => ({ repo, rank: rank(repo) }))
+    .sort((left, right) => compareRank(left.rank, right.rank) || left.repo.id.localeCompare(right.repo.id))
+    .map((row) => row.repo)
 }
 
 /**
