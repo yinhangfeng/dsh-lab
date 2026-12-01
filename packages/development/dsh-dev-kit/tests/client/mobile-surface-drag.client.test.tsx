@@ -108,8 +108,15 @@ describe('surface drag decisions', () => {
     expect(dragAxis(40, 4)).toBe('x')
     // A sideways swipe that drifts down still belongs to the surface.
     expect(dragAxis(40, 20)).toBe('x')
-    // Mixed and short of the vertical threshold: still undecided, not abandoned.
-    expect(dragAxis(12, 16)).toBeUndefined()
+    // Mixed and short of every threshold: still undecided, not abandoned.
+    expect(dragAxis(6, 6)).toBeUndefined()
+    expect(dragAxis(10, 12)).toBeUndefined()
+    // Past the decide distance the dominant axis wins, so a diagonal press never leaves
+    // the gesture dead: down-dominant scrolls the page...
+    expect(dragAxis(12, 16)).toBe('y')
+    expect(dragAxis(11, 13)).toBe('y')
+    // ...and an even split belongs to the sideways surface.
+    expect(dragAxis(12, 12)).toBe('x')
     expect(dragAxis(4, 40)).toBe('y')
     // The rule the finished-gesture heuristic got wrong: down first, right later.
     expect(dragAxis(6, 60)).toBe('y')

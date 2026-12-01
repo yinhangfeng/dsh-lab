@@ -46,6 +46,9 @@ export const DRAG_FLICK_MIN_PX = 40
 /** The outermost strip belongs to the browser's and the OS's own back gestures. */
 export const DRAG_EDGE_PX = 24
 
+/** Total travel after which an undecided press locks to its dominant axis. */
+export const DRAG_DECIDE_PX = 24
+
 /** Frames to wait for the frame's own state change before handing the transform back. */
 const HANDOVER_FRAMES = 30
 
@@ -108,6 +111,12 @@ export function dragAxis(dx: number, dy: number): 'x' | 'y' | undefined {
   // waiting: the page scrolls it if it is a scroll, and a sideways swipe still gets its
   // chance a few pixels later.
   if (down >= DRAG_SLOP_PX * 2 && down > across * 2) return 'y'
+  // A diagonal thumb arc can satisfy neither rule and sit here for the whole gesture,
+  // which reads as "the swipe does nothing": the page does not scroll and the surface
+  // does not move. Once the press has travelled far enough to be a gesture at all, lock
+  // the dominant axis — an even split goes to the horizontal, because a sideways thumb
+  // is what this gesture is for. Every other threshold stays where it was.
+  if (across + down >= DRAG_DECIDE_PX) return across >= down ? 'x' : 'y'
   return undefined
 }
 
