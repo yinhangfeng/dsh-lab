@@ -129,9 +129,12 @@ export function createBrowserViewsModel(): BrowserViewsModel {
     if (previous.active === active && equal) return
     source.set({ active, tabs: equal ? previous.tabs : next })
   }
+  // A faulted view falls back for this session only: the stored preference stays, so a
+  // transient crash (a plugin update mid-flight, a slow module) does not silently rewrite
+  // the user's choice to `native` forever. Only a real selection or a view that is
+  // provably gone writes the preference.
   const forget = (): void => {
     desired = NATIVE_VIEW
-    storeView(NATIVE_VIEW)
     publish(NATIVE_VIEW)
   }
   return {

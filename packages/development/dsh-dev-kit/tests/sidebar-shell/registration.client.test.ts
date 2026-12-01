@@ -355,3 +355,27 @@ describe('sidebar shell fallback', () => {
     f.dispose()
   })
 })
+describe('sidebar claim churn', () => {
+  it('keeps the claim when the settings form repeats the same value', () => {
+    // The form notifies on every snapshot replacement, including the one that only marks
+    // the namespace ready. Re-claiming there disposed the live entry while it was still
+    // rendering (`renderSlot(...) from a disposed registration`) and retired the view.
+    const listeners = new Set<() => void>()
+    const f = fixture({
+      options: {
+        useOfficial: () => false,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      },
+    })
+    expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar', 'shell.leading'])
+    for (let round = 0; round < 3; round++) for (const listener of listeners) listener()
+    expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar', 'shell.leading'])
+    expect(f.released).toEqual([])
+    f.dispose()
+  })
+})

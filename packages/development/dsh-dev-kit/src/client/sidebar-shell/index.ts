@@ -106,9 +106,18 @@ export function apply(ctx: Context, options: SidebarShellOptions = {}): () => vo
   // before either claim, instead of inside a claim that may throw.
   const dictionaries = ctx.locale.register(NS, { en, zh })
   let release: (() => void) | undefined
+  let claimed: boolean | undefined
   const sync = (): void => {
+    const official = options.useOfficial?.() === true
+    // The settings form notifies on every snapshot replacement, including the one that
+    // only marks the namespace `ready`. Re-claiming then would dispose the live entry
+    // while it is still rendering, which the renderer reports as
+    // `renderSlot(...) from a disposed registration` and the crashed view entry is then
+    // retired by supervision. Only a real mode change may swap the claim.
+    if (claimed === official) return
+    claimed = official
     release?.()
-    release = options.useOfficial?.() === true ? claimMinimal(ctx) : claimWithFallback(ctx)
+    release = official ? claimMinimal(ctx) : claimWithFallback(ctx)
   }
   sync()
   const unsubscribe = options.subscribe?.(sync) ?? (() => {})

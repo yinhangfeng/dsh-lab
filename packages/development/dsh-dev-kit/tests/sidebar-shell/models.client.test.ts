@@ -121,6 +121,30 @@ describe('availability and fault fallback', () => {
   })
 })
 
+it('a faulted active view returns native for this session without rewriting the preference', () => {
+  // A transient crash (a plugin update mid-flight, a slow module) must not silently
+  // rewrite the user's choice: the fallback is for this session, the stored preference
+  // stays so the next load can restore it.
+  const store = new Map<string, string>([['dsh.native-sidebar-adapter.active-view', CLASSIFIED_VIEW]])
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value)
+    },
+  })
+  try {
+    const model = createBrowserViewsModel()
+    const live = body()
+    model.sync([tab()], [live])
+    expect(model.getSnapshot().active).toBe(CLASSIFIED_VIEW)
+    model.fault(live.registration)
+    expect(model.getSnapshot().active).toBe(NATIVE_VIEW)
+    expect(store.get('dsh.native-sidebar-adapter.active-view')).toBe(CLASSIFIED_VIEW)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('a tab-only assembly fault preserves the healthy body and recovers with fresh tab identity', () => {
   const model = createBrowserViewsModel()
   const metadata = tab()
