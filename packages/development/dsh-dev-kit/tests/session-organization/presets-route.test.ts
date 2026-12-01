@@ -107,15 +107,18 @@ describe('owner-only preset roster', () => {
     expect(failing.response.payload).toEqual({ available: false, presets: [], error: 'unavailable' })
   })
 
-  it('refuses non-owner peers, non-GET methods, queries and bodies without reading the registry', async () => {
+  it('refuses unadmitted peers, non-GET methods, queries and bodies without reading the registry', async () => {
     const deps = { registry: vi.fn(() => registry([])) }
-    expect((await call(deps, { principal: 'guest' })).response.status).toBe(403)
     expect((await call(deps, { rejection: 401 })).response.status).toBe(401)
     expect((await call(deps, { method: 'POST' })).response.status).toBe(405)
     expect((await call(deps, { url: `${ORGANIZATION_PRESETS_ROUTE}?x=1` })).response.status).toBe(400)
     expect((await call(deps, { headers: { 'content-length': '4' } })).response.status).toBe(400)
     expect((await call(deps, { url: '/dev-kit/api/other' })).response.status).toBe(404)
+    // Every refusal above happens before the roster is touched.
     expect(deps.registry).not.toHaveBeenCalled()
+    // Principal kind is not DevKit's decision: an admitted caller is served.
+    expect((await call(deps, { principal: 'guest' })).response.status).not.toBe(403)
+    expect(deps.registry).toHaveBeenCalledOnce()
   })
 
   it('bounds the roster and drops rows without a usable identity', () => {

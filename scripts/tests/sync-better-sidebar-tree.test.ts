@@ -22,6 +22,24 @@ describe('vendored better-sidebar tree', () => {
     expect(result.status, result.stderr || result.stdout).toBe(0)
   })
 
+  it('names the upstream commit the pinned version came from', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const pin = JSON.parse(await readFile(join(repoRoot, 'packages/development/dsh-dev-kit/package.json'), 'utf8'))
+      .devDependencies['dsh-better-sidebar']
+    const script = await readFile(join(repoRoot, 'scripts/sync-better-sidebar-tree.mjs'), 'utf8')
+    // The published package has no `gitHead`, so the version alone cannot be traced to a
+    // commit. Bumping the pin without resolving and recording the new tag loses provenance
+    // for good — fail here instead of discovering it years later.
+    expect(script, `record the commit for ${String(pin)} in UPSTREAM_COMMITS`).toContain(`'${String(pin)}':`)
+    const vendored = await readFile(
+      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/FileTree.tsx'),
+      'utf8',
+    )
+    expect(vendored).toMatch(
+      /^\/\/ @ts-nocheck — vendored from dsh-better-sidebar \S+ \(src\/\S+\)\n\/\/ at commit [0-9a-f]{40} \(tag v/,
+    )
+  })
+
   it('keeps filter, metadata and the optional read-only picker as recorded divergences', async () => {
     const { readFile } = await import('node:fs/promises')
     const forked = await readFile(

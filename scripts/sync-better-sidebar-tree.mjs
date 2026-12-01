@@ -899,11 +899,28 @@ function alphaClientSpecifiers(source) {
   return result
 }
 
-const HEADER = (rel, version) =>
-  `// @ts-nocheck — vendored from dsh-better-sidebar ${version} (src/${rel}).\n` +
-  `// Regenerate with \`node scripts/sync-better-sidebar-tree.mjs\`; CI runs the same\n` +
-  `// script with --check, so a manual edit fails instead of drifting. Upstream does\n` +
-  `// not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.\n`
+/**
+ * The upstream commit each vendored version was published from.
+ *
+ * The published package carries no `gitHead`, and the registry metadata has none either, so
+ * the version alone cannot be traced back to a commit. These were resolved by shallow-cloning
+ * the tag and diffing its `src/` against the installed package: `v0.33.0` matches byte for
+ * byte apart from build-generated `*.generated.ts`. Add an entry whenever the pin moves.
+ */
+const UPSTREAM_COMMITS = {
+  '0.33.0': '0f4b87c49dc6ae4aef7371be0a78f9d277a7b4e0',
+}
+
+const HEADER = (rel, version) => {
+  const commit = UPSTREAM_COMMITS[version]
+  return (
+    `// @ts-nocheck — vendored from dsh-better-sidebar ${version} (src/${rel})\n` +
+    `// ${commit === undefined ? 'at an unrecorded commit.' : `at commit ${commit} (tag v${version}).`}\n` +
+    `// Regenerate with \`node scripts/sync-better-sidebar-tree.mjs\`; CI runs the same\n` +
+    `// script with --check, so a manual edit fails instead of drifting. Upstream does\n` +
+    `// not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.\n`
+  )
+}
 
 function applyPatches(rel, source) {
   let result = source
