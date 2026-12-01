@@ -101,9 +101,10 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **Show the side card's close button** — the corner control disappears and the closing
   drag is detached, so the card is closed from its own strip control again; the drawer's
   scrim still works.
-- **Phone previous-question button** — the control is not drawn and both samplers are
-  detached, so nothing observes the conversation; the transcript, the Host's own
-  return-to-bottom button and the turn rail are untouched.
+- **Phone previous-question button** — the control is not drawn and everything it owns is
+  detached: the scroll and resize listeners, the content observer, the Session-switch
+  watcher and the settle timer. Nothing then observes the conversation; the transcript, the
+  Host's own return-to-bottom button and the turn rail are untouched.
 - **Idle-window restart** — the poll timer stops. The status route and the
   `dev_kit_maintenance_status` tool stay registered so a disabled configuration can
   still report `enabled: false`; they cost nothing until called.

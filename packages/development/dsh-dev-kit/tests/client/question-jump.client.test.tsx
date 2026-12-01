@@ -91,8 +91,8 @@ interface Chat {
 }
 
 /** A conversation the control can read: a flow seat inside a scrollport, plus a composer. */
-function chat(options: ChatOptions): Chat {
-  document.body.innerHTML = ''
+function chat(options: ChatOptions, keepBody = false): Chat {
+  if (!keepBody) document.body.innerHTML = ''
   const root = document.createElement('div')
   root.dataset.slot = 'conversation.chat.flow'
   const container = document.createElement('div')
@@ -236,5 +236,58 @@ describe('question jump seat', () => {
       vi.advanceTimersByTime(CONTENT_SETTLE_MS)
     })
     expect((screen.getByRole('button', { name: en.questionJumpAria }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('re-arms when a Session switch replaces the conversation', async () => {
+    vi.useFakeTimers()
+    stubMedia(true)
+    // Session A, read from its top: the first question is on screen, nothing is above it.
+    chat({ tops: [0, 400, 800], scrollHeight: 2000, clientHeight: 600, scrollTop: 0 })
+    mount()
+    const button = () => screen.getByRole('button', { name: en.questionJumpAria }) as HTMLButtonElement
+    expect(button().disabled).toBe(true)
+    // The Host remounts every session-scoped slot on a switch, so the flow seat this module
+    // measured leaves and a fresh one arrives — same page, new tree, reader at the floor.
+    document.querySelector('[data-slot="conversation.chat.flow"]')?.remove()
+    chat({ tops: [-900, 400], scrollHeight: 2000, clientHeight: 600, scrollTop: 1400 }, true)
+    // No scroll and no quiet period: the switch alone has to re-arm the sample, otherwise the
+    // control keeps the previous Session's "nothing above you" and swallows the tap.
+    await act(async () => {})
+    expect(button().disabled).toBe(false)
+  })
+
+  it('drops the seat when the conversation leaves with the Session', async () => {
+    vi.useFakeTimers()
+    stubMedia(true)
+    chat({ tops: [-900, 400], scrollHeight: 2000, clientHeight: 600, scrollTop: 1400 })
+    mount()
+    expect(seat()).not.toBeNull()
+    document.querySelector('[data-slot="conversation.chat.flow"]')?.remove()
+    await act(async () => {})
+    expect(seat()).toBeNull()
+  })
+
+  it('keeps sampling while an answer streams instead of waiting for quiet', async () => {
+    vi.useFakeTimers()
+    stubMedia(true)
+    const { container } = chat({ tops: [0], scrollHeight: 2000, clientHeight: 600, scrollTop: 0 })
+    mount()
+    const button = () => screen.getByRole('button', { name: en.questionJumpAria }) as HTMLButtonElement
+    expect(button().disabled).toBe(true)
+    // The answer grows past the first screen while tokens keep arriving: the question leaves
+    // the top of the scrollport and the reader stays at the floor.
+    const first = container.querySelector<HTMLElement>('[data-chat-flow-kind="user"]')
+    if (first !== null) first.getBoundingClientRect = () => rect(-400)
+    Object.defineProperty(container, 'scrollTop', { value: 400, configurable: true, writable: true })
+    // Ten tokens inside one settle window. A debounce restarts its timer on each of them and
+    // would not sample until the turn ended; the throttle samples inside the window.
+    for (let token = 0; token < 10; token += 1) {
+      container.append(document.createElement('span'))
+      await act(async () => {})
+      act(() => {
+        vi.advanceTimersByTime(CONTENT_SETTLE_MS / 10)
+      })
+    }
+    expect(button().disabled).toBe(false)
   })
 })

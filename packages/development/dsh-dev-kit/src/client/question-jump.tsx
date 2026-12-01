@@ -15,6 +15,13 @@
  * change. Both are rAF-throttled, and the seat is positioned from the composer the Host
  * itself measures, so a grown draft or a swapped clearance variant keeps the stack
  * aligned.
+ *
+ * Sampling has to survive the conversation being replaced under it. The Host remounts
+ * every session-scoped slot on a Session switch, so the flow seat this module measures is
+ * a new tree after one — with a new scrollport and a new composer seat. A watcher on a
+ * stable ancestor re-arms the sample when that happens; without it the snapshot would
+ * freeze at the Session that just left and the control would stay greyed out until
+ * something else scrolled.
  */
 import * as React from 'react'
 import type { ReactNode } from 'react'
@@ -83,8 +90,8 @@ export function questionJumpOn(config: ViewConfig | undefined, narrow: boolean):
  *
  * Scroll is captured on the document rather than bound to one element: the chat view
  * remounts on a Session switch, and a captured listener survives that without the seat
- * having to find and re-bind the new scrollport. Content changes are debounced instead
- * of throttled, because streaming rewrites text far more often than a thumb scrolls.
+ * having to find and re-bind the new scrollport. Content changes are throttled rather than
+ * debounced, so a long streaming turn cannot postpone the sample past its own end.
  * @param active - whether the seat can appear at all.
  * @returns the current seat geometry and eligibility.
  */
@@ -101,6 +108,20 @@ export function useQuestionJump(active: boolean): QuestionJumpState {
     let sized: HTMLElement | null = null
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => scheduleFrame())
     const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => scheduleSettled())
+    // The conversation this seat measured can be replaced under it. The Host remounts every
+    // session-scoped slot on a Session switch, so `conversation.chat.flow` is a new tree
+    // afterwards — new rows, new scrollport, new composer seat — and `observer` above, bound
+    // to the tree that left, never fires again. Without a watcher on a stable ancestor the
+    // snapshot would freeze at the previous Session: the control stays drawn, stays greyed
+    // out, and swallows taps until something else re-samples it. `isConnected` is a property
+    // read, so the whole document's mutations cost nothing here; the query only runs while
+    // no root has been bound yet.
+    const reattach =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => {
+            if (observed === null ? findChatRoot() !== null : !observed.isConnected) scheduleFrame()
+          })
     const publish = (next: QuestionJumpState): void => {
       setState((previous) => (sameState(previous, next) ? previous : next))
     }
@@ -108,13 +129,21 @@ export function useQuestionJump(active: boolean): QuestionJumpState {
       frame = null
       const root = findChatRoot()
       if (root === null) {
+        // No conversation to measure: a blank Session, or the gap between the old tree
+        // leaving and the new one arriving. Forget both bindings so the next sample starts
+        // from scratch instead of trusting observers on detached nodes.
+        observed = null
+        sized = null
         publish(IDLE_JUMP_STATE)
         return
       }
       if (observed !== root) {
+        // A different tree: every measurement taken against the old one — rows, scrollport,
+        // composer seat — belongs to the Session that just left. Re-bind before reading it.
         observer?.disconnect()
         observer?.observe(root, { childList: true, subtree: true })
         observed = root
+        sized = null
       }
       const container = findChatScrollContainer(root)
       if (container === null) {
@@ -142,7 +171,11 @@ export function useQuestionJump(active: boolean): QuestionJumpState {
       frame = requestAnimationFrame(sample)
     }
     function scheduleSettled(): void {
-      if (timer !== null) window.clearTimeout(timer)
+      // A throttle, not a debounce: a streaming answer rewrites text far more often than the
+      // settle window, so a timer restarted by every mutation would never fire and the seat
+      // would stay frozen for the whole turn. One sample per window still coalesces bursts,
+      // and the sample reads the DOM when it runs, so the last mutation is always included.
+      if (timer !== null) return
       timer = window.setTimeout(() => {
         timer = null
         scheduleFrame()
@@ -150,14 +183,23 @@ export function useQuestionJump(active: boolean): QuestionJumpState {
     }
     const onScroll = (): void => scheduleFrame()
     const onResize = (): void => scheduleFrame()
+    // A phone suspends frames and timers in the background, so whatever moved meanwhile was
+    // never sampled. Coming back is a cheap moment to look again.
+    const onResume = (): void => scheduleFrame()
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onResize)
+    window.addEventListener('pageshow', onResume)
+    document.addEventListener('visibilitychange', onResume)
+    reattach?.observe(document.body, { childList: true, subtree: true })
     scheduleFrame()
     return () => {
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
+      window.removeEventListener('pageshow', onResume)
+      document.removeEventListener('visibilitychange', onResume)
       observer?.disconnect()
       resize?.disconnect()
+      reattach?.disconnect()
       if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
       if (timer !== null) window.clearTimeout(timer)
     }
