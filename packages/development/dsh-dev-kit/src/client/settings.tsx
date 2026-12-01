@@ -510,15 +510,41 @@ interface MaintenanceView {
   topology: string | null
   wouldRestartVia: string | null
   idle: { idle: boolean; reasons: string[] } | null
+  /** Live work a deferred restart would wait for; present even while the schedule is off. */
+  drain: { drained: boolean; reasons: string[] } | null
   /** A manual restart armed to follow running work, or null when none is waiting. */
   wait: { armedAt: string; action: string; busy: string[] } | null
   lastRestart: { planId: string; startedAt: string; status: string } | null
+}
+/** Protocol tokens the Host reports as busy reasons, rendered through the plugin locale. */
+const REASON_LABELS: Record<string, LocaleKey> = {
+  'agent-running': 'reasonAgentRunning',
+  'jobs-running': 'reasonJobsRunning',
+  'terminals-live': 'reasonTerminalsLive',
+  'schedule-imminent': 'reasonScheduleImminent',
+}
+/**
+ * Render busy reasons for a person.
+ *
+ * The Host names what is busy with protocol tokens so no caller owns the vocabulary; a token
+ * this build does not know still shows through instead of disappearing.
+ */
+export function reasonText(t: Translate, reasons: readonly string[]): string {
+  return reasons
+    .map((reason) => {
+      const label = Object.hasOwn(REASON_LABELS, reason) ? REASON_LABELS[reason] : undefined
+      return label === undefined ? reason : t(label)
+    })
+    .join(' · ')
 }
 export function maintenanceView(value: unknown): MaintenanceView | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const source = value as Record<string, unknown>
   const idle = source.idle
+  const drain = source.drain
   const wait = source.wait
+  const reasons = (input: unknown): string[] =>
+    Array.isArray(input) ? (input.filter((entry) => typeof entry === 'string') as string[]) : []
   return {
     topology: typeof source.topology === 'string' ? source.topology : null,
     wouldRestartVia: typeof source.wouldRestartVia === 'string' ? source.wouldRestartVia : null,
@@ -526,9 +552,14 @@ export function maintenanceView(value: unknown): MaintenanceView | undefined {
       typeof idle === 'object' && idle !== null
         ? {
             idle: (idle as { idle?: unknown }).idle === true,
-            reasons: Array.isArray((idle as { reasons?: unknown }).reasons)
-              ? ((idle as { reasons: unknown[] }).reasons.filter((r) => typeof r === 'string') as string[])
-              : [],
+            reasons: reasons((idle as { reasons?: unknown }).reasons),
+          }
+        : null,
+    drain:
+      typeof drain === 'object' && drain !== null
+        ? {
+            drained: (drain as { drained?: unknown }).drained === true,
+            reasons: reasons((drain as { reasons?: unknown }).reasons),
           }
         : null,
     wait:
@@ -538,9 +569,7 @@ export function maintenanceView(value: unknown): MaintenanceView | undefined {
               typeof (wait as { armedAt?: unknown }).armedAt === 'string' ? (wait as { armedAt: string }).armedAt : '',
             action:
               typeof (wait as { action?: unknown }).action === 'string' ? (wait as { action: string }).action : '',
-            busy: Array.isArray((wait as { busy?: unknown }).busy)
-              ? ((wait as { busy: unknown[] }).busy.filter((r) => typeof r === 'string') as string[])
-              : [],
+            busy: reasons((wait as { busy?: unknown }).busy),
           }
         : null,
     lastRestart:
@@ -554,13 +583,18 @@ export function maintenanceView(value: unknown): MaintenanceView | undefined {
  * @param request - `force` accepts interrupting running work; `wait` defers the restart to the
  * end of that work and reports `waiting` instead of `accepted`.
  * @returns `accepted` when the Host is going down now, `waiting` when a deferred restart is
- * armed, otherwise the refusal it reported.
+ * armed, `busy` with what is running when it refused, otherwise the refusal it reported.
  */
 export async function requestHostRestart(
   request: { force: boolean; wait?: boolean },
   fetchImpl: typeof fetch = (...args) => window.fetch(...args),
   route: () => string = () => hostUrl('dev-kit/api/maintenance/restart'),
-): Promise<{ status: 'accepted' } | { status: 'waiting' } | { status: 'busy' | 'refused' | 'failed'; reason: string }> {
+): Promise<
+  | { status: 'accepted' }
+  | { status: 'waiting' }
+  | { status: 'busy'; reason: string; busy: string[]; waitable: boolean }
+  | { status: 'refused' | 'failed'; reason: string }
+> {
   let response: Response
   try {
     response = await fetchImpl(route(), {
@@ -579,10 +613,21 @@ export async function requestHostRestart(
     return { status: kind === 'waiting' ? 'waiting' : 'accepted' }
   }
   const body = await response.json().catch(() => undefined)
-  const code = typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : undefined
-  const reason = typeof body === 'object' && body !== null ? (body as { reason?: unknown }).reason : undefined
-  if (response.status === 409 || code === 'busy')
-    return { status: 'busy', reason: typeof reason === 'string' ? reason : 'busy' }
+  const field = (name: string): unknown =>
+    typeof body === 'object' && body !== null ? (body as Record<string, unknown>)[name] : undefined
+  const code = field('code')
+  const reason = field('reason')
+  if (response.status === 409 || code === 'busy') {
+    // The refusal names what is running, so the dialog can offer the wait without guessing from
+    // a possibly stale snapshot.
+    const busy = field('busy')
+    return {
+      status: 'busy',
+      reason: typeof reason === 'string' ? reason : 'busy',
+      busy: Array.isArray(busy) ? (busy.filter((entry) => typeof entry === 'string') as string[]) : [],
+      waitable: field('waitable') === true,
+    }
+  }
   if (code === 'refused' || code === 'config')
     return { status: 'refused', reason: typeof reason === 'string' ? reason : 'refused' }
   return { status: 'failed', reason: 'failed' }
@@ -974,6 +1019,7 @@ export function DevKitSettings({
           setStatus(view)
           // A wait armed before this page loaded is still running on the Host; mirror it here.
           if (view?.wait) {
+            baseline.current = view.lastRestart?.planId ?? null
             watching.current = true
             watchWait()
           }
@@ -985,11 +1031,18 @@ export function DevKitSettings({
         if (poll.current !== undefined) clearTimeout(poll.current)
       }
     }, [])
-    const running = status?.idle != null && !status.idle.idle
-    /** Waiting only helps when turns or jobs are what is running; an open terminal never ends. */
-    const canWait =
-      status?.idle?.reasons.some((reason) => reason === 'agent-running' || reason === 'jobs-running') ?? false
+    /**
+     * What the confirmation dialog reports as running.
+     *
+     * Seeded from the Host's live `drain` verdict, then replaced by the refusal payload: only the
+     * 409 knows about work a wait cannot outlive, such as an open terminal.
+     */
+    const [busyReasons, setBusyReasons] = React.useState<string[]>([])
+    const [waitable, setWaitable] = React.useState(false)
+    const running = busyReasons.length > 0
     const armed = status?.wait ?? null
+    /** The plan committed before this wait was armed; a different one means the wait fired. */
+    const baseline = React.useRef<string | null>(null)
     /**
      * Wait for the new process to answer again.
      *
@@ -1029,11 +1082,13 @@ export function DevKitSettings({
       }, RESTART_RECOVERY_INTERVAL_MS)
     }
     /**
-     * Follow an armed wait until it fires.
+     * Follow an armed wait until it ends.
      *
      * The wait belongs to the Host, not to this page: it survives a reload and ends there, so the
-     * page only mirrors it. Its disappearance means the restart was committed and the process is
-     * about to go down — the same state `awaitRecovery` already knows how to wait out.
+     * page only mirrors it. It ends two ways, and they must not look alike: a committed restart
+     * (a new plan id) is the success path `awaitRecovery` already waits out, while a wait that
+     * simply vanished was dropped — the ladder refused it, or the plan could not be written —
+     * and claiming "the Host restarted" there would be a lie.
      */
     const watchWait = (): void => {
       if (!live.current || !watching.current) return
@@ -1042,13 +1097,24 @@ export function DevKitSettings({
           .then((body) => {
             if (!live.current || !watching.current) return
             const view = maintenanceView(body)
-            if (view === undefined || view.wait === null) {
+            if (view === undefined) {
               setBusy('accepted')
               awaitRecovery()
               return
             }
             setStatus(view)
-            watchWait()
+            if (view.wait !== null) {
+              watchWait()
+              return
+            }
+            if ((view.lastRestart?.planId ?? null) === baseline.current) {
+              watching.current = false
+              setBusy('failed')
+              setDetail('wait-dropped')
+              return
+            }
+            setBusy('accepted')
+            awaitRecovery()
           })
           .catch(() => {
             if (!live.current || !watching.current) return
@@ -1081,6 +1147,14 @@ export function DevKitSettings({
       setDetail('')
       const result = await requestHostRestart({ force: mode === 'now' && running, wait: mode === 'wait' })
       if (!live.current) return
+      if (result.status === 'busy') {
+        // The refusal is authoritative: keep the dialog open with what is actually running, so
+        // the wait is reachable even when the snapshot was stale or the schedule is off.
+        setBusy(undefined)
+        setBusyReasons(result.busy.length > 0 ? result.busy : [result.reason])
+        setWaitable(result.waitable)
+        return
+      }
       // Close the dialog immediately: leaving it open would look frozen while the Host is down.
       setConfirming(false)
       if (result.status === 'accepted') {
@@ -1091,6 +1165,7 @@ export function DevKitSettings({
       if (result.status === 'waiting') {
         // Armed on the Host from here on; the control becomes a cancel while it holds.
         setBusy(undefined)
+        baseline.current = status?.lastRestart?.planId ?? null
         watching.current = true
         await refreshStatus()
         watchWait()
@@ -1117,6 +1192,11 @@ export function DevKitSettings({
             onClick: () => {
               setDetail('')
               setBusy(undefined)
+              // Seed from the Host's live verdict; anything a wait cannot outlive — an open
+              // terminal, an imminent delivery — only shows up in the refusal, which the dialog
+              // then adopts.
+              setBusyReasons(status?.drain && !status.drain.drained ? status.drain.reasons : [])
+              setWaitable(status?.drain ? !status.drain.drained : false)
               setConfirming(true)
             },
           },
@@ -1148,7 +1228,7 @@ export function DevKitSettings({
         : h(
             'small',
             { role: 'status', 'data-dev-kit': 'restart-wait' },
-            t('restartWaitArmed').replace('{reasons}', armed.busy.join(', ') || '—'),
+            t('restartWaitArmed').replace('{reasons}', reasonText(t, armed.busy) || '—'),
           ),
       h(
         'small',
@@ -1169,7 +1249,9 @@ export function DevKitSettings({
               ? t('restartNoAnswer')
               : detail === 'cancel-failed'
                 ? t('restartWaitCancelFailed')
-                : t('restartFailed').replace('{reason}', detail),
+                : detail === 'wait-dropped'
+                  ? t('restartWaitDropped')
+                  : t('restartFailed').replace('{reason}', detail),
           )
         : null,
       confirming
@@ -1186,9 +1268,7 @@ export function DevKitSettings({
               h('div', { key: 'heading', className: css.dialogHeading }, h('h2', null, t('restartConfirmTitle'))),
               h('p', null, t(running ? 'restartConfirmBusyBody' : 'restartConfirmBody')),
               status?.topology ? h('p', null, `${t('restartTopology')}: ${status.topology}`) : null,
-              running
-                ? h('p', { role: 'alert' }, `${t('restartBusy')}: ${status?.idle?.reasons.join(', ') ?? ''}`)
-                : null,
+              running ? h('p', { role: 'alert' }, `${t('restartBusy')}: ${reasonText(t, busyReasons)}`) : null,
               h(
                 'div',
                 { key: 'actions', className: css.quickActions },
@@ -1199,7 +1279,7 @@ export function DevKitSettings({
                 ),
                 // Offered only when waiting can actually end: turns and jobs finish, an open
                 // terminal does not, so waiting on one would silently never restart.
-                canWait
+                waitable
                   ? h(
                       Button,
                       { variant: 'ghost', size: 'sm', disabled: busy === 'sending', onClick: () => void send('wait') },

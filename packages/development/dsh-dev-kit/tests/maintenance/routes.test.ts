@@ -27,6 +27,7 @@ const status: MaintenanceStatus = {
   nextCheckAt: '2026-11-21T03:05:00.000Z',
   lastDecision: { action: 'restart', reason: 'idle-window' },
   lastRestart: null,
+  drain: { drained: true, reasons: [] },
   wait: null,
 }
 
@@ -157,7 +158,10 @@ describe('manual restart route', () => {
   })
 
   it('maps a busy Host to 409 and other refusals to 422', async () => {
-    const busy = await post({ body: '{}', result: { ok: false, code: 'busy', reason: 'agent-running' } })
+    const busy = await post({
+      body: '{}',
+      result: { ok: false, code: 'busy', reason: 'agent-running', busy: ['agent-running'], waitable: true },
+    })
     expect(busy.response.writeHead.mock.calls[0]?.[0]).toBe(409)
     expect(JSON.parse(busy.response.end.mock.calls[0]?.[0] as string)).toMatchObject({ code: 'busy' })
 

@@ -25,6 +25,7 @@ const status: MaintenanceStatus = {
   nextCheckAt: null,
   lastDecision: null,
   lastRestart: null,
+  drain: { drained: true, reasons: [] },
   wait: null,
 }
 

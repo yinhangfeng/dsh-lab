@@ -1746,12 +1746,28 @@ refused as contradictory.
 
 A wait covers turns and background jobs only. An open terminal is a session rather than a task, so
 counting it would postpone the restart for as long as the tab stays open — which reads as "the wait
-never ends" instead of "the wait is working". An armed wait is reported by the status route as
-`wait` and withdrawn with `POST /dev-kit/api/maintenance/restart/cancel`, which is idempotent:
-`{"cancelled":false}` means there was nothing left to withdraw, not that the cancel failed. The wait
-lives in memory, so a Host that restarts for any other reason has already delivered what the wait
-asked for. The write-ahead plan records `trigger: manual` beside scheduled decisions, and a restart
-that follows a wait records `window: manual-wait`.
+never ends" instead of "the wait is working". That promise is independent of `countJobsAsBusy`: the
+switch decides what the nightly window calls busy, not what a wait the user asked for must outlive.
+An armed wait is reported by the status route as `wait` and withdrawn with
+`POST /dev-kit/api/maintenance/restart/cancel`, which is idempotent: `{"cancelled":false}` means
+there was nothing left to withdraw, not that the cancel failed.
+
+The wait is checked at every step that could still change the outcome. A cancel that lands while the
+ladder is probing wins — the wait is re-read before anything irreversible, and a plan already written
+is journalled as `refused` instead of being reconciled into a restart that never happened. A wait the
+Host drops (a ladder refusal, an unwritable plan) disappears from the status without a new plan id,
+which is how a page tells "it restarted" apart from "it gave up". The wait lives in memory, so a Host
+that restarts for any other reason has already delivered what the wait asked for. The write-ahead
+plan records `trigger: manual` beside scheduled decisions, and a restart that follows a wait records
+`window: manual-wait`.
+
+The status route reports a live `drain` verdict — the turns and jobs a deferred restart would wait
+for — read from in-memory registries on every request. It is separate from `idle` because `idle` is
+only written by a check, and a disabled idle-restart row never runs one; a page that offered the wait
+from `idle` alone would never show it in exactly the configuration where only the manual restart is
+used. A refused manual restart answers 409 with `busy` (the reasons, as tokens) and `waitable`
+(whether waiting is a way forward), so the page renders what is running without owning the
+vocabulary.
 
 Every field below is editable in **Settings → DevKit** under “Idle restart” and “Idle restart
 limits”. The row is declared volatile, so a saved change is committed into the running plugin and

@@ -318,6 +318,7 @@ describe('restart-now control', () => {
           topology: 'systemd user unit dsh.service',
           wouldRestartVia: 'systemd restart dsh.service (user)',
           idle: { idle: false, reasons: ['agent-running'] },
+          drain: { drained: false, reasons: ['agent-running'] },
           lastRestart: null,
           wait: armed
             ? {
@@ -345,7 +346,7 @@ describe('restart-now control', () => {
       .props.onClick()
     await flush()
     // Busy Host: the confirmation offers a third choice instead of only force or cancel.
-    expect(contents(open())).toContain('Work is running: agent-running')
+    expect(contents(open())).toContain('Work is running: a turn is running')
     const wait = elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Wait for the work to finish')
     expect(wait).toBeDefined()
     expect(elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Restart anyway')).toBeDefined()
@@ -359,7 +360,7 @@ describe('restart-now control', () => {
     )
     // Armed on the Host: the control reports the wait and offers to withdraw it.
     expect(contents(open())).toContain('Waiting for work to finish')
-    expect(contents(open())).toContain('Restarts as soon as nothing is running. Still running: agent-running')
+    expect(contents(open())).toContain('Restarts as soon as nothing is running. Still running: a turn is running')
     const withdraw = elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Cancel the wait')
     expect(withdraw).toBeDefined()
 
@@ -372,6 +373,144 @@ describe('restart-now control', () => {
     // Withdrawn: nothing is pending any more, so the control returns to a plain restart.
     expect(contents(open())).toContain('Restart now')
     expect(contents(open())).not.toContain('Still running:')
+    driver.dispose()
+  })
+  it('offers the wait from the refusal when the snapshot says nothing is running', async () => {
+    const driver = hookDriver(),
+      { client, window: host } = await loadClient(driver.react)
+    let armed = false
+    let refuseOnce = true
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/restart')) {
+        if (refuseOnce) {
+          refuseOnce = false
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              ok: false,
+              code: 'busy',
+              reason: 'agent-running',
+              busy: ['agent-running'],
+              waitable: true,
+            }),
+          }
+        }
+        armed = true
+        return { ok: true, status: 202, json: async () => ({ ok: true, kind: 'waiting', reasons: ['agent-running'] }) }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          topology: 'systemd user unit dsh.service',
+          wouldRestartVia: 'systemd restart dsh.service (user)',
+          // A disabled idle-restart row never runs a check, so `idle` stays null; the page must
+          // still be able to reach the wait, and the 409 is what names what is running.
+          idle: null,
+          drain: { drained: true, reasons: [] },
+          lastRestart: null,
+          wait: armed
+            ? {
+                armedAt: '2026-12-01T11:00:00.000Z',
+                action: 'systemd restart dsh.service (user)',
+                busy: ['agent-running'],
+              }
+            : null,
+        }),
+      }
+    })
+    host.fetch = fetchMock
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, revision: 3, value: {} }),
+      subscribe: () => () => {},
+      mutate: vi.fn(async () => true),
+    }
+    const props = { form, t: (key: string) => client.__pure.text.en[key] ?? key }
+    const open = () => expandedGroup(() => driver.render(client.DevKitSettings, props), 'idle-restart')
+    open()
+    await flush()
+
+    elements(open())
+      .find((e) => e.type === 'Button' && contents(e) === 'Restart now')!
+      .props.onClick()
+    await flush()
+    // Nothing is known to be running yet, so the first confirmation offers a plain restart.
+    expect(contents(open())).not.toContain('Work is running')
+
+    elements(open())
+      .find((e) => e.type === 'Button' && contents(e) === 'Restart')!
+      .props.onClick()
+    await flush()
+    // The refusal keeps the dialog open and hands the page the vocabulary it was missing.
+    expect(contents(open())).toContain('Work is running: a turn is running')
+    const wait = elements(open()).find((e) => e.type === 'Button' && contents(e) === 'Wait for the work to finish')
+    expect(wait).toBeDefined()
+
+    wait!.props.onClick()
+    await flush()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://host/proxy/dev-kit/api/maintenance/restart',
+      expect.objectContaining({ body: JSON.stringify({ force: false, wait: true }) }),
+    )
+    expect(contents(open())).toContain('Waiting for work to finish')
+    driver.dispose()
+  })
+  it('does not report a dropped wait as a completed restart', async () => {
+    const driver = hookDriver(),
+      { client, window: host } = await loadClient(driver.react)
+    let armed = false
+    let dropped = false
+    host.fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/restart')) {
+        armed = true
+        return { ok: true, status: 202, json: async () => ({ ok: true, kind: 'waiting', reasons: ['agent-running'] }) }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          topology: 'systemd user unit dsh.service',
+          wouldRestartVia: 'systemd restart dsh.service (user)',
+          idle: { idle: false, reasons: ['agent-running'] },
+          drain: { drained: false, reasons: ['agent-running'] },
+          // The Host dropped the wait without committing a plan: the last restart is unchanged.
+          lastRestart: { planId: 'p1', startedAt: '2026-11-28T02:36:04.749Z', status: 'completed' },
+          wait:
+            armed && !dropped
+              ? {
+                  armedAt: '2026-12-01T11:00:00.000Z',
+                  action: 'systemd restart dsh.service (user)',
+                  busy: ['agent-running'],
+                }
+              : null,
+        }),
+      }
+    })
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, revision: 3, value: {} }),
+      subscribe: () => () => {},
+      mutate: vi.fn(async () => true),
+    }
+    const props = { form, t: (key: string) => client.__pure.text.en[key] ?? key }
+    const open = () => expandedGroup(() => driver.render(client.DevKitSettings, props), 'idle-restart')
+    open()
+    await flush()
+
+    elements(open())
+      .find((e) => e.type === 'Button' && contents(e) === 'Restart now')!
+      .props.onClick()
+    await flush()
+    elements(open())
+      .find((e) => e.type === 'Button' && contents(e) === 'Wait for the work to finish')!
+      .props.onClick()
+    await flush()
+    expect(contents(open())).toContain('Waiting for work to finish')
+
+    // The wait disappears with no new plan behind it: that is a failure, not a restart.
+    dropped = true
+    await vi.waitFor(() => expect(contents(open())).toContain('The wait ended without restarting'), { timeout: 6_000 })
+    expect(contents(open())).not.toContain('Host restarted')
     driver.dispose()
   })
   it('keeps the manual restart available while the schedule is off', async () => {

@@ -516,6 +516,8 @@ describe('IdleRestartService', () => {
       ok: false,
       code: 'busy',
       reason: 'agent-running',
+      busy: ['agent-running'],
+      waitable: true,
     })
     await expect(readdir(join(dir, 'plans')).catch(() => [])).resolves.toEqual([])
 
@@ -678,9 +680,59 @@ describe('IdleRestartService', () => {
       ok: false,
       code: 'busy',
       reason: 'terminals-live',
+      busy: ['terminals-live'],
+      waitable: false,
     })
     expect((await subject.status()).wait).toBeNull()
     subject.dispose()
+  })
+
+  it('reports live drain state even when the schedule is off', async () => {
+    const fake = runtime()
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory(), { enabled: false })
+    // `idle` is only written by a check, and a disabled row never runs one; the drain verdict is
+    // what lets a page offer the wait anyway.
+    const before = await subject.status()
+    expect(before.idle).toBeNull()
+    expect(before.drain).toEqual({ drained: false, reasons: ['agent-running'] })
+    await expect(subject.requestRestart({ force: false, wait: true })).resolves.toMatchObject({
+      ok: true,
+      kind: 'waiting',
+    })
+    running.status = 'idle'
+    expect((await subject.status()).drain).toEqual({ drained: true, reasons: [] })
+    subject.dispose()
+  })
+
+  it('lets a cancel that lands mid-probe win over the restart', async () => {
+    vi.useFakeTimers()
+    let gated = false
+    let release!: (value: 'user') => void
+    const gate = new Promise<'user'>((resolve) => {
+      release = resolve
+    })
+    const fake = runtime({
+      scope: async () => (gated ? gate : 'user'),
+    })
+    const running = agent('running')
+    const subject = service(context({ agents: [running] }), fake, await directory())
+    try {
+      await subject.requestRestart({ force: false, wait: true })
+      // The restart is already in flight and parked on a service-manager probe when the cancel
+      // arrives. Answering "withdrawn" and then restarting anyway is the bug this covers.
+      gated = true
+      running.status = 'idle'
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(subject.cancelWait()).toBe(true)
+      release('user')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fake.spawned).toEqual([])
+      expect((await subject.status()).wait).toBeNull()
+    } finally {
+      subject.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('counts a running background job as work to wait for', async () => {

@@ -12,7 +12,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { RestartMethodName, IdleRestartConfig } from './config.js'
 import { describeTopology, type LaunchTopology } from './topology.js'
 import { describeAction, planRestart, type RestartAction } from './ladder.js'
-import { evaluateDrain, evaluateIdle, type IdleSignals, type IdleVerdict } from './idle.js'
+import {
+  evaluateDrain,
+  evaluateIdle,
+  type DrainReason,
+  type IdleReason,
+  type IdleSignals,
+  type IdleVerdict,
+} from './idle.js'
 import { decide, type Decision, type DecisionState } from './state.js'
 import { localClock } from './window.js'
 import { describeTiming, occurrenceWindow, validateTiming, type OccurrenceWindow } from './timing.js'
@@ -62,8 +69,17 @@ export type CheckTrigger = 'startup' | 'timer' | 'manual'
 /** Outcome of an explicit restart request. */
 export type RestartRequestResult =
   | { ok: true; kind: 'restart'; planId: string; action: string }
-  | { ok: true; kind: 'waiting'; action: string; reasons: string[] }
-  | { ok: false; code: 'config' | 'refused' | 'busy' | 'plan-failed'; reason: string }
+  | { ok: true; kind: 'waiting'; action: string; reasons: DrainReason[] }
+  | {
+      ok: false
+      code: 'busy'
+      reason: string
+      /** What made the Host busy, so a caller renders it without owning the vocabulary. */
+      busy: IdleReason[]
+      /** Whether waiting for that work to finish is a way forward. */
+      waitable: boolean
+    }
+  | { ok: false; code: 'config' | 'refused' | 'plan-failed'; reason: string }
 
 /** What an explicit request asks for; both flags off is a plain "restart now, refuse if busy". */
 export interface RestartRequest {
@@ -90,18 +106,35 @@ export interface MaintenanceStatus {
   nextCheckAt: string | null
   lastDecision: { action: string; reason: string } | null
   lastRestart: { planId: string; startedAt: string; status: string } | null
+  /**
+   * Live, in-memory view of the work a deferred restart would wait for. Unlike `idle` this is
+   * always current and always present, so a page can offer the wait without depending on the
+   * idle-restart row being enabled or on a check having run.
+   */
+  drain: { drained: boolean; reasons: DrainReason[] }
   /** A manual restart armed to follow running work, or null when none is waiting. */
-  wait: { armedAt: string; action: string; busy: string[] } | null
+  wait: { armedAt: string; action: string; busy: DrainReason[] } | null
 }
 
 interface JobsLike {
   list(caller?: unknown): readonly { status?: string }[]
+}
+/** An armed deferred restart: what the status route reports and what a cancel withdraws. */
+interface PendingWait {
+  armedAt: number
+  action: RestartAction
+  busy: DrainReason[]
+  timer: ReturnType<typeof setTimeout>
 }
 interface TerminalsLike {
   list(owner: Agent): readonly unknown[]
 }
 interface ScheduleLike {
   list(request?: unknown): unknown
+}
+
+function countRunningAgents(agents: readonly Agent[]): number {
+  return agents.filter((agent) => agent.status === 'running').length
 }
 
 function countRunningJobs(ctx: Context): number {
@@ -171,9 +204,7 @@ export class IdleRestartService {
   /** Committed restart awaiting an effect; released on failure, never on success. */
   private pendingRestart: { planId: string; release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
   /** Manual restart waiting for running work to finish; cleared when it fires or is cancelled. */
-  private pendingWait:
-    | { armedAt: number; action: RestartAction; busy: string[]; timer: ReturnType<typeof setTimeout> }
-    | undefined
+  private pendingWait: PendingWait | undefined
   private stopped = false
   private readonly journal: MaintenanceJournal
 
@@ -348,11 +379,51 @@ export class IdleRestartService {
   private async gatherSignals(now: number): Promise<IdleSignals> {
     const agents = this.ctx.get('agents')?.list() ?? []
     return {
-      runningAgents: agents.filter((agent) => agent.status === 'running').length,
+      runningAgents: countRunningAgents(agents),
       runningJobs: this.config.countJobsAsBusy ? countRunningJobs(this.ctx) : 0,
       liveTerminals: this.config.countTerminalsAsBusy ? countLiveTerminals(this.ctx, agents) : 0,
       nextScheduledInMs: await nextScheduledIn(this.ctx, now),
     }
+  }
+
+  /**
+   * Only what a deferred restart must outlive, read from memory so it stays cheap enough to poll.
+   *
+   * `countJobsAsBusy` governs the nightly window's notion of busy, not the promise a wait makes:
+   * a background job the user asked to outlive is waited for even when the window ignores jobs.
+   */
+  private drainSignals(): Pick<IdleSignals, 'runningAgents' | 'runningJobs'> {
+    const agents = this.ctx.get('agents')?.list() ?? []
+    return { runningAgents: countRunningAgents(agents), runningJobs: countRunningJobs(this.ctx) }
+  }
+
+  /**
+   * Classify the launch topology and plan the safest restart for it.
+   *
+   * Every path plans at the moment of acting instead of reusing an earlier decision: the topology
+   * and the `method` setting can both change while a long turn runs.
+   */
+  private async planCurrentRestart(): Promise<{
+    action: RestartAction
+    topology: LaunchTopology
+    identity: ReturnType<MaintenanceRuntime['identity']>
+  }> {
+    const topology = await this.currentTopology()
+    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
+    const effectiveTopology: LaunchTopology =
+      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
+    const identity = this.runtime.identity()
+    const action = planRestart({
+      topology: effectiveTopology,
+      method: this.config.method,
+      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
+      restartDelaySeconds: this.config.restartDelaySeconds,
+      pid: identity.pid,
+      execPath: identity.execPath,
+      argv: identity.argv,
+    })
+    this.lastAction = action
+    return { action, topology, identity }
   }
 
   /**
@@ -410,7 +481,7 @@ export class IdleRestartService {
       return stepped.decision
     }
     await this.recordDecision(stepped.decision, window, idle, topology, trigger)
-    await this.restart(now, topology, window, signals)
+    await this.restart(now, window, signals)
     return stepped.decision
   }
 
@@ -440,26 +511,8 @@ export class IdleRestartService {
     })
   }
 
-  private async restart(
-    now: number,
-    topology: LaunchTopology,
-    window: OccurrenceWindow,
-    signals: IdleSignals,
-  ): Promise<void> {
-    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
-    const effectiveTopology: LaunchTopology =
-      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
-    const identity = this.runtime.identity()
-    const action = planRestart({
-      topology: effectiveTopology,
-      method: this.config.method,
-      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
-      restartDelaySeconds: this.config.restartDelaySeconds,
-      pid: identity.pid,
-      execPath: identity.execPath,
-      argv: identity.argv,
-    })
-    this.lastAction = action
+  private async restart(now: number, window: OccurrenceWindow, signals: IdleSignals): Promise<void> {
+    const { action, topology, identity } = await this.planCurrentRestart()
 
     if (action.method === 'refuse') {
       this.ctx.logger.warn(`Dev Kit idle restart refused: ${action.reason} [${describeTopology(topology)}]`)
@@ -476,7 +529,7 @@ export class IdleRestartService {
       return
     }
 
-    const planId = await this.writePlan({
+    const plan = await this.writePlan({
       now,
       action,
       topology,
@@ -484,12 +537,12 @@ export class IdleRestartService {
       trigger: 'window',
       windowLabel: `${window.occurrenceId ?? 'none'}+${this.config.windowMinutes}m`,
     })
-    if (planId === undefined) {
+    if (plan === undefined) {
       claims.release()
       return
     }
-    this.commitRestartState(planId, now, window.occurrenceId, claims.release)
-    this.perform(action, identity, planId)
+    this.commitRestartState(plan.plan_id, now, window.occurrenceId, claims.release)
+    this.perform(action, identity, plan.plan_id)
   }
 
   /**
@@ -505,40 +558,33 @@ export class IdleRestartService {
   async requestRestart(request: RestartRequest): Promise<RestartRequestResult> {
     if (this.configError !== undefined) return { ok: false, code: 'config', reason: this.configError }
     const now = this.runtime.now()
-    const topology = await this.currentTopology()
-    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
-    const effectiveTopology: LaunchTopology =
-      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
-    const identity = this.runtime.identity()
-    const action = planRestart({
-      topology: effectiveTopology,
-      method: this.config.method,
-      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
-      restartDelaySeconds: this.config.restartDelaySeconds,
-      pid: identity.pid,
-      execPath: identity.execPath,
-      argv: identity.argv,
-    })
-    this.lastAction = action
+    const { action, topology, identity } = await this.planCurrentRestart()
     if (action.method === 'refuse') return { ok: false, code: 'refused', reason: action.reason }
 
-    const signals = await this.gatherSignals(now)
     // A wait covers turns and background jobs only; open terminals are not work in flight, so
     // they never arm one. When nothing is in flight the wait is already satisfied and falls
     // through to the ordinary immediate path.
-    const drain = evaluateDrain(signals)
+    const drain = evaluateDrain(this.drainSignals())
     if (!drain.drained && request.wait) return this.armWait(now, action, drain.reasons)
 
+    const signals = await this.gatherSignals(now)
     const idle = evaluateIdle(signals, {
       countJobs: this.config.countJobsAsBusy,
       countTerminals: this.config.countTerminalsAsBusy,
       skipIfScheduledWithinMs: this.config.skipIfScheduledWithinMinutes,
     })
-    if (!idle.idle && !request.force) return { ok: false, code: 'busy', reason: idle.reasons.join(',') }
+    if (!idle.idle && !request.force)
+      return {
+        ok: false,
+        code: 'busy',
+        reason: idle.reasons.join(','),
+        busy: idle.reasons,
+        waitable: !drain.drained,
+      }
 
     // An immediate restart supersedes a wait that is still armed.
     this.clearWait()
-    const planId = await this.writePlan({
+    const plan = await this.writePlan({
       now,
       action,
       topology,
@@ -546,14 +592,14 @@ export class IdleRestartService {
       trigger: 'manual',
       windowLabel: 'manual',
     })
-    if (planId === undefined) return { ok: false, code: 'plan-failed', reason: 'write-ahead-plan' }
+    if (plan === undefined) return { ok: false, code: 'plan-failed', reason: 'write-ahead-plan' }
 
-    this.commitRestartState(planId, now, null, () => {})
+    this.commitRestartState(plan.plan_id, now, null, () => {})
     // Let the HTTP response leave before the process is replaced or stopped.
     setTimeout(() => {
-      this.perform(action, identity, planId)
+      this.perform(action, identity, plan.plan_id)
     }, MANUAL_RESTART_DELAY_MS).unref?.()
-    return { ok: true, kind: 'restart', planId, action: describeAction(action) }
+    return { ok: true, kind: 'restart', planId: plan.plan_id, action: describeAction(action) }
   }
 
   /**
@@ -566,7 +612,7 @@ export class IdleRestartService {
    * @param action - the plan computed for this request; re-planned when it fires.
    * @param reasons - the work still running, reported to the caller and the status route.
    */
-  private armWait(now: number, action: RestartAction, reasons: readonly string[]): RestartRequestResult {
+  private armWait(now: number, action: RestartAction, reasons: readonly DrainReason[]): RestartRequestResult {
     this.clearWait()
     const timer = setTimeout(() => void this.pollWait(), WAIT_POLL_MS)
     timer.unref?.()
@@ -603,13 +649,9 @@ export class IdleRestartService {
     return true
   }
 
-  /** Only what a deferred restart must outlive; cheap enough to read every couple of seconds. */
-  private drainSignals(): Pick<IdleSignals, 'runningAgents' | 'runningJobs'> {
-    const agents = this.ctx.get('agents')?.list() ?? []
-    return {
-      runningAgents: agents.filter((agent) => agent.status === 'running').length,
-      runningJobs: this.config.countJobsAsBusy ? countRunningJobs(this.ctx) : 0,
-    }
+  /** Identity check for a wait that may have been withdrawn while an await was in flight. */
+  private stillArmed(wait: PendingWait): boolean {
+    return this.pendingWait === wait
   }
 
   private scheduleWaitPoll(): void {
@@ -653,21 +695,7 @@ export class IdleRestartService {
     const now = this.runtime.now()
     // The wait stays armed through every probe: a probe that fails must leave the restart the
     // user asked for armed for the next tick instead of silently dropping it.
-    const topology = await this.currentTopology()
-    const scope = topology.kind === 'systemd-unit' ? await this.runtime.scope(topology.unit) : undefined
-    const effectiveTopology: LaunchTopology =
-      topology.kind === 'systemd-unit' && scope !== undefined ? { ...topology, scope } : topology
-    const identity = this.runtime.identity()
-    const action = planRestart({
-      topology: effectiveTopology,
-      method: this.config.method,
-      allowUnknownSupervisor: this.config.allowUnknownSupervisor,
-      restartDelaySeconds: this.config.restartDelaySeconds,
-      pid: identity.pid,
-      execPath: identity.execPath,
-      argv: identity.argv,
-    })
-    this.lastAction = action
+    const { action, topology, identity } = await this.planCurrentRestart()
     if (action.method === 'refuse') {
       this.clearWait()
       this.ctx.logger.warn(`Dev Kit manual restart wait dropped: ${action.reason}`)
@@ -678,15 +706,35 @@ export class IdleRestartService {
         .catch(() => undefined)
       return
     }
+    // The user can withdraw the wait while these probes run. The identity check is what makes a
+    // cancel final rather than advisory: without it a cancel would answer "withdrawn" and the
+    // restart would still happen.
+    if (!this.stillArmed(wait)) return
     // A turn can start between the poll and this point; the maintenance claim is the real gate,
     // and a lost race means the work is still running, so the wait simply continues.
     const claims = this.config.holdMaintenance ? await this.claimAgents() : { ok: true, release: () => {} }
     if (!claims.ok) {
-      this.armWait(now, action, ['agent-running'])
+      const drain = evaluateDrain(this.drainSignals())
+      this.armWait(now, action, drain.reasons.length > 0 ? drain.reasons : ['agent-running'])
+      return
+    }
+    if (!this.stillArmed(wait)) {
+      claims.release()
+      return
+    }
+    // A job can start between the poll and the claim; taking the claim does not cover it.
+    const drain = evaluateDrain(this.drainSignals())
+    if (!drain.drained) {
+      claims.release()
+      this.armWait(now, action, drain.reasons)
       return
     }
     const signals = await this.gatherSignals(now)
-    const planId = await this.writePlan({
+    if (!this.stillArmed(wait)) {
+      claims.release()
+      return
+    }
+    const plan = await this.writePlan({
       now,
       action,
       topology,
@@ -694,14 +742,44 @@ export class IdleRestartService {
       trigger: 'manual',
       windowLabel: 'manual-wait',
     })
-    if (planId === undefined) {
+    if (plan === undefined) {
       claims.release()
       this.clearWait()
       return
     }
+    if (!this.stillArmed(wait)) {
+      // The plan reached disk before the cancel landed; record it as withdrawn so the next
+      // process does not reconcile it into a restart that never happened.
+      claims.release()
+      await this.recordCancelledPlan(plan)
+      return
+    }
     this.clearWait()
-    this.commitRestartState(planId, now, null, claims.release)
-    this.perform(action, identity, planId)
+    this.commitRestartState(plan.plan_id, now, null, claims.release)
+    this.perform(action, identity, plan.plan_id)
+  }
+
+  /**
+   * A plan written for a wait the user withdrew must not read as a restart later: the next
+   * process would reconcile it and count it against the daily cap.
+   */
+  private async recordCancelledPlan(record: MaintenanceRecord): Promise<void> {
+    const cancelled: MaintenanceRecord = {
+      ...record,
+      status: 'refused',
+      steps: [
+        ...record.steps,
+        {
+          kind: 'abort',
+          ok: false,
+          detail: 'cancelled-before-commit',
+          at: new Date(this.runtime.now()).toISOString(),
+        },
+      ],
+    }
+    await this.journal.completePlan(cancelled).catch(() => {
+      this.ctx.logger.warn('Dev Kit manual restart wait could not record its withdrawal')
+    })
   }
 
   private async writePlan(input: {
@@ -711,7 +789,7 @@ export class IdleRestartService {
     signals: IdleSignals
     trigger: 'window' | 'manual'
     windowLabel: string
-  }): Promise<string | undefined> {
+  }): Promise<MaintenanceRecord | undefined> {
     const identity = this.runtime.identity()
     const planId = planIdFor(new Date(input.now), identity.pid)
     const record: MaintenanceRecord = {
@@ -747,7 +825,7 @@ export class IdleRestartService {
       this.ctx.logger.warn('Dev Kit idle restart aborted: the write-ahead plan could not be persisted')
       return undefined
     }
-    return planId
+    return record
   }
 
   private commitRestartState(
@@ -896,6 +974,9 @@ export class IdleRestartService {
             argv: identity.argv,
           }))
     const wouldRestartVia = planned === undefined ? null : describeAction(planned)
+    // Read live rather than from the last check: the idle-restart row can be disabled, in which
+    // case no check ever runs and `lastIdle` would stay null forever.
+    const drain = evaluateDrain(this.drainSignals())
     return {
       schemaVersion: 1,
       enabled: this.config.enabled,
@@ -918,6 +999,7 @@ export class IdleRestartService {
       lastDecision:
         this.lastDecision === undefined ? null : { action: this.lastDecision.action, reason: this.lastDecision.reason },
       lastRestart: this.lastRestart === undefined ? null : { ...this.lastRestart },
+      drain: { drained: drain.drained, reasons: [...drain.reasons] },
       wait:
         this.pendingWait === undefined
           ? null
