@@ -382,11 +382,23 @@
 .group + .group {
   margin-top: 4px;
 }
+/* A category is a band, not a peer row: it sits one surface step above the Session rows, so
+   a container and its contents cannot read as siblings. The band fills the scroller's own
+   paint box by mirroring the seat above — the list already reaches 4px past the content edge
+   on the left and keeps the scrollbar gutter on the right — so it adds no horizontal room, no
+   scrollable overflow, and the rows inside stay on the official inset. It stays opaque for the
+   same reason the Workspace row does: sticky chrome must cover the rows scrolling under it. */
 .groupHeader {
   position: sticky;
   top: calc(var(--dev-kit-pinned-toolbar, 36px) + var(--dev-kit-pinned-workspace, 32px));
   z-index: 1;
-  background: var(--dsw-specific-sidebar-fill);
+  margin-inline: -4px calc(2px - var(--dsh-sidebar-inline-padding, 8px));
+  padding-inline: 4px calc(var(--dsh-sidebar-inline-padding, 8px) - 2px);
+  /* One step off the sidebar surface toward the label colour. The surface aliases cannot do
+     this job: in the light theme `bg-layer-1` and `bg-layer-2` both resolve to #fff, which is
+     lighter than the #f9fafb sidebar, so the band would nearly vanish there while reading as a
+     hover state in the dark theme. Mixing keeps one perceptual step in both themes. */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, var(--dsw-specific-sidebar-fill));
 }
 .groupRow {
   display: flex;
@@ -452,6 +464,9 @@
   text-align: start;
   font: inherit;
   font-size: 14px;
+  /* The category keeps the Session size and takes the weight step instead: a container must
+     never read smaller than its contents, and weight costs no horizontal room. */
+  font-weight: 600;
   line-height: 20px;
 }
 .groupIconSlot {

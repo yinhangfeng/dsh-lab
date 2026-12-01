@@ -111,6 +111,50 @@ describe('workspace hierarchy stylesheet contracts', () => {
     expect(organizationStyles).toMatch(/\.groupRow:hover \.groupActions\s*\{\s*display:\s*inline-flex/)
     expect(organizationStyles).toMatch(/@media \(hover: none\)[^}]*\{[^}]*\.groupActions\s*\{\s*display:\s*inline-flex/)
   })
+  it('makes the category a band above its Sessions without spending inline room', () => {
+    // A category must never read as a peer row, and never smaller than its own contents: it
+    // keeps the Session size and takes the weight step instead.
+    expect(rule(organizationStyles, 'disclosure')).toMatch(/font-size:\s*14px/)
+    expect(rule(organizationStyles, 'disclosure')).toMatch(/font-weight:\s*600/)
+    // The Workspace row above it takes the same weight step, so the category cannot outweigh
+    // the level that contains it; its larger size stays the Workspace marker.
+    expect(rule(workspaceStyles, 'disclosure')).toMatch(/font-weight:\s*600/)
+    expect(rule(workspaceStyles, 'disclosure')).toMatch(/font-size:\s*15px/)
+    // The band is mixed rather than aliased: the light theme resolves both surface layers to
+    // #fff, lighter than its own sidebar, so a token band would vanish there.
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--dsw-alias-label-primary\) 4%, var\(--dsw-specific-sidebar-fill\)\)/,
+    )
+    // It fills the scroller's paint box by mirroring the seat — 4px past the content edge on
+    // the left, the scrollbar gutter on the right — so the band adds no scrollable overflow.
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(
+      /margin-inline:\s*-4px calc\(2px - var\(--dsh-sidebar-inline-padding, 8px\)\)/,
+    )
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(
+      /padding-inline:\s*4px calc\(var\(--dsh-sidebar-inline-padding, 8px\) - 2px\)/,
+    )
+    // The rows inside keep the official inset: the band costs no horizontal room.
+    expect(rule(organizationStyles, 'groupRow')).toMatch(
+      /padding-inline-start:\s*calc\(var\(--dsh-sidebar-row-padding, 12px\) - var\(--dsh-sidebar-paint-inset, 3px\)\)/,
+    )
+  })
+  it('keeps the Workspace band one step above the category band', () => {
+    // Both levels are sticky containers, so surface depth — not only type — has to say which
+    // one holds which: a category may never out-shine the Workspace that contains it.
+    expect(rule(workspaceStyles, 'header')).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--dsw-alias-label-primary\) 7%, var\(--dsw-specific-sidebar-fill\)\)/,
+    )
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--dsw-alias-label-primary\) 4%, var\(--dsw-specific-sidebar-fill\)\)/,
+    )
+    // Both bands mirror the same seat, so the two levels share one pair of edges.
+    expect(rule(workspaceStyles, 'header')).toMatch(
+      /margin-inline:\s*-4px calc\(2px - var\(--dsh-sidebar-inline-padding, 8px\)\)/,
+    )
+    expect(rule(workspaceStyles, 'header')).toMatch(
+      /padding-inline:\s*4px calc\(var\(--dsh-sidebar-inline-padding, 8px\) - 2px\)/,
+    )
+  })
   it('keeps the native 32px row pitch with 2px between stacked Sessions', () => {
     // The official list leaves 2px between rows in one section, so its pitch is 34px.
     expect(rule(organizationStyles, 'rows > li \\+ li')).toMatch(/margin-top:\s*2px/)

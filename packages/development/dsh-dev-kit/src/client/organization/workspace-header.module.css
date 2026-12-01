@@ -5,7 +5,13 @@
      instead of taking the top edge. The offset is published by the scroller. */
   top: var(--dev-kit-pinned-toolbar, 36px);
   z-index: 2;
-  background: var(--dsw-specific-sidebar-fill);
+  /* The same band the category headers wear, one step stronger: surface depth has to keep
+     saying which level contains which, so a category can never out-shine the Workspace that
+     holds it. It mirrors the list seat exactly like the category band does, so neither level
+     costs inline room. Opaque, because sticky chrome must cover the rows scrolling under it. */
+  margin-inline: -4px calc(2px - var(--dsh-sidebar-inline-padding, 8px));
+  padding-inline: 4px calc(var(--dsh-sidebar-inline-padding, 8px) - 2px);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--dsw-specific-sidebar-fill));
   color: var(--dsw-alias-label-primary);
   font: inherit;
 }
@@ -43,8 +49,10 @@
   text-align: start;
   font: inherit;
   /* One step above the category rows: a category header now sits at this row's own inset,
-     so the type step is what keeps the Workspace level readable. */
+     so the type step is what keeps the Workspace level readable. The weight step below the
+     size step is what keeps the category above its own Sessions. */
   font-size: 15px;
+  font-weight: 600;
   line-height: 20px;
 }
 .iconSlot {
