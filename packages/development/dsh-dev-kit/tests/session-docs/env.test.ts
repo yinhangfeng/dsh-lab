@@ -78,6 +78,21 @@ describe('registerDocsSessionEnv', () => {
     expect(contributorOf(shellEnv).resolve({ agent: agent('solo') })).toEqual({})
   })
 
+  it('warns once when no directory resolves, instead of failing silently', () => {
+    const warn = vi.fn()
+    const shellEnv = registry()
+    registerDocsSessionEnv({
+      ...options({ shellEnv }),
+      registry: () => undefined as never,
+      sessions: () => undefined as never,
+      warn,
+    })
+    const contributor = contributorOf(shellEnv)
+    expect(contributor.resolve({ agent: agent('a') })).toEqual({})
+    expect(contributor.resolve({ agent: agent('b') })).toEqual({})
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
   it('does nothing when disabled', () => {
     const shellEnv = registry()
     expect(registerDocsSessionEnv({ ...options({ shellEnv }), enabled: false })).toEqual({ reason: 'disabled' })

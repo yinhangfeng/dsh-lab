@@ -22,7 +22,7 @@ import {
 } from './maintenance/index.js'
 import { registerDocsSessionEnv, type ShellEnvLike } from './session-docs/env.js'
 import type { SubagentTreesLike } from './session-docs/root.js'
-import type { SessionsLike, WorkspaceRegistryLike } from './session-docs/service.js'
+import type { SessionsLike, WorkspaceRegistryLike } from './session-docs/workspace.js'
 import { DOC_ROUTE, SITE_ROUTE, docsRoutes } from './session-docs/routes.js'
 import { createSessionDocsService } from './session-docs/service.js'
 import { registerDocsSkill } from './session-docs/site.js'
@@ -421,6 +421,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           registry: () => ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
           sessions: () => ctx.get('sessions') as SessionsLike | undefined,
           enabled: on.docsSkill(),
+          warn: (message) => ctx.logger?.warn?.(message),
         })
         if (env.reason !== undefined && env.reason !== 'disabled') {
           ctx.logger?.warn?.(`dev-kit: session docs env not published (${env.reason})`)

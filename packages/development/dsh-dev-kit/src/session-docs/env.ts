@@ -8,10 +8,9 @@
  * directory rather than one of its own, and a child started in a different working
  * directory still lands in the conversation's workspace.
  */
-import { join } from 'node:path'
 import { rootOfAgent, type AgentLike, type SubagentTreesLike } from './root.js'
-import { workspaceForSession, type SessionsLike, type WorkspaceRegistryLike } from './service.js'
-import { DOCS_DIR, SESSION_ROOT } from './site.js'
+import { docsPath } from './site.js'
+import { workspaceForSession, type SessionsLike, type WorkspaceRegistryLike } from './workspace.js'
 
 /** Variable the convention points at; namespaced so no other contributor owns it. */
 export const DOCS_DIR_ENV = 'DSH_DEV_KIT_DOCS_DIR'
@@ -48,6 +47,8 @@ export interface DocsSessionEnvOptions {
   sessions: () => SessionsLike | undefined
   /** Configuration switch; when false nothing is registered. */
   enabled: boolean
+  /** Reports the first execution that finds no directory, so the gap is diagnosable. */
+  warn?: (message: string) => void
 }
 
 /**
@@ -66,7 +67,7 @@ export function docsDirectoryFor(
   const root = rootOfAgent(options.subagents(), agent)
   const workspace = workspaceForSession(options.registry(), options.sessions(), root)
   if (workspace === undefined) return undefined
-  return join(workspace, SESSION_ROOT, root, DOCS_DIR)
+  return docsPath(workspace, root)
 }
 
 /**
@@ -78,6 +79,8 @@ export function registerDocsSessionEnv(options: DocsSessionEnvOptions): DocsSess
   const { shellEnv, enabled } = options
   if (!enabled) return { reason: 'disabled' }
   if (!shellEnv || typeof shellEnv.register !== 'function') return { reason: 'unavailable' }
+  // One warning per registration: a read path must not log on every shell call.
+  let warned = false
   try {
     const release = shellEnv.register({
       name: CONTRIBUTOR,
@@ -90,7 +93,14 @@ export function registerDocsSessionEnv(options: DocsSessionEnvOptions): DocsSess
         // A shell call outside any Agent has no conversation to name.
         if (execution.agent === undefined) return {}
         const directory = docsDirectoryFor(options, execution.agent)
-        return directory === undefined ? {} : { [DOCS_DIR_ENV]: directory }
+        if (directory === undefined) {
+          if (!warned) {
+            warned = true
+            options.warn?.('dev-kit: session docs directory is unavailable; DSH_DEV_KIT_DOCS_DIR stays unset')
+          }
+          return {}
+        }
+        return { [DOCS_DIR_ENV]: directory }
       },
     })
     return typeof release === 'function' ? { release } : {}

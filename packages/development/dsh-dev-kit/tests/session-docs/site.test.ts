@@ -6,6 +6,7 @@ import {
   DOCS_DIR,
   SESSION_ROOT,
   docsDirectory,
+  docsPath,
   readDocument,
   readSite,
   resolveDocPath,
@@ -45,6 +46,18 @@ describe('titleOf', () => {
   })
   it('trims a long heading', () => {
     expect(titleOf(`# ${'x'.repeat(200)}`, 'docs/a.md').length).toBe(120)
+  })
+})
+
+describe('docsPath', () => {
+  it('composes the same layout the viewer reads', async () => {
+    const root = await workspace()
+    expect(docsPath(root, SESSION)).toBe(join(root, SESSION_ROOT, SESSION, DOCS_DIR))
+  })
+
+  it('refuses a malformed session id before composing', () => {
+    expect(docsPath('/workspace', '../etc')).toBeUndefined()
+    expect(docsPath('/workspace', 'a/b')).toBeUndefined()
   })
 })
 

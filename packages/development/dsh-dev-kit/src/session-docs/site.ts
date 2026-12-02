@@ -61,19 +61,35 @@ export function titleOf(content: string, path: string): string {
 }
 
 /**
+ * Compose the docs directory for one Session under a workspace root.
+ *
+ * The viewer and the write-side convention both use this, so the path an Agent
+ * is told to write is the path the viewer looks in. It is not canonicalised: the
+ * directory may not exist yet, and only `docsDirectory` decides whether a path
+ * on disk is acceptable.
+ * @param workspace - workspace root that holds the `.dsh` tree.
+ * @param sessionId - the conversation's root Session.
+ * @returns the absolute path, or `undefined` for a malformed Session id.
+ */
+export function docsPath(workspace: string, sessionId: string): string | undefined {
+  if (!SESSION_ID.test(sessionId)) return undefined
+  return join(workspace, SESSION_ROOT, sessionId, DOCS_DIR)
+}
+
+/**
  * Resolve the docs directory for one Session, refusing anything that escapes
  * the workspace root. Session ids are validated before touching the filesystem,
  * and the canonical result must stay under the canonical workspace.
  */
 export async function docsDirectory(workspace: string, sessionId: string): Promise<string | undefined> {
-  if (!SESSION_ID.test(sessionId)) return undefined
   let root: string
   try {
     root = await realpath(workspace)
   } catch {
     return undefined
   }
-  const candidate = join(root, SESSION_ROOT, sessionId, DOCS_DIR)
+  const candidate = docsPath(root, sessionId)
+  if (candidate === undefined) return undefined
   try {
     const canonical = await realpath(candidate)
     const rel = relative(root, canonical)

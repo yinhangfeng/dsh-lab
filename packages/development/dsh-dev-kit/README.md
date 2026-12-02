@@ -1272,16 +1272,20 @@ documents, depth 4, 512 KiB per document.
 
 **Tree root.** The viewer resolves the Session it is asked about to the root of its subagent tree
 before building the path, so a subagent Session shows the conversation's documents instead of an
-empty directory of its own. A live Agent answers from the subagent service; a Session that is no
-longer live is followed through the persisted `parentSession` lineage, memoised for the plugin's
-lifetime. A Host without the subagent service falls back to the Session itself.
+empty directory of its own. A live Agent answers from the subagent service; when that service cannot
+answer — absent, or an Agent with no active runtime owner — the Session is followed through its
+persisted lineage instead, so a resumed child does not fall back to a directory of its own. Only a
+Session whose header says `origin: subagent` counts as a child: an ordinary fork keeps its own
+directory even when a historical header still carries `parentSession`. Resolutions are memoised for
+the plugin's lifetime.
 
 **The write side.** The Agent writes the files, and it cannot resolve a tree root the way the Host
 does, so the resolved directory is published to its shell tools as `DSH_DEV_KIT_DOCS_DIR`. It is an
-absolute path built with the same workspace resolution the viewer uses, so a subagent — including
-one started with a different working directory — writes the file the panel reads. The convention
-skill points at that variable. A Host without the shell environment registry simply does not
-publish it.
+absolute path composed from the same workspace resolution and the same `.dsh/<root>/docs` layout the
+viewer reads, so a subagent — including one started with a different working directory — writes into
+the directory the panel reads. The convention skill points at that variable. A Host without the shell
+environment registry simply does not publish it, and the first shell call that finds no resolvable
+directory logs one warning instead of failing silently.
 
 **Serving.** Two read-only owner routes, `/dev-kit/api/docs` for the site and
 `/dev-kit/api/docs/document` for one document. Paths are canonicalised and must stay inside the docs

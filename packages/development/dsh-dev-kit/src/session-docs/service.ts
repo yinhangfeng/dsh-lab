@@ -16,16 +16,7 @@ import {
   type SubagentTreesLike,
 } from './root.js'
 import { readDocument, readSite, type DocsError, type DocsSite } from './site.js'
-
-/** Minimal shape of the workspace registry this service needs. */
-export interface WorkspaceRegistryLike {
-  list: () => readonly { id: string; path: string; sessionIds?: readonly string[] }[]
-}
-
-/** Minimal shape of the session registry this service needs. */
-export interface SessionsLike {
-  get: (id: string) => { header?: { cwd?: string } } | undefined
-}
+import { workspaceForSession, type SessionsLike, type WorkspaceRegistryLike } from './workspace.js'
 
 /** One resolved documentation target: the directory owner and its workspace. */
 export interface DocsTarget {
@@ -33,32 +24,6 @@ export interface DocsTarget {
   workspace: string
   /** Session whose `docs/` directory is read; the tree root, never a child. */
   session: string
-}
-
-/**
- * Resolve a Session's workspace root.
- *
- * Order matters: the workspace registry is authoritative for registered
- * workspaces, while the Session header cwd covers a Session opened in a
- * directory that was never registered. Both are validated by the caller.
- */
-export function workspaceForSession(
-  registry: WorkspaceRegistryLike | undefined,
-  sessions: SessionsLike | undefined,
-  sessionId: string,
-): string | undefined {
-  try {
-    for (const workspace of registry?.list() ?? []) {
-      if (workspace.sessionIds?.includes(sessionId)) return workspace.path
-    }
-  } catch {
-    // A registry fault falls through to the Session header.
-  }
-  try {
-    return sessions?.get(sessionId)?.header?.cwd
-  } catch {
-    return undefined
-  }
 }
 
 /** Reader backed by the workspace filesystem. */
