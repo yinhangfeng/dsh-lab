@@ -176,13 +176,16 @@ function sessionRenameRuntime(ctx: Context): SessionRenameRuntime | undefined {
 /**
  * Start a Session under an entry template.
  *
- * Without a prompt this is the plain `startSession`, which is the official atomic path.
- * With a prompt the Host is asked to resolve the Session first, so the draft can be
- * prepared on that exact binding and its outcome observed: a kept draft is reported back
- * instead of the configured text vanishing silently. Any failure before the Session exists
- * falls back to the same atomic call, so the click never does nothing.
+ * Without a prompt this is the plain `startSession`, which is the official atomic path:
+ * it applies the options and navigates in one Host call. With a prompt the Session is
+ * resolved first, so the draft can be prepared on that exact binding and its outcome
+ * observed — a kept draft is reported back instead of the configured text vanishing
+ * silently. `connectWorkspace` only *resolves* a Session and never opens it, so this
+ * function must always finish with the navigation the click promised; failing to do that
+ * created a Session nobody could see. Any failure before a Session exists falls back to
+ * the atomic call, so the click never does nothing.
  */
-async function startSessionWithTemplate(
+export async function startSessionWithTemplate(
   ctx: Context,
   runtime: SessionRenameRuntime | undefined,
   workspaceId: string,
@@ -194,13 +197,13 @@ async function startSessionWithTemplate(
     ...(preset === undefined ? {} : { agentPreset: preset }),
     ...(prompt === undefined ? {} : { prompt, whenDraftExists: 'keep' as const }),
   }
-  const start = (extra: typeof options) =>
+  const start = (): void =>
     ctx.uiWorkspace.startSession(
       workspaceId as Parameters<typeof ctx.uiWorkspace.startSession>[0],
-      extra as Parameters<typeof ctx.uiWorkspace.startSession>[1],
+      options as Parameters<typeof ctx.uiWorkspace.startSession>[1],
     )
   if (prompt === undefined) {
-    start(options)
+    start()
     return undefined
   }
   const conversation = (ctx as unknown as { get?: (name: string) => unknown }).get?.('conversation') as
@@ -208,7 +211,7 @@ async function startSessionWithTemplate(
     | undefined
   const initialize = conversation?.input?.requestDraftInitialization
   if (runtime === undefined || typeof initialize !== 'function') {
-    start(options)
+    start()
     return undefined
   }
   let sessionId: string
@@ -221,21 +224,25 @@ async function startSessionWithTemplate(
     )) as unknown as string
   } catch {
     // The Host refused to resolve a Session; the atomic call reports its own failure.
-    start(options)
+    start()
     return undefined
   }
+  // Prepare the draft on the exact retained binding before navigation publishes the
+  // Session. The outcome only decides what the list reports — never whether it navigates.
+  let outcome: EntryTemplateOutcome = 'failed'
   try {
-    const result = (await runtime.using(sessionId, { source: 'workspaceOperation' }, async (reference) =>
+    const result = await runtime.using(sessionId, { source: 'workspaceOperation' }, async (reference) =>
       initialize(reference.binding as never, { prompt, whenDraftExists: 'keep' }),
-    )) as { readonly ok: true; readonly value?: unknown } | { readonly ok: false }
-    if (!result.ok) return 'failed'
-    const outcome = (result as { readonly value?: unknown }).value
-    if (outcome === 'applied') return 'applied'
-    if (outcome === 'preserved') return 'kept'
-    return 'failed'
+    )
+    if (result.ok) {
+      const value = (result as { readonly value?: unknown }).value
+      outcome = value === 'applied' ? 'applied' : value === 'preserved' ? 'kept' : 'failed'
+    }
   } catch {
-    return 'failed'
+    /* The Session is already resolved; navigation still has to happen. */
   }
+  ctx.uiWorkspace.openSession(sessionId as Parameters<typeof ctx.uiWorkspace.openSession>[0])
+  return outcome
 }
 function registerPair(ctx: Context, form: ReadableForm): Dispose {
   const contextMenus = ctx.contextMenus

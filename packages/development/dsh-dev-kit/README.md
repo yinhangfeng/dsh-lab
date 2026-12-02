@@ -565,6 +565,10 @@ resolve the Session first (`connectWorkspace`), prepares the draft on that exact
 public `conversation.input.requestDraftInitialization`, and reports `applied` / `kept` / `failed` in
 the list's status line. Without those two services it falls back to the atomic `startSession` call.
 
+`connectWorkspace` only resolves a Session — it never opens one — so that path must finish with
+`openSession` on the same id, and does so even when the draft could not be prepared or was blocked.
+Skipping it created a Session nobody could see and made the `+` look dead.
+
 The Workspace defaults live behind **Edit workspace** in the Workspace header menu and are editable
 with categories switched off, because they are not part of the category roster. That dialog owns only
 these two fields: the official rename and delete stay in the shared `workspace` menu.
