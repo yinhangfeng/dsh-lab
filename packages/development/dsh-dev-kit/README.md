@@ -37,7 +37,7 @@ the others:
 
 | Module | Switch | Module options |
 | --- | --- | --- |
-| Directories & branches | `directoryMenu` (default true) | `menuInHeader` (false), `menuInSessionMenu` (false), `menuInComposer` (true), `workspaceOnly` (true), `showTerminalAction` (true), `gitStatus` (true), `agentMarkers` (true) |
+| Task directories | `directoryMenu` (default true) | `menuInHeader` (false), `menuInSessionMenu` (false), `menuInComposer` (true), `workspaceOnly` (true), `showTerminalAction` (true), `gitStatus` (true), `agentMarkers` (true), `agentFileTree` (true) |
 | code-server | `showCodeServerAction` (true) | `codeServer.origin`, `codeServer.port`, `codeServer.basePath` |
 | Quick commands | `quickCommands` (true) | — |
 | Repository references | `repositories` (true) | — |
@@ -60,11 +60,13 @@ toggles rather than free text, and the idle schedule shows only the fields the c
 timing kind reads. A switched-off module is **not mounted**: it costs no timer,
 no subprocess, no storage open and, for the separately loaded bundles, no script.
 
-- **Directories & branches** — the composer strip, the header button, the Session "More" entry and the
+- **Task directories** — the composer strip, the header button, the Session "More" entry and the
   shared dialog disappear, and the Host observer suspends: it drops its in-memory
   index, ignores Session events and stops writing, while the persisted index stays on
   disk. Re-enabling rehydrates from that index and the Session log, so the first
-  snapshot after a re-enable rebuilds instead of appearing instantly.
+  snapshot after a re-enable rebuilds instead of appearing instantly. The file tree
+  switch is an option of this module, so the sidebar tab is unregistered with it; a
+  Host without better-sidebar never had the tab and keeps the menu.
 - **Git status** — no Git probe runs at all; the rows keep their other metadata.
 - **Agent tags** — only the row badges disappear; the shared observer keeps folding
   the activity the menu itself needs.

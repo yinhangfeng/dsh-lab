@@ -72,7 +72,6 @@ describe('one DevKit settings home', () => {
         .map((e) => e.props['data-dev-kit-settings-group']),
     ).toEqual([
       'directory-menu',
-      'agent-file-tree',
       'code-server',
       'session-organization',
       'quick-commands',
@@ -91,7 +90,6 @@ describe('one DevKit settings home', () => {
     // Every module group opens with its own switch.
     for (const group of [
       'directory-menu',
-      'agent-file-tree',
       'code-server',
       'session-organization',
       'quick-commands',

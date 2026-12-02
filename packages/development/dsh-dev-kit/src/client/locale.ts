@@ -43,10 +43,8 @@ export const text = {
     settingsTitle: 'DevKit',
     settingsHelp: 'These settings apply to this DSH profile and take effect as soon as you save.',
     moduleEnabled: 'Enabled',
-    moduleDirectoryMenu: 'Directories & branches',
-    moduleAgentTree: 'Agent file tree',
-    moduleAgentTreeHelp:
-      'A file tree tab in the side card that opens on the directories this task has used, with the full explorer behind it. Requires the better-sidebar plugin; without it the tab stays absent and nothing else changes.',
+    moduleTaskDirectories: 'Task directories',
+    agentTreeSwitchLabel: 'Sidebar file tree tab',
     agentTreeMissingSidebar:
       'The better-sidebar plugin is not installed, so this tab cannot appear and its switch stays off. Install it and reload; the rest of Dev Kit is unaffected.',
     agentTreeTitle: 'Task directories',
@@ -119,8 +117,8 @@ export const text = {
       'Empty uses ~/.stacks/rpx. Otherwise enter an absolute path on this Host (maximum 4096 characters, no control characters). Applies to all Sessions in this profile; DevKit only reads it and never starts RPX or manages credentials.',
     invalidRpxStateDirectory:
       'Use an absolute path of at most 4096 characters without control characters, or leave empty for ~/.stacks/rpx.',
-    moduleDirectoryMenuHelp:
-      'Jump back to the directories this task has used: open the folder, start a terminal there, or open it in code-server.',
+    moduleTaskDirectoriesHelp:
+      'Everything that shows this task’s directories: a menu with three seats — the conversation header, the Session “More” menu and the strip under the composer — that opens the folder, starts a terminal there or opens it in code-server, plus a sidebar file tree tab that opens on the same directories with the full explorer behind it. The tab requires the better-sidebar plugin; without it the tab stays absent and the menu keeps working.',
     gitStatusLabel: 'Show Git changes and tracking',
     agentMarkersLabel: 'Show Agent ownership tags',
     moduleCodeServer: 'code-server',
@@ -546,10 +544,8 @@ export const text = {
     settingsTitle: 'DevKit',
     settingsHelp: '这些设置只影响当前 DSH 配置，保存后立即生效。',
     moduleEnabled: '启用',
-    moduleDirectoryMenu: '目录与分支',
-    moduleAgentTree: 'Agent 文件树',
-    moduleAgentTreeHelp:
-      '在侧边栏里提供一个文件树标签页，默认只显示这个任务用过的目录，能力与原版 explorer 一致。依赖 better-sidebar 插件：未安装时该标签页不会出现，其它功能不受影响。',
+    moduleTaskDirectories: '任务目录',
+    agentTreeSwitchLabel: '侧栏文件树标签页',
     agentTreeMissingSidebar:
       '未检测到 better-sidebar 插件，该标签页无法出现，这个开关也保持关闭。安装后重新加载即可；DevKit 其它功能不受影响。',
     agentTreeTitle: '任务目录',
@@ -621,7 +617,8 @@ export const text = {
     rpxStateDirectoryHint:
       '留空使用 ~/.stacks/rpx；否则输入此 Host 上的绝对路径（最长 4096 字符，不含控制字符）。对当前 profile 的全部 Session 生效；DevKit 只读，不启动 RPX 或管理凭据。',
     invalidRpxStateDirectory: '请输入最长 4096 字符且不含控制字符的绝对路径，或留空使用 ~/.stacks/rpx。',
-    moduleDirectoryMenuHelp: '在会话里快速回到这个任务用过的目录：打开文件夹、开一个终端，或在 code-server 里打开。',
+    moduleTaskDirectoriesHelp:
+      '这个任务用过的目录都在这里：三个入口——会话右上角、会话「更多」菜单、输入框下方的条目——可打开文件夹、开一个终端或在 code-server 里打开；侧边栏还有一个文件树标签页，默认打开同一批目录，能力与原版 explorer 一致。标签页依赖 better-sidebar 插件，未安装时它不会出现，菜单照常可用。',
     gitStatusLabel: '显示 Git 改动与跟踪状态',
     agentMarkersLabel: '显示 Agent 归属标签',
     moduleCodeServer: 'code-server',

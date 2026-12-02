@@ -165,8 +165,7 @@ function organizationFixture(config: Partial<Config> = {}, writable = true) {
 
 /** Every user-facing module owns one group with one switch at the top. */
 const MODULES: Array<[string, string]> = [
-  [en.moduleDirectoryMenu, en.moduleDirectoryMenu],
-  [en.moduleAgentTree, en.moduleAgentTree],
+  [en.moduleTaskDirectories, en.moduleTaskDirectories],
   [en.moduleCodeServer, en.moduleCodeServer],
   [en.moduleQuickCommands, en.moduleQuickCommands],
   [en.moduleSessionDocs, en.moduleSessionDocs],
@@ -554,7 +553,7 @@ describe('Session organization model policy in unified Settings', () => {
     const section = region(en.moduleSessionOrganization)
     fireEvent.click(within(section).getByRole('button', { name: en.fieldReset }))
     expect(numberField(section, en.organizationMaxOutputTokens).value).toBe('512')
-    fireEvent.click(box(region(en.moduleDirectoryMenu), en.menuSession))
+    fireEvent.click(box(region(en.moduleTaskDirectories), en.menuSession))
     fireEvent.click(save())
     await waitFor(() =>
       expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
@@ -746,7 +745,6 @@ describe('typed DevKit unified settings source DOM', () => {
     expect(screen.getAllByRole('region').map((section) => section.getAttribute('data-dev-kit-settings-group'))).toEqual(
       [
         'directory-menu',
-        'agent-file-tree',
         'code-server',
         'session-organization',
         'quick-commands',
@@ -1037,7 +1035,7 @@ describe('typed DevKit unified settings source DOM', () => {
   it('saves only edited leaves against the first edit revision, preserving unrelated lifecycle settings', async () => {
     const f = fixture()
     render(<DevKitSettings form={f.form} t={t} />)
-    fireEvent.click(box(region(en.moduleDirectoryMenu), en.menuSession))
+    fireEvent.click(box(region(en.moduleTaskDirectories), en.menuSession))
     act(() => f.replace({ revision: 8 }))
     fireEvent.click(save())
     await waitFor(() =>
@@ -1122,7 +1120,7 @@ describe('typed DevKit unified settings source DOM', () => {
       },
     })
     render(<DevKitSettings form={f.form} t={t} />)
-    const directories = region(en.moduleDirectoryMenu)
+    const directories = region(en.moduleTaskDirectories)
     for (const name of [en.menuHeader, en.menuSession, en.gitStatusLabel, en.agentMarkersLabel])
       expect(box(directories, name).disabled).toBe(true)
     expect(box(directories, en.moduleEnabled).disabled).toBe(false)
@@ -1238,7 +1236,7 @@ describe('typed DevKit unified settings source DOM', () => {
     const f = fixture()
     vi.mocked(f.form.mutate).mockResolvedValue(false)
     render(<DevKitSettings form={f.form} t={t} />)
-    fireEvent.click(box(region(en.moduleDirectoryMenu), en.showTerminal))
+    fireEvent.click(box(region(en.moduleTaskDirectories), en.showTerminal))
     fireEvent.click(save())
     await screen.findByText(en.saveFailed)
     expect(save().disabled).toBe(false)
@@ -1292,7 +1290,7 @@ describe('typed DevKit unified settings source DOM', () => {
       pending = Promise.withResolvers<boolean>()
     vi.mocked(f.form.mutate).mockReturnValue(pending.promise)
     const view = render(<DevKitSettings form={f.form} t={t} />)
-    fireEvent.click(box(region(en.moduleDirectoryMenu), en.menuSession))
+    fireEvent.click(box(region(en.moduleTaskDirectories), en.menuSession))
     fireEvent.click(save())
     expect(field(region(en.moduleCodeServer), en.codeOrigin).disabled).toBe(true)
     view.unmount()

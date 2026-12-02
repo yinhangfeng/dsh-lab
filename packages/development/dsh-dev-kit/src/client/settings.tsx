@@ -1333,11 +1333,7 @@ export function DevKitSettings({
    */
   const group = (key: string, title: LocaleKey, help: LocaleKey, children: React.ReactNode[]) => {
     const [moduleSwitch, ...options] = children
-    // A group whose switch is disabled by a missing dependency opens itself: the
-    // reason lives in its body, and a disabled control with no visible reason reads
-    // as a bug rather than as an unmet requirement.
-    const blocked = key === 'agent-file-tree' && !hasBetterSidebar
-    const open = expanded.has(key) || blocked || optionsHoldError(options)
+    const open = expanded.has(key) || optionsHoldError(options)
     const bodyId = `dev-kit-group-${key}`
     return h(
       'section',
@@ -1707,7 +1703,11 @@ export function DevKitSettings({
       },
       [
         // One group per feature module: the switch comes first, its own options follow.
-        group('directory-menu', 'moduleDirectoryMenu', 'moduleDirectoryMenuHelp', [
+        // One group for everything that shows this task's directories: the three menu
+        // seats and the sidebar's file tree tab. They read the same record, and the tab is
+        // titled with the same name as the menu, so splitting them across two groups made
+        // the settings page disagree with the product.
+        group('directory-menu', 'moduleTaskDirectories', 'moduleTaskDirectoriesHelp', [
           check('directoryMenu', 'moduleEnabled'),
           check('menuInHeader', 'menuHeader', !value.directoryMenu),
           check('menuInSessionMenu', 'menuSession', !value.directoryMenu),
@@ -1717,12 +1717,10 @@ export function DevKitSettings({
           check('showTerminalAction', 'showTerminal', !value.directoryMenu),
           check('gitStatus', 'gitStatusLabel', !value.directoryMenu),
           check('agentMarkers', 'agentMarkersLabel', !value.directoryMenu),
-        ]),
-        group('agent-file-tree', 'moduleAgentTree', 'moduleAgentTreeHelp', [
           // The tab registers through better-sidebar, so without it the module has
           // nothing to mount: the switch stays off-limits and says why instead of
           // letting someone turn on a module that cannot appear.
-          check('agentFileTree', 'moduleEnabled', !hasBetterSidebar),
+          check('agentFileTree', 'agentTreeSwitchLabel', !value.directoryMenu || !hasBetterSidebar),
           ...(hasBetterSidebar ? [] : [missingSidebarWarning('agent-tree-missing-sidebar')]),
         ]),
         group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
