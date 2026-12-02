@@ -490,7 +490,7 @@ export function createClientPlugin() {
       ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:turn-rail', order: 92, locale: NS }, () => {
         const narrow = useNarrowLayout()
         const config = useMenuConfig(form)
-        useWideTurnRail(config.value?.turnRail !== false && !narrow)
+        useWideTurnRail(config.value?.questionJump !== false && config.value?.turnRail !== false && !narrow)
         return null
       }),
     )

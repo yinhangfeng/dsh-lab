@@ -210,14 +210,12 @@ export const text = {
     mobileSideCardCloseLabel: 'Show the side card’s close button',
     sideCardClose: 'Close the side card',
     sideCardCloseAria: 'Close the side card and return to the conversation',
-    moduleQuestionJump: 'Phone “previous question” button',
-    moduleQuestionJumpHelp:
-      'A small button above the return-to-bottom one on a narrow screen that scrolls to the question the reader came from: the question of the turn being read, then one further up on each tap, using the same reading position as the desktop turn rail. Switched off, the button is not drawn and nothing observes the conversation.',
+    moduleTurnNavigation: 'Turn navigation',
+    moduleTurnNavigationHelp:
+      'Two ways back to the turn being read. On a phone, a small button above the return-to-bottom one scrolls to the question the reader came from, then one further up on each tap, using the same reading position as the desktop turn rail. On any wider layout, the rail itself stays on screen: the Host hides it once the conversation column drops under 900px, which a side panel alone is enough to do. Each switch is independent.',
+    turnRailSwitchLabel: 'Keep the turn rail on screen',
     questionJumpHint: 'Previous question',
     questionJumpAria: 'Scroll to the previous question',
-    moduleTurnRail: 'Keep the turn rail on screen',
-    moduleTurnRailHelp:
-      'The conversation hides its turn rail once its column is narrower than 900px, which is what a side panel or a smaller window does. Switched on, the rail stays available at any width above the phone layout, so a long answer is never without a way back to the turn that produced it. On a phone the rail is left to the Host, which hides it: its marks are 10px apart and belong to a pointer.',
     favoritesTitle: 'Favorite models',
     favoritesSelectFailed: 'Could not switch to that model.',
     favoritesSessionInUse: 'This session is in use by another process, so the model could not be changed.',
@@ -707,14 +705,12 @@ export const text = {
     mobileSideCardCloseLabel: '显示侧卡的关闭按钮',
     sideCardClose: '收起侧卡',
     sideCardCloseAria: '收起侧卡，回到对话',
-    moduleQuestionJump: '手机端「上一个提问」按钮',
-    moduleQuestionJumpHelp:
-      '窄屏时在「回到底部」按钮上方多一个按钮，跳回你正在读的那一轮的提问，再点一次继续往上一条。阅读位置与桌面端右侧轮次索引用同一套判定。关闭后按钮不绘制，也不再观察会话内容。',
+    moduleTurnNavigation: '轮次导航',
+    moduleTurnNavigationHelp:
+      '两个回到「正在读的那一轮」的入口。手机上是在「回到底部」按钮上方的一个小按钮，跳回该轮的提问，再点一次继续往上一条，阅读位置与桌面端轮次索引用同一套判定。非手机宽度下则让右侧轮次索引保持可见：官方在会话列宽不足 900px 时会收起它，打开侧栏就够触发了。两个开关各自独立。',
+    turnRailSwitchLabel: '保持右侧轮次索引可见',
     questionJumpHint: '上一个提问',
     questionJumpAria: '跳到上一个提问',
-    moduleTurnRail: '保持右侧轮次索引可见',
-    moduleTurnRailHelp:
-      '会话列宽不足 900px 时官方会收起右侧轮次索引，打开侧栏或窗口变窄都会触发。打开这一项后，只要不是手机布局，索引就一直可见，长回答里不会失去回到那一轮的入口。手机上仍按官方行为隐藏：索引每个点只有 10px，本来就不是给手指用的。',
     favoritesTitle: '常用模型',
     favoritesSelectFailed: '切换到该模型失败。',
     favoritesSessionInUse: '这个会话正被另一个进程使用，暂时无法切换模型。',

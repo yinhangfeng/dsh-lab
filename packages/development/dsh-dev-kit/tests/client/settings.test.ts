@@ -84,7 +84,6 @@ describe('one DevKit settings home', () => {
       'model-favorites',
       'mobile-nav',
       'question-jump',
-      'turn-rail',
       'gwm',
       'rpx',
       'idle-restart',

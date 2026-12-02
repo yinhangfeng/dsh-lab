@@ -1838,10 +1838,13 @@ export function DevKitSettings({
           check('mobileDrawerWidth', 'mobileDrawerWidthLabel', !value.mobileNav),
           check('mobileSideCardClose', 'mobileSideCardCloseLabel', !value.mobileNav),
         ]),
-        group('question-jump', 'moduleQuestionJump', 'moduleQuestionJumpHelp', [
+        // One group for both ways back to the turn being read: the phone's button is the
+        // module itself, and holding the desktop rail open is its option, so the rail greys
+        // out with the module exactly as the phone gestures' options do.
+        group('question-jump', 'moduleTurnNavigation', 'moduleTurnNavigationHelp', [
           check('questionJump', 'moduleEnabled'),
+          check('turnRail', 'turnRailSwitchLabel', !value.questionJump),
         ]),
-        group('turn-rail', 'moduleTurnRail', 'moduleTurnRailHelp', [check('turnRail', 'moduleEnabled')]),
         group('gwm', 'gwmSettings', 'gwmSettingsHelp', [
           toggle('gwmEnabled', 'moduleEnabled'),
           h(

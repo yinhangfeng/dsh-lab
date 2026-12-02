@@ -46,8 +46,7 @@ the others:
 | Default sidebar | `sidebarDefault.enabled` (false) | `sidebarDefault.autoOpen` (true), `sidebarDefault.tab` (empty keeps the guide) |
 | 常用模型 | `modelFavorites` (true) | `modelFavoritesCount` (8; dropdown 3/5/8) |
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
-| Phone previous-question button | `questionJump` (true) | — |
-| Turn rail | `turnRail` (true) | — |
+| Turn navigation | `questionJump` (true) | `turnRail` (true) |
 | Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
 | Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; requires the separately installed native sidebar adapter |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |
@@ -102,14 +101,14 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **Show the side card's close button** — the corner control disappears and the closing
   drag is detached, so the card is closed from its own strip control again; the drawer's
   scrim still works.
-- **Turn rail** — the body attribute that holds the Host's rail open is dropped, so the
-  rail returns to the shipped rule and disappears once the conversation column is narrower
-  than 900px. Nothing else changes: the rail is the Host's own control, and its marks,
-  placement and vertical band are never touched.
-- **Phone previous-question button** — the control is not drawn and everything it owns is
-  detached: the scroll and resize listeners, the content observer, the Session-switch
-  watcher and the settle timer. Nothing then observes the conversation; the transcript, the
-  Host's own return-to-bottom button and the turn rail are untouched.
+- **Turn navigation** — the phone control is not drawn and everything it owns is detached:
+  the scroll and resize listeners, the content observer, the Session-switch watcher and the
+  settle timer; and the body attribute that holds the Host's desktop rail open is dropped,
+  so the rail returns to the shipped rule and disappears once the conversation column is
+  narrower than 900px. Nothing then observes the conversation, and the rail's own marks,
+  placement and vertical band are never touched. The rail switch inside the group is an
+  option of this module: it greys out with it and controls only whether the rail is held
+  open, never whether the phone control is drawn.
 - **Idle-window restart** — the poll timer stops. The status route and the
   `dev_kit_maintenance_status` tool stay registered so a disabled configuration can
   still report `enabled: false`; they cost nothing until called.
