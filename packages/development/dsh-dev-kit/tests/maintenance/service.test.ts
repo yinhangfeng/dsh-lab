@@ -14,7 +14,10 @@ const contexts: Context[] = []
 const directories: string[] = []
 afterEach(async () => {
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
-  for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
+  // Decision lines are appended fire-and-forget, so a write can still be landing while the
+  // fixture is removed; retrying is the honest fix, not slowing the log path down.
+  for (const directory of directories.splice(0))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
 })
 
 async function directory(): Promise<string> {
@@ -733,6 +736,57 @@ describe('IdleRestartService', () => {
     } finally {
       subject.dispose()
       vi.useRealTimers()
+    }
+  })
+
+  it('keeps an armed wait across a reload of this plugin', async () => {
+    const dir = await directory()
+    const fake = runtime()
+    const holding = agent('running')
+    const first = service(context({ agents: [holding] }), fake, dir)
+    await first.requestRestart({ force: false, wait: true })
+    // A reload tears the plugin down without replacing the process: the user's request must
+    // survive it, or reopening the panel silently shows a plain "Restart now".
+    first.dispose()
+    const second = service(context({ agents: [holding] }), fake, dir)
+    await second.start()
+    try {
+      expect((await second.status()).wait).toMatchObject({ busy: ['agent-running'] })
+    } finally {
+      second.dispose()
+    }
+  })
+
+  it('keeps the carry per Host, not per process', async () => {
+    const fake = runtime()
+    const holding = agent('running')
+    const first = service(context({ agents: [holding] }), fake, await directory())
+    await first.requestRestart({ force: false, wait: true })
+    first.dispose()
+    // A different maintenance directory is a different Host; it must not inherit the wait.
+    const other = service(context({ agents: [holding] }), fake, await directory())
+    await other.start()
+    try {
+      expect((await other.status()).wait).toBeNull()
+    } finally {
+      other.dispose()
+    }
+  })
+
+  it('does not resurrect a wait the user withdrew', async () => {
+    const dir = await directory()
+    const fake = runtime()
+    const holding = agent('running')
+    const first = service(context({ agents: [holding] }), fake, dir)
+    await first.requestRestart({ force: false, wait: true })
+    expect(first.cancelWait()).toBe(true)
+    first.dispose()
+    const second = service(context({ agents: [holding] }), fake, dir)
+    await second.start()
+    try {
+      expect((await second.status()).wait).toBeNull()
+    } finally {
+      second.dispose()
     }
   })
 

@@ -44,6 +44,16 @@ const RESTART_WATCHDOG_MS = 60_000
  * tick reads the in-memory Agent and job registries and never touches the OS.
  */
 const WAIT_POLL_MS = 2_000
+/**
+ * An armed wait carried across a reload of this plugin.
+ *
+ * Reloading a plugin (`fiber.update` → dispose + re-run `apply`) keeps the process but builds a
+ * new service instance, so instance state is exactly what a settings write throws away. Module
+ * state is not: the module is imported once, so it outlives the instance. It is keyed by the
+ * maintenance directory because a wait belongs to one Host, and it dies with the process, which
+ * is the semantics a wait wants anyway — after a restart its purpose is already served.
+ */
+const carriedWaits = new Map<string, { armedAt: number; busy: DrainReason[] }>()
 
 /** Everything irreversible or clock-dependent, injected so tests stay inert. */
 export interface MaintenanceRuntime {
@@ -207,6 +217,8 @@ export class IdleRestartService {
   private pendingWait: PendingWait | undefined
   private stopped = false
   private readonly journal: MaintenanceJournal
+  /** Key for the process-wide wait carry: one Host owns one maintenance directory. */
+  private readonly directory: string
 
   /**
    * @param readConfig - live configuration reader. The settings form commits volatile
@@ -220,6 +232,7 @@ export class IdleRestartService {
     journalDirectory: string,
   ) {
     this.journal = new MaintenanceJournal(journalDirectory)
+    this.directory = journalDirectory
   }
 
   private get config(): IdleRestartConfig {
@@ -241,6 +254,7 @@ export class IdleRestartService {
       return
     }
     await this.reconcile()
+    await this.restoreWait()
     if (this.config.enabled) this.arm()
   }
 
@@ -289,6 +303,7 @@ export class IdleRestartService {
   dispose(): void {
     this.stopped = true
     this.stop()
+    // Instance state goes; the process-wide carry stays, so a reload finds the wait again.
     this.clearWait()
     if (this.pendingRestart !== undefined) this.abandon(this.pendingRestart.planId, 'disposed')
   }
@@ -582,8 +597,14 @@ export class IdleRestartService {
         waitable: !drain.drained,
       }
 
-    // An immediate restart supersedes a wait that is still armed.
-    this.clearWait()
+    // An immediate restart supersedes a wait that is still armed, and says so: a wait that
+    // disappears without a line is indistinguishable from one that was never armed.
+    if (this.clearWait()) {
+      this.forgetWait()
+      void this.journal
+        .appendDecision(`${new Date(now).toISOString()} superseded manual-restart-wait by-immediate-restart`)
+        .catch(() => undefined)
+    }
     const plan = await this.writePlan({
       now,
       action,
@@ -618,10 +639,41 @@ export class IdleRestartService {
     timer.unref?.()
     this.pendingWait = { armedAt: now, action, busy: [...reasons], timer }
     this.ctx.logger.info(`Dev Kit manual restart waiting for running work: ${reasons.join(',') || 'none'}`)
+    carriedWaits.set(this.directory, { armedAt: now, busy: [...reasons] })
     void this.journal
       .appendDecision(`${new Date(now).toISOString()} wait manual-restart ${reasons.join(',') || '-'}`)
       .catch(() => undefined)
     return { ok: true, kind: 'waiting', action: describeAction(action), reasons: [...reasons] }
+  }
+
+  /**
+   * Pick the armed wait back up after this plugin is mounted again.
+   *
+   * Reloading a plugin re-runs `apply` in the same process, which builds a new service instance:
+   * instance state is exactly what a settings write throws away, and it used to drop the user's
+   * explicit request without a trace. The carry lives at module scope, so it survives that and
+   * dies with the process — after a real restart the wait's purpose is already served.
+   */
+  private async restoreWait(): Promise<void> {
+    const carried = carriedWaits.get(this.directory)
+    if (carried === undefined) return
+    const { action } = await this.planCurrentRestart()
+    if (action.method === 'refuse') {
+      this.forgetWait()
+      void this.journal
+        .appendDecision(
+          `${new Date(this.runtime.now()).toISOString()} dropped manual-restart-wait ${action.reason.replace(/\s+/g, '_')}`,
+        )
+        .catch(() => undefined)
+      return
+    }
+    const timer = setTimeout(() => void this.pollWait(), WAIT_POLL_MS)
+    timer.unref?.()
+    this.pendingWait = { armedAt: carried.armedAt, action, busy: [...carried.busy], timer }
+    this.ctx.logger.info('Dev Kit manual restart wait restored after a plugin reload')
+    void this.journal
+      .appendDecision(`${new Date(this.runtime.now()).toISOString()} restored manual-restart-wait`)
+      .catch(() => undefined)
   }
 
   /**
@@ -633,6 +685,7 @@ export class IdleRestartService {
    */
   cancelWait(): boolean {
     if (!this.clearWait()) return false
+    this.forgetWait()
     this.ctx.logger.info('Dev Kit manual restart wait cancelled')
     void this.journal
       .appendDecision(`${new Date(this.runtime.now()).toISOString()} cancelled manual-restart-wait`)
@@ -640,13 +693,24 @@ export class IdleRestartService {
     return true
   }
 
-  /** Drop the armed wait, if any; the timer is the only thing that can still act on it. */
+  /**
+   * Drop the armed wait from memory; the timer is the only thing that can still act on it.
+   *
+   * The on-disk record is deleted by the callers that end the wait for good, so teardown can
+   * keep it for a reload to restore. Deleting it here as fire-and-forget would race a teardown
+   * that is already rewriting the directory.
+   */
   private clearWait(): boolean {
     const wait = this.pendingWait
     if (wait === undefined) return false
     clearTimeout(wait.timer)
     this.pendingWait = undefined
     return true
+  }
+
+  /** End the wait for good, so a later reload of this plugin cannot resurrect it. */
+  private forgetWait(): void {
+    carriedWaits.delete(this.directory)
   }
 
   /** Identity check for a wait that may have been withdrawn while an await was in flight. */
@@ -698,6 +762,7 @@ export class IdleRestartService {
     const { action, topology, identity } = await this.planCurrentRestart()
     if (action.method === 'refuse') {
       this.clearWait()
+      this.forgetWait()
       this.ctx.logger.warn(`Dev Kit manual restart wait dropped: ${action.reason}`)
       void this.journal
         .appendDecision(
@@ -745,6 +810,10 @@ export class IdleRestartService {
     if (plan === undefined) {
       claims.release()
       this.clearWait()
+      this.forgetWait()
+      void this.journal
+        .appendDecision(`${new Date(now).toISOString()} dropped manual-restart-wait plan-unwritable`)
+        .catch(() => undefined)
       return
     }
     if (!this.stillArmed(wait)) {
@@ -755,6 +824,7 @@ export class IdleRestartService {
       return
     }
     this.clearWait()
+    this.forgetWait()
     this.commitRestartState(plan.plan_id, now, null, claims.release)
     this.perform(action, identity, plan.plan_id)
   }

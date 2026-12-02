@@ -101,6 +101,10 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **Show the side card's close button** — the corner control disappears and the closing
   drag is detached, so the card is closed from its own strip control again; the drawer's
   scrim still works.
+- **Turn rail** — the body attribute that holds the Host's rail open is dropped, so the
+  rail returns to the shipped rule and disappears once the conversation column is narrower
+  than 900px. Nothing else changes: the rail is the Host's own control, and its marks,
+  placement and vertical band are never touched.
 - **Phone previous-question button** — the control is not drawn and everything it owns is
   detached: the scroll and resize listeners, the content observer, the Session-switch
   watcher and the settle timer. Nothing then observes the conversation; the transcript, the
@@ -1789,9 +1793,16 @@ The wait is checked at every step that could still change the outcome. A cancel 
 ladder is probing wins — the wait is re-read before anything irreversible, and a plan already written
 is journalled as `refused` instead of being reconciled into a restart that never happened. A wait the
 Host drops (a ladder refusal, an unwritable plan) disappears from the status without a new plan id,
-which is how a page tells "it restarted" apart from "it gave up". The wait lives in memory, so a Host
-that restarts for any other reason has already delivered what the wait asked for. The write-ahead
-plan records `trigger: manual` beside scheduled decisions, and a restart that follows a wait records
+which is how a page tells "it restarted" apart from "it gave up"; every one of those endings also
+writes a line to the decision log, so a wait never vanishes without a trace.
+
+An armed wait is carried at module scope, keyed by the maintenance directory. Reloading a plugin —
+`fiber.update` disposes the fiber and re-runs `apply` in the same process, which is what a settings
+write does — builds a new service instance, so instance state is exactly what a reload throws away;
+module state is not, because the module is imported once. That keeps the user's explicit request
+across a reload without writing anything to disk, and it dies with the process, which is the
+semantics a wait wants: after a real restart its purpose is already served. The write-ahead plan
+records `trigger: manual` beside scheduled decisions, and a restart that follows a wait records
 `window: manual-wait`.
 
 The status route reports a live `drain` verdict — the turns and jobs a deferred restart would wait

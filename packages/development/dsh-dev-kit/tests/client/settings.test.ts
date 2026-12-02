@@ -513,6 +513,43 @@ describe('restart-now control', () => {
     expect(contents(open())).not.toContain('Host restarted')
     driver.dispose()
   })
+  it('shows a wait that was armed before the panel was opened', async () => {
+    const driver = hookDriver(),
+      { client, window: host } = await loadClient(driver.react)
+    // The wait lives on the Host, not in this page: closing and reopening the panel must find it
+    // again instead of showing a plain "Restart now".
+    host.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        topology: 'systemd user unit dsh.service',
+        wouldRestartVia: 'systemd restart dsh.service (user)',
+        idle: { idle: false, reasons: ['agent-running'] },
+        drain: { drained: false, reasons: ['agent-running'] },
+        lastRestart: null,
+        wait: {
+          armedAt: '2026-12-02T06:37:01.744Z',
+          action: 'systemd restart dsh.service (user)',
+          busy: ['agent-running'],
+        },
+      }),
+    }))
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, revision: 3, value: {} }),
+      subscribe: () => () => {},
+      mutate: vi.fn(async () => true),
+    }
+    const props = { form, t: (key: string) => client.__pure.text.en[key] ?? key }
+    const open = () => expandedGroup(() => driver.render(client.DevKitSettings, props), 'idle-restart')
+    open()
+    await flush()
+
+    const page = contents(open())
+    expect(page).toContain('Waiting for work to finish')
+    expect(page).toContain('Cancel the wait')
+    expect(page).toContain('Still running: a turn is running')
+    driver.dispose()
+  })
   it('keeps the manual restart available while the schedule is off', async () => {
     const driver = hookDriver(),
       { client, window: host } = await loadClient(driver.react)
