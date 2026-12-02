@@ -61,7 +61,7 @@ export class SessionDocsService implements DocsReader {
     return readSite(workspace, sessionId)
   }
 
-  document(workspace: string, sessionId: string, path: string): Promise<{ content: string } | DocsError> {
+  document(workspace: string, sessionId: string, path: string): Promise<{ content: string; path: string } | DocsError> {
     return readDocument(workspace, sessionId, path)
   }
 }

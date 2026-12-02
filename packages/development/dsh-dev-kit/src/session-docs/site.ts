@@ -186,19 +186,21 @@ export async function readSite(workspace: string, sessionId: string): Promise<Do
 
 /**
  * Read one document by workspace-relative path.
- * @returns the content, or a reason when it cannot be served.
+ * @returns the content plus its absolute host path — the viewer needs that path
+ * to resolve relative image destinations beside the document — or a reason when
+ * it cannot be served.
  */
 export async function readDocument(
   workspace: string,
   sessionId: string,
   requestPath: string,
-): Promise<{ content: string } | DocsError> {
+): Promise<{ content: string; path: string } | DocsError> {
   const docsDir = await docsDirectory(workspace, sessionId)
   if (!docsDir) return 'missing'
   const target = resolveDocPath(docsDir, requestPath.replace(/^docs\//, ''))
   if (!target) return 'outside-workspace'
   const content = await readDoc(target)
-  return content === undefined ? 'unreadable' : { content }
+  return content === undefined ? 'unreadable' : { content, path: target }
 }
 
 /**

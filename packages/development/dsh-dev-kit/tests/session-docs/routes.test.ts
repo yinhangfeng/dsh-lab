@@ -28,7 +28,7 @@ function reader(overrides: Partial<DocsReader> = {}): DocsReader {
   return {
     workspaceFor: () => '/workspace',
     site: async () => ({ entries: [{ path: 'docs/notes.md', title: '主' }] }),
-    document: async () => ({ content: '# 主' }),
+    document: async () => ({ content: '# 主', path: '/workspace/.dsh/seat/docs/notes.md' }),
     ...overrides,
   }
 }
@@ -111,7 +111,10 @@ describe('docs routes', () => {
     const { res, captured } = response()
     await docsRoutes(owner as never, reader()).doc(request('GET', `${DOC_ROUTE}?sessionId=s&path=docs/notes.md`), res)
     expect(captured.status).toBe(200)
-    expect(JSON.parse(captured.body)).toEqual({ content: '# 主' })
+    expect(JSON.parse(captured.body)).toEqual({
+      content: '# 主',
+      path: '/workspace/.dsh/seat/docs/notes.md',
+    })
   })
 
   it('requires exactly one path parameter', async () => {

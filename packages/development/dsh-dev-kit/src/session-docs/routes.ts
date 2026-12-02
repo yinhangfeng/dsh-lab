@@ -18,7 +18,7 @@ export interface DocsReader {
   /** Resolve the workspace root for a Session, or `undefined` when unknown. */
   workspaceFor(sessionId: string): string | undefined
   site(workspace: string, sessionId: string): Promise<DocsSite | DocsError>
-  document(workspace: string, sessionId: string, path: string): Promise<{ content: string } | DocsError>
+  document(workspace: string, sessionId: string, path: string): Promise<{ content: string; path: string } | DocsError>
 }
 
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/

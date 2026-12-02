@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import * as React from 'react'
 import { SessionDocsBody, __pure, type Read } from '../../src/client/SessionDocsBody.tsx'
+import { markdownImageUrl } from '../../src/client/docs-images.ts'
+import { parseFrontmatterFields } from '../../src/client/docs-frontmatter.ts'
 
 const { parseSite, routeUrl, resolveDocLink, depthOf } = __pure
 const t = (key: keyof typeof __pure.COPY.en): string => __pure.COPY.en[key]
@@ -23,7 +25,9 @@ function reader(site: unknown, docs: Record<string, string> = {}) {
     if (url.includes(DOC_ROUTE)) {
       const path = new URL(url).searchParams.get('path') ?? ''
       const content = docs[path]
-      return content === undefined ? { ok: false, status: 404, json: async () => ({}) } : response({ content })
+      return content === undefined
+        ? { ok: false, status: 404, json: async () => ({}) }
+        : response({ content, path: `/ws/${path}` })
     }
     return response(site)
   })
@@ -112,11 +116,128 @@ describe('resolveDocLink', () => {
   })
 })
 
+describe('splitFrontmatter', () => {
+  it('splits a leading YAML block from the body', () => {
+    expect(__pure.splitFrontmatter('---\ntitle: 甲\n---\n\n# 标题')).toEqual({ source: 'title: 甲', body: '\n# 标题' })
+  })
+
+  it('accepts an empty block and the `...` closing delimiter', () => {
+    expect(__pure.splitFrontmatter('---\n---\n正文')).toEqual({ source: '', body: '正文' })
+    expect(__pure.splitFrontmatter('---\na: 1\n...\n正文')).toEqual({ source: 'a: 1', body: '正文' })
+  })
+
+  it('leaves a document without frontmatter and an unterminated block alone', () => {
+    expect(__pure.splitFrontmatter('# 标题')).toBeUndefined()
+    expect(__pure.splitFrontmatter('---\ntitle: 甲')).toBeUndefined()
+  })
+
+  it('does not treat a later horizontal rule as frontmatter', () => {
+    expect(__pure.splitFrontmatter('正文\n\n---\ntitle: 甲\n---')).toBeUndefined()
+  })
+})
+
+describe('parseFrontmatterFields', () => {
+  it('reads one top-level entry per line and unquotes scalars', () => {
+    expect(parseFrontmatterFields('title: "甲"\ncount: 3')).toEqual([
+      { key: 'title', value: '甲', block: false },
+      { key: 'count', value: '3', block: false },
+    ])
+  })
+
+  it('keeps a collection as a block under its key', () => {
+    expect(parseFrontmatterFields('tags:\n  - a\n  - b')).toEqual([{ key: 'tags', value: '- a\n- b', block: true }])
+  })
+
+  it('marks an inline collection as a block and keeps it verbatim', () => {
+    expect(parseFrontmatterFields('tags: [a, b]')).toEqual([{ key: 'tags', value: '[a, b]', block: true }])
+  })
+
+  it('returns no fields for an empty block and refuses a non-mapping', () => {
+    expect(parseFrontmatterFields('')).toEqual([])
+    expect(parseFrontmatterFields('- 甲')).toBeUndefined()
+  })
+})
+
+describe('markdownImageUrl', () => {
+  const base = 'https://host.example/app/'
+
+  it('resolves a relative destination beside the document', () => {
+    expect(markdownImageUrl(base, '/ws/docs/notes.md', 'img/a.png')).toBe(
+      'https://host.example/app/api/file?path=%2Fws%2Fdocs%2Fimg%2Fa.png',
+    )
+  })
+
+  it('keeps an absolute destination and drops query and fragment', () => {
+    expect(decodeURIComponent(markdownImageUrl(base, '/ws/docs/notes.md', '/ws/x/b.png?v=1#top')!)).toBe(
+      'https://host.example/app/api/file?path=/ws/x/b.png',
+    )
+  })
+
+  it('leaves remote and malformed destinations alone', () => {
+    expect(markdownImageUrl(base, '/ws/docs/notes.md', 'https://cdn.example/a.png')).toBeUndefined()
+    expect(markdownImageUrl(base, '/ws/docs/notes.md', 'data:image/png;base64,AA')).toBeUndefined()
+    expect(markdownImageUrl(base, '/ws/docs/notes.md', '%E0%A4%A')).toBeUndefined()
+  })
+
+  it('cannot resolve a relative destination without the document path', () => {
+    expect(markdownImageUrl(base, undefined, 'img/a.png')).toBeUndefined()
+  })
+})
+
 describe('SessionDocsBody', () => {
   it('opens the first document without a click', async () => {
     const read = reader({ entries: [{ path: 'docs/notes.md', title: '备注' }] }, { 'docs/notes.md': '# 备注\n\n正文' })
     render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
     await waitFor(() => expect(screen.getByText('正文')).toBeTruthy())
+  })
+
+  it('renders with the official document typography, not the compact variant', async () => {
+    // The pane is meant to read like the official Markdown viewer: the compact
+    // variant would grey the body and flatten the headings.
+    const read = reader({ entries: [{ path: 'docs/notes.md', title: '备注' }] }, { 'docs/notes.md': '# 标题\n\n正文' })
+    const { container } = render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('正文')).toBeTruthy())
+    expect(container.querySelector('[data-markdown-variant="compact"]')).toBeNull()
+  })
+
+  it('frames leading frontmatter as a key/value list instead of body text', async () => {
+    const read = reader(
+      { entries: [{ path: 'docs/notes.md', title: '备注' }] },
+      { 'docs/notes.md': '---\ntitle: 甲\ntags:\n  - a\n---\n\n正文' },
+    )
+    const { container } = render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('正文')).toBeTruthy())
+    const box = container.querySelector('[data-dev-kit-docs-frontmatter]')
+    expect(box?.querySelector('dt')?.textContent).toBe('title')
+    expect(box?.querySelector('dd')?.textContent).toBe('甲')
+    // A collection keeps its authored block rather than collapsing to one line.
+    expect(box?.querySelectorAll('dd')[1]?.textContent).toBe('- a')
+    // The delimiters and the metadata never reach the Markdown body.
+    expect(container.textContent).not.toContain('---')
+  })
+
+  it('keeps frontmatter verbatim when it is not a flat mapping', async () => {
+    const read = reader(
+      { entries: [{ path: 'docs/notes.md', title: '备注' }] },
+      { 'docs/notes.md': '---\n- 甲\n- 乙\n---\n\n正文' },
+    )
+    const { container } = render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(screen.getByText('正文')).toBeTruthy())
+    const box = container.querySelector('[data-dev-kit-docs-frontmatter]')
+    expect(box?.querySelector('pre')?.textContent).toBe('- 甲\n- 乙')
+    expect(box?.querySelector('dl')).toBeNull()
+  })
+
+  it('resolves a relative image beside the document through the file route', async () => {
+    const read = reader(
+      { entries: [{ path: 'docs/notes.md', title: '备注' }] },
+      { 'docs/notes.md': '![图](img/a.png)' },
+    )
+    const { container } = render(<SessionDocsBody sessionId="seat" read={read} t={t} />)
+    await waitFor(() => expect(container.querySelector('img')).toBeTruthy())
+    const src = container.querySelector('img')?.getAttribute('src') ?? ''
+    expect(src).toContain('/api/file?path=')
+    expect(decodeURIComponent(src)).toContain('/ws/docs/img/a.png')
   })
 
   it('hides the directory when a Session has one document', async () => {

@@ -1276,8 +1276,17 @@ directory, so a link cannot escape the site.
 model catalog (`modelInvocable: false`), so it is cited by another skill rather than advertised on
 its own. The name is namespaced (`dsh-dev-kit-docs`) and the `docsSkill` switch turns it off.
 
-**Rendering.** The viewer renders through the official `MarkdownText` with `omitHtml`, and lists the
-other documents as in-panel switchers.
+**Rendering.** The viewer renders through the official `MarkdownText` at its default `body`
+typography — the same variant, colours, spacing and fence toolbar the official document preview
+uses — and lists the other documents as in-panel switchers. A leading YAML frontmatter block is cut
+off before parsing and framed in a metadata box, as the official preview does. Relative image
+destinations resolve beside the document through the Host's authenticated file route, so the
+document route returns the file's absolute path alongside its body.
+
+The frontmatter field list is read by a small line-based subset rather than a YAML parser, because
+this package carries no YAML dependency: one `key: value` per top-level line, with indented lines
+kept as a block under their key. A block the subset cannot attribute is shown verbatim — the same
+fallback the official preview uses when its own parse fails or the document is not a mapping.
 
 **Opening.** The tab is reachable through its guide entry in the right Sidebar (the strip's `+`).
 There is no public API to make a page type appear automatically per Session, and this package does

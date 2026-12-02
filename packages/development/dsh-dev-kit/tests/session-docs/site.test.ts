@@ -172,6 +172,8 @@ describe('readDocument', () => {
     await seed(root, { 'notes.md': '# 主', 'design/notes.md': '# 设计' })
     const result = await readDocument(root, SESSION, 'docs/design/notes.md')
     expect(result).toMatchObject({ content: expect.stringContaining('设计') })
+    // The viewer resolves relative images from this absolute path.
+    expect(result).toMatchObject({ path: expect.stringContaining('/docs/design/notes.md') })
   })
 
   it('accepts a path without the docs prefix', async () => {

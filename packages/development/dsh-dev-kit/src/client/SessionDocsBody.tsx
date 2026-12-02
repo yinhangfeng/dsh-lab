@@ -5,8 +5,11 @@ import {
   StateDot,
   Tooltip,
   IconRefreshOutlineRegular,
+  type MarkdownPathImages,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isHostRouteProtocol } from './host-origin.ts'
+import { parseFrontmatterFields, splitFrontmatter } from './docs-frontmatter.ts'
+import { markdownImageUrl } from './docs-images.ts'
 import css from './SessionDocsBody.module.css'
 
 /** Copy for the viewer; the Host skill body is separate. */
@@ -24,6 +27,9 @@ export const COPY = {
     copy: 'Copy',
     copied: 'Copied',
     footnotes: 'Footnotes',
+    codeBlock: 'Code block',
+    wrapLines: 'Wrap lines',
+    unwrapLines: 'Do not wrap lines',
   },
   zh: {
     title: '文档',
@@ -38,6 +44,9 @@ export const COPY = {
     copy: '复制',
     copied: '已复制',
     footnotes: '脚注',
+    codeBlock: '代码块',
+    wrapLines: '自动换行',
+    unwrapLines: '取消自动换行',
   },
 } as const
 export type LocaleKey = keyof typeof COPY.en
@@ -138,10 +147,19 @@ export function resolveDocLink(currentPath: string, href: string): string | unde
 /**
  * Localized chrome for the Markdown renderer. A new identity discards its
  * render cache, so this is built once per locale rather than per render.
+ * The fence toolbar labels are the official document preview's own strings, so
+ * a code block reads the same in both viewers.
  */
 function useMarkdownLabels(t: Translate) {
   return React.useMemo(
-    () => ({ code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes') }),
+    () => ({
+      code: {
+        copyLabel: t('copy'),
+        copiedLabel: t('copied'),
+        toolbarLabels: { codeLabel: t('codeBlock'), wrapLabel: t('wrapLines'), unwrapLabel: t('unwrapLines') },
+      },
+      footnotes: t('footnotes'),
+    }),
     [t],
   )
 }
@@ -174,18 +192,23 @@ export function SessionDocsBody({
     status: 'loading',
   })
   const [current, setCurrent] = React.useState<string | undefined>(undefined)
-  const [doc, setDoc] = React.useState<{ path: string; content: string } | undefined>(undefined)
+  const [doc, setDoc] = React.useState<
+    { path: string; content: string; absolutePath?: string | undefined } | undefined
+  >(undefined)
   const [docError, setDocError] = React.useState<string | undefined>(undefined)
   const [nonce, setNonce] = React.useState(0)
 
   const fetchDoc = React.useCallback(
-    async (path: string): Promise<string | undefined> => {
+    async (path: string): Promise<{ content: string; path?: string } | undefined> => {
       try {
         const url = routeUrl('/dev-kit/api/docs/document', { sessionId, path }, window.document, window.location)
         const response = await read(url, { credentials: 'same-origin' })
         if (!response.ok) return undefined
-        const payload = (await response.json()) as { content?: unknown }
-        return typeof payload?.content === 'string' ? payload.content : undefined
+        const payload = (await response.json()) as { content?: unknown; path?: unknown }
+        if (typeof payload?.content !== 'string') return undefined
+        return typeof payload.path === 'string'
+          ? { content: payload.content, path: payload.path }
+          : { content: payload.content }
       } catch {
         return undefined
       }
@@ -213,10 +236,10 @@ export function SessionDocsBody({
         const first = site.entries[0]
         if (!first) return
         setCurrent(first.path)
-        const content = await fetchDoc(first.path)
+        const loaded = await fetchDoc(first.path)
         if (!active) return
-        if (content === undefined) setDocError(first.path)
-        else setDoc({ path: first.path, content })
+        if (loaded === undefined) setDocError(first.path)
+        else setDoc({ path: first.path, content: loaded.content, absolutePath: loaded.path })
       } catch {
         if (active && !controller.signal.aborted) setState({ owner: sessionId, status: 'error' })
       }
@@ -230,18 +253,29 @@ export function SessionDocsBody({
 
   const openDoc = React.useCallback(
     async (path: string): Promise<void> => {
-      const content = await fetchDoc(path)
+      const loaded = await fetchDoc(path)
       // A failed navigation leaves the current document in place.
-      if (content === undefined) return
+      if (loaded === undefined) return
       setDocError(undefined)
       setCurrent(path)
-      setDoc({ path, content })
+      setDoc({ path, content: loaded.content, absolutePath: loaded.path })
     },
     [fetchDoc],
   )
 
   const retry = (): void => setNonce((value) => value + 1)
   const markdownLabels = useMarkdownLabels(t)
+  // The official preview splits frontmatter before parsing, so the body it hands
+  // the renderer never contains the metadata block; split here for the same DOM.
+  const content = doc?.content
+  const split = React.useMemo(() => (content === undefined ? undefined : splitFrontmatter(content)), [content])
+  // Relative image destinations resolve beside the document, through the same
+  // authenticated file route the official preview uses.
+  const absolutePath = doc?.absolutePath
+  const pathImages = React.useMemo<MarkdownPathImages>(
+    () => ({ resolve: (value: string) => markdownImageUrl(window.document.baseURI, absolutePath, value) }),
+    [absolutePath],
+  )
   const owned = state.owner === sessionId
   const site = owned ? state.site : undefined
 
@@ -313,7 +347,10 @@ export function SessionDocsBody({
         )}
         <div className={css.body}>
           {doc !== undefined ? (
-            <MarkdownText text={doc.content} omitHtml variant="compact" labels={markdownLabels} />
+            <>
+              {split === undefined ? null : <FrontmatterBox source={split.source} />}
+              <MarkdownText text={split?.body ?? doc.content} labels={markdownLabels} pathImages={pathImages} />
+            </>
           ) : docError !== undefined ? (
             <div className={css.status} role="alert">
               <StateDot state="error" />
@@ -334,4 +371,34 @@ export function SessionDocsBody({
   )
 }
 
-export const __pure = { parseSite, routeUrl, resolveDocLink, depthOf, COPY }
+/**
+ * Frame a leading YAML block the way the official preview does: a bordered
+ * metadata box above the body, never heading text.
+ *
+ * The official viewer renders a key/value list; this one reads the same
+ * top-level fields with a small line-based subset and falls back to the authored
+ * text for anything it cannot attribute — the official fallback too.
+ * @param props.source - YAML between the frontmatter delimiters.
+ * @returns the metadata box.
+ */
+function FrontmatterBox({ source }: { source: string }): React.JSX.Element {
+  const fields = React.useMemo(() => parseFrontmatterFields(source), [source])
+  return (
+    <div className={css.frontmatter} data-dev-kit-docs-frontmatter>
+      {fields === undefined ? (
+        <pre className={css.frontmatterSource}>{source}</pre>
+      ) : fields.length === 0 ? null : (
+        <dl className={css.fields}>
+          {fields.map((field, index) => (
+            <div key={index} className={css.field}>
+              <dt className={css.key}>{field.key}</dt>
+              <dd className={field.block ? css.block : css.value}>{field.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  )
+}
+
+export const __pure = { parseSite, routeUrl, resolveDocLink, depthOf, splitFrontmatter, COPY }

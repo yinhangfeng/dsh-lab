@@ -74,12 +74,66 @@
   font-weight: 500;
 }
 
+/* The official preview's document container: same padding, prose font and
+   whitespace handling, so the body reads identically in both viewers. */
 .body {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 12px 14px 24px;
+  padding: 10px 12px;
+  font-family: var(--dsw-font, inherit);
+  white-space: normal;
+}
+
+/* Leading YAML frontmatter, framed like the official preview's metadata box. */
+.frontmatter {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  font: var(--dsw-font-markdown-small);
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.frontmatterSource {
+  margin: 0;
+  font-family: var(--ds-font-family-code);
+  white-space: inherit;
+}
+
+/* A block with no fields leaves the frame empty; the official preview hides it. */
+.frontmatter:empty {
+  display: none;
+}
+
+/* Key/value grid inside the metadata box, matching the official field list. */
+.fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.field {
+  display: contents;
+}
+
+.key {
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+}
+
+.value,
+.block {
+  margin: 0;
+}
+
+.block {
+  font-family: var(--ds-font-family-code);
 }
 
 .empty {
