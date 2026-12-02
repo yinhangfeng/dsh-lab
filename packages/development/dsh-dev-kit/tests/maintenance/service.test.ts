@@ -20,6 +20,21 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
 })
 
+/** Wait for a decision line: the log is written off the critical path, so it lands late. */
+async function expectDecision(dir: string, text: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      expect(await decisions(dir)).toContain(text)
+    },
+    { timeout: 3_000 },
+  )
+}
+
+/** The decision log is the only place a wait's life is recorded; assert against it directly. */
+async function decisions(dir: string): Promise<string> {
+  return readFile(join(dir, 'idle-restart.log'), 'utf8').catch(() => '')
+}
+
 async function directory(): Promise<string> {
   const created = await mkdtemp(join(tmpdir(), 'dsh-idle-restart-service-'))
   directories.push(created)
@@ -570,7 +585,8 @@ describe('IdleRestartService', () => {
     vi.useFakeTimers()
     const fake = runtime()
     const running = agent('running')
-    const subject = service(context({ agents: [running] }), fake, await directory())
+    const dir = await directory()
+    const subject = service(context({ agents: [running] }), fake, dir)
     try {
       await subject.requestRestart({ force: false, wait: true })
       expect(subject.cancelWait()).toBe(true)
@@ -580,6 +596,8 @@ describe('IdleRestartService', () => {
       expect(fake.spawned).toEqual([])
       // Cancelling again is not an error: there is simply nothing left to withdraw.
       expect(subject.cancelWait()).toBe(false)
+      vi.useRealTimers()
+      await expectDecision(dir, 'cancelled manual-restart-wait by-user')
     } finally {
       subject.dispose()
       vi.useRealTimers()
@@ -590,7 +608,8 @@ describe('IdleRestartService', () => {
     vi.useFakeTimers()
     const fake = runtime()
     const running = agent('running')
-    const subject = service(context({ agents: [running] }), fake, await directory())
+    const dir = await directory()
+    const subject = service(context({ agents: [running] }), fake, dir)
     try {
       await subject.requestRestart({ force: false, wait: true })
       await expect(subject.requestRestart({ force: true, wait: false })).resolves.toMatchObject({
@@ -604,6 +623,8 @@ describe('IdleRestartService', () => {
       running.status = 'idle'
       await vi.advanceTimersByTimeAsync(10_000)
       expect(fake.spawned).toHaveLength(1)
+      vi.useRealTimers()
+      await expectDecision(dir, 'superseded manual-restart-wait by-immediate-restart')
     } finally {
       subject.dispose()
       vi.useRealTimers()
@@ -752,24 +773,85 @@ describe('IdleRestartService', () => {
     await second.start()
     try {
       expect((await second.status()).wait).toMatchObject({ busy: ['agent-running'] })
+      // Restoring silently would leave an operator unable to tell it apart from a wait that
+      // was never armed in this process.
+      await expectDecision(dir, 'restored manual-restart-wait after-plugin-reload')
     } finally {
       second.dispose()
     }
   })
 
-  it('keeps the carry per Host, not per process', async () => {
+  it('keeps the carry per maintenance directory', async () => {
     const fake = runtime()
     const holding = agent('running')
     const first = service(context({ agents: [holding] }), fake, await directory())
     await first.requestRestart({ force: false, wait: true })
     first.dispose()
-    // A different maintenance directory is a different Host; it must not inherit the wait.
+    // Another maintenance directory is another Host's wait; it must not inherit this one.
     const other = service(context({ agents: [holding] }), fake, await directory())
     await other.start()
     try {
       expect((await other.status()).wait).toBeNull()
     } finally {
       other.dispose()
+    }
+  })
+
+  it('restores a wait even while the schedule row is invalid', async () => {
+    const dir = await directory()
+    const fake = runtime()
+    const holding = agent('running')
+    const first = service(context({ agents: [holding] }), fake, dir)
+    await first.requestRestart({ force: false, wait: true })
+    first.dispose()
+    // A broken timing expression disables the schedule, not a restart the user asked for by hand.
+    const broken = service(context({ agents: [holding] }), fake, dir, {
+      timing: {
+        kind: 'daily',
+        time: '25:00',
+        weekdays: [],
+        expression: '',
+        everySeconds: 86_400,
+        at: '',
+        afterSeconds: 3600,
+        timeZone: '',
+      },
+    })
+    await broken.start()
+    try {
+      expect((await broken.status()).wait).toMatchObject({ busy: ['agent-running'] })
+    } finally {
+      broken.dispose()
+    }
+  })
+
+  it('keeps the wait when the restore probe fails, and never fails the mount', async () => {
+    const dir = await directory()
+    const fake = runtime()
+    const holding = agent('running')
+    const first = service(context({ agents: [holding] }), fake, dir)
+    await first.requestRestart({ force: false, wait: true })
+    first.dispose()
+    const flaky = service(
+      context({ agents: [holding] }),
+      runtime({
+        scope: async () => {
+          throw new Error('service manager unavailable')
+        },
+      }),
+      dir,
+    )
+    // A probe that cannot answer is not evidence that the wait should be dropped.
+    await expect(flaky.start()).resolves.toBeUndefined()
+    expect((await flaky.status()).wait).toBeNull()
+    flaky.dispose()
+    // The carry survives, so a later reload with a working probe restores it.
+    const healed = service(context({ agents: [holding] }), fake, dir)
+    await healed.start()
+    try {
+      expect((await healed.status()).wait).toMatchObject({ busy: ['agent-running'] })
+    } finally {
+      healed.dispose()
     }
   })
 
