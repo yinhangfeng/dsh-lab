@@ -571,6 +571,55 @@ describe('Unified live coordinator, real MemoryStore and Context append feed; no
     expect(f.stream).toHaveBeenCalledTimes(1)
   })
 
+  it('a category-created manual placement allows naming but never automatic regrouping', async () => {
+    const f = await fixture({ allowCreate: true })
+    await f.store.mutate({
+      action: 'move',
+      requestId: 'category-create',
+      workspaceId: 'ws',
+      sessionId: 's',
+      taskSetId: f.group.id,
+      expectedAssignmentRevision: 0,
+    })
+    const ensure = vi.spyOn(f.store, 'ensureTaskSet')
+    const assign = vi.spyOn(f.store, 'assignAutomatic')
+    f.send('The first message may describe a completely different task')
+    f.primary()
+    const call = await f.callAt()
+    const input = JSON.parse((call.options.messages[0]!.content[0] as { text: string }).text)
+    expect(input).not.toHaveProperty('taxonomy')
+    expect(input).not.toHaveProperty('currentAssignment')
+    expect(call.options.system).not.toContain('"classification":')
+    call.reply.resolve('{"title":"Named without regrouping"}')
+    await f.native.drain()
+    expect(ensure).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+    expect(f.store.assignment('ws', 's')).toMatchObject({ taskSetId: f.group.id, source: 'manual', revision: 1 })
+    f.native.pin(f.session)
+    f.send('Another unrelated prompt')
+    await flushMicrotasks()
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a manual category choice wins over a model result already in flight', async () => {
+    const f = await fixture()
+    f.send()
+    f.primary()
+    const call = await f.callAt()
+    await f.store.mutate({
+      action: 'move',
+      requestId: 'category-reuse',
+      workspaceId: 'ws',
+      sessionId: 's',
+      taskSetId: f.group.id,
+      expectedAssignmentRevision: 0,
+    })
+    call.reply.resolve(f.output('Keep naming', { kind: 'unclassified' }))
+    await f.native.drain()
+    expect(f.store.assignment('ws', 's')).toMatchObject({ taskSetId: f.group.id, source: 'manual', revision: 1 })
+    expect(await f.coordinator.classifySession(f.session)).toMatchObject({ status: 'skipped', reason: 'stale' })
+  })
+
   it('a manual Uncategorized placement still groups automatically without blocking a valid Native title', async () => {
     const f = await fixture()
     await f.store.mutate({

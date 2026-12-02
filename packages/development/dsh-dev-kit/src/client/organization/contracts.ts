@@ -17,17 +17,8 @@ import type {} from '../sidebar-shell/contract/views.ts'
 import type { OrganizationClientController } from '../../session-organization/types.ts'
 import type { ORGANIZATION_NS } from './locale.ts'
 
-/** Entry template resolved for one creation: a category field, else the Workspace default. */
-export interface EntryTemplate {
-  readonly prompt?: string
-  readonly agentPreset?: string
-}
-/**
- * What happened to the template's prompt. `kept` means the target blank Session already
- * had a draft and the prompt was deliberately not inserted; the view says so instead of
- * letting the text disappear silently.
- */
-export type EntryTemplateOutcome = 'applied' | 'kept' | 'failed'
+import type { EntryTemplate, EntryTemplateOutcome } from './entry-template.ts'
+export type { EntryTemplate, EntryTemplateOutcome } from './entry-template.ts'
 
 export const ORGANIZATION_SECONDARY = 'dev-kit.session-organization.row.secondary'
 export const ORGANIZATION_SECONDARY_DEFAULT = 'dev-kit:assignment-summary'
@@ -88,7 +79,18 @@ export interface OrganizationViewInjected {
    * Starts a blank Session in this workspace, applying the resolved entry template.
    * Resolves with what happened to the prompt so the list can report a kept draft.
    */
-  readonly onStartSession: (workspaceId: string, template?: EntryTemplate) => Promise<EntryTemplateOutcome | undefined>
+  readonly onStartSession: (
+    workspaceId: string,
+    template?: EntryTemplate,
+    signal?: AbortSignal,
+  ) => Promise<EntryTemplateOutcome | undefined>
+  /** File the exact created or reused blank, await Host acceptance, then prepare and open it. */
+  readonly onStartCategorySession: (
+    workspaceId: string,
+    taskSetId: string,
+    template?: EntryTemplate,
+    signal?: AbortSignal,
+  ) => Promise<EntryTemplateOutcome | undefined>
   /** Reports a live approval/input block so the Host can persist `waiting`. */
   readonly onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tells the Host a Session was opened (`unviewed` → `unacknowledged`). */

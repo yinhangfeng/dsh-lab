@@ -17,6 +17,7 @@ export interface OrganizationPresetsController {
   subscribe(listener: () => void): () => void
   retain(): { dispose(): void }
   refresh(): Promise<void>
+  invalidate(): void
   dispose(): void
 }
 export interface OrganizationPresetsControllerOptions {
@@ -39,14 +40,15 @@ export function organizationPresetsUrl(baseURI: string, origin?: string): URL {
 /**
  * One cache owned by the module's root lifetime.
  *
- * The roster only feeds a dialog, so it is fetched while at least one dialog retains it
- * and dropped otherwise: no polling, no background refresh, and a late answer never
- * publishes into a released view.
+ * The roster only feeds a dialog: the first retaining dialog re-reads it, while the last
+ * release cancels work and restores the stable snapshot. No polling or background refresh;
+ * a late answer never publishes into a released view or a different connection generation.
  */
 export function createOrganizationPresetsController(
   options: OrganizationPresetsControllerOptions,
 ): OrganizationPresetsController {
   let state = EMPTY,
+    stable = EMPTY,
     users = 0,
     generation = 0,
     disposed = false
@@ -54,6 +56,7 @@ export function createOrganizationPresetsController(
   const listeners = new Set<() => void>()
   const publish = (next: OrganizationPresetsState) => {
     state = Object.freeze(next)
+    if (state.status !== 'loading') stable = state
     for (const listener of Array.from(listeners)) listener()
   }
   const stop = () => {
@@ -67,9 +70,10 @@ export function createOrganizationPresetsController(
     const captured = ++generation,
       controller = new AbortController()
     request = controller
-    publish({ ...state, status: 'loading' })
+    publish({ status: 'loading', presets: stable.presets, available: stable.available })
     const current = () => !disposed && users > 0 && generation === captured && !controller.signal.aborted
     try {
+      if (!current()) return
       const response = await options.fetch(options.url(), {
         method: 'GET',
         credentials: 'same-origin',
@@ -82,12 +86,12 @@ export function createOrganizationPresetsController(
       }
       if (response.status === 403 || response.status === 404 || response.status === 405) {
         await response.body?.cancel().catch(() => {})
-        publish({ status: 'unavailable', presets: Object.freeze([]), available: false })
+        if (current()) publish({ status: 'unavailable', presets: Object.freeze([]), available: false })
         return
       }
       if (!response.ok) {
         await response.body?.cancel().catch(() => {})
-        publish({ status: 'failed', presets: state.presets, available: false, error: 'unavailable' })
+        if (current()) publish({ status: 'failed', presets: state.presets, available: false, error: 'unavailable' })
         return
       }
       const body = await readOrganizationCatalogBody(response, controller.signal)
@@ -106,34 +110,48 @@ export function createOrganizationPresetsController(
       )
     } catch {
       if (current()) publish({ status: 'failed', presets: state.presets, available: false, error: 'unavailable' })
+    } finally {
+      // A cancelled response may settle after its replacement has already started.
+      if (request === controller) request = undefined
     }
   }
   return {
     getSnapshot: () => state,
     subscribe: (listener) => {
+      if (disposed) return () => undefined
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     retain: () => {
+      if (disposed) return { dispose: () => undefined }
       users++
-      if (state.status === 'idle' || state.status === 'failed') void refresh()
+      if (users === 1) void refresh()
       let released = false
       return {
         dispose: () => {
-          if (released) return
+          if (released || disposed) return
           released = true
-          users--
-          if (users === 0) stop()
+          if (--users === 0) {
+            stop()
+            if (state.status === 'loading') publish(stable)
+          }
         },
       }
     },
     refresh,
+    invalidate: () => {
+      if (disposed) return
+      stop()
+      publish(EMPTY)
+      if (users > 0) void refresh()
+    },
     dispose: () => {
       if (disposed) return
       disposed = true
       users = 0
       stop()
       listeners.clear()
+      if (state.status === 'loading') publish(stable)
     },
   }
 }

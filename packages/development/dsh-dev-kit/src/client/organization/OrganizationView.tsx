@@ -23,6 +23,7 @@ import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/c
 import {
   ORGANIZATION_LIMITS,
   validTaskSetDraft,
+  validWorkspaceDefaults,
   type OrganizationClientState,
   type OrganizationMutation,
   type OrganizationSnapshot,
@@ -32,6 +33,7 @@ import {
 } from '../../session-organization/types.ts'
 import { PresetPicker, type PresetPickerLabels } from './PresetPicker.tsx'
 import type { OrganizationPresetsController } from './presets-controller.ts'
+import { entryFields } from './entry-template.ts'
 import { organizationRequestId } from './controller.ts'
 import { browserStorage } from '../sidebar-default.ts'
 import { readOrganizationSort, writeOrganizationSort, type OrganizationSort } from './sort-preference.ts'
@@ -191,7 +193,7 @@ const IDLE_CONTENT_SEARCH: ContentSearchState = {
 }
 type Dialog =
   | { kind: 'create'; rosterRevision: number }
-  | { kind: 'edit' | 'delete'; group: TaskSet; rosterRevision: number }
+  | { kind: 'edit' | 'delete'; group: TaskSet; rosterRevision: number; revision: string }
   /** Workspace-wide entry defaults; independent of the category roster and its switch. */
   | { kind: 'workspace-defaults'; defaults: WorkspaceDefaults | undefined; revision: string }
 
@@ -896,12 +898,17 @@ export function organizationListResetKey(
 
 /**
  * Header totals for one scope: what needs the user, what is executing, and how much the scope
- * holds. Blank Sessions never count, and the archived filter decides the rest — asking to see
+ * holds. Unfiled blanks do not count; an explicitly filed blank does. The archived filter decides
+ * the rest — asking to see
  * archived rows adds them to all three numbers, so a header always describes what the list can
  * show. The search box deliberately stays out of it: typing narrows rows, not the scope.
  * `attention` merges the waiting prompt with both completion reminders (unviewed and the
  * already-opened, unhandled one), so opening a Session cannot hide it.
  */
+/** An explicitly filed blank is already a row; ordinary unfiled blanks stay hidden. */
+function filedBlank(row: Row): boolean {
+  return row.summary.blank && row.assignment?.source === 'manual' && row.assignment.taskSetId !== null
+}
 function scopeCounts(
   rows: readonly Row[],
   taskStates: ReadonlyMap<string, SessionTaskState>,
@@ -911,7 +918,7 @@ function scopeCounts(
     attention = 0,
     total = 0
   for (const row of rows) {
-    if (row.summary.blank || !archivedVisible(archivedFilter, row.archived)) continue
+    if ((row.summary.blank && !filedBlank(row)) || !archivedVisible(archivedFilter, row.archived)) continue
     total++
     const state = taskStateOf(row, taskStates)
     if (state === 'running') running++
@@ -934,7 +941,11 @@ type ListProps = OrganizationBodyProps & {
   /** Host-owned task markers for the rows and their group headers. */
   taskStates: ReadonlyMap<string, SessionTaskState>
   onAcknowledge: (sessionId: string) => void
-  onStartSession: (workspaceId: string, template?: EntryTemplate) => Promise<EntryTemplateOutcome | undefined>
+  onStartSession: (
+    workspaceId: string,
+    template?: EntryTemplate,
+    signal?: AbortSignal,
+  ) => Promise<EntryTemplateOutcome | undefined>
   /** Report a live approval/input block so the Host can persist `waiting`. */
   onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tell the Host this Session was opened (`unviewed` → `unacknowledged`). */
@@ -985,6 +996,7 @@ function OrganizationList({
   taskStates,
   onAcknowledge,
   onStartSession,
+  onStartCategorySession,
   blankIds,
   onReportWaiting,
   onViewSession,
@@ -1014,15 +1026,50 @@ function OrganizationList({
       ...(agentPreset === undefined ? {} : { agentPreset }),
     }
   }
-  const [entryNotice, setEntryNotice] = React.useState<OrganizationLocaleKey>()
-  const startSession = (workspace: string, template: EntryTemplate | undefined): void => {
+  const [entryNotice, setEntryNotice] = React.useState<string>()
+  const categoryCreation = React.useRef<AbortController>()
+  const [categoryStarting, setCategoryStarting] = React.useState(false)
+  React.useEffect(() => {
+    if (!enabled || !toolbarActive) categoryCreation.current?.abort()
+    if (categoryCreation.current?.signal.aborted) setCategoryStarting(false)
+    return () => categoryCreation.current?.abort()
+  }, [enabled, toolbarActive, workspaceId])
+  const startSession = (workspace: string, template: EntryTemplate | undefined, taskSetId?: string): void => {
+    // connectWorkspace coalesces concurrent blanks. Block a second category click for
+    // this entire transaction, not just the later HTTP write, so two categories cannot
+    // race to file the same blank. A workspace-header start supersedes the old intent.
+    if (taskSetId !== undefined && categoryCreation.current && !categoryCreation.current.signal.aborted) return
+    categoryCreation.current?.abort()
+    const request = new AbortController()
+    categoryCreation.current = request
     setEntryNotice(undefined)
-    void Promise.resolve(template === undefined ? onStartSession(workspace) : onStartSession(workspace, template))
-      .then((outcome: EntryTemplateOutcome | undefined) => {
-        if (outcome === 'kept') setEntryNotice('entryPromptKept')
-        else if (outcome === 'failed') setEntryNotice('entryPromptFailed')
-      })
-      .catch(() => setEntryNotice('entryPromptFailed'))
+    if (taskSetId !== undefined) setCategoryStarting(true)
+    void (async () => {
+      try {
+        const outcome =
+          taskSetId === undefined
+            ? await (template === undefined
+                ? onStartSession(workspace)
+                : onStartSession(workspace, template, request.signal))
+            : await onStartCategorySession(workspace, taskSetId, template, request.signal)
+        if (request.signal.aborted) return
+        const messages: string[] = []
+        const promptOutcome = typeof outcome === 'object' ? outcome.promptOutcome : outcome
+        if (typeof outcome === 'object') messages.push(t('entryPresetMissing', { name: outcome.presetFallback }))
+        if (promptOutcome === 'kept') messages.push(t('entryPromptKept'))
+        else if (promptOutcome === 'failed') messages.push(t('entryPromptFailed'))
+        else if (promptOutcome === 'category-failed') messages.push(t('entryCategoryFailed'))
+        if (messages.length > 0) setEntryNotice(messages.join(' '))
+      } catch {
+        if (!request.signal.aborted)
+          setEntryNotice(t(taskSetId === undefined ? 'entryPromptFailed' : 'entryCategoryFailed'))
+      } finally {
+        if (categoryCreation.current === request) {
+          categoryCreation.current = undefined
+          if (!request.signal.aborted) setCategoryStarting(false)
+        }
+      }
+    })()
   }
   const classificationEnabled = !!snapshot && snapshot.classificationEnabled !== false
   const disabled = !enabled || (workspaceId !== '' && (state.status !== 'ready' || state.pending || !snapshot))
@@ -1266,18 +1313,6 @@ function OrganizationList({
       expectedAssignmentRevision,
       ...(beforeSessionId === undefined ? {} : { beforeSessionId }),
     })
-  /**
-   * File the next Session this Workspace creates into one category. The Host applies
-   * it when the Session appears, so the row is filed from its first render.
-   */
-  const reserveCategory = (taskSetId: string) =>
-    snapshot &&
-    submit({
-      action: 'reserve-category',
-      requestId: organizationRequestId(),
-      workspaceId,
-      taskSetId,
-    })
   const reorder = (groupId: string, offset: number) => {
     if (!snapshot || disabled) return
     const ids = snapshot.taskSets.map((group) => group.id),
@@ -1296,15 +1331,16 @@ function OrganizationList({
   }
   const visible = React.useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
+    const categories = new Set(snapshot?.taskSets.map((group) => group.id))
     return rows.filter(
       (row) =>
-        !row.summary.blank &&
+        (!row.summary.blank || (filedBlank(row) && categories.has(row.assignment?.taskSetId ?? ''))) &&
         archivedVisible(archivedFilter, row.archived) &&
         (!needle ||
           contentMatches.has(row.summary.id) ||
           (deliveredName(row.summary) || t('untitled')).toLocaleLowerCase().includes(needle)),
     )
-  }, [rows, archivedFilter, query, contentMatches])
+  }, [rows, archivedFilter, query, contentMatches, classificationEnabled, snapshot])
   const grouped = React.useMemo(() => {
     const validGroups = new Set(classificationEnabled ? snapshot?.taskSets.map((group) => group.id) : [])
     const order = new Map(snapshot?.sessionOrder.map((id, index) => [id, index]))
@@ -1714,7 +1750,7 @@ function OrganizationList({
   )
   const groups: readonly (TaskSet | null)[] = classificationEnabled ? [...(snapshot?.taskSets ?? []), null] : [null]
   /**
-   * Sessions this list can actually show under each group. A blank row never renders and the
+   * Sessions this list can actually show under each group. An unfiled blank stays hidden and the
    * archive filter decides the rest, so an empty header stays empty until the reader asks for
    * archived rows; the search box deliberately does not participate, because typing must not
    * fold the groups under the reader.
@@ -1722,7 +1758,7 @@ function OrganizationList({
   const filedByGroup = React.useMemo(() => {
     const counts = new Map<string | null, number>()
     for (const row of rows) {
-      if (row.summary.blank || !archivedVisible(archivedFilter, row.archived)) continue
+      if ((row.summary.blank && !filedBlank(row)) || !archivedVisible(archivedFilter, row.archived)) continue
       const id = groupOf(row.summary.id)
       counts.set(id, (counts.get(id) ?? 0) + 1)
     }
@@ -1809,7 +1845,7 @@ function OrganizationList({
       data-workspace-id={workspaceId || undefined}
       data-ungrouped={!workspace ? '' : undefined}
       hidden={!!query.trim() && !visible.length}
-      aria-busy={state.pending}
+      aria-busy={state.pending || categoryStarting}
     >
       <WorkspaceHeader
         name={workspaceName}
@@ -1982,7 +2018,7 @@ function OrganizationList({
                         groupKey={id}
                         counts={countsByGroup.get(group?.id ?? null) ?? EMPTY_COUNTS}
                         enabled={enabled}
-                        disabled={disabled}
+                        disabled={disabled || categoryStarting}
                         canMoveEarlier={index > 0}
                         canMoveLater={index < (snapshot?.taskSets.length ?? 0) - 1}
                         t={t}
@@ -2022,23 +2058,33 @@ function OrganizationList({
                                   return next
                                 })
                                 persistFolds((folds) => withCategoryFolded(folds, id, false))
-                                // The Host files the Session it creates next; nothing here
-                                // waits for a blank row and moves it afterwards, so the new
-                                // Session is never briefly unfiled.
-                                if (group) void reserveCategory(group.id)
-                                startSession(workspaceId, entryTemplateOf(group ?? undefined))
+                                // An explicit category uses the exact created/reused Session:
+                                // acknowledged membership precedes draft preparation/navigation.
+                                startSession(workspaceId, entryTemplateOf(group ?? undefined), group?.id)
                               },
                             }
                           : {})}
                         onEdit={
                           group
-                            ? () => setDialog({ kind: 'edit', group, rosterRevision: snapshot!.rosterRevision })
+                            ? () =>
+                                setDialog({
+                                  kind: 'edit',
+                                  group,
+                                  rosterRevision: snapshot!.rosterRevision,
+                                  revision: snapshot!.revision,
+                                })
                             : undefined
                         }
                         onShowInfo={group?.description ? () => setInfo(group) : undefined}
                         onDelete={
                           group
-                            ? () => setDialog({ kind: 'delete', group, rosterRevision: snapshot!.rosterRevision })
+                            ? () =>
+                                setDialog({
+                                  kind: 'delete',
+                                  group,
+                                  rosterRevision: snapshot!.rosterRevision,
+                                  revision: snapshot!.revision,
+                                })
                             : undefined
                         }
                         onReorder={(direction) => group && reorder(group.id, direction)}
@@ -2256,7 +2302,7 @@ function OrganizationList({
       )}
       {entryNotice && (
         <p className={css.notice} role="status">
-          {t(entryNotice)}
+          {entryNotice}
         </p>
       )}
       {info && enabled && (
@@ -2275,9 +2321,9 @@ function OrganizationList({
   )
 }
 /** One vocabulary for the preset menu, shared by both dialogs. */
-function presetPickerLabels(t: OrganizationBodyProps['t']): PresetPickerLabels {
+function presetPickerLabels(t: OrganizationBodyProps['t'], workspaceDefault = false): PresetPickerLabels {
   return {
-    inherit: t('entryPresetInherit'),
+    inherit: t(workspaceDefault ? 'entryPresetHostDefault' : 'entryPresetInherit'),
     unavailable: t('entryPresetUnavailable'),
     broken: (reason: string) => t('entryPresetBroken', { reason }),
     choose: t('entryPresetChoose'),
@@ -2290,8 +2336,7 @@ function draftOfEntry(name: string, description: string, prompt: string, agentPr
   return {
     name,
     description,
-    ...(prompt.trim() === '' ? {} : { prompt }),
-    ...(agentPreset === '' ? {} : { agentPreset }),
+    ...entryFields(prompt, agentPreset),
   }
 }
 function OrganizationDialog({
@@ -2342,7 +2387,7 @@ function OrganizationDialog({
     void submit(
       dialog.kind === 'create'
         ? { ...common, action: 'create' }
-        : { ...common, action: 'update', taskSetId: dialog.group.id },
+        : { ...common, action: 'update', taskSetId: dialog.group.id, expectedRevision: dialog.revision },
     )
   }
   return (
@@ -2407,7 +2452,10 @@ function OrganizationDialog({
               onChange={(event) => setPrompt(event.target.value)}
             />
             <span className={css.promptCount} id={`${dialogId}-prompt-rules`}>
-              {t('entryPromptRules')}
+              <span>
+                {t('entryPromptCount', { count: String(prompt.length), limit: String(ORGANIZATION_LIMITS.prompt) })}
+              </span>{' '}
+              · <span>{t('entryPromptRules')}</span>
             </span>
           </label>
           <PresetPicker
@@ -2420,6 +2468,8 @@ function OrganizationDialog({
             labels={presetPickerLabels(t)}
           />
           <p className={css.hint}>{t('draftRules')}</p>
+          <p className={css.hint}>{t('entryScopeHint')}</p>
+          <p className={css.hint}>{t('entryPresetBlankHint')}</p>
         </div>
       )}
     </Modal>
@@ -2450,13 +2500,15 @@ function WorkspaceDefaultsDialog({
 }) {
   const [prompt, setPrompt] = React.useState(defaults?.prompt ?? '')
   const [agentPreset, setAgentPreset] = React.useState(defaults?.agentPreset ?? '')
+  const draft = entryFields(prompt, agentPreset)
+  const valid = validWorkspaceDefaults(draft)
   const commit = () => {
-    if (disabled) return
+    if (disabled || !valid) return
     void submit({
       action: 'set-defaults',
       requestId: organizationRequestId(),
       workspaceId,
-      defaults: draftOfEntry('', '', prompt, agentPreset) as WorkspaceDefaults,
+      defaults: draft,
       expectedRevision: revision,
     })
   }
@@ -2474,7 +2526,7 @@ function WorkspaceDefaultsDialog({
           <Button disabled={disabled} onClick={close}>
             {t('cancel')}
           </Button>
-          <Button variant="primary" disabled={disabled} onClick={commit}>
+          <Button variant="primary" disabled={disabled || !valid} onClick={commit}>
             {disabled ? t('busy') : t('editWorkspace')}
           </Button>
         </>
@@ -2493,7 +2545,12 @@ function WorkspaceDefaultsDialog({
             aria-label={t('entryPrompt')}
             onChange={(event) => setPrompt(event.target.value)}
           />
-          <span className={css.promptCount}>{t('entryPromptRules')}</span>
+          <span className={css.promptCount}>
+            <span>
+              {t('entryPromptCount', { count: String(prompt.length), limit: String(ORGANIZATION_LIMITS.prompt) })}
+            </span>{' '}
+            · <span>{t('entryPromptRules')}</span>
+          </span>
         </label>
         <PresetPicker
           controller={presets}
@@ -2501,9 +2558,11 @@ function WorkspaceDefaultsDialog({
           onChange={setAgentPreset}
           disabled={disabled}
           t={t}
-          labels={presetPickerLabels(t)}
+          labels={presetPickerLabels(t, true)}
         />
         <p className={css.hint}>{t('workspaceDefaultsHint')}</p>
+        <p className={css.hint}>{t('entryScopeHint')}</p>
+        <p className={css.hint}>{t('entryPresetBlankHint')}</p>
       </div>
     </Modal>
   )

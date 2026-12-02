@@ -50,8 +50,8 @@ function fixture(
       : {
           using: vi.fn(async (_id: string, _o: unknown, use: (reference: unknown) => Promise<unknown>) => {
             calls.push('using')
-            if (options.usingOk === false) return { ok: false }
-            return { ok: true, value: await use({ binding: { sessionId: 'blank-1' } }) }
+            if (options.usingOk === false) throw new Error('session unavailable')
+            return await use({ binding: { sessionId: 'blank-1' }, ready: Promise.resolve({ sessionId: 'blank-1' }) })
           }),
         }
   return { ctx, runtime, uiWorkspace, initialize, calls }
@@ -94,20 +94,93 @@ describe('starting a Session from an entry template', () => {
     }
   })
 
-  it('falls back to the atomic call when the Host refuses to resolve a Session', async () => {
+  it('reports an ordinary resolution refusal without silently creating another session', async () => {
     const f = fixture({ connect: new Error('refused') })
-    expect(await startSessionWithTemplate(f.ctx as never, f.runtime as never, 'ws', { prompt: 'x' })).toBeUndefined()
-    expect(f.calls).toEqual(['connectWorkspace', 'startSession'])
+    expect(await startSessionWithTemplate(f.ctx as never, f.runtime as never, 'ws', { prompt: 'x' })).toBe('failed')
+    expect(f.calls).toEqual(['connectWorkspace'])
     expect(f.uiWorkspace.openSession).not.toHaveBeenCalled()
-    expect(f.uiWorkspace.startSession).toHaveBeenCalledWith('ws', { prompt: 'x', whenDraftExists: 'keep' })
+    expect(f.uiWorkspace.startSession).not.toHaveBeenCalled()
   })
 
-  it('uses the atomic call when the draft services are absent', async () => {
+  it('opens the resolved session and reports missing draft services honestly', async () => {
     for (const options of [{ withConversation: false }, { withRuntime: false }]) {
       const f = fixture(options)
-      expect(await startSessionWithTemplate(f.ctx as never, f.runtime as never, 'ws', { prompt: 'x' })).toBeUndefined()
-      expect(f.calls).toEqual(['startSession'])
-      expect(f.uiWorkspace.startSession).toHaveBeenCalledWith('ws', { prompt: 'x', whenDraftExists: 'keep' })
+      expect(await startSessionWithTemplate(f.ctx as never, f.runtime as never, 'ws', { prompt: 'x' })).toBe('failed')
+      expect(f.calls).toEqual(['connectWorkspace', 'openSession'])
+      expect(f.uiWorkspace.startSession).not.toHaveBeenCalled()
     }
+  })
+
+  it.each(['agent-preset/not-found', 'agent-preset/invalid'])(
+    'falls back only for %s and preserves the draft notification',
+    async (code) => {
+      const f = fixture({ draft: 'preserved' })
+      f.uiWorkspace.connectWorkspace.mockRejectedValueOnce(
+        Object.assign(new Error(code), { name: 'SessionCreateError', rpcError: { code } }),
+      )
+      expect(
+        await startSessionWithTemplate(f.ctx as never, f.runtime as never, 'ws', {
+          prompt: 'x',
+          agentPreset: 'retired',
+        }),
+      ).toEqual({ presetFallback: 'retired', promptOutcome: 'kept' })
+      expect(f.uiWorkspace.connectWorkspace.mock.calls).toEqual([['ws', { agentPreset: 'retired' }], ['ws']])
+      expect(f.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('blank-1')
+    },
+  )
+
+  it('never opens or prepares a late workspace resolution after supersession', async () => {
+    const f = fixture()
+    let resolve!: (id: string) => void
+    f.uiWorkspace.connectWorkspace.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        }),
+    )
+    const abort = new AbortController()
+    const work = startSessionWithTemplate(
+      f.ctx as never,
+      f.runtime as never,
+      'ws',
+      { prompt: 'x' },
+      { current: () => !abort.signal.aborted, signal: abort.signal },
+    )
+    abort.abort()
+    resolve('blank-1')
+    expect(await work).toBe('cancelled')
+    expect(f.uiWorkspace.openSession).not.toHaveBeenCalled()
+    expect(f.initialize).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the creation intent after waiting for the retained binding', async () => {
+    const f = fixture()
+    let ready!: () => void
+    let acquired!: () => void
+    const entered = new Promise<void>((done) => {
+      acquired = done
+    })
+    const wait = new Promise<void>((done) => {
+      ready = done
+    })
+    f.runtime!.using.mockImplementationOnce(async (_id, options, use) => {
+      acquired()
+      return use({ binding: {}, ready: wait })
+    })
+    const abort = new AbortController()
+    const work = startSessionWithTemplate(
+      f.ctx as never,
+      f.runtime as never,
+      'ws',
+      { prompt: 'x' },
+      { current: () => !abort.signal.aborted, signal: abort.signal },
+    )
+    await entered
+    abort.abort()
+    ready()
+    expect(await work).toBe('cancelled')
+    expect(f.runtime!.using.mock.calls[0]![1]).toEqual({ source: 'workspaceOperation', signal: abort.signal })
+    expect(f.initialize).not.toHaveBeenCalled()
+    expect(f.uiWorkspace.openSession).not.toHaveBeenCalled()
   })
 })

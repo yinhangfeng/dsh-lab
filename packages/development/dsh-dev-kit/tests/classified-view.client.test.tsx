@@ -10,6 +10,7 @@ import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from '../src/client/or
 import type { OrganizationBatchController } from '../src/client/organization/batch-controller.ts'
 import * as batchControllers from '../src/client/organization/batch-controller.ts'
 import * as organizationControllers from '../src/client/organization/controller.ts'
+import * as presetControllers from '../src/client/organization/presets-controller.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -94,6 +95,7 @@ function createForm<T extends ClassifiedViewConfig>(initial: ConfigFormSnapshot<
 /** Synchronous Cordis/slot contract harness; it is not a real browser Loader or adapter. */
 function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCore) {
   const effects: Dispose[] = []
+  const events = new Map<string, Set<() => void>>()
   const declared = new Set(declarations)
   const entries = new Map<ViewSlot, Entry>()
   const history: Entry[] = []
@@ -103,6 +105,14 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
   let failRegister: ViewSlot | undefined
   const localeRelease = vi.fn()
   const ctx = {
+    on(name: string, listener: () => void) {
+      const listeners = events.get(name) ?? new Set<() => void>()
+      events.set(name, listeners)
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
     contextMenus: {
       active: { getSnapshot: () => null },
       // The published service registers contributions and hands back their disposer.
@@ -203,6 +213,10 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
     entries,
     history,
     dictionaries,
+    emit: (event: string) => {
+      for (const listener of [...(events.get(event) ?? [])]) listener()
+    },
+    eventListeners: (event: string) => events.get(event)?.size ?? 0,
     localeRelease,
     waitCount: () => [...waits.values()].reduce((total, group) => total + group.size, 0),
     failRegistrationAt(name: ViewSlot | undefined) {
@@ -227,6 +241,26 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
 }
 
 describe('classified view registration lifetime', () => {
+  it('invalidates the preset catalog on reset and unregisters that listener with its owner', () => {
+    const make = presetControllers.createOrganizationPresetsController
+    const invalidate = vi.fn()
+    vi.spyOn(presetControllers, 'createOrganizationPresetsController').mockImplementation((options) => ({
+      ...make(options),
+      invalidate,
+    }))
+    const mount = harness()
+    const host = createForm(snapshot({ sessionOrganization: true }))
+    const dispose = registerClassifiedView(mount.ctx, host.form)
+    expect(mount.eventListeners('connection/reset')).toBe(1)
+    mount.emit('connection/reset')
+    expect(invalidate).toHaveBeenCalledOnce()
+    dispose()
+    expect(mount.eventListeners('connection/reset')).toBe(0)
+    mount.emit('connection/reset')
+    expect(invalidate).toHaveBeenCalledOnce()
+    mount.unload()
+  })
+
   it('shares the sidebar acknowledgement controller with a conditionally rendered composer-left action', async () => {
     const mount = harness([TAB, BODY, INPUT_LEFT])
     const state = createForm(snapshot<ClassifiedViewConfig>({ sessionOrganization: true }))

@@ -369,6 +369,7 @@ function harness(
     }),
     onOpenSession: open,
     onStartSession: vi.fn(),
+    onStartCategorySession: vi.fn(async () => undefined),
     onReorderWorkspace: vi.fn(async () => true),
     onReportWaiting: reportWaiting,
     onViewSession: viewSession,
@@ -1722,11 +1723,10 @@ describe('owned classified source adapter UI', () => {
     expect(keys()).not.toContain('session:a')
     expect(screen.getByLabelText('To handle 1 / Running 0 / Total 1').textContent).toBe('1/0/1')
     fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
-    expect(h.props.onStartSession).toHaveBeenCalledWith('ws')
-    // The Host files the Session it creates next; the view never moves a blank row.
-    expect(h.c.mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'reserve-category', workspaceId: 'ws', taskSetId: 'g' }),
-    )
+    expect(h.props.onStartCategorySession).toHaveBeenCalledWith('ws', 'g', undefined, expect.any(AbortSignal))
+    // The exact-session transaction owns creation and assignment; no cwd reservation.
+    expect(h.c.mutate).not.toHaveBeenCalled()
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Collapse Category' }).getAttribute('aria-expanded')).toBe('true')
     expect(keys()).toContain('session:a')
     expect(new Set(keys()).size).toBe(keys().length)
@@ -2126,15 +2126,15 @@ describe('owned classified source adapter UI', () => {
   })
   it('keeps a write in flight out of the status line and disables the actions instead', async () => {
     const h = harness()
-    let finish!: (success: boolean) => void
-    vi.mocked(h.c.mutate).mockImplementation((operation) => {
-      h.publish(operation.workspaceId, { status: 'ready', snapshot: baseline(), pending: true })
-      return new Promise((resolve) => {
-        finish = resolve
-      })
-    })
+    let finish!: () => void
+    vi.mocked(h.props.onStartCategorySession).mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined)
+        }),
+    )
     mount(h.props)
-    // Creating a Session reserves its category first; that write used to flash "Saving…".
+    // The category creation is busy even before the Host assignment write begins.
     fireEvent.click(
       within(document.querySelector('[data-group-key="task-set:g"]') as HTMLElement).getByRole('button', {
         name: 'New session in Category',
@@ -2145,9 +2145,8 @@ describe('owned classified source adapter UI', () => {
       expect(document.querySelector('[data-workspace-id="ws"]')?.getAttribute('aria-busy')).toBe('true'),
     )
     expect(screen.queryByText('Saving…')).toBeNull()
-    h.publish('ws', { status: 'ready', snapshot: baseline(), pending: false })
-    finish(true)
-    await flush()
+    await act(async () => finish())
+    expect(document.querySelector('[data-workspace-id="ws"]')?.getAttribute('aria-busy')).toBe('false')
     expect(screen.queryByText('Saving…')).toBeNull()
   })
   it('shows pending busy without optimistic rows and hides only owned portals on deactivate', async () => {
@@ -2949,12 +2948,9 @@ describe('workspace → category → Session hierarchy', () => {
       within(screen.getByRole('dialog')).getByRole('button', { name: ORGANIZATION_COPY.en.editWorkspace }),
     )
     await flush()
-    expect(vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0]).toMatchObject({
-      action: 'set-defaults',
-      workspaceId: 'ws',
-      defaults: { prompt: '新的默认' },
-      expectedRevision: 'one',
-    })
+    const operation = vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0]
+    expect(operation).toMatchObject({ action: 'set-defaults', workspaceId: 'ws', expectedRevision: 'one' })
+    expect(operation?.action === 'set-defaults' ? operation.defaults : undefined).toEqual({ prompt: '新的默认' })
   })
 
   it('starts a session from a category with the category template and reports a kept draft', async () => {
@@ -2967,12 +2963,17 @@ describe('workspace → category → Session hierarchy', () => {
         taskSets: [{ ...group('g', 'Category'), prompt: '分类提示' }],
       },
     })
-    vi.mocked(h.props.onStartSession).mockResolvedValue('kept')
+    vi.mocked(h.props.onStartCategorySession).mockResolvedValue('kept')
     mount(h.props)
     fireEvent.click(workspaceView('ws').getByRole('button', { name: 'New session in Category' }))
     await flush()
     // The category overrides the prompt and inherits the preset per field.
-    expect(h.props.onStartSession).toHaveBeenCalledWith('ws', { prompt: '分类提示', agentPreset: 'minimal' })
+    expect(h.props.onStartCategorySession).toHaveBeenCalledWith(
+      'ws',
+      'g',
+      { prompt: '分类提示', agentPreset: 'minimal' },
+      expect.any(AbortSignal),
+    )
     expect(screen.getByText(ORGANIZATION_COPY.en.entryPromptKept)).toBeTruthy()
   })
 
@@ -3003,13 +3004,134 @@ describe('workspace → category → Session hierarchy', () => {
     expect(bucket.queryByRole('button', { name: 'New session in Bucket category' })).toBeNull()
   })
 
-  it('keeps the legacy creation call when nothing is configured and offers no bucket creation', async () => {
+  it('also files the exact session when a category configures no prompt or preset', async () => {
     const h = harness()
     mount(h.props)
     fireEvent.click(workspaceView('ws').getByRole('button', { name: 'New session in Category' }))
     await flush()
-    expect(h.props.onStartSession).toHaveBeenCalledWith('ws')
-    expect(h.props.onStartSession).toHaveBeenCalledTimes(1)
+    expect(h.props.onStartCategorySession).toHaveBeenCalledWith('ws', 'g', undefined, expect.any(AbortSignal))
+    expect(h.props.onStartCategorySession).toHaveBeenCalledTimes(1)
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('category entry configuration regressions', () => {
+  it('captures the full record revision when opening the category editor', async () => {
+    const h = harness()
+    mount(h.props)
+    pickGroupAction('Category', 'Edit category')
+    h.publish('ws', {
+      status: 'ready',
+      pending: false,
+      snapshot: {
+        ...baseline(),
+        revision: 'another-entry-write',
+        taskSets: [{ ...group('g', 'Category'), prompt: 'Other author prompt' }],
+      },
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'My description' } })
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Edit category' }))
+    await flush()
+    expect(h.c.mutate).toHaveBeenCalledWith(expect.objectContaining({ action: 'update', expectedRevision: 'one' }))
+  })
+
+  it('shows current prompt length and the scope/saved-blank explanations', () => {
+    const h = harness()
+    mount(h.props)
+    pickGroupAction('Category', 'Edit category')
+    fireEvent.change(screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.entryPrompt }), {
+      target: { value: 'abc' },
+    })
+    expect(screen.getByText('3/4000 characters')).toBeTruthy()
+    expect(screen.getByText(ORGANIZATION_COPY.en.entryScopeHint)).toBeTruthy()
+    expect(screen.getByText(ORGANIZATION_COPY.en.entryPresetBlankHint)).toBeTruthy()
+  })
+
+  it('reports both a preset fallback and a preserved draft', async () => {
+    const h = harness()
+    vi.mocked(h.props.onStartCategorySession).mockResolvedValue({ presetFallback: 'retired', promptOutcome: 'kept' })
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
+    await flush()
+    expect(screen.getByText(/The preset “retired” is unavailable/).textContent).toContain(
+      ORGANIZATION_COPY.en.entryPromptKept,
+    )
+  })
+})
+
+describe('category creation transaction UI', () => {
+  it('disables all category starts for the whole resolution/write transaction', async () => {
+    const h = harness()
+    let finish!: (value: undefined) => void
+    vi.mocked(h.props.onStartCategorySession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
+    const other = screen.getByRole('button', { name: 'New session in Other category' }) as HTMLButtonElement
+    expect(other.disabled).toBe(true)
+    fireEvent.click(other)
+    expect(h.props.onStartCategorySession).toHaveBeenCalledTimes(1)
+    await act(async () => finish(undefined))
+    expect(other.disabled).toBe(false)
+  })
+
+  it('renders an explicitly filed blank immediately in its category, not Uncategorized', async () => {
+    const h = harness()
+    h.sessions.ids.push('new')
+    h.sessions.byId.new = { ...h.summary('new'), blank: true, title: '', displayTitle: '' }
+    h.workspaces.items[0]!.sessionIds.push('new')
+    vi.mocked(h.props.onStartCategorySession).mockImplementation(async (workspaceId, taskSetId) => {
+      await h.c.mutate({
+        action: 'move',
+        requestId: 'file-new',
+        workspaceId,
+        sessionId: 'new',
+        taskSetId,
+        expectedAssignmentRevision: 0,
+      })
+      return undefined
+    })
+    mount(h.props)
+    expect(document.querySelector('[data-session-id="new"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
+    await flush()
+    const category = document.querySelector('[data-workspace-id="ws"] [data-task-set-id="g"]')!
+    expect(category.querySelector('[data-session-id="new"]')).not.toBeNull()
+    expect(category.textContent).toContain(ORGANIZATION_COPY.en.newSession)
+    expect(document.querySelector('[data-workspace-id="ws"] [data-task-set-id=""] [data-session-id="new"]')).toBeNull()
+  })
+
+  it('reports category failure separately and makes the start action retryable', async () => {
+    const h = harness()
+    vi.mocked(h.props.onStartCategorySession).mockResolvedValue('category-failed')
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
+    await flush()
+    expect(screen.getByText(ORGANIZATION_COPY.en.entryCategoryFailed)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'New session in Category' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
+  })
+
+  it('aborts creation on deactivation and drops its late notification', async () => {
+    const h = harness()
+    let finish!: (value: 'category-failed') => void
+    vi.mocked(h.props.onStartCategorySession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const view = mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Category' }))
+    const signal = vi.mocked(h.props.onStartCategorySession).mock.calls[0]![3]!
+    view.rerender(<OrganizationBody {...h.props} active={false} />)
+    expect(signal.aborted).toBe(true)
+    await act(async () => finish('category-failed'))
+    expect(screen.queryByText(ORGANIZATION_COPY.en.entryCategoryFailed)).toBeNull()
   })
 })
 

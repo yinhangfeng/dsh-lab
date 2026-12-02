@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './organization.module.css'
 import { SearchableModelPicker, type ModelPickerOption } from './SearchableModelPicker.tsx'
 import type { OrganizationPresetsController } from './presets-controller.ts'
@@ -55,13 +56,18 @@ export function PresetPicker({
           : { detail: labels.broken(preset.broken) }),
       })
     }
-    // A stored id the roster no longer lists stays visible so the value is never a blank
-    // trigger with no explanation; selecting the inherit entry clears it.
-    if (value !== '' && !state.presets.some((preset) => preset.id === value)) {
-      rows.push({ id: value, label: value, detail: labels.broken(t('entryPresetMissing', { name: value })) })
+    // Only a successfully read roster can establish that a saved id is missing. Until
+    // then the trigger retains the raw id; choosing inherit can always clear it.
+    if (
+      state.status === 'ready' &&
+      state.available &&
+      value !== '' &&
+      !state.presets.some((preset) => preset.id === value)
+    ) {
+      rows.push({ id: value, label: value, detail: t('entryPresetNotFound', { name: value }), disabled: true })
     }
     return Object.freeze(rows)
-  }, [labels, state.presets, t, value])
+  }, [labels, state.available, state.presets, state.status, t, value])
   return (
     <div className={css.field}>
       <SearchableModelPicker
@@ -74,6 +80,23 @@ export function PresetPicker({
         searchPlaceholder={labels.search}
         emptyText={labels.empty}
       />
+      {state.status === 'loading' && (
+        <p className={css.hint} role="status">
+          {t('entryPresetLoading')}
+        </p>
+      )}
+      {state.status === 'failed' && (
+        <>
+          <p className={css.hint} role="alert">
+            {t('entryPresetLoadFailed')}
+          </p>
+          <div>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={() => void controller.refresh()}>
+              {t('entryPresetRetry')}
+            </Button>
+          </div>
+        </>
+      )}
       {state.status === 'unavailable' && <p className={css.hint}>{labels.unavailable}</p>}
     </div>
   )

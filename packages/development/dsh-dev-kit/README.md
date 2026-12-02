@@ -490,12 +490,14 @@ Workspace header's options. A shared search/order/archive toolbar applies across
 Uncategorized members remain inside their Workspace. Sessions not in any native membership list
 appear in an **Ungrouped sessions** root section, using native Session actions rather than a fake
 Workspace ID. Cwd/repository paths never manufacture ownership. Native addressed-subagent rows
-stay in their parent tree, and blank Sessions remain creation metadata, not normal list rows.
+stay in their parent tree. Ordinary blank Sessions remain creation metadata; a blank explicitly
+filed into a category is already a visible **New session** row there.
 
 Task sets have names/descriptions and are scoped by native WorkspaceId, not repository path.
-Manual moves, including a move to **Uncategorized**, lock automatic reassignment. Unlock changes
-only that lock; it does not spend a model request. Deleting a task set atomically returns its
-members to manually locked Uncategorized. The categorized rows are source-adapted, DevKit-owned
+A non-empty category assignment is settled: ordinary messages do not automatically regroup it,
+whether the category came from the user or the classifier. A move to **Uncategorized** makes the
+Session eligible again; the historical lock field is not a new-create option. Deleting a task set
+atomically returns its members to Uncategorized. The categorized rows are source-adapted, DevKit-owned
 rows driven by public root summary/status/workspace hooks and the shared native Session menu,
 not a private import: the row is an owned, MIT-attributed adaptation of the official
 `SessionNodeItem` (status cell, marquee title, relative time, pin marker, shared menu trigger and
@@ -550,10 +552,19 @@ DevKit actions only, and the synthetic ungrouped bucket never receives official 
 
 A category and a Workspace can each carry an **entry prompt** and a default **Agent preset**. Starting
 a Session from a category's `+` resolves the two fields independently — the category's value first,
-then the Workspace default — and hands them to the Host's own `startSession`, so the prompt lands in
-the composer as an ordinary unsent draft and the preset composes the Session. Two configured prompts
-are never concatenated, and an unconfigured field is passed as absent, which keeps the call identical
-to the one this view made before the feature existed.
+then the Workspace default. It resolves the exact created **or reused** blank Session with
+`connectWorkspace`, writes its manual category through the existing revision-checked `move`, and
+waits for the acknowledged snapshot to confirm that Session's category before preparing the draft
+and opening it. This applies even without a prompt or preset; it does not reserve a future Session
+by cwd or depend on a `session/created` event. Two configured prompts are never concatenated.
+
+The whole category start stays busy, preventing two categories from racing over a coalesced blank.
+A failed or unconfirmed assignment does not open an unfiled Session or create a fallback; the view
+reports the failure. Cancellation drops late draft/navigation work without undoing committed
+membership. Ordinary workspace-header creation remains independent of this category transaction.
+An explicitly filed blank is shown as **New session** inside its category immediately, before the
+first message, and counts toward that category's total; ordinary unfiled blanks remain hidden.
+Automatic naming can still run, but it does not choose another category.
 
 The prompt is the user's own text: it is **not** part of the classifier's input. The category's
 `description` stays the field the classifier reads, and the two have different limits (4000 characters
@@ -563,29 +574,46 @@ Draft conflicts follow the Host's `whenDraftExists: 'keep'`: a blank Session tha
 keeps it. To report that honestly rather than drop the prompt silently, the view asks the Host to
 resolve the Session first (`connectWorkspace`), prepares the draft on that exact binding through the
 public `conversation.input.requestDraftInitialization`, and reports `applied` / `kept` / `failed` in
-the list's status line. Without those two services it falls back to the atomic `startSession` call.
+the list's status line. The category path retains that exact binding through navigation, uses the
+public `using` callback result directly, and rechecks the acknowledged category after readiness.
+Without draft services it still opens the confirmed category but reports that the prompt could not
+be prepared. Configured Workspace entries likewise open the resolved identity and report a missing
+draft service; only an entirely unconfigured Workspace uses the ordinary `startSession` call.
+Both entry paths cancel stale readiness/draft/navigation work when superseded or disposed.
 
-`connectWorkspace` only resolves a Session — it never opens one — so that path must finish with
-`openSession` on the same id, and does so even when the draft could not be prepared or was blocked.
+`connectWorkspace` only resolves a Session — it never opens one. A still-valid category operation
+finishes with `openSession` on the same id only after its category is confirmed, including when the
+draft could not be prepared or was blocked; cancelled or unconfirmed operations do not navigate.
 Skipping it created a Session nobody could see and made the `+` look dead.
 
 The Workspace defaults live behind **Edit workspace** in the Workspace header menu and are editable
 with categories switched off, because they are not part of the category roster. That dialog owns only
 these two fields: the official rename and delete stay in the shared `workspace` menu.
 
-The preset roster is read from `GET /dev-kit/api/session-organization/presets` while a dialog is open;
-a Host without a preset registry answers `available: false` and the field degrades to "use the
-workspace default". A stored preset that has since disappeared or reports `broken` is still listed, and
-starting a Session with it falls back to the Host default instead of failing. primitives ships no
-textarea, so the prompt field is the package's own control (`organization.module.css`), with the same
-label and token vocabulary as the surrounding fields.
+Each dialog opening refreshes `GET /dev-kit/api/session-organization/presets` without polling.
+Closing during a read restores the stable/idle snapshot, connection reset invalidates the cache,
+and a failed read shows a retry action. A stored id is marked missing only after a valid roster
+arrives. No registry leaves the inherit/default choice available. A saved missing or broken preset
+falls back only after the Host explicitly refuses it as not-found or invalid; the new request names
+no preset so the Host resolves its own default. Transport and authorization failures are never
+permission to retry. The list reports the fallback and a preserved draft together when both occur.
+
+Category editors capture the full record revision and send `expectedRevision` in addition to the
+taxonomy roster revision: an entry-only save cannot be silently overwritten by another editor's
+older full draft. Entry prompt/preset edits still do not change the classifier taxonomy revision.
+Workspace editors send only the two entry fields, not the category's name or description.
+
+Dialogs show a live prompt character count and explain that only DevKit category/Workspace entry
+controls read these defaults; the official New Session control does not. Naming a preset can select
+a different blank Session, without overwriting an existing draft. primitives ships no textarea, so
+that local control uses the actual Host Input border, radius and background tokens.
 
 The reserved ungrouped bucket draws no create control: a new Session always belongs to a Workspace, so
 its categories cannot start one.
 
 The list's status line reports outcomes, not work in progress: a write that is still in flight
 stays out of it (the surface carries `aria-busy` and its controls disable themselves), so quick
-Host mutations such as the category reserve behind `+` no longer flash a "Saving…" line. Failures,
+Host mutations such as the category assignment behind `+` do not flash a "Saving…" line. Failures,
 conflicts and limits still land there, and a dialog's own submit button keeps its saving label.
 
 A category previews the first ten Sessions and ends with **Show {n} more sessions** / **Show less**,
@@ -604,7 +632,8 @@ it costs one header line and no empty line. The header still shows its counters,
 and reveals the empty text, and the category's own create icon opens it too so a new Session never
 lands in a group the reader cannot see. The default follows the data — a category that gains a
 member opens again — while an explicit fold or open wins over it. What counts is what this list can
-show: a blank row never renders, and the archive filter decides the rest, so a category whose only
+show: an unfiled blank stays hidden, an explicitly filed blank renders, and the archive filter decides
+which other rows appear, so a category whose only
 Sessions are archived folds under the default filter and opens once the reader asks for archived
 rows. The search box deliberately does not participate: typing must not fold groups under the
 reader.

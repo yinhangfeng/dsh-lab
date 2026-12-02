@@ -103,6 +103,8 @@ export type OrganizationMutation = { readonly requestId: string } & (
       readonly taskSetId: string
       readonly draft: TaskSetDraft
       readonly expectedRosterRevision: number
+      /** Full Workspace record token captured with the draft; optional for legacy roster-only clients. */
+      readonly expectedRevision?: string
     }
   | {
       readonly action: 'delete'

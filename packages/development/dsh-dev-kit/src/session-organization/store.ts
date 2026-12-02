@@ -134,15 +134,18 @@ export function parseOrganizationMutation(value: unknown): OrganizationMutation 
         draft: draftOf(value.draft),
         expectedRosterRevision: counter(value.expectedRosterRevision),
       }
-    case 'update':
-      fields('taskSetId', 'draft', 'expectedRosterRevision')
+    case 'update': {
+      const revised = Object.hasOwn(value, 'expectedRevision')
+      fields('taskSetId', 'draft', 'expectedRosterRevision', ...(revised ? ['expectedRevision'] : []))
       return {
         ...base,
         action: 'update',
         taskSetId: id(value.taskSetId),
         draft: draftOf(value.draft),
         expectedRosterRevision: counter(value.expectedRosterRevision),
+        ...(revised ? { expectedRevision: id(value.expectedRevision) } : {}),
       }
+    }
     case 'delete':
       fields('taskSetId', 'expectedRosterRevision')
       return {
@@ -804,6 +807,8 @@ export class OrganizationStore {
           break
         }
         case 'update':
+          if (operation.expectedRevision !== undefined && operation.expectedRevision !== entry.record.revision)
+            fail('conflict')
           this.group(entry, operation.taskSetId)
           this.uniqueName(entry, operation.draft, operation.taskSetId)
           next = {

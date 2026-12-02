@@ -855,6 +855,203 @@ describe('organization authoritative workspace record', () => {
 })
 
 describe('category entry prompt and preset', () => {
+  it('rejects a queued stale complete draft after another author saves only the prompt', async () => {
+    const { store, medium, changes } = await setup()
+    const draft = {
+      name: 'Group',
+      description: 'original description',
+      prompt: 'original prompt',
+      agentPreset: 'standard',
+    }
+    const opened = await store.mutate({
+      action: 'create',
+      requestId: 'category',
+      workspaceId: 'ws',
+      draft,
+      expectedRosterRevision: 0,
+    })
+    const base = {
+      action: 'update' as const,
+      workspaceId: 'ws',
+      taskSetId: opened.taskSets[0]!.id,
+      expectedRosterRevision: opened.rosterRevision,
+      expectedRevision: opened.revision,
+    }
+    const gate = deferred(),
+      started = deferred()
+    medium.putRecord.mockImplementationOnce(async (_table, key, payload) => {
+      started.resolve()
+      await gate.promise
+      medium.records.set(key, structuredClone(payload))
+    })
+    const authorA = store.mutate({ ...base, requestId: 'author-a', draft: { ...draft, prompt: 'A prompt' } })
+    await started.promise
+    // B opened the same record and only edited its description, but sends the whole
+    // older draft. Admission sees the old record; the queued slot must see A's save.
+    const authorB = store.mutate({ ...base, requestId: 'author-b', draft: { ...draft, description: 'B description' } })
+    const results = Promise.allSettled([authorA, authorB])
+    expect(store.snapshot('ws')).toBe(opened)
+    gate.resolve()
+    const settled = await results
+    expect(settled.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
+    expect(settled[1]).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
+    const saved = await authorA
+    expect(saved.revision).not.toBe(opened.revision)
+    expect(saved.rosterRevision).toBe(opened.rosterRevision)
+    expect(saved.taskSets[0]).toMatchObject({ ...draft, prompt: 'A prompt' })
+    expect(store.snapshot('ws')).toBe(saved)
+    expect(medium.putRecord).toHaveBeenCalledTimes(2)
+    expect(changes).toHaveLength(2)
+    const record = medium.records.get(organizationRecordKey('ws'))
+    expect(record).toMatchObject({ schemaVersion: 1, revision: saved.revision, taskSets: saved.taskSets })
+    expect(record).not.toHaveProperty('expectedRevision')
+    const reopened = new OrganizationStore(unit(medium.records) as never)
+    await reopened.load()
+    expect(reopened.snapshot('ws')).toEqual(saved)
+  })
+
+  it('keeps prompt-only and preset-only roster revisions stable and accepts legacy roster-only updates', async () => {
+    const { store, create, medium } = await setup()
+    const opened = await create()
+    const base = {
+      action: 'update' as const,
+      workspaceId: 'ws',
+      taskSetId: opened.taskSets[0]!.id,
+      expectedRosterRevision: opened.rosterRevision,
+    }
+    const prompted = await store.mutate({
+      ...base,
+      requestId: 'prompt-only',
+      draft: { name: 'Group', description: '', prompt: 'entry prompt' },
+      expectedRevision: opened.revision,
+    })
+    expect(prompted.rosterRevision).toBe(opened.rosterRevision)
+    expect(prompted.revision).not.toBe(opened.revision)
+    expect(prompted.taskSets[0]).toMatchObject({ prompt: 'entry prompt' })
+    // Old clients omit the full token; their original roster-only contract still works.
+    const preset = await store.mutate({
+      ...base,
+      requestId: 'legacy-preset-only',
+      draft: { name: 'Group', description: '', prompt: 'entry prompt', agentPreset: 'minimal' },
+    })
+    expect(preset.rosterRevision).toBe(opened.rosterRevision)
+    expect(preset.revision).not.toBe(prompted.revision)
+    expect(preset.taskSets[0]).toMatchObject({ prompt: 'entry prompt', agentPreset: 'minimal' })
+    expect(medium.putRecord).toHaveBeenCalledTimes(3)
+  })
+
+  it('strictly parses the optional full-record token without relaxing exact update fields', async () => {
+    const { store, create, medium } = await setup()
+    const opened = await create()
+    const base = {
+      action: 'update' as const,
+      requestId: 'update',
+      workspaceId: 'ws',
+      taskSetId: opened.taskSets[0]!.id,
+      draft: { name: 'Group', description: '' },
+      expectedRosterRevision: opened.rosterRevision,
+    }
+    const legacy = parseOrganizationMutation(base)
+    expect(legacy).toEqual(base)
+    expect(legacy).not.toHaveProperty('expectedRevision')
+    const revised = parseOrganizationMutation({ ...base, expectedRevision: 'opaque:@.revision-1' })
+    expect(revised).toEqual({ ...base, expectedRevision: 'opaque:@.revision-1' })
+    expect(revised).not.toBe(base)
+    if (revised.action === 'update') expect(revised.draft).not.toBe(base.draft)
+    for (const expectedRevision of [
+      undefined,
+      null,
+      0,
+      false,
+      '',
+      ' ',
+      'bad token',
+      'rev/1',
+      'r'.repeat(257),
+      'rev\n',
+    ]) {
+      const bad = { ...base, expectedRevision }
+      expect(() => parseOrganizationMutation(bad)).toThrow('invalid-request')
+      expect(() => store.mutate(bad as unknown as OrganizationMutation)).toThrow('invalid-request')
+    }
+    for (const bad of [
+      { ...base, expectedRevision: opened.revision, surprise: true },
+      { ...base, expectedRevision: opened.revision, expectedRosterRevision: undefined },
+      { ...base, expectedFullRevision: opened.revision },
+      { ...base, action: 'create', expectedRevision: opened.revision },
+    ]) {
+      expect(() => parseOrganizationMutation(bad)).toThrow('invalid-request')
+    }
+    expect(store.snapshot('ws')).toBe(opened)
+    expect(medium.putRecord).toHaveBeenCalledOnce()
+  })
+
+  it('compares both full Workspace and roster tokens before any durable overwrite', async () => {
+    const { store, create, move, medium } = await setup()
+    const opened = await create()
+    const operation = {
+      action: 'update' as const,
+      requestId: 'update',
+      workspaceId: 'ws',
+      taskSetId: opened.taskSets[0]!.id,
+      draft: { name: 'Group', description: '', prompt: 'new prompt' },
+      expectedRosterRevision: opened.rosterRevision,
+      expectedRevision: opened.revision,
+    }
+    // The token covers the full record, not merely the target entry or taxonomy.
+    const moved = await move('s', null)
+    expect(moved.rosterRevision).toBe(opened.rosterRevision)
+    const durable = structuredClone(medium.records.get(organizationRecordKey('ws')))
+    await expect(store.mutate(operation)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      store.mutate({ ...operation, expectedRevision: moved.revision, expectedRosterRevision: 0 }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(store.snapshot('ws')).toBe(moved)
+    expect(medium.records.get(organizationRecordKey('ws'))).toEqual(durable)
+    expect(medium.putRecord).toHaveBeenCalledTimes(2)
+    // A rejected CAS consumes no receipt, so the same request can retry a fresh draft.
+    const saved = await store.mutate({ ...operation, expectedRevision: moved.revision })
+    expect(saved.taskSets[0]).toMatchObject({ prompt: 'new prompt' })
+    expect(saved.assignments).toEqual(moved.assignments)
+    expect(saved.rosterRevision).toBe(opened.rosterRevision)
+    expect(medium.putRecord).toHaveBeenCalledTimes(3)
+  })
+
+  it('answers accepted update replays before stale full-record checks, including after reload', async () => {
+    const { store, create, medium } = await setup()
+    const opened = await create()
+    const operation = {
+      action: 'update' as const,
+      requestId: 'accepted-update',
+      workspaceId: 'ws',
+      taskSetId: opened.taskSets[0]!.id,
+      draft: { name: 'Group', description: '', prompt: 'first prompt' },
+      expectedRosterRevision: opened.rosterRevision,
+      expectedRevision: opened.revision,
+    }
+    const accepted = await store.mutate(operation)
+    const current = await store.mutate({
+      ...operation,
+      requestId: 'newer-update',
+      draft: { ...operation.draft, prompt: 'newer prompt' },
+      expectedRevision: accepted.revision,
+    })
+    const durable = structuredClone(medium.records.get(organizationRecordKey('ws')))
+    expect(current.rosterRevision).toBe(opened.rosterRevision)
+    expect(await store.mutate(operation, () => false)).toBe(current)
+    await expect(store.mutate({ ...operation, expectedRevision: current.revision })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(medium.records.get(organizationRecordKey('ws'))).toEqual(durable)
+    expect(medium.putRecord).toHaveBeenCalledTimes(3)
+    const reopenedMedium = unit(medium.records)
+    const reopened = new OrganizationStore(reopenedMedium as never)
+    await reopened.load()
+    expect(await reopened.mutate(operation)).toEqual(current)
+    expect(reopened.snapshot('ws').taskSets[0]).toMatchObject({ prompt: 'newer prompt' })
+    expect(reopenedMedium.putRecord).not.toHaveBeenCalled()
+  })
+
   it('stores the two optional fields, drops blank ones and keeps the classifier fingerprint stable', async () => {
     const { store, create, medium } = await setup()
     const roster = store.snapshot('ws').rosterRevision
