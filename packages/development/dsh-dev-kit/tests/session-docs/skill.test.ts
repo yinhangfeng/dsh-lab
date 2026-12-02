@@ -55,8 +55,15 @@ describe('registerDocsSkill', () => {
   })
 
   it('states the path convention in the body', () => {
-    expect(SKILL_BODY).toContain('.dsh/<sessionId>/docs/')
+    expect(SKILL_BODY).toContain('.dsh/<根会话 ID>/docs/')
     expect(SKILL_BODY).toContain('*.md')
+  })
+
+  it('points a subagent at the conversation root instead of its own session', () => {
+    // The viewer resolves a tree root on the Host; the Agent can only learn the
+    // same answer from the published variable, so the body has to name it.
+    expect(SKILL_BODY).toContain('DSH_DEV_KIT_DOCS_SESSION')
+    expect(SKILL_BODY).toContain('子代理')
   })
 
   it('does not require a main document', () => {

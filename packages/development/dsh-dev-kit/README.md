@@ -1264,9 +1264,22 @@ repository. The plugin owns a convention and a viewer; it contributes **no write
 writes the files with its ordinary file tools, so what gets written stays the caller's decision and
 no prompt is injected.
 
-**Layout.** `<workspace>/.dsh/<sessionId>/docs/`; `index.md` is required and other `*.md` files may
-sit in subdirectories. Sessions in one workspace stay isolated from each other. Collection is
-breadth-first and bounded: at most 200 documents, depth 4, 512 KiB per document.
+**Layout.** `<workspace>/.dsh/<rootSessionId>/docs/`: one directory per conversation, shared by the
+root Session, its subagents and the sidebar conversations it opens. There is no main document —
+every `*.md` under the directory is a document and may sit in subdirectories. Conversations in one
+workspace stay isolated from each other. Collection is breadth-first and bounded: at most 200
+documents, depth 4, 512 KiB per document.
+
+**Tree root.** The viewer resolves the Session it is asked about to the root of its subagent tree
+before building the path, so a subagent Session shows the conversation's documents instead of an
+empty directory of its own. A live Agent answers from the subagent service; a Session that is no
+longer live is followed through the persisted `parentSession` lineage, memoised for the plugin's
+lifetime. A Host without the subagent service falls back to the Session itself.
+
+**The write side.** The Agent writes the files, and it cannot resolve a tree root the way the Host
+does, so the same answer is published to its shell tools as `DSH_DEV_KIT_DOCS_SESSION`. A subagent
+therefore writes into the conversation's directory, and the convention skill points at that
+variable. A Host without the shell environment registry simply does not publish it.
 
 **Serving.** Two read-only owner routes, `/dev-kit/api/docs` for the site and
 `/dev-kit/api/docs/document` for one document. Paths are canonicalised and must stay inside the docs

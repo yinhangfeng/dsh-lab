@@ -20,6 +20,8 @@ import {
   integrateMaintenance,
   type IdleRestartConfig as IdleRestartConfigValue,
 } from './maintenance/index.js'
+import { registerDocsSessionEnv, type ShellEnvLike } from './session-docs/env.js'
+import type { SubagentTreesLike } from './session-docs/root.js'
 import { DOC_ROUTE, SITE_ROUTE, docsRoutes } from './session-docs/routes.js'
 import { createSessionDocsService } from './session-docs/service.js'
 import { registerDocsSkill } from './session-docs/site.js'
@@ -391,8 +393,11 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   await guardedAsync('repositories', () => syncRepositories())
 
   // The convention is a runtime skill: in memory, hidden from the model catalog,
-  // so it is cited by other skills rather than advertised on its own.
+  // so it is cited by other skills rather than advertised on its own. Its directory
+  // owner reaches the Agent's shell as a `DSH_*` fact, because the Agent writes the
+  // files itself and cannot resolve a tree root the way the viewer does.
   const applyDocsSkill = (): (() => void) | undefined => {
+    const releases: Array<() => void> = []
     const skill = registerDocsSkill(
       // Optional capability: a Host without the skill registry still serves docs.
       // `skills` is a declared inject, so the registry is present on any Host
@@ -403,7 +408,29 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     if (!skill.registered && skill.reason && skill.reason !== 'disabled') {
       ctx.logger?.warn?.(`dev-kit: session docs skill not registered (${skill.reason})`)
     }
-    return skill.dispose
+    if (skill.dispose) releases.push(skill.dispose)
+    if (on.docsSkill()) {
+      // The shell environment registry may be provided after this plugin, so wait
+      // for it rather than sampling it now. A Host without it never publishes the
+      // variable, and the skill still describes the directory.
+      const waiting = ctx.inject(['shellEnv'], (scope) => {
+        const env = registerDocsSessionEnv(
+          scope.get('shellEnv') as ShellEnvLike | undefined,
+          () => ctx.get('subagents') as SubagentTreesLike | undefined,
+          on.docsSkill(),
+        )
+        if (env.reason !== undefined && env.reason !== 'disabled') {
+          ctx.logger?.warn?.(`dev-kit: session docs env not published (${env.reason})`)
+        }
+        const release = env.release
+        if (release) scope.effect(() => release, 'dev-kit: session docs env')
+      })
+      releases.push(() => void waiting.dispose().catch(() => undefined))
+    }
+    if (releases.length === 0) return undefined
+    return () => {
+      for (const release of releases.reverse()) release()
+    }
   }
   let disposeDocsSkill = applyDocsSkill()
 

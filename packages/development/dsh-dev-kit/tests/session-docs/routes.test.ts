@@ -26,7 +26,6 @@ const anonymous = { admit: () => ({ rejection: 401 }) }
 
 function reader(overrides: Partial<DocsReader> = {}): DocsReader {
   return {
-    workspaceFor: () => '/workspace',
     site: async () => ({ entries: [{ path: 'docs/notes.md', title: '主' }] }),
     document: async () => ({ content: '# 主', path: '/workspace/.dsh/seat/docs/notes.md' }),
     ...overrides,
@@ -66,9 +65,9 @@ describe('docs routes', () => {
     }
   })
 
-  it('returns 404 when the session has no workspace', async () => {
+  it('returns 404 when the session resolves to no workspace', async () => {
     const { res, captured } = response()
-    await docsRoutes(owner as never, reader({ workspaceFor: () => undefined })).site(
+    await docsRoutes(owner as never, reader({ site: async () => 'unknown-session' })).site(
       request('GET', `${SITE_ROUTE}?sessionId=s`),
       res,
     )

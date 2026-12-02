@@ -1,5 +1,6 @@
 /**
- * Session documentation: a per-Session Markdown site under `.dsh/<sessionId>/docs/`.
+ * Session documentation: one Markdown site per conversation, under
+ * `.dsh/<rootSessionId>/docs/`.
  *
  * The plugin owns only the convention and the viewer. It never writes into a
  * user workspace: the docs tree is created by the Agent with its own file tools,
@@ -11,9 +12,9 @@ import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { SkillRegistration as RegistrySkillEntry } from '@deepseek-ai/dsh-skill'
 
-/** Directory under the workspace root that holds every session's private tree. */
+/** Directory under the workspace root that holds every conversation's private tree. */
 export const SESSION_ROOT = '.dsh'
-/** Per-session documentation directory, relative to the workspace root. */
+/** Per-conversation documentation directory, relative to the workspace root. */
 export const DOCS_DIR = 'docs'
 /** Runtime skill that states the convention. Namespaced to avoid collisions. */
 export const SKILL_NAME = 'dsh-dev-kit-docs'
@@ -38,7 +39,7 @@ export interface DocsSite {
 }
 
 /** Why a read was refused; the route maps these to status codes. */
-export type DocsError = 'invalid-session' | 'outside-workspace' | 'missing' | 'unreadable'
+export type DocsError = 'invalid-session' | 'unknown-session' | 'outside-workspace' | 'missing' | 'unreadable'
 
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
 /** Documents larger than this are refused rather than truncated silently. */
@@ -210,9 +211,12 @@ export async function readDocument(
  */
 export const SKILL_BODY = `# 会话文档目录
 
-本工作区为每个会话保留一个私有文档目录，路径为：
+一个会话连同它的子代理、侧栏对话共用一份文档目录，路径为：
 
-    .dsh/<sessionId>/docs/
+    .dsh/<根会话 ID>/docs/
+
+根会话 ID 取自环境变量 \`DSH_DEV_KIT_DOCS_SESSION\`（\`echo $DSH_DEV_KIT_DOCS_SESSION\`）。
+子代理与侧栏对话用的是同一个 ID，不再按自身会话另建目录。
 
 约定：
 
@@ -221,8 +225,6 @@ export const SKILL_BODY = `# 会话文档目录
 - 文档标题取正文第一个 Markdown 标题，没有标题时用文件名。
 - 目录由会话自行创建与维护，不属于版本控制内容。
 - 单篇文档不超过 512 KiB，目录层级不超过 4 层。
-
-该目录只按会话隔离；同一工作区的不同会话互不可见。
 `
 
 /** Registration result, so a name collision is reported rather than assumed. */
