@@ -122,6 +122,30 @@ describe('leading directory rule', () => {
     expect(pure.primaryDirectory(data, null, { workspaceOnly: false })?.row.path).toBeDefined()
   })
 
+  it('keeps the checkout a nested workspace sits inside, and still drops unrelated repositories', async () => {
+    const { loadClient } = await import('./harness.ts')
+    const { client } = await loadClient()
+    const pure: Pure = client.__pure
+    const data = fixture()
+    // The workspace is a package inside a repository: history records the repository
+    // root, which is an *ancestor* of the workspace rather than something inside it.
+    data.workspaceRoot = '/repo/packages/app'
+    const checkout = { ...seat(data).directories[0]!, id: 'repo', path: '/repo', repo: 'repo', branch: 'main' }
+    const unrelated = { ...seat(data).directories[0]!, id: 'out', path: '/elsewhere/repo', repo: 'elsewhere' }
+    const inside = { ...seat(data).directories[0]!, id: 'in', path: '/repo/packages/app/src', repo: 'app' }
+    seat(data).directories = [checkout, unrelated, inside]
+    const keys = (rows: ReturnType<Pure['aggregateRecentDirectories']>) => rows.map((row: { path: string }) => row.path)
+    // The ancestor checkout and the in-workspace directory both name where this Session
+    // worked; the unrelated repository does not, and stays filtered.
+    expect(keys(pure.aggregateRecentDirectories(data))).toContain('/repo')
+    expect(keys(pure.aggregateRecentDirectories(data))).toContain('/repo/packages/app/src')
+    expect(keys(pure.aggregateRecentDirectories(data))).not.toContain('/elsewhere/repo')
+    // A sibling of the workspace is not an ancestor either.
+    data.workspaceRoot = '/repo/packages/app'
+    seat(data).directories = [{ ...checkout, id: 'sibling', path: '/repo/packages/other', repo: 'other' }]
+    expect(keys(pure.aggregateRecentDirectories(data))).not.toContain('/repo/packages/other')
+  })
+
   it('leads with the workspace root itself when it is a checkout and nothing else was used', async () => {
     const { loadClient } = await import('./harness.ts')
     const { client } = await loadClient()

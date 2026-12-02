@@ -129,6 +129,12 @@ export function checkoutKey(directory: Pick<ClientDirectory, 'id' | 'path'>): st
  * Session reaches whenever it reads or runs something in another repository. Callers
  * that resolve one known path rather than listing candidates pass `false`, because
  * filtering there would answer "not found" for a checkout that plainly exists.
+ *
+ * Containment is checked in both directions. History records the *checkout root*, so a
+ * workspace that is itself a subdirectory of a repository (a monorepo package, a
+ * scratch dir under a checkout) records an ancestor of the workspace. Testing only
+ * "inside the workspace" dropped that row and left the tree empty for exactly the
+ * Session that had worked in it.
  */
 export function aggregateRecentDirectories(
   snapshot: ClientSnapshot | undefined,
@@ -147,8 +153,16 @@ export function aggregateRecentDirectories(
     for (const directory of agent.directories) {
       const directoryKey = pathKey(directory.path)
       if (directoryKey === workspace) continue
-      // An unknown root cannot prove containment, so it filters nothing.
-      if (workspaceOnly && workspace && directoryKey && !containsCwd(workspace, directoryKey)) continue
+      // An unknown root cannot prove containment, so it filters nothing. An ancestor of
+      // the workspace is the checkout this Session actually worked in, not a stranger.
+      if (
+        workspaceOnly &&
+        workspace &&
+        directoryKey &&
+        !containsCwd(workspace, directoryKey) &&
+        !containsCwd(directoryKey, workspace)
+      )
+        continue
       const key = checkoutKey(directory),
         lastTime = Math.max(
           times.get(directory.id) ?? 0,
