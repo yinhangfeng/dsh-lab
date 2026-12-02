@@ -30,6 +30,13 @@ export interface AgentsLike {
 /** Lineage fields a Session header carries. */
 export interface LineageHeader {
   readonly parentSession?: string
+  /**
+   * Coarse classification of a Session created as a subagent child. Presence of
+   * `parentSession` alone does not make a Session a child: historical ordinary
+   * forks kept their source id there, and merging those would fold two
+   * conversations into one directory.
+   */
+  readonly origin?: string
 }
 
 /** Minimal shape of the live Session registry. */
@@ -93,8 +100,11 @@ export class RootSessions {
   }
 
   private async resolve(sessionId: string): Promise<string> {
-    const agent = this.liveAgent(sessionId)
-    if (agent !== undefined) return rootOfAgent(this.subagents(), agent)
+    const live = this.liveRoot(sessionId)
+    if (live !== undefined) return live
+    // The live tree could not answer — no service, or an Agent without an active
+    // runtime owner — so the persisted lineage decides. Falling back to the id
+    // here would split one conversation across two directories.
     let current = sessionId
     for (let hop = 0; hop < MAX_HOPS; hop += 1) {
       const parent = await this.parentOf(current)
@@ -102,6 +112,22 @@ export class RootSessions {
       current = parent
     }
     return current
+  }
+
+  /** Root the live subagent tree reports, or `undefined` when it cannot answer. */
+  private liveRoot(sessionId: string): string | undefined {
+    const agent = this.liveAgent(sessionId)
+    if (agent === undefined) return undefined
+    const trees = this.subagents()
+    if (trees === undefined || typeof trees.rootOf !== 'function') return undefined
+    try {
+      const root = trees.rootOf(agent)
+      const id = root?.session?.header?.id
+      return typeof id === 'string' ? id : undefined
+    } catch {
+      // No active runtime owner: the persisted lineage answers instead.
+      return undefined
+    }
   }
 
   private liveAgent(sessionId: string): AgentLike | undefined {
@@ -112,15 +138,27 @@ export class RootSessions {
     }
   }
 
+  /**
+   * Parent of one Session, only when that Session is a subagent child.
+   *
+   * An ordinary fork is its own conversation: its header may still carry the
+   * source id, but `origin` is what classifies a child.
+   */
   private async parentOf(sessionId: string): Promise<string | undefined> {
+    const header = await this.headerOf(sessionId)
+    if (header?.origin !== 'subagent') return undefined
+    return header.parentSession
+  }
+
+  private async headerOf(sessionId: string): Promise<LineageHeader | undefined> {
     try {
       const live = this.live()?.get(sessionId)
-      if (live !== undefined) return live.header?.parentSession
+      if (live !== undefined) return live.header
     } catch {
       // A registry fault falls through to the persisted header.
     }
     try {
-      return (await this.stored()?.stat(sessionId))?.header.parentSession
+      return (await this.stored()?.stat(sessionId))?.header
     } catch {
       return undefined
     }

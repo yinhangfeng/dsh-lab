@@ -88,6 +88,7 @@ function harness(options: Options = {}) {
     'connection',
     'skills',
     'workingDirectory',
+    'shellEnv',
   ])
     ctx.provide(key)
 
@@ -144,6 +145,9 @@ function harness(options: Options = {}) {
   })
   ctx.set('sessionPersistence', { stat: async () => undefined, list: async () => [] })
   ctx.set('workingDirectory', { get: () => undefined })
+  // The docs convention publishes its directory here; a fake keeps the activation
+  // path real without pulling in the real shell environment plugin.
+  ctx.set('shellEnv', { register: vi.fn(() => () => {}) })
   ctx.set('storage', {
     backend: {
       get: () => ({
@@ -699,5 +703,50 @@ describe('RPX Host registration and filesystem seams', () => {
     expect(rpxRoutes()).toEqual(['/dev-kit/api/rpx'])
     await ctx.fiber.dispose()
     expect(rpxRoutes()).toEqual([])
+  })
+})
+
+describe('session docs convention lifecycle', () => {
+  /** A shell environment registry that records every contributor and its release. */
+  function shellEnv() {
+    const releases: Array<ReturnType<typeof vi.fn>> = []
+    const register = vi.fn(() => {
+      const release = vi.fn()
+      releases.push(release)
+      return release
+    })
+    return { register, releases }
+  }
+
+  it('publishes the directory variable and re-publishes it after a switch change', async () => {
+    // The switch disposes and re-applies: the replacement registers the same
+    // contributor name, which the registry refuses while the old one is live.
+    const { ctx } = harness()
+    const env = shellEnv()
+    ctx.set('shellEnv', env as never)
+    let enabled = true
+    await activate(ctx, { docsSkill: { get: () => enabled } as never })
+    await vi.waitFor(() => expect(env.register).toHaveBeenCalledTimes(1))
+    expect(env.releases[0]).not.toHaveBeenCalled()
+
+    enabled = false
+    ctx.emit('loader/volatile-update', [['docsSkill']])
+    await vi.waitFor(() => expect(env.releases[0]).toHaveBeenCalledTimes(1))
+
+    enabled = true
+    ctx.emit('loader/volatile-update', [['docsSkill']])
+    await vi.waitFor(() => expect(env.register).toHaveBeenCalledTimes(2))
+    expect(env.releases[1]).not.toHaveBeenCalled()
+
+    await ctx.fiber.dispose()
+    expect(env.releases[1]).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not publish while the switch is off', async () => {
+    const { ctx } = harness()
+    const env = shellEnv()
+    ctx.set('shellEnv', env as never)
+    await activate(ctx, { docsSkill: { get: () => false } as never })
+    expect(env.register).not.toHaveBeenCalled()
   })
 })

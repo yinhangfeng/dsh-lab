@@ -22,6 +22,7 @@ import {
 } from './maintenance/index.js'
 import { registerDocsSessionEnv, type ShellEnvLike } from './session-docs/env.js'
 import type { SubagentTreesLike } from './session-docs/root.js'
+import type { SessionsLike, WorkspaceRegistryLike } from './session-docs/service.js'
 import { DOC_ROUTE, SITE_ROUTE, docsRoutes } from './session-docs/routes.js'
 import { createSessionDocsService } from './session-docs/service.js'
 import { registerDocsSkill } from './session-docs/site.js'
@@ -396,8 +397,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   // so it is cited by other skills rather than advertised on its own. Its directory
   // owner reaches the Agent's shell as a `DSH_*` fact, because the Agent writes the
   // files itself and cannot resolve a tree root the way the viewer does.
-  const applyDocsSkill = (): (() => void) | undefined => {
-    const releases: Array<() => void> = []
+  const applyDocsSkill = (): (() => void | Promise<void>) | undefined => {
+    const releases: Array<() => void | Promise<void>> = []
     const skill = registerDocsSkill(
       // Optional capability: a Host without the skill registry still serves docs.
       // `skills` is a declared inject, so the registry is present on any Host
@@ -414,22 +415,32 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       // for it rather than sampling it now. A Host without it never publishes the
       // variable, and the skill still describes the directory.
       const waiting = ctx.inject(['shellEnv'], (scope) => {
-        const env = registerDocsSessionEnv(
-          scope.get('shellEnv') as ShellEnvLike | undefined,
-          () => ctx.get('subagents') as SubagentTreesLike | undefined,
-          on.docsSkill(),
-        )
+        const env = registerDocsSessionEnv({
+          shellEnv: scope.get('shellEnv') as ShellEnvLike | undefined,
+          subagents: () => ctx.get('subagents') as SubagentTreesLike | undefined,
+          registry: () => ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
+          sessions: () => ctx.get('sessions') as SessionsLike | undefined,
+          enabled: on.docsSkill(),
+        })
         if (env.reason !== undefined && env.reason !== 'disabled') {
           ctx.logger?.warn?.(`dev-kit: session docs env not published (${env.reason})`)
         }
         const release = env.release
         if (release) scope.effect(() => release, 'dev-kit: session docs env')
       })
-      releases.push(() => void waiting.dispose().catch(() => undefined))
+      // Awaiting this matters: a switch change re-registers the same contributor
+      // name, which the registry refuses while the previous one is still live.
+      releases.push(() =>
+        waiting.dispose().then(
+          () => undefined,
+          () => undefined,
+        ),
+      )
     }
     if (releases.length === 0) return undefined
-    return () => {
-      for (const release of releases.reverse()) release()
+    return async () => {
+      // Reverse order without mutating, so a repeated call releases in the same order.
+      for (let index = releases.length - 1; index >= 0; index -= 1) await releases[index]!()
     }
   }
   let disposeDocsSkill = applyDocsSkill()
@@ -651,7 +662,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     if (touched('sessionDocs')) guarded('session docs', async () => syncSessionDocs())
     if (touched('docsSkill'))
       guarded('session docs skill', async () => {
-        disposeDocsSkill?.()
+        await disposeDocsSkill?.()
         disposeDocsSkill = applyDocsSkill()
       })
     if (touched('quickCommands')) guarded('quick commands', () => syncQuickCommands())

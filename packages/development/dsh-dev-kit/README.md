@@ -1277,9 +1277,11 @@ longer live is followed through the persisted `parentSession` lineage, memoised 
 lifetime. A Host without the subagent service falls back to the Session itself.
 
 **The write side.** The Agent writes the files, and it cannot resolve a tree root the way the Host
-does, so the same answer is published to its shell tools as `DSH_DEV_KIT_DOCS_SESSION`. A subagent
-therefore writes into the conversation's directory, and the convention skill points at that
-variable. A Host without the shell environment registry simply does not publish it.
+does, so the resolved directory is published to its shell tools as `DSH_DEV_KIT_DOCS_DIR`. It is an
+absolute path built with the same workspace resolution the viewer uses, so a subagent — including
+one started with a different working directory — writes the file the panel reads. The convention
+skill points at that variable. A Host without the shell environment registry simply does not
+publish it.
 
 **Serving.** Two read-only owner routes, `/dev-kit/api/docs` for the site and
 `/dev-kit/api/docs/document` for one document. Paths are canonicalised and must stay inside the docs
@@ -1287,7 +1289,8 @@ directory, so a link cannot escape the site.
 
 **The convention.** It reaches an Agent as a runtime skill registered in memory and hidden from the
 model catalog (`modelInvocable: false`), so it is cited by another skill rather than advertised on
-its own. The name is namespaced (`dsh-dev-kit-docs`) and the `docsSkill` switch turns it off.
+its own. The name is namespaced (`dsh-dev-kit-docs`). The `docsSkill` switch unregisters both the
+skill and the `DSH_DEV_KIT_DOCS_DIR` variable; the viewer keeps working with either state.
 
 **Rendering.** The viewer renders through the official `MarkdownText` at its default `body`
 typography — the same variant, colours, spacing and fence toolbar the official document preview

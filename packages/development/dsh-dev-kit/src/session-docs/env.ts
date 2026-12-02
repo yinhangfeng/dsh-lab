@@ -1,16 +1,20 @@
 /**
- * The write-side half of the docs convention: the environment variable naming
- * the Session whose `docs/` directory an Agent writes.
+ * The write-side half of the docs convention: the environment variable naming the
+ * directory an Agent writes its conversation's documents into.
  *
- * The Host resolves a conversation's tree root before reading, but an Agent
- * cannot, so the same answer is published as a `DSH_*` fact for its shell tools.
- * A subagent and a sidebar conversation therefore see the conversation's root
- * id rather than their own, which is what keeps one directory per conversation.
+ * The Host resolves a conversation's tree root and workspace before reading, but
+ * an Agent cannot, so the same answer is published as a `DSH_*` fact for its shell
+ * tools. A subagent or a sidebar conversation therefore sees the conversation's
+ * directory rather than one of its own, and a child started in a different working
+ * directory still lands in the conversation's workspace.
  */
+import { join } from 'node:path'
 import { rootOfAgent, type AgentLike, type SubagentTreesLike } from './root.js'
+import { workspaceForSession, type SessionsLike, type WorkspaceRegistryLike } from './service.js'
+import { DOCS_DIR, SESSION_ROOT } from './site.js'
 
 /** Variable the convention points at; namespaced so no other contributor owns it. */
-export const DOCS_SESSION_ENV = 'DSH_DEV_KIT_DOCS_SESSION'
+export const DOCS_DIR_ENV = 'DSH_DEV_KIT_DOCS_DIR'
 
 /** Contributor name used in diagnostics and duplicate detection. */
 const CONTRIBUTOR = 'dev-kit-session-docs'
@@ -32,33 +36,61 @@ export interface DocsSessionEnv {
   reason?: string
 }
 
+/** Everything the contributor needs. Every service is read on demand. */
+export interface DocsSessionEnvOptions {
+  /** Shell environment registry; absent on a Host without shell tools. */
+  shellEnv: ShellEnvLike | undefined
+  /** Subagent tree service, read per execution so a late one is still used. */
+  subagents: () => SubagentTreesLike | undefined
+  /** Workspace registry, read per execution. */
+  registry: () => WorkspaceRegistryLike | undefined
+  /** Live Session registry, read per execution. */
+  sessions: () => SessionsLike | undefined
+  /** Configuration switch; when false nothing is registered. */
+  enabled: boolean
+}
+
 /**
- * Publish the root Session id to the model's shell tools.
- * @param shellEnv - the shell environment registry, when the Host provides one.
- * @param subagents - reads the subagent tree service at execution time, so a
- *   service that arrives after this registration is still used.
- * @param enabled - configuration switch; when false nothing is registered.
+ * Directory the conversation owning one Agent writes into.
+ *
+ * Deliberately the same resolution the viewer uses, so the file an Agent writes is
+ * the file the panel reads even when the Agent's own working directory differs.
+ * @param options - the service readers.
+ * @param agent - the live Agent asking where to write.
+ * @returns the absolute docs directory, or `undefined` when no workspace resolves.
+ */
+export function docsDirectoryFor(
+  options: Pick<DocsSessionEnvOptions, 'subagents' | 'registry' | 'sessions'>,
+  agent: AgentLike,
+): string | undefined {
+  const root = rootOfAgent(options.subagents(), agent)
+  const workspace = workspaceForSession(options.registry(), options.sessions(), root)
+  if (workspace === undefined) return undefined
+  return join(workspace, SESSION_ROOT, root, DOCS_DIR)
+}
+
+/**
+ * Publish the conversation's docs directory to the model's shell tools.
+ * @param options - the shell environment registry, the service readers and the switch.
  * @returns the disposer, or a reason when the variable could not be published.
  */
-export function registerDocsSessionEnv(
-  shellEnv: ShellEnvLike | undefined,
-  subagents: () => SubagentTreesLike | undefined,
-  enabled: boolean,
-): DocsSessionEnv {
+export function registerDocsSessionEnv(options: DocsSessionEnvOptions): DocsSessionEnv {
+  const { shellEnv, enabled } = options
   if (!enabled) return { reason: 'disabled' }
   if (!shellEnv || typeof shellEnv.register !== 'function') return { reason: 'unavailable' }
   try {
     const release = shellEnv.register({
       name: CONTRIBUTOR,
       variables: {
-        [DOCS_SESSION_ENV]: {
-          description: 'Session whose .dsh/<id>/docs/ directory this conversation writes',
+        [DOCS_DIR_ENV]: {
+          description: 'Directory this conversation writes its documents into',
         },
       },
       resolve: (execution) => {
         // A shell call outside any Agent has no conversation to name.
         if (execution.agent === undefined) return {}
-        return { [DOCS_SESSION_ENV]: rootOfAgent(subagents(), execution.agent) }
+        const directory = docsDirectoryFor(options, execution.agent)
+        return directory === undefined ? {} : { [DOCS_DIR_ENV]: directory }
       },
     })
     return typeof release === 'function' ? { release } : {}

@@ -211,19 +211,19 @@ export async function readDocument(
  */
 export const SKILL_BODY = `# 会话文档目录
 
-一个会话连同它的子代理、侧栏对话共用一份文档目录，路径为：
+一个会话连同它的子代理、侧栏对话共用一份文档目录，位置是工作区里的：
 
     .dsh/<根会话 ID>/docs/
 
-根会话 ID 取自环境变量 \`DSH_DEV_KIT_DOCS_SESSION\`（\`echo $DSH_DEV_KIT_DOCS_SESSION\`）。
-子代理与侧栏对话用的是同一个 ID，不再按自身会话另建目录。
+绝对路径由环境变量 \`DSH_DEV_KIT_DOCS_DIR\` 给出（\`echo $DSH_DEV_KIT_DOCS_DIR\`）。
+子代理与侧栏对话拿到的是同一个路径，不要按自己的会话 ID 另建目录。
 
 约定：
 
+- 写入前先建目录；目录由会话自行创建与维护，不属于版本控制内容。
 - 目录下每个 \`*.md\` 都是一篇文档，可放在子目录里。
 - 没有主文档概念：查看器把目录下的文档列成清单，默认打开排在最前的一篇。
 - 文档标题取正文第一个 Markdown 标题，没有标题时用文件名。
-- 目录由会话自行创建与维护，不属于版本控制内容。
 - 单篇文档不超过 512 KiB，目录层级不超过 4 层。
 `
 
@@ -257,7 +257,7 @@ export interface SkillRegistryLike {
  */
 const SKILL_ENTRY: RuntimeSkill = {
   name: SKILL_NAME,
-  description: '会话文档目录规范：路径布局与主文档约定。',
+  description: '会话文档目录规范：路径布局与共享目录约定。',
   content: SKILL_BODY,
   source: 'runtime',
   invocation: { modelInvocable: false, userInvocable: true },

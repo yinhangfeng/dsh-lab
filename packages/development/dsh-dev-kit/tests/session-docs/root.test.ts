@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { RootSessions, rootOfAgent } from '../../src/session-docs/root.ts'
 
 const agent = (id: string) => ({ session: { header: { id } } })
+/** Header of a subagent child: the only kind the lineage walk may follow. */
+const child = (parentSession: string) => ({ parentSession, origin: 'subagent' })
 
 /** Resolver over the given optional services; absent ones read as `undefined`. */
 function resolver(services: { agents?: unknown; subagents?: unknown; live?: unknown; stored?: unknown }): RootSessions {
@@ -45,10 +47,26 @@ describe('RootSessions', () => {
     expect(stat).not.toHaveBeenCalled()
   })
 
+  it('falls back to the persisted lineage when the live tree refuses the agent', async () => {
+    // A resumed child can be live without an activation in the subagent manager;
+    // falling back to its own id there would split the conversation in two.
+    const roots = resolver({
+      agents: { get: () => agent('child') },
+      subagents: {
+        rootOf: () => {
+          throw new Error('agent has no active runtime owner')
+        },
+      },
+      live: { get: () => undefined },
+      stored: { stat: async (id: string) => ({ header: id === 'child' ? child('root') : {} }) },
+    })
+    expect(await roots.rootOf('child')).toBe('root')
+  })
+
   it('follows the persisted lineage of a session that is no longer live', async () => {
-    const lineage: Record<string, { parentSession?: string }> = {
-      leaf: { parentSession: 'mid' },
-      mid: { parentSession: 'root' },
+    const lineage: Record<string, { parentSession?: string; origin?: string }> = {
+      leaf: child('mid'),
+      mid: child('root'),
       root: {},
     }
     const roots = resolver({
@@ -59,8 +77,19 @@ describe('RootSessions', () => {
     expect(await roots.rootOf('leaf')).toBe('root')
   })
 
+  it('keeps an ordinary fork in its own directory', async () => {
+    // Historical forks kept the source id in `parentSession`; only `origin`
+    // classifies a subagent child, so a fork must not merge into its source.
+    const roots = resolver({
+      agents: { get: () => undefined },
+      live: { get: () => undefined },
+      stored: { stat: async () => ({ header: { parentSession: 'source' } }) },
+    })
+    expect(await roots.rootOf('fork')).toBe('fork')
+  })
+
   it('memoizes a resolution', async () => {
-    const stat = vi.fn(async (id: string) => ({ header: id === 'child' ? { parentSession: 'root' } : {} }))
+    const stat = vi.fn(async (id: string) => ({ header: id === 'child' ? child('root') : {} }))
     const roots = resolver({
       agents: { get: () => undefined },
       live: { get: () => undefined },
@@ -78,7 +107,7 @@ describe('RootSessions', () => {
     const roots = resolver({
       agents: { get: () => undefined },
       live: { get: () => undefined },
-      stored: { stat: async (id: string) => ({ header: { parentSession: id === 'a' ? 'b' : 'a' } }) },
+      stored: { stat: async (id: string) => ({ header: child(id === 'a' ? 'b' : 'a') }) },
     })
     expect(['a', 'b']).toContain(await roots.rootOf('a'))
   })

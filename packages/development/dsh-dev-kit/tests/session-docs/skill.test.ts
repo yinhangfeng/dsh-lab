@@ -62,7 +62,7 @@ describe('registerDocsSkill', () => {
   it('points a subagent at the conversation root instead of its own session', () => {
     // The viewer resolves a tree root on the Host; the Agent can only learn the
     // same answer from the published variable, so the body has to name it.
-    expect(SKILL_BODY).toContain('DSH_DEV_KIT_DOCS_SESSION')
+    expect(SKILL_BODY).toContain('DSH_DEV_KIT_DOCS_DIR')
     expect(SKILL_BODY).toContain('子代理')
   })
 
