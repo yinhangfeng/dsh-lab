@@ -267,6 +267,43 @@ describe('question jump seat', () => {
     expect(seat()).toBeNull()
   })
 
+  it('keeps the jump when the Host still holds a paging anchor', () => {
+    stubMedia(true)
+    const { container } = chat({
+      tops: [-2000, -1500, -900, -300],
+      scrollHeight: 2400,
+      clientHeight: 600,
+      scrollTop: 1800,
+    })
+    // The Host's own contract, reproduced: while a history page's anchor is retained the
+    // chat view ignores the scrollport and writes its position back, and only a reading
+    // gesture releases it. A jump that skips the gesture is silently undone — the tap that
+    // looks like it did nothing.
+    let paging = true
+    let top = 1800
+    Object.defineProperty(container, 'scrollTop', {
+      get: () => top,
+      set: (value: number) => {
+        top = paging ? 1800 : value
+      },
+      configurable: true,
+    })
+    container.addEventListener(
+      'wheel',
+      () => {
+        paging = false
+      },
+      true,
+    )
+    container.scrollTo = ((options: ScrollToOptions) => {
+      container.scrollTop = Math.round(options.top ?? 0)
+    }) as typeof container.scrollTo
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: en.questionJumpAria }))
+    // 1800 + (-300) - 24: the landed question sits 24px below the scrollport top.
+    expect(container.scrollTop).toBe(1476)
+  })
+
   it('keeps sampling while an answer streams instead of waiting for quiet', async () => {
     vi.useFakeTimers()
     stubMedia(true)

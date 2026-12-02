@@ -283,4 +283,29 @@ describe('jumping', () => {
     document.body.innerHTML = ''
     expect(jumpToPreviousQuestion()).toBe(false)
   })
+
+  it('announces reading intent before it writes the position', () => {
+    // The Host holds a paging anchor after a history page and ignores the scrollport until
+    // a reading gesture releases it, so the jump has to state the intent first — otherwise
+    // the Host writes its own position back and the tap looks like it did nothing.
+    const { container } = chat({
+      tops: [-2000, -1500, -900, -300],
+      scrollHeight: 2400,
+      clientHeight: 600,
+      scrollTop: 1800,
+    })
+    const order: string[] = []
+    container.addEventListener('wheel', () => order.push('intent'), true)
+    container.scrollTo = vi.fn(() => order.push('scroll')) as unknown as typeof container.scrollTo
+    expect(jumpToPreviousQuestion()).toBe(true)
+    expect(order).toEqual(['intent', 'scroll'])
+  })
+
+  it('does not announce anything when there is nowhere to go', () => {
+    const { container } = chat({ tops: [0, 200] })
+    const intent = vi.fn()
+    container.addEventListener('wheel', intent, true)
+    expect(jumpToPreviousQuestion()).toBe(false)
+    expect(intent).not.toHaveBeenCalled()
+  })
 })

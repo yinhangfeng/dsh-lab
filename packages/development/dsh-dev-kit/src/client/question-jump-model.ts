@@ -134,6 +134,30 @@ export function readJumpSeat(scroller: HTMLElement): { right: number; bottom: nu
 }
 
 /**
+ * Hand the scrollport back to the reader before a jump writes a new position.
+ *
+ * The Host owns the conversation's scroll position and defends it. While a history page
+ * is landing it retains a paging anchor, and for as long as that anchor is held its scroll
+ * handler ignores the scrollport — it only re-measures — so the retained position is
+ * written back over anything else. The release path is the reading-intent listener the
+ * Host puts on the scroller (`wheel`, `touchstart`, `pointerdown`, `keydown`): a reader
+ * gesture means the reader is taking over, and the anchor is dropped. A jump is exactly
+ * that — the reader asking to be somewhere else — but a `scrollTop` write produces no
+ * gesture, so the Host never learns about it and puts its position back a frame later.
+ *
+ * The announced event carries no delta, so nothing scrolls twice; it only states the
+ * intent. If upstream stops treating a wheel as reading intent, the jump degrades to the
+ * previous behaviour (undone while paging) rather than doing anything unexpected.
+ * @param container - the conversation scrollport the Host owns.
+ */
+export function claimReaderScroll(container: HTMLElement): void {
+  const init: EventInit = { bubbles: true, cancelable: true }
+  const intent =
+    typeof WheelEvent === 'function' ? new WheelEvent('wheel', { ...init, deltaY: 0 }) : new Event('wheel', init)
+  container.dispatchEvent(intent)
+}
+
+/**
  * Move to the previous question in the document, if there is one.
  * @param flash - called with the row that landed, for the caller's confirmation highlight.
  * @returns whether a row was found and scrolled to.
@@ -145,6 +169,9 @@ export function jumpToPreviousQuestion(flash?: (row: HTMLElement) => void): bool
   if (container === null) return false
   const target = pickPreviousQuestion(collectUserRows(root), container)
   if (target === null) return false
+  // Claim the scrollport first: a jump made while the Host still holds a paging anchor is
+  // ignored and reverted, which reads as "the button did nothing".
+  claimReaderScroll(container)
   // The Host aligns a landed turn 24px below the scrollport top; matching it keeps a
   // phone jump indistinguishable from a desktop rail click.
   scrollElementInContainer(target, container, JUMP_OFFSET)
