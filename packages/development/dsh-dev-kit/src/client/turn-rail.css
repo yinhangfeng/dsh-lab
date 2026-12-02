@@ -1,0 +1,30 @@
+/*
+ * The Host's turn rail, held open below its own width threshold.
+ *
+ * The chat view draws the rail inside a slot that declares `container-type: inline-size`
+ * and hides the frame with `@container (width <= 900px) { .frame { display: none } }`. The
+ * frame has no display of its own — `nav` is a block — so restating the block is enough to
+ * put it back; no `!important` is involved, because an attribute selector on the element
+ * (0,1,1) already outranks the build-hashed class (0,1,0) and a container query adds no
+ * specificity of its own.
+ *
+ * The rail is identified by its accessible name rather than its class: the class names are
+ * build-hashed, while the name is the Host's own `chat.turnNavigation.label` copy, listed
+ * here for every locale the Host ships. If upstream rewords it the rule stops matching and
+ * the rail simply returns to its shipped behaviour — a lost override, never a broken
+ * control. The body attribute is set by `turn-rail.ts`, and only while the module is on and
+ * the layout is not the phone one.
+ *
+ * Nothing else about the rail is touched: its width, its placement over the transcript and
+ * its own vertical band all stay as the Host measured them.
+ */
+body[data-dev-kit-turn-rail] nav[aria-label='轮次导航'],
+body[data-dev-kit-turn-rail] nav[aria-label='Turn navigation'],
+body[data-dev-kit-turn-rail] nav[aria-label='ターン移動'],
+body[data-dev-kit-turn-rail] nav[aria-label='Navegación por turnos'],
+body[data-dev-kit-turn-rail] nav[aria-label='Navigation entre les tours'],
+body[data-dev-kit-turn-rail] nav[aria-label='Rundennavigation'],
+body[data-dev-kit-turn-rail] nav[aria-label='Навигация по ходам'],
+body[data-dev-kit-turn-rail] nav[aria-label='Navegação entre turnos'] {
+  display: block;
+}

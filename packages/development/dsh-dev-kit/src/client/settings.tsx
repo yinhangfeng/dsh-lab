@@ -138,6 +138,7 @@ export interface ViewConfig {
   mobileDrawerWidth?: boolean
   mobileSideCardClose?: boolean
   questionJump?: boolean
+  turnRail?: boolean
   sessionOrganization?: boolean
   sessionOrganizationDetails?: boolean
   sessionOrganizationAutomatic?: boolean
@@ -198,6 +199,7 @@ export interface SettingsValues {
   mobileDrawerWidth: boolean
   mobileSideCardClose: boolean
   questionJump: boolean
+  turnRail: boolean
   sidebarDefaultEnabled: boolean
   sidebarDefaultAutoOpen: boolean
   sidebarDefaultTab: string
@@ -310,6 +312,7 @@ export function settingsValues(
     mobileDrawerWidth: config?.mobileDrawerWidth !== false,
     mobileSideCardClose: config?.mobileSideCardClose !== false,
     questionJump: config?.questionJump !== false,
+    turnRail: config?.turnRail !== false,
     // Off by default: expanding the column narrows the conversation, so it is a
     // choice the user makes rather than something an upgrade turns on.
     sidebarDefaultEnabled: config?.sidebarDefault?.enabled === true,
@@ -708,6 +711,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   mobileDrawerWidth: ['mobileDrawerWidth'],
   mobileSideCardClose: ['mobileSideCardClose'],
   questionJump: ['questionJump'],
+  turnRail: ['turnRail'],
   sidebarDefaultEnabled: ['sidebarDefault', 'enabled'],
   sidebarDefaultAutoOpen: ['sidebarDefault', 'autoOpen'],
   sidebarDefaultTab: ['sidebarDefault', 'tab'],
@@ -1395,6 +1399,7 @@ export function DevKitSettings({
     | 'mobileDrawerWidth'
     | 'mobileSideCardClose'
     | 'questionJump'
+    | 'turnRail'
     | 'sidebarDefaultEnabled'
     | 'sidebarDefaultAutoOpen'
     | 'sidebarWidthMemory'
@@ -1836,6 +1841,7 @@ export function DevKitSettings({
         group('question-jump', 'moduleQuestionJump', 'moduleQuestionJumpHelp', [
           check('questionJump', 'moduleEnabled'),
         ]),
+        group('turn-rail', 'moduleTurnRail', 'moduleTurnRailHelp', [check('turnRail', 'moduleEnabled')]),
         group('gwm', 'gwmSettings', 'gwmSettingsHelp', [
           toggle('gwmEnabled', 'moduleEnabled'),
           h(

@@ -62,6 +62,7 @@ import {
 import { SideCardClose } from './mobile-side-card-close.tsx'
 import { PhoneSeat, phoneOptionOn } from './mobile-phone.tsx'
 import { QuestionJumpSeat, questionJumpOn, useQuestionJump } from './question-jump.tsx'
+import { useWideTurnRail } from './turn-rail.ts'
 import { jumpToPreviousQuestion, pickPreviousQuestion, readJumpSeat } from './question-jump-model.ts'
 import { acquireDirectoryLockStore, createDirectoryLockStore } from './directory-lock.ts'
 import { primaryDirectory, resolveLock } from './primary-directory.ts'
@@ -481,6 +482,18 @@ export function createClientPlugin() {
         h(QuestionJumpSeat, { t, form }),
       ),
     )
+    // The Host hides its turn rail once the conversation column drops under 900px, which a
+    // side panel alone is enough to do. This entry draws nothing: it only holds the body
+    // attribute the rail's stylesheet is keyed on, and only while the module is on and the
+    // layout is not the phone one — there the rail is a pointer target, not a thumb one.
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:turn-rail', order: 92, locale: NS }, () => {
+        const narrow = useNarrowLayout()
+        const config = useMenuConfig(form)
+        useWideTurnRail(config.value?.turnRail !== false && !narrow)
+        return null
+      }),
+    )
     ctx.slots.inject('conversation.input.left', () =>
       ctx.slots.register(
         { name: 'conversation.input.left', id: 'dev-kit:quick-commands', order: 10, locale: NS },
@@ -717,6 +730,7 @@ export {
   useQuestionJump,
 } from './question-jump.tsx'
 export { jumpToPreviousQuestion, pickPreviousQuestion, readJumpSeat } from './question-jump-model.ts'
+export { TURN_RAIL_ATTRIBUTE, useWideTurnRail } from './turn-rail.ts'
 export type { OrganizationSecondaryOwnerProps, OrganizationToolbarOwnerProps } from './organization/contracts.ts'
 export {
   ORGANIZATION_SECONDARY,

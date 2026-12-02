@@ -47,6 +47,7 @@ the others:
 | 常用模型 | `modelFavorites` (true) | `modelFavoritesCount` (8; dropdown 3/5/8) |
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
 | Phone previous-question button | `questionJump` (true) | — |
+| Turn rail | `turnRail` (true) | — |
 | Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
 | Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; requires the separately installed native sidebar adapter |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |

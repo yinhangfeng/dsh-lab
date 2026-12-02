@@ -146,6 +146,9 @@ it('registers the original source faces and gives only owned styles, readers and
       'dev-kit:session-directory-menu',
       'dev-kit:phone',
       'dev-kit:question-jump',
+      // Draws nothing: it holds the body attribute that keeps the Host's turn rail on
+      // screen below the chat view's own width threshold.
+      'dev-kit:turn-rail',
     ])
     expect(registrations.get('conversation.composer.dock')!.options).toMatchObject({
       id: 'dev-kit:directory-strip',
