@@ -614,6 +614,42 @@ controls read these defaults; the official New Session control does not. Naming 
 a different blank Session, without overwriting an existing draft. primitives ships no textarea, so
 that local control uses the actual Host Input border, radius and background tokens.
 
+### Choose a category on the New Session page
+
+With Session organization enabled, an available blank Session has a **Category** accessory above
+its resident composer (`conversation.input.dock`). A transparent, owned `conversation.hero.frame`
+layer supplies the public standalone-home marker; embedded occurrences are excluded even when they
+show the same blank Session. It reuses the module's organization and preset controllers, without
+changing the official workspace/preset controls or replacing the composer.
+Native workspace membership determines the category roster; switching workspaces or Sessions never
+carries the previous dialog's selection, apply method or draft-replacement confirmation across.
+A blank already filed through a category's `+` shows that assignment. **Unspecified** removes the
+category through the ordinary manual move; it does not disable the existing automatic rules.
+
+The dialog offers **Category only** (the initial method) and **Category and entry settings**.
+Selecting a category or method only changes the preview. Each field shows its independently resolved
+category value, workspace fallback or Host-default/absent state. Long prompts can be expanded,
+scrolled, selected and copied as plain text. Presets show their name and stable id; a roster that has
+not arrived is not evidence that an id is missing. Missing/broken/default-unavailable presets block
+entry-setting application, while category-only application remains available. No prompt means the
+existing input stays unchanged.
+
+**Apply** writes the exact current blank's revision-checked manual assignment and confirms its
+acknowledgement. Entry settings then use the public strict `remote.agentPresets.select` on that same
+retained Session, never `sessions.create` or navigation to another blank. An unconfigured preset
+resolves to the current read-only roster's unique Host default. A nonempty draft requires explicit
+confirmation before replacing its text; attachments remain. The confirmation is bound to the exact
+Session generation, assignment, resolved configuration and draft revision/content/attachment ids.
+Changes during confirmation or either asynchronous write require review again, not permission to
+overwrite newer input. These actions never send a message.
+
+Closing, switching workspace/Session, beginning a prompt, connection reset, losing template services,
+or disabling organization cancels owned follow-up work. Already acknowledged Host writes are not
+rolled back: a later preset/draft failure explicitly reports the applied category and incomplete
+entry settings. The existing sidebar entry flow remains independent and retains its keep-draft
+policy. Turning off Session organization unregisters this accessory and releases its owned dialog,
+readiness waiters and leases along with the original organization views.
+
 The reserved ungrouped bucket draws no create control: a new Session always belongs to a Workspace, so
 its categories cannot start one.
 

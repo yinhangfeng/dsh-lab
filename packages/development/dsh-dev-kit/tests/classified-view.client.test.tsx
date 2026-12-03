@@ -5,6 +5,8 @@ import { SlotCore, type PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slot
 import type { SidebarWorkspaceViewInjected } from '../src/client/sidebar-shell/index.ts'
 import { BatchPanel } from '../src/client/organization/BatchPanel.tsx'
 import { CompletionButton } from '../src/client/organization/CompletionButton.tsx'
+import { BlankCategoryEntry } from '../src/client/organization/BlankCategoryEntry.tsx'
+import { BLANK_CATEGORY_NS } from '../src/client/organization/blank-category-locale.ts'
 import type { TaskStateController } from '../src/client/organization/task-state-controller.ts'
 import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from '../src/client/organization/batch-locale.ts'
 import type { OrganizationBatchController } from '../src/client/organization/batch-controller.ts'
@@ -46,7 +48,16 @@ afterEach(() => {
 
 type Dispose = () => void
 const INPUT_LEFT = 'conversation.input.left' as const
-type ViewSlot = typeof TAB | typeof BODY | typeof SECONDARY | typeof TOOLBAR | typeof INPUT_LEFT
+const INPUT_DOCK = 'conversation.input.dock' as const
+const HERO_FRAME = 'conversation.hero.frame' as const
+type ViewSlot =
+  | typeof TAB
+  | typeof BODY
+  | typeof SECONDARY
+  | typeof TOOLBAR
+  | typeof INPUT_LEFT
+  | typeof INPUT_DOCK
+  | typeof HERO_FRAME
 interface Descriptor {
   name: ViewSlot
   id?: string
@@ -258,7 +269,7 @@ describe('classified view registration lifetime', () => {
     const mount = harness()
     const host = createForm(snapshot({ sessionOrganization: true }))
     const dispose = registerClassifiedView(mount.ctx, host.form)
-    expect(mount.eventListeners('connection/reset')).toBe(2)
+    expect(mount.eventListeners('connection/reset')).toBe(3)
     mount.emit('connection/reset')
     expect(invalidate).toHaveBeenCalledOnce()
     // A new connection generation is the moment a client can no longer trust its copy of
@@ -297,12 +308,30 @@ describe('classified view registration lifetime', () => {
     mount.unload()
   })
 
+  it('shares the organization and preset controllers with the blank-session accessory and unregisters it on off', () => {
+    const mount = harness([TAB, BODY, INPUT_DOCK, HERO_FRAME])
+    const host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
+    registerClassifiedView(mount.ctx, host.form)
+    const entry = mount.entries.get(INPUT_DOCK)!
+    expect(entry.component).toBe(BlankCategoryEntry)
+    expect(mount.entries.get(HERO_FRAME)?.descriptor).toMatchObject({ id: 'dev-kit:blank-category-scope', order: 20 })
+    expect(entry.descriptor).toMatchObject({ id: 'dev-kit:blank-category', order: 20, locale: BLANK_CATEGORY_NS })
+    const accessory = entry.descriptor.inject!() as { controller: unknown; presets: unknown }
+    const body = mount.entries.get(BODY)!.descriptor.inject!() as { controller: unknown; presets: unknown }
+    expect(accessory.controller).toBe(body.controller)
+    expect(accessory.presets).toBe(body.presets)
+    host.publish(snapshot({ sessionOrganization: false }))
+    expect(mount.entries.has(INPUT_DOCK)).toBe(false)
+    expect(mount.dictionaries.has(BLANK_CATEGORY_NS)).toBe(false)
+    mount.unload()
+  })
+
   it('owns and withdraws the pending composer-left declaration along with classification', () => {
     const mount = harness([TAB, BODY])
     const state = createForm(snapshot<ClassifiedViewConfig>({ sessionOrganization: true }))
     registerClassifiedView(mount.ctx, state.form)
     expect(mount.entries.has(INPUT_LEFT)).toBe(false)
-    expect(mount.waitCount()).toBe(3)
+    expect(mount.waitCount()).toBe(5)
     mount.declare(INPUT_LEFT)
     expect(mount.entries.get(INPUT_LEFT)?.component).toBe(CompletionButton)
     state.publish(snapshot({ sessionOrganization: false }))
@@ -385,12 +414,12 @@ describe('classified view registration lifetime', () => {
     host.publish(snapshot({ sessionOrganization: true }))
     host.publish(snapshot({ sessionOrganization: true }))
     expect(mount.history).toHaveLength(4)
-    expect(mount.waitCount()).toBe(3)
+    expect(mount.waitCount()).toBe(5)
     expect(host.subscribe).toHaveBeenCalledTimes(1)
     dispose()
     dispose()
     mount.unload()
-    expect(mount.localeRelease).toHaveBeenCalledTimes(3)
+    expect(mount.localeRelease).toHaveBeenCalledTimes(4)
     expect(host.listeners.size).toBe(0)
     expect(mount.waitCount()).toBe(0)
     expect(mount.entries.size).toBe(0)
@@ -456,7 +485,7 @@ describe('classified view registration lifetime', () => {
       const mount = harness([])
       const host = createForm(snapshot({ sessionOrganization: true }))
       registerClassifiedView(mount.ctx, host.form)
-      expect(mount.waitCount()).toBe(3)
+      expect(mount.waitCount()).toBe(5)
       expect(mount.entries.size).toBe(0)
       mount.declare(order[0])
       expect(mount.entries.size).toBe(order[0] === BODY ? 3 : 1)
@@ -511,7 +540,7 @@ describe('classified view registration lifetime', () => {
       expect(mount.dictionaries.has(ORGANIZATION_NS)).toBe(false)
       expect(mount.dictionaries.has(ORGANIZATION_BATCH_NS)).toBe(false)
       dispose()
-      expect(mount.localeRelease).toHaveBeenCalledTimes(3)
+      expect(mount.localeRelease).toHaveBeenCalledTimes(4)
     } finally {
       await ctx.fiber.dispose()
     }
@@ -627,7 +656,7 @@ describe('organization toolbar ownership transaction', () => {
       mount.unload()
       expect(host.listeners.size).toBe(0)
       expect(mount.localeRelease.mock.calls.map(([namespace]) => namespace).sort()).toEqual(
-        [NS, ORGANIZATION_NS, ORGANIZATION_BATCH_NS].sort(),
+        [NS, ORGANIZATION_NS, ORGANIZATION_BATCH_NS, BLANK_CATEGORY_NS].sort(),
       )
       expect(mount.dictionaries.get(MAIN_NS)).toBe(MAIN_COPY)
     },

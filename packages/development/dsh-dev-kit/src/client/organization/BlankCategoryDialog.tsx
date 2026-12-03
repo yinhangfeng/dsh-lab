@@ -1,0 +1,400 @@
+import * as React from 'react'
+import { Button, Modal, SegmentedControl, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
+import { SearchableModelPicker, type ModelPickerOption } from './SearchableModelPicker.tsx'
+import type { OrganizationPresetsState } from './presets-controller.ts'
+import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'
+import css from './blank-category-dialog.module.css'
+
+export interface BlankCategorySelection {
+  readonly taskSetId: string | null
+  readonly mode: 'category' | 'template'
+  readonly replaceDraft: boolean
+}
+export type BlankCategoryApplyReason =
+  | 'sessionUnavailable'
+  | 'categoryUnavailable'
+  | 'presetUnavailable'
+  | 'presetFailed'
+  | 'promptFailed'
+  | 'assignmentFailed'
+  | 'draftChanged'
+  | 'configChanged'
+  | 'applyFailed'
+export interface BlankCategoryApplyResult {
+  readonly status: 'applied' | 'confirm-replace' | 'failed' | 'cancelled'
+  readonly reason?: BlankCategoryLocaleKey
+  /** Informational only: the applying owner retains and checks the real draft token. */
+  readonly confirmation?: string
+  /** A later entry-setting failure does not roll back the acknowledged category write. */
+  readonly categoryApplied?: boolean
+}
+export interface BlankCategoryDialogProps {
+  readonly snapshot: OrganizationSnapshot
+  readonly currentTaskSetId: string | null
+  readonly presets: OrganizationPresetsState
+  readonly onRetryPresets: () => void
+  readonly categoryReadFailed?: boolean
+  readonly onRetryCategories?: () => void
+  readonly onApply: (selection: BlankCategorySelection) => Promise<BlankCategoryApplyResult>
+  readonly onClose: () => void
+  readonly t: BlankCategoryTranslate
+}
+
+function entryOf(snapshot: OrganizationSnapshot, taskSetId: string | null) {
+  const group = snapshot.taskSets.find((item) => item.id === taskSetId)
+  return {
+    group,
+    prompt: group?.prompt ?? snapshot.defaults?.prompt,
+    agentPreset: group?.agentPreset ?? snapshot.defaults?.agentPreset,
+  }
+}
+function previewKey(snapshot: OrganizationSnapshot, taskSetId: string | null, mode: BlankCategorySelection['mode']) {
+  const { group, prompt, agentPreset } = entryOf(snapshot, taskSetId)
+  return JSON.stringify([snapshot.workspaceId, taskSetId, mode, group?.id, prompt, agentPreset])
+}
+
+/** Pure UI. The registering owner supplies one scoped snapshot and owns all Session writes. */
+export function BlankCategoryDialog(props: BlankCategoryDialogProps) {
+  // Never let a new Workspace inherit another Workspace's menu choice or replacement confirmation.
+  // The registering owner additionally keys this component by Session identity.
+  return <BlankCategoryDialogBody key={props.snapshot.workspaceId} {...props} />
+}
+
+function BlankCategoryDialogBody({
+  snapshot,
+  currentTaskSetId,
+  presets,
+  onRetryPresets,
+  categoryReadFailed = false,
+  onRetryCategories,
+  onApply,
+  onClose,
+  t,
+}: BlankCategoryDialogProps) {
+  const id = React.useId()
+  const [taskSetId, setTaskSetId] = React.useState<string | null>(currentTaskSetId)
+  const [mode, setMode] = React.useState<BlankCategorySelection['mode']>('category')
+  const [busy, setBusy] = React.useState(false)
+  const [confirmation, setConfirmation] = React.useState<string>()
+  const [notice, setNotice] = React.useState<BlankCategoryLocaleKey>()
+  const [categoryApplied, setCategoryApplied] = React.useState(false)
+  const [expanded, setExpanded] = React.useState(false)
+  const [copyNotice, setCopyNotice] = React.useState<'copied' | 'copyFailed'>()
+  const live = React.useRef(true)
+  const epoch = React.useRef(0)
+  const applying = React.useRef(false)
+  const copying = React.useRef(false)
+  const latest = React.useRef({ snapshot, taskSetId, mode, onApply, onClose })
+  latest.current = { snapshot, taskSetId, mode, onApply, onClose }
+  React.useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+      epoch.current++
+    }
+  }, [])
+
+  const { group, prompt, agentPreset } = entryOf(snapshot, taskSetId)
+  const invalidCategory = taskSetId !== null && group === undefined
+  const classificationOff = snapshot.classificationEnabled === false
+  const key = previewKey(snapshot, taskSetId, mode)
+  const confirming = confirmation === key
+  React.useEffect(() => {
+    setConfirmation(undefined)
+    setExpanded(false)
+    setCopyNotice(undefined)
+  }, [key])
+
+  const options = React.useMemo<readonly ModelPickerOption[]>(() => {
+    const rows: ModelPickerOption[] = [{ id: '', label: t('unspecified') }]
+    for (const item of snapshot.taskSets) {
+      rows.push({ id: item.id, label: item.name, ...(item.description === '' ? {} : { detail: item.description }) })
+    }
+    // A deleted selection is a refusal, not permission to silently apply Unspecified.
+    if (invalidCategory && taskSetId !== null) rows.push({ id: taskSetId, label: taskSetId, disabled: true })
+    return rows
+  }, [snapshot.taskSets, invalidCategory, taskSetId, t])
+
+  const rosterReady = presets.status === 'ready' && presets.available
+  const preset =
+    agentPreset === undefined
+      ? presets.presets.find((item) => item.isDefault)
+      : presets.presets.find((item) => item.id === agentPreset)
+  const presetMissing = rosterReady && agentPreset !== undefined && preset === undefined
+  const presetBroken = rosterReady && preset?.broken !== undefined
+  const presetUsable = rosterReady && preset !== undefined && !presetBroken
+  const disabled =
+    busy || categoryReadFailed || invalidCategory || classificationOff || (mode === 'template' && !presetUsable)
+  const presetCaption = preset?.name ?? preset?.id ?? agentPreset ?? t('presetSourceHost')
+
+  const close = () => {
+    if (!live.current) return
+    live.current = false
+    epoch.current++
+    latest.current.onClose()
+  }
+  const changeCategory = (next: string) => {
+    if (applying.current) return
+    setTaskSetId(next === '' ? null : next)
+    setConfirmation(undefined)
+    setNotice(undefined)
+    setCategoryApplied(false)
+  }
+  const changeMode = (next: BlankCategorySelection['mode']) => {
+    if (applying.current) return
+    setMode(next)
+    setConfirmation(undefined)
+    setNotice(undefined)
+    setCategoryApplied(false)
+  }
+  const apply = async () => {
+    if (!live.current || applying.current || disabled) return
+    applying.current = true
+    setBusy(true)
+    setNotice(undefined)
+    const captured = epoch.current
+    const selection = { taskSetId, mode, replaceDraft: confirming }
+    try {
+      const result = await latest.current.onApply(selection)
+      if (!live.current || epoch.current !== captured) return
+      setCategoryApplied(result.categoryApplied === true)
+      if (result.status === 'applied') close()
+      else if (result.status === 'confirm-replace') {
+        const current = latest.current
+        if (previewKey(current.snapshot, current.taskSetId, current.mode) !== key) {
+          setConfirmation(undefined)
+          setNotice('configChanged')
+        } else {
+          setConfirmation(key)
+          if (result.reason) setNotice(result.reason)
+        }
+      } else if (result.status === 'failed') {
+        setConfirmation(undefined)
+        setNotice(result.reason ?? 'applyFailed')
+      } else setConfirmation(undefined)
+    } catch {
+      if (live.current && epoch.current === captured) {
+        setConfirmation(undefined)
+        setNotice('applyFailed')
+      }
+    } finally {
+      applying.current = false
+      if (live.current && epoch.current === captured) setBusy(false)
+    }
+  }
+  const copy = async () => {
+    if (prompt === undefined || copying.current || !live.current) return
+    copying.current = true
+    const captured = epoch.current
+    const text = prompt
+    try {
+      const copied = await writeClipboard(text)
+      if (
+        live.current &&
+        epoch.current === captured &&
+        entryOf(latest.current.snapshot, latest.current.taskSetId).prompt === text
+      )
+        setCopyNotice(copied ? 'copied' : 'copyFailed')
+    } finally {
+      copying.current = false
+    }
+  }
+  const source = (field: 'prompt' | 'preset', selected: TaskSet | undefined) => {
+    if ((field === 'prompt' ? selected?.prompt : selected?.agentPreset) !== undefined)
+      return t(field === 'prompt' ? 'promptSourceCategory' : 'presetSourceCategory', { name: selected!.name })
+    if ((field === 'prompt' ? snapshot.defaults?.prompt : snapshot.defaults?.agentPreset) !== undefined)
+      return t(field === 'prompt' ? 'promptSourceWorkspace' : 'presetSourceWorkspace')
+    return t(field === 'prompt' ? 'promptSourceNone' : 'presetSourceHost')
+  }
+
+  return (
+    <Modal
+      open
+      title={t('title')}
+      description={t('description')}
+      closeLabel={t('close')}
+      onClose={close}
+      className={css.dialog}
+      contentClassName={css.content}
+      footer={
+        <>
+          <Button onClick={close}>{t('cancel')}</Button>
+          <Button variant="primary" disabled={disabled} onClick={() => void apply()}>
+            {t(busy ? 'applying' : confirming ? 'confirmReplace' : 'apply')}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.body} aria-busy={busy}>
+        {categoryReadFailed && (
+          <div className={css.field}>
+            <p className={css.error} role="alert">
+              {t('readFailed')}
+            </p>
+            {onRetryCategories && (
+              <div>
+                <Button size="sm" variant="outline" disabled={busy} onClick={onRetryCategories}>
+                  {t('retry')}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+        <div className={css.field}>
+          <label htmlFor={`${id}-category`} className={css.label}>
+            {t('category')}
+          </label>
+          <SearchableModelPicker
+            id={`${id}-category`}
+            label={t('trigger')}
+            value={taskSetId ?? ''}
+            options={options}
+            onSelect={changeCategory}
+            disabled={busy || classificationOff}
+            invalid={invalidCategory}
+            searchPlaceholder={t('search')}
+            emptyText={t('empty')}
+          />
+          {taskSetId === null && <p className={css.hint}>{t('unspecifiedHint')}</p>}
+          {invalidCategory && (
+            <p className={css.error} role="alert">
+              {t('categoryUnavailable')}
+            </p>
+          )}
+          {classificationOff && (
+            <p className={css.error} role="alert">
+              {t('classificationOff')}
+            </p>
+          )}
+        </div>
+        <div className={css.field}>
+          <span className={css.label}>{t('mode')}</span>
+          <SegmentedControl
+            id={`${id}-mode`}
+            value={mode}
+            label={t('mode')}
+            options={[
+              { value: 'category', label: t('categoryMode') },
+              { value: 'template', label: t('templateMode') },
+            ]}
+            onChange={changeMode}
+            disabled={busy}
+          />
+          {(['category', 'template'] as const).map((value) => (
+            <div
+              key={value}
+              id={`${id}-mode-${value}-panel`}
+              role="tabpanel"
+              aria-labelledby={`${id}-mode-${value}`}
+              hidden={mode !== value}
+            >
+              <p className={css.hint}>{t(value === 'category' ? 'categoryHint' : 'templateHint')}</p>
+            </div>
+          ))}
+        </div>
+        <section className={css.preview} aria-labelledby={`${id}-preview`}>
+          <div className={css.previewHeading}>
+            <h3 id={`${id}-preview`} className={css.label}>
+              {t('preview')}
+            </h3>
+            {mode === 'category' && <p className={css.hint}>{t('previewOnly')}</p>}
+          </div>
+          <section className={css.previewField} aria-labelledby={`${id}-prompt-label`}>
+            <div className={css.previewLabel}>
+              <h4 id={`${id}-prompt-label`} className={css.label}>
+                {t('prompt')}
+              </h4>
+              <span className={css.source}>{source('prompt', group)}</span>
+            </div>
+            {prompt === undefined ? (
+              <p className={css.hint}>{t('promptNone')}</p>
+            ) : (
+              <>
+                <pre
+                  id={`${id}-prompt`}
+                  className={expanded ? css.fullPrompt : css.prompt}
+                  tabIndex={expanded ? 0 : undefined}
+                  aria-label={t('promptFull')}
+                >
+                  {expanded ? prompt : prompt.length > 240 ? `${Array.from(prompt).slice(0, 240).join('')}…` : prompt}
+                </pre>
+                <div className={css.promptActions}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={expanded}
+                    aria-controls={`${id}-prompt`}
+                    onClick={() => setExpanded((value) => !value)}
+                  >
+                    {t(expanded ? 'collapsePrompt' : 'expandPrompt')}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void copy()}>
+                    {t('copyPrompt')}
+                  </Button>
+                </div>
+                {copyNotice && (
+                  <p className={css.hint} role="status">
+                    {t(copyNotice)}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+          <section className={css.previewField} aria-labelledby={`${id}-preset-label`}>
+            <div className={css.previewLabel}>
+              <h4 id={`${id}-preset-label`} className={css.label}>
+                {t('preset')}
+              </h4>
+              <span className={css.source}>{source('preset', group)}</span>
+            </div>
+            <p className={css.presetName}>
+              <span>{presetCaption}</span>
+              {preset?.isDefault && <span className={css.source}>{t('presetDefault')}</span>}
+            </p>
+            {preset?.name !== undefined && <p className={css.source}>{preset.id}</p>}
+            {presetMissing && <p className={css.error}>{t('presetMissing', { name: agentPreset! })}</p>}
+            {presetBroken && <p className={css.error}>{t('presetBroken', { reason: preset!.broken! })}</p>}
+            {rosterReady && preset === undefined && agentPreset === undefined && (
+              <p className={css.error}>{t('presetUnavailable')}</p>
+            )}
+            {presets.status === 'loading' && (
+              <p className={css.hint} role="status">
+                {t('presetsLoading')}
+              </p>
+            )}
+            {presets.status === 'idle' && <p className={css.hint}>{t('presetUnverified')}</p>}
+            {presets.status === 'unavailable' && <p className={css.hint}>{t('presetsUnavailable')}</p>}
+            {presets.status === 'failed' && <p className={css.error}>{t('presetsReadFailed')}</p>}
+            {presets.status === 'failed' && (
+              <div>
+                <Button size="sm" variant="outline" disabled={busy} onClick={onRetryPresets}>
+                  {t('retry')}
+                </Button>
+              </div>
+            )}
+          </section>
+        </section>
+        {confirming && (
+          <section className={css.confirmation} aria-labelledby={`${id}-confirmation`}>
+            <h3 id={`${id}-confirmation`} className={css.label}>
+              {t('confirmTitle')}
+            </h3>
+            <p className={css.hint}>{t('confirmHint')}</p>
+          </section>
+        )}
+        {notice && (
+          <p className={css.error} role="alert">
+            {categoryApplied && <>{t('categoryAlreadyApplied')} </>}
+            {t(notice)}
+          </p>
+        )}
+        {categoryApplied && !notice && (
+          <p className={css.hint} role="status">
+            {t('categoryAlreadyApplied')}
+          </p>
+        )}
+      </div>
+    </Modal>
+  )
+}

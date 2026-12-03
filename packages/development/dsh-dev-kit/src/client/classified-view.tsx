@@ -29,6 +29,7 @@ import { createOrganizationBatchController, organizationBatchUrl } from './organ
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
 import { createOrganizationPresetsController, organizationPresetsUrl } from './organization/presets-controller.ts'
 import { startCategorySession } from './organization/start-category-session.ts'
+import { registerBlankCategoryEntry } from './organization/register-blank-category.ts'
 import { connectEntrySession } from './organization/connect-entry-session.ts'
 import { entryOutcome } from './organization/entry-template.ts'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -346,6 +347,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     }
   }
   try {
+    own(() => registerBlankCategoryEntry(ctx, { controller, presets }))
     own(() =>
       ctx.slots.inject(CLASSIFIED_VIEW_BODY, () =>
         guarded(() => {

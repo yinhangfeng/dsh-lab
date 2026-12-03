@@ -1,0 +1,129 @@
+/* One quiet transaction dialog: controls first, per-field provenance next. The Host owns
+   palette, typography, menu material, focus, overlay spacing and all control geometry. */
+.dialog.dialog {
+  width: min(560px, 100%);
+  max-height: 100%;
+}
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.label {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-weight: 500;
+}
+.hint,
+.source {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.error {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+}
+.previewHeading,
+.previewField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.previewLabel {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.prompt,
+.fullPrompt {
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.prompt {
+  max-height: 7.5em;
+  overflow: hidden;
+}
+.fullPrompt {
+  max-height: min(260px, 40vh);
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.fullPrompt:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: 2px;
+}
+.promptActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.presetName {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+}
+@media (max-width: 480px) {
+  .body {
+    gap: 14px;
+  }
+  .previewLabel {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

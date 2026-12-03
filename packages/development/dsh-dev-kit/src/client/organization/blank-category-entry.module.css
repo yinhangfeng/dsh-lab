@@ -1,0 +1,35 @@
+/* A quiet accessory row between the native workspace controls and resident composer. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: stretch;
+  min-width: 0;
+  padding-inline: 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+.trigger {
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.caption {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hint {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .row {
+    flex-wrap: wrap;
+  }
+  .trigger {
+    min-height: 36px;
+  }
+}

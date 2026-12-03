@@ -348,6 +348,7 @@ it('uses the published SlotRegistry/Core renderer for catalog inject, locale and
       'plugin.dev-kit-classified-view',
       'plugin.dev-kit-organization',
       'plugin.dev-kit-organization-batch',
+      'plugin.dev-kit-blank-category',
     ])
     for (const [namespace] of locale.register.mock.calls)
       expect(localeRelease.mock.calls.filter(([released]) => released === namespace)).toHaveLength(1)

@@ -126,6 +126,14 @@ export function hookDriver() {
   }
   const react = {
     createElement,
+    // Module evaluation creates the blank-home marker. Context propagation itself is
+    // covered by real React/DOM tests, not by this deterministic hook-only driver.
+    createContext<T>(value: T) {
+      return { defaultValue: value, Provider: Symbol('Context.Provider') }
+    },
+    useContext<T>(context: { defaultValue: T }): T {
+      return context.defaultValue
+    },
     useState: state,
     useReducer(reducer: any, initial: any, init: any) {
       const index = cursor++
