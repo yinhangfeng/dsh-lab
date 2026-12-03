@@ -250,6 +250,10 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     document,
   })
   cleanups.push(states.dispose)
+  // The Host owns these states, so a new connection generation is the one moment the
+  // client knows its copy may predate the wire; the five-second poll alone would leave
+  // the markers stale until its next tick, after the list has already resynced.
+  cleanups.push(ctx.on('connection/reset', () => states.refresh()))
   const batchController = createOrganizationBatchController({
     url: () => organizationBatchUrl(organizationURL()),
     fetch: (...args) => window.fetch(...args),

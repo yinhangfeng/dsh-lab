@@ -11,6 +11,7 @@ import type { OrganizationBatchController } from '../src/client/organization/bat
 import * as batchControllers from '../src/client/organization/batch-controller.ts'
 import * as organizationControllers from '../src/client/organization/controller.ts'
 import * as presetControllers from '../src/client/organization/presets-controller.ts'
+import * as taskStateControllers from '../src/client/organization/task-state-controller.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -241,23 +242,34 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
 }
 
 describe('classified view registration lifetime', () => {
-  it('invalidates the preset catalog on reset and unregisters that listener with its owner', () => {
-    const make = presetControllers.createOrganizationPresetsController
+  it('repulls presets and Host task states on reset and unregisters both listeners with their owner', () => {
+    const makePresets = presetControllers.createOrganizationPresetsController
     const invalidate = vi.fn()
     vi.spyOn(presetControllers, 'createOrganizationPresetsController').mockImplementation((options) => ({
-      ...make(options),
+      ...makePresets(options),
       invalidate,
+    }))
+    const makeStates = taskStateControllers.createTaskStateController
+    const refresh = vi.fn()
+    vi.spyOn(taskStateControllers, 'createTaskStateController').mockImplementation((options) => ({
+      ...makeStates(options),
+      refresh,
     }))
     const mount = harness()
     const host = createForm(snapshot({ sessionOrganization: true }))
     const dispose = registerClassifiedView(mount.ctx, host.form)
-    expect(mount.eventListeners('connection/reset')).toBe(1)
+    expect(mount.eventListeners('connection/reset')).toBe(2)
     mount.emit('connection/reset')
     expect(invalidate).toHaveBeenCalledOnce()
+    // A new connection generation is the moment a client can no longer trust its copy of
+    // the Host-owned markers; waiting for the five-second poll leaves them stale while the
+    // Session list has already resynced.
+    expect(refresh).toHaveBeenCalledOnce()
     dispose()
     expect(mount.eventListeners('connection/reset')).toBe(0)
     mount.emit('connection/reset')
     expect(invalidate).toHaveBeenCalledOnce()
+    expect(refresh).toHaveBeenCalledOnce()
     mount.unload()
   })
 
