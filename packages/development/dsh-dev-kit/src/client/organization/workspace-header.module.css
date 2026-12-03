@@ -15,6 +15,28 @@
   color: var(--dsw-alias-label-primary);
   font: inherit;
 }
+/* Half-row insert marker for Workspace reordering: the same 2px rule the native browser draws
+   between rows. It has to live in this stylesheet — the Workspace row owns this `.header`
+   class, so the copy in the list's stylesheet never matched it and the line never rendered.
+   Like the category band it must not restate `position`: the row is sticky, so `relative`
+   would drop the sticky offset the moment the marker appeared and slide the row out from
+   under the pointer, cancelling the drop. Sticky is already a containing block. */
+.header[data-drop-edge]::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  background: var(--dsw-alias-state-business-primary);
+}
+.header[data-drop-edge='before']::after {
+  top: -1px;
+}
+.header[data-drop-edge='after']::after {
+  bottom: -1px;
+}
 .row {
   display: flex;
   align-items: center;

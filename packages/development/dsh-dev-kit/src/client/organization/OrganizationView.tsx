@@ -1434,13 +1434,17 @@ function OrganizationList({
     })
   }
   /**
-   * A category header accepts two payloads: another category (reorder) or a Session (move
-   * into this category). The pointer's half decides where a dragged category lands.
+   * A category header accepts a dragged Session (move into this category). Reordering the
+   * categories themselves belongs to the whole section: a header is only 32px of a category
+   * that may be hundreds of pixels tall, so aiming at it was the difference between the drop
+   * landing and silently doing nothing.
    */
   const categoryHeaderDrag = (taskSetId: string | null, foldedId: string) => {
     const key = `category:${taskSetId ?? 'uncategorized'}`
-    const marker =
-      dropTarget?.key === key && drag !== undefined && drag.id !== (taskSetId ?? '') ? dropTarget.edge : undefined
+    // A Session landing on a header always appends, so the header carries the Session's
+    // marker. The reserved bucket has no section of its own to reorder, so this is its only
+    // marker — including for the drags it can never take part in.
+    const marker = dropTarget?.key === key && drag?.kind === 'session' ? dropTarget.edge : undefined
     return {
       ...(marker === undefined ? {} : { dropEdge: marker }),
       draggable: !disabled && !!snapshot && taskSetId !== null,
@@ -1461,29 +1465,27 @@ function OrganizationList({
             onDragEnd: clearDrag,
           }),
       onDragOver: (event: React.DragEvent<HTMLElement>) => {
-        if (disabled || dragRef.current === undefined) return
+        // Sessions only; a dragged category is handled by the section that owns this header.
+        if (disabled || dragRef.current?.kind !== 'session') return
         if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-        setDropTarget({ key, edge: organizationDropEdge(rect, event.clientY) })
+        const edge = organizationDropEdge(rect, event.clientY)
+        setDropTarget((current) => (current?.key === key && current.edge === edge ? current : { key, edge }))
         // A dragged Session resting here opens this one category; the pointer can then pick
         // a position inside it instead of being limited to the header.
-        if (dragRef.current?.kind === 'session') scheduleSpringOpen(foldedId, foldedIds.has(foldedId))
+        scheduleSpringOpen(foldedId, foldedIds.has(foldedId))
       },
       onDrop: (event: React.DragEvent<HTMLElement>) => {
+        // Leave category payloads to the section's handler below: this one clears the drag.
+        if (dragRef.current?.kind !== 'session') return
         event.preventDefault()
         const payload = readOrganizationDrag(event.dataTransfer.getData(ORGANIZATION_DRAG_MIME), workspaceId)
         const local = dragRef.current
         const admitted = payload !== undefined && payload.id === local?.id && payload.kind === local?.kind && !disabled
-        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-        const edge = organizationDropEdge(rect, event.clientY)
         clearDrag()
         if (!admitted || payload === undefined) return
-        if (payload.kind === 'category') {
-          dropOnCategory(payload.id, taskSetId ?? '', edge)
-          return
-        }
         if (payload.kind !== 'session') return
         const row = rows.find((item) => item.summary.id === payload.id)
         if (row === undefined) return
@@ -1509,6 +1511,41 @@ function OrganizationList({
           name: rowLabel(row),
           group: groupLabel(destination),
         })
+      },
+    }
+  }
+  /**
+   * The whole category is the reorder target, not just its 32px header. The pointer's half
+   * of the section decides the side, and the marker renders on the section's own edges, so
+   * the line appears where the category would land instead of under a header far from it.
+   */
+  const categorySectionDrag = (taskSetId: string | null) => {
+    if (taskSetId === null) return {}
+    const key = `category:${taskSetId}`
+    const marker =
+      dropTarget?.key === key && drag?.kind === 'category' && drag.id !== taskSetId ? dropTarget.edge : undefined
+    return {
+      ...(marker === undefined ? {} : { 'data-drop-edge': marker }),
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        if (disabled || dragRef.current?.kind !== 'category') return
+        if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        const edge = organizationDropEdge(rect, event.clientY)
+        setDropTarget((current) => (current?.key === key && current.edge === edge ? current : { key, edge }))
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => {
+        if (dragRef.current?.kind !== 'category') return
+        event.preventDefault()
+        const payload = readOrganizationDrag(event.dataTransfer.getData(ORGANIZATION_DRAG_MIME), workspaceId)
+        const admitted =
+          payload !== undefined && payload.kind === 'category' && payload.id === dragRef.current?.id && !disabled
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+        const edge = organizationDropEdge(rect, event.clientY)
+        clearDrag()
+        if (!admitted || payload === undefined) return
+        dropOnCategory(payload.id, taskSetId, edge)
       },
     }
   }
@@ -1600,6 +1637,9 @@ function OrganizationList({
       },
       onDragLeave: () => setDropTarget((current) => (current?.key === key ? undefined : current)),
       onDrop: (event: React.DragEvent) => {
+        // A dragged category belongs to the section: claiming the drop here would stop it
+        // before the category handler ever sees it.
+        if (dragRef.current?.kind !== 'session') return
         if (!event.dataTransfer.types.includes(ORGANIZATION_DRAG_MIME)) return
         event.preventDefault()
         event.stopPropagation()
@@ -2009,6 +2049,7 @@ function OrganizationList({
                       data-drop-group={
                         drag?.kind === 'session' && groupOf(drag.id) !== (group?.id ?? null) ? '' : undefined
                       }
+                      {...categorySectionDrag(group?.id ?? null)}
                     >
                       <GroupHeader
                         name={name}

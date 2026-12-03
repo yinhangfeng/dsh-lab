@@ -234,6 +234,40 @@ describe('workspace hierarchy stylesheet contracts', () => {
     expect(rule(organizationStyles, 'scroller')).toMatch(/max-height:\s*100cqh/)
   })
 
+  it('draws the insert marker on the category section without unseating the sticky header', () => {
+    // The whole category is the reorder target: a 32px header inside a category hundreds of
+    // pixels tall made the drop depend on hitting the band exactly. The line therefore hangs
+    // off the section, which is the positioned box.
+    expect(rule(organizationStyles, 'group')).toMatch(/position:\s*relative/)
+    expect(organizationStyles).toMatch(/\.group\[data-drop-edge\]::after/)
+    expect(organizationStyles).toMatch(/\.group\[data-drop-edge='before'\]::after/)
+    expect(organizationStyles).toMatch(/\.group\[data-drop-edge='after'\]::after/)
+    // Both headers are sticky. Restating `position` on the drop target used to drop the
+    // sticky offset the moment the marker appeared, so the header slid out from under the
+    // pointer, the marker cleared, the header snapped back and the drop was never allowed.
+    expect(rule(organizationStyles, 'groupHeader')).toMatch(/position:\s*sticky/)
+    const markerRules = [...organizationStyles.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .map((match) => ({ selector: match[1] ?? '', body: match[2] ?? '' }))
+      .filter((block) => /\.groupHeader\[data-drop-edge\]/u.test(block.selector) && !/::after/u.test(block.selector))
+    expect(markerRules.filter((block) => /position:/u.test(block.body))).toEqual([])
+  })
+
+  it('draws the Workspace insert marker from the stylesheet that owns the row class', () => {
+    // A stylesheet only styles the classes it declares: the Workspace row's `.header` lives
+    // here, so a marker rule parked in the list's stylesheet matched nothing and the line
+    // never rendered, leaving Workspace drags with no feedback at all.
+    expect(rule(workspaceStyles, 'header')).toMatch(/position:\s*sticky/)
+    expect(workspaceStyles).toMatch(/\.header\[data-drop-edge\]::after/)
+    expect(workspaceStyles).toMatch(/\.header\[data-drop-edge='before'\]::after/)
+    expect(workspaceStyles).toMatch(/\.header\[data-drop-edge='after'\]::after/)
+    // Same trap as the category band: the row is sticky, so the marker may not restate it.
+    expect(organizationStyles).not.toMatch(/\.header\[data-drop-edge\]/)
+    const markerRules = [...workspaceStyles.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .map((match) => ({ selector: match[1] ?? '', body: match[2] ?? '' }))
+      .filter((block) => /\.header\[data-drop-edge\]/u.test(block.selector) && !/::after/u.test(block.selector))
+    expect(markerRules).toEqual([])
+  })
+
   it('resolves every class the view names, and stacks each dialog field under its label', () => {
     // `css.missing` is undefined at runtime: the element renders unstyled instead of
     // failing, so only an explicit contract keeps a renamed selector from going silent.

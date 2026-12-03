@@ -19,8 +19,8 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { OrganizationBodyProps } from './contracts.ts'
-import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import type { OrganizationDropEdge } from './drag.ts'
+import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import css from './organization.module.css'
 
 export interface GroupHeaderProps {
@@ -34,7 +34,7 @@ export interface GroupHeaderProps {
   readonly disabled: boolean
   readonly canMoveEarlier: boolean
   readonly canMoveLater: boolean
-  /** Where a dragged category would land relative to this header. */
+  /** Where a Session dropped on this header would land; the category's own marker is on its section. */
   readonly dropEdge?: OrganizationDropEdge | undefined
   readonly draggable: boolean
   readonly onDragStart?: ((event: DragEvent<HTMLElement>) => void) | undefined

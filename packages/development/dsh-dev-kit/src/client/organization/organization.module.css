@@ -423,14 +423,18 @@
   outline-offset: 2px;
 }
 
-/* Half-row insert marker for category and Workspace reordering: the same 2px rule the
-   native browser draws between rows, above or below the target header. */
-.groupHeader[data-drop-edge],
-.header[data-drop-edge] {
-  position: relative;
-}
-.groupHeader[data-drop-edge]::after,
-.header[data-drop-edge]::after {
+/* Half-row insert marker, the same 2px rule the native browser draws between rows, above or
+   below the target. Two targets draw it: a dragged category marks the whole section (aiming
+   at a 32px header inside a category hundreds of pixels tall was the difference between the
+   drop landing and silently doing nothing), while a dragged Session marks the header it is
+   about to join — including the reserved bucket, which has no section of its own.
+   Neither rule may restate `position`: both boxes are sticky, so switching one to `relative`
+   drops the sticky offset the instant the marker appears, slides it out from under the
+   pointer, clears the marker, snaps back, and repeats — the drop is then never allowed and
+   releasing does nothing. The Workspace row draws the same rule from its own stylesheet,
+   because it owns a `.header` class this module cannot reach. */
+.group[data-drop-edge]::after,
+.groupHeader[data-drop-edge]::after {
   content: '';
   position: absolute;
   z-index: 2;
@@ -440,12 +444,19 @@
   pointer-events: none;
   background: var(--dsw-alias-state-business-primary);
 }
-.groupHeader[data-drop-edge='before']::after,
-.header[data-drop-edge='before']::after {
+/* The section marker mirrors the band's inline span — the header reaches 4px past the content
+   edge on the left and keeps the scrollbar gutter on the right — so the category line and the
+   Workspace line end on the same two pixels instead of the section's line sitting 4px in. */
+.group[data-drop-edge]::after {
+  left: -4px;
+  right: calc(2px - var(--dsh-sidebar-inline-padding, 8px));
+}
+.group[data-drop-edge='before']::after,
+.groupHeader[data-drop-edge='before']::after {
   top: -1px;
 }
-.groupHeader[data-drop-edge='after']::after,
-.header[data-drop-edge='after']::after {
+.group[data-drop-edge='after']::after,
+.groupHeader[data-drop-edge='after']::after {
   bottom: -1px;
 }
 .disclosure {

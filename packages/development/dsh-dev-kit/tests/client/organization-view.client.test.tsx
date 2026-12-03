@@ -2447,6 +2447,85 @@ describe('owned classified source adapter UI', () => {
     expect(h.c.mutate).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'reorder', taskSetIds: ['h', 'g'] }))
   })
 
+  it('takes the whole category as the reorder target and reads the pointer half on the section', async () => {
+    // A category is often hundreds of pixels tall, so releasing anywhere inside it has to
+    // mean the same thing as releasing on its header; otherwise the drop depends on aim.
+    const h = harness()
+    mount(h.props)
+    const { dataTransfer, values } = dragData()
+    const first = document.querySelector('[data-task-set-id="g"] header') as HTMLElement
+    const target = document.querySelector('[data-task-set-id="h"]') as HTMLElement
+    // jsdom reports a zero-height rect, so `organizationDropEdge` would answer "after" for
+    // any pointer and the assertion below would prove nothing. Give the section a real box.
+    target.getBoundingClientRect = () => ({
+      top: 100,
+      height: 80,
+      bottom: 180,
+      left: 0,
+      right: 200,
+      width: 200,
+      x: 0,
+      y: 100,
+      toJSON: () => ({}),
+    })
+    const body = target.querySelector('li[data-row-key]') ?? target
+    fireEvent(first, dragEvent('dragstart', dataTransfer))
+    expect(JSON.parse(values.get(ORGANIZATION_DRAG_MIME)!)).toEqual({ kind: 'category', id: 'g', workspaceId: 'ws' })
+    // Upper half asks for "before" on the section, not on the header it is drawn on.
+    fireEvent(body, dragEvent('dragover', dataTransfer, 110))
+    expect(target.getAttribute('data-drop-edge')).toBe('before')
+    expect(target.querySelector('header')?.hasAttribute('data-drop-edge')).toBe(false)
+    // Lower half asks for "after", so the marker really follows the pointer.
+    fireEvent(body, dragEvent('dragover', dataTransfer, 170))
+    expect(target.getAttribute('data-drop-edge')).toBe('after')
+    fireEvent(body, dragEvent('drop', dataTransfer, 170))
+    await flush()
+    expect(h.c.mutate).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'reorder', taskSetIds: ['h', 'g'] }))
+  })
+
+  it('marks the header a dragged Session is about to join, including the reserved bucket', async () => {
+    // Sessions only ever append to a category, so their marker belongs on the header. The
+    // ungrouped bucket owns no section, so without this its drop has no feedback at all.
+    const h = harness()
+    mount(h.props)
+    const { dataTransfer } = dragData()
+    const row = document.querySelector('[data-session-id="b"]') as HTMLElement
+    const bucket = document.querySelector('section[data-task-set-id=""] header') as HTMLElement
+    bucket.getBoundingClientRect = () => ({
+      top: 100,
+      height: 32,
+      bottom: 132,
+      left: 0,
+      right: 200,
+      width: 200,
+      x: 0,
+      y: 100,
+      toJSON: () => ({}),
+    })
+    fireEvent(row, dragEvent('dragstart', dataTransfer))
+    // Midpoint of that box is 116, so 105 is the upper half.
+    fireEvent(bucket, dragEvent('dragover', dataTransfer, 105))
+    expect(bucket.getAttribute('data-drop-edge')).toBe('before')
+    // A Session only ever appends, so a named category's section must not advertise a
+    // before/after position: the marker belongs on the header it joins.
+    const named = document.querySelector('section[data-task-set-id="g"]') as HTMLElement
+    const namedHeader = named.querySelector('header') as HTMLElement
+    namedHeader.getBoundingClientRect = () => ({
+      top: 200,
+      height: 32,
+      bottom: 232,
+      left: 0,
+      right: 200,
+      width: 200,
+      x: 0,
+      y: 200,
+      toJSON: () => ({}),
+    })
+    fireEvent(namedHeader, dragEvent('dragover', dataTransfer, 210))
+    expect(namedHeader.getAttribute('data-drop-edge')).toBe('before')
+    expect(named.hasAttribute('data-drop-edge')).toBe(false)
+  })
+
   it('reorders workspaces through the public registry service', async () => {
     const h = harness()
     mount(h.props)
