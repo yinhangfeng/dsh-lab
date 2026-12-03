@@ -1,9 +1,19 @@
-import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
+import { reclassifyRequest, subscribeReclassify } from '../organization/reclassify-request.ts'
 import { isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SidebarSectionOwnerProps } from './contract/slots.ts'
 import type { BrowserViewsSnapshot } from './view-model.ts'
-import { NATIVE_VIEW } from './view-model.ts'
+import { CLASSIFIED_VIEW, NATIVE_VIEW } from './view-model.ts'
 import { createScrollerBroker } from './scroller-broker.ts'
 import type { ScrollHandoff } from './scroll-handoff.ts'
 import css from './BrowserViewsFrame.module.css'
@@ -76,6 +86,13 @@ export function BrowserViewsFrame({
   const [broker] = useState(() => createScrollerBroker(scrollHandoff.useSectionScroller().bindScrollerRef))
   const pending = useRef<number | undefined>(undefined)
   const active = wide ? views.active : NATIVE_VIEW
+  const reclassify = useSyncExternalStore(subscribeReclassify, reclassifyRequest, () => undefined)
+  const categoriesAvailable = views.tabs.some((tab) => tab.id === CLASSIFIED_VIEW && tab.available)
+  useEffect(() => {
+    // This explicit DevKit menu action opens the category editor. It never replaces
+    // the native browser or changes its search, rows or ordering.
+    if (reclassify && wide && categoriesAvailable && active !== CLASSIFIED_VIEW) selectView(CLASSIFIED_VIEW)
+  }, [reclassify, wide, categoriesAvailable, active, selectView])
   useLayoutEffect(() => {
     broker.activate(active)
   }, [active, broker])

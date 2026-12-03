@@ -59,6 +59,42 @@
   font-size: 14px;
   line-height: 20px;
 }
+/* The flat list spends one quiet line on category, never a path or another status. */
+.withCategory {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  grid-template-rows: 20px 16px;
+  height: 48px;
+  padding-block: 6px;
+}
+.withCategory > .slot {
+  grid-column: 1;
+  grid-row: 1;
+}
+.withCategory > .title {
+  grid-column: 2;
+  grid-row: 1;
+}
+.withCategory > .rowResting {
+  grid-column: 3;
+  grid-row: 1;
+}
+.withCategory > .rowActions {
+  grid-column: 4;
+  grid-row: 1;
+}
+.category {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  min-width: 0;
+  margin-inline-start: var(--dsh-sidebar-label-gap);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
 .title[data-scrolled] {
   mask-image: linear-gradient(to right, transparent, #000 12px);
 }
@@ -129,6 +165,9 @@
   display: none;
   align-items: center;
   gap: 13px;
+}
+.menuTrigger {
+  display: contents;
 }
 .iconButton {
   flex: none;

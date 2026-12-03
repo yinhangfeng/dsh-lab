@@ -126,7 +126,7 @@ export interface OrganizationViewInjected {
       ) => Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }>)
     | undefined
   readonly rememberMenu: (target: ContextMenuTarget) => void
-  readonly closeOwnedMenu: () => void
+  readonly closeOwnedMenu: (expectedTarget?: ContextMenuTarget) => void
   /**
    * Resolve the shared `workspace` menu contributions without opening the shared popup, so
    * this tab shows the official rename and delete next to its own category actions. Absent

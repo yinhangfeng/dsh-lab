@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { createOrganizationController, organizationUrl } from './organization/controller.ts'
 import { browserStorage } from './sidebar-default.ts'
 import { createTaskStateController, organizationStateUrl } from './organization/task-state-controller.ts'
-import { OrganizationBody, OrganizationSecondary } from './organization/OrganizationView.tsx'
+import { AttentionBody, OrganizationBody, OrganizationSecondary } from './organization/OrganizationView.tsx'
 import {
   ORGANIZATION_SECONDARY,
   ORGANIZATION_SECONDARY_DEFAULT,
@@ -45,12 +45,14 @@ export {
 
 /** The adapter reserves native; the extension's tab id and keyed body use this id. */
 export const CLASSIFIED_VIEW_ID = 'dev-kit:classified'
+export const ATTENTION_VIEW_ID = 'dev-kit:attention'
 export const CLASSIFIED_VIEW_TAB = 'sidebar.workspaces.view.tab'
 export const CLASSIFIED_VIEW_BODY = 'sidebar.workspaces.view'
 export const CLASSIFIED_VIEW_NS = 'plugin.dev-kit-classified-view'
 
 const en = {
   tab: 'Classified',
+  attentionTab: 'Needs attention',
   title: 'Classification prototype',
   description: 'Session organization will be connected in a later stage.',
   boundary: 'This is an empty view. No sessions are read, classified or changed.',
@@ -60,6 +62,7 @@ export const CLASSIFIED_VIEW_COPY = {
   en,
   zh: {
     tab: '分类',
+    attentionTab: '待处理',
     title: '分类整理原型，后续接入',
     description: '会话分类整理将在后续阶段接入。',
     boundary: '当前仅为空视图，不读取、分类或修改任何会话。',
@@ -289,7 +292,8 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     subscribe: (listener: () => void): Dispose => ctx.slots.subscribe('workspace.picker.directoryFlow', listener),
   }
   let ownedMenu: Parameters<typeof ctx.contextMenus.open>[0] | undefined
-  const closeOwnedMenu = (): void => {
+  const closeOwnedMenu = (expectedTarget?: Parameters<typeof ctx.contextMenus.open>[0]): void => {
+    if (expectedTarget !== undefined && expectedTarget !== ownedMenu) return
     if (ownedMenu && contextMenus.active.getSnapshot() === ownedMenu) contextMenus.close()
     ownedMenu = undefined
   }
@@ -351,148 +355,158 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     own(() =>
       ctx.slots.inject(CLASSIFIED_VIEW_BODY, () =>
         guarded(() => {
-          const releaseBody = ctx.slots.register(
-            {
-              name: CLASSIFIED_VIEW_BODY,
-              key: CLASSIFIED_VIEW_ID,
-              locale: ORGANIZATION_NS,
-              children: {
-                [ORGANIZATION_SECONDARY]: { kind: 'list', scope: 'root' },
-                [ORGANIZATION_TOOLBAR]: { kind: 'list', scope: 'root' },
-              },
-              inject: () => ({
-                controller,
-                states,
-                presets,
-                hooks: { details: detailsSource, workspaceAddAvailable },
-                closeOwnedMenu,
-                resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
-                  contextMenus.resolve(target),
-                rememberMenu: (target: Parameters<typeof ctx.contextMenus.open>[0]) => {
-                  ownedMenu = target
-                },
-                onOpenSession: (sessionId: string) => {
-                  supersedeCreation()
-                  ctx.uiWorkspace.openSession(sessionId as Parameters<typeof ctx.uiWorkspace.openSession>[0])
-                },
-                onReportWaiting: (sessionId: string, waiting: boolean) => {
-                  void states.reportWaiting(sessionId, waiting)
-                },
-                onViewSession: (sessionId: string) => {
-                  void states.view(sessionId)
-                },
-                // A Session title is the one Session write this view performs. It takes the
-                // same binding the official title double-click uses, so a rename made here
-                // and one made in the native list are indistinguishable to the Host.
-                ...(renameRuntime
-                  ? {
-                      onRenameSession: async (sessionId: string, title: string) => {
-                        const result = await renameRuntime.using(
-                          sessionId as Parameters<ISessions['using']>[0],
-                          { source: 'workspaceOperation' },
-                          (reference) => reference.binding.session.rename(title),
-                        )
-                        if (!result.ok) throw new Error(result.error.message)
-                      },
-                      // Session content search, the same call the official browser makes.
-                      // The classified list keeps its own grouping, so it takes the ids and
-                      // the Host's bound rather than the flat result rows.
-                      // The native row's hover actions, through the same public Workspace
-                      // service its slot entries call. A Host refusal for running work is
-                      // reported as `busy` so the view can ask before stopping anything.
-                      onArchiveSession: async (sessionId: string) => {
-                        try {
-                          await ctx.uiWorkspace.archiveSession(
-                            sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
-                          )
-                          return 'archived' as const
-                        } catch (reason) {
-                          if (archiveRefusal(reason)) return 'busy' as const
-                          console.warn('session archive rejected:', reason)
-                          return 'failed' as const
-                        }
-                      },
-                      onStopAndArchiveSession: async (sessionId: string) => {
-                        try {
-                          await ctx.uiWorkspace.archiveSession(
-                            sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
-                            { stopActivity: true },
-                          )
-                          return true
-                        } catch (reason) {
-                          console.warn('session archive rejected:', reason)
-                          return false
-                        }
-                      },
-                      onUnarchiveSession: async (sessionId: string) => {
-                        await ctx.uiWorkspace.unarchiveSession(
-                          sessionId as Parameters<typeof ctx.uiWorkspace.unarchiveSession>[0],
-                        )
-                      },
-                      onPinSession: async (sessionId: string) => {
-                        await ctx.uiWorkspace.pinSession(sessionId as Parameters<typeof ctx.uiWorkspace.pinSession>[0])
-                      },
-                      onUnpinSession: async (sessionId: string) => {
-                        await ctx.uiWorkspace.unpinSession(
-                          sessionId as Parameters<typeof ctx.uiWorkspace.unpinSession>[0],
-                        )
-                      },
-                      onSearchSessions: async (query: string, signal: AbortSignal) => {
-                        const result = await renameRuntime.search(query, signal)
-                        if (!result.ok) throw new Error(result.error.message)
-                        return {
-                          ids: result.value.items.map((item) => item.sessionId),
-                          hasMore: result.value.hasMore,
-                          limit: renameRuntime.searchResultLimit,
-                        }
-                      },
-                    }
-                  : {}),
-                onStartSession: (workspaceId: string, template?: EntryTemplate, signal?: AbortSignal) =>
-                  runCreation(signal, (intent) =>
-                    startSessionWithTemplate(ctx, renameRuntime, workspaceId, template, intent),
-                  ),
-                onStartCategorySession: (
-                  workspaceId: string,
-                  taskSetId: string,
-                  template?: EntryTemplate,
-                  signal?: AbortSignal,
-                ) => {
-                  const conversation = ctx.get?.('conversation') as ConversationInputFace | undefined
-                  return runCreation(signal, (intent) =>
-                    startCategorySession(
-                      {
-                        workspace: ctx.uiWorkspace,
-                        organization: controller,
-                        sessions: renameRuntime,
-                        input: conversation?.input,
-                        ...intent,
-                      },
-                      workspaceId,
-                      taskSetId,
-                      template,
-                    ),
-                  )
-                },
-                ...(typeof workspaceRegistry()?.insertBefore === 'function'
-                  ? {
-                      onReorderWorkspace: async (workspaceId: string, beforeWorkspaceId?: string): Promise<boolean> => {
-                        const registry = workspaceRegistry()
-                        if (typeof registry?.insertBefore !== 'function') return false
-                        await registry.insertBefore(workspaceId, beforeWorkspaceId)
-                        return true
-                      },
-                    }
-                  : {}),
-              }),
+          const bodyOptions = {
+            name: CLASSIFIED_VIEW_BODY,
+            key: CLASSIFIED_VIEW_ID,
+            locale: ORGANIZATION_NS,
+            children: {
+              [ORGANIZATION_SECONDARY]: { kind: 'list', scope: 'root' },
+              [ORGANIZATION_TOOLBAR]: { kind: 'list', scope: 'root' },
             },
-            OrganizationBody,
-          )
+            inject: () => ({
+              controller,
+              states,
+              presets,
+              hooks: { details: detailsSource, workspaceAddAvailable },
+              closeOwnedMenu,
+              resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
+                contextMenus.resolve(target),
+              rememberMenu: (target: Parameters<typeof ctx.contextMenus.open>[0]) => {
+                ownedMenu = target
+              },
+              onOpenSession: (sessionId: string) => {
+                supersedeCreation()
+                ctx.uiWorkspace.openSession(sessionId as Parameters<typeof ctx.uiWorkspace.openSession>[0])
+              },
+              onReportWaiting: (sessionId: string, waiting: boolean) => {
+                void states.reportWaiting(sessionId, waiting)
+              },
+              onViewSession: (sessionId: string) => {
+                void states.view(sessionId)
+              },
+              // A Session title is the one Session write this view performs. It takes the
+              // same binding the official title double-click uses, so a rename made here
+              // and one made in the native list are indistinguishable to the Host.
+              ...(renameRuntime
+                ? {
+                    onRenameSession: async (sessionId: string, title: string) => {
+                      const result = await renameRuntime.using(
+                        sessionId as Parameters<ISessions['using']>[0],
+                        { source: 'workspaceOperation' },
+                        (reference) => reference.binding.session.rename(title),
+                      )
+                      if (!result.ok) throw new Error(result.error.message)
+                    },
+                    // Session content search, the same call the official browser makes.
+                    // The classified list keeps its own grouping, so it takes the ids and
+                    // the Host's bound rather than the flat result rows.
+                    // The native row's hover actions, through the same public Workspace
+                    // service its slot entries call. A Host refusal for running work is
+                    // reported as `busy` so the view can ask before stopping anything.
+                    onArchiveSession: async (sessionId: string) => {
+                      try {
+                        await ctx.uiWorkspace.archiveSession(
+                          sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                        )
+                        return 'archived' as const
+                      } catch (reason) {
+                        if (archiveRefusal(reason)) return 'busy' as const
+                        console.warn('session archive rejected:', reason)
+                        return 'failed' as const
+                      }
+                    },
+                    onStopAndArchiveSession: async (sessionId: string) => {
+                      try {
+                        await ctx.uiWorkspace.archiveSession(
+                          sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                          { stopActivity: true },
+                        )
+                        return true
+                      } catch (reason) {
+                        console.warn('session archive rejected:', reason)
+                        return false
+                      }
+                    },
+                    onUnarchiveSession: async (sessionId: string) => {
+                      await ctx.uiWorkspace.unarchiveSession(
+                        sessionId as Parameters<typeof ctx.uiWorkspace.unarchiveSession>[0],
+                      )
+                    },
+                    onPinSession: async (sessionId: string) => {
+                      await ctx.uiWorkspace.pinSession(sessionId as Parameters<typeof ctx.uiWorkspace.pinSession>[0])
+                    },
+                    onUnpinSession: async (sessionId: string) => {
+                      await ctx.uiWorkspace.unpinSession(
+                        sessionId as Parameters<typeof ctx.uiWorkspace.unpinSession>[0],
+                      )
+                    },
+                    onSearchSessions: async (query: string, signal: AbortSignal) => {
+                      const result = await renameRuntime.search(query, signal)
+                      if (!result.ok) throw new Error(result.error.message)
+                      return {
+                        ids: result.value.items.map((item) => item.sessionId),
+                        hasMore: result.value.hasMore,
+                        limit: renameRuntime.searchResultLimit,
+                      }
+                    },
+                  }
+                : {}),
+              onStartSession: (workspaceId: string, template?: EntryTemplate, signal?: AbortSignal) =>
+                runCreation(signal, (intent) =>
+                  startSessionWithTemplate(ctx, renameRuntime, workspaceId, template, intent),
+                ),
+              onStartCategorySession: (
+                workspaceId: string,
+                taskSetId: string,
+                template?: EntryTemplate,
+                signal?: AbortSignal,
+              ) => {
+                const conversation = ctx.get?.('conversation') as ConversationInputFace | undefined
+                return runCreation(signal, (intent) =>
+                  startCategorySession(
+                    {
+                      workspace: ctx.uiWorkspace,
+                      organization: controller,
+                      sessions: renameRuntime,
+                      input: conversation?.input,
+                      ...intent,
+                    },
+                    workspaceId,
+                    taskSetId,
+                    template,
+                  ),
+                )
+              },
+              ...(typeof workspaceRegistry()?.insertBefore === 'function'
+                ? {
+                    onReorderWorkspace: async (workspaceId: string, beforeWorkspaceId?: string): Promise<boolean> => {
+                      const registry = workspaceRegistry()
+                      if (typeof registry?.insertBefore !== 'function') return false
+                      await registry.insertBefore(workspaceId, beforeWorkspaceId)
+                      return true
+                    },
+                  }
+                : {}),
+            }),
+          } as const
+          const releaseBody = ctx.slots.register(bodyOptions, OrganizationBody)
           const bodyResources: Dispose[] = [releaseBody]
           const releaseBodyTree = (): void => {
             for (const release of bodyResources.splice(0).reverse()) release()
           }
           try {
+            // A sibling keyed body shares data/actions, not category slot ownership.
+            bodyResources.push(
+              ctx.slots.register(
+                {
+                  name: CLASSIFIED_VIEW_BODY,
+                  key: ATTENTION_VIEW_ID,
+                  locale: ORGANIZATION_NS,
+                  inject: bodyOptions.inject,
+                },
+                AttentionBody,
+              ),
+            )
             bodyResources.push(
               ctx.slots.register(
                 {
@@ -566,18 +580,34 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     const t = ctx.locale.bind(CLASSIFIED_VIEW_NS)
     own(() =>
       ctx.slots.inject(CLASSIFIED_VIEW_TAB, () =>
-        guarded(() =>
-          ctx.slots.register(
-            {
-              name: CLASSIFIED_VIEW_TAB,
-              id: CLASSIFIED_VIEW_ID,
-              label: () => t('tab'),
-              order: 100,
-              locale: CLASSIFIED_VIEW_NS,
-            },
-            ClassifiedViewTab,
-          ),
-        ),
+        guarded(() => {
+          const releases: Dispose[] = []
+          try {
+            for (const [id, label, order] of [
+              [CLASSIFIED_VIEW_ID, 'tab', 100],
+              [ATTENTION_VIEW_ID, 'attentionTab', 50],
+            ] as const) {
+              releases.push(
+                ctx.slots.register(
+                  {
+                    name: CLASSIFIED_VIEW_TAB,
+                    id,
+                    label: () => t(label),
+                    order,
+                    locale: CLASSIFIED_VIEW_NS,
+                  },
+                  ClassifiedViewTab,
+                ),
+              )
+            }
+            return () => {
+              for (const release of releases.splice(0).reverse()) release()
+            }
+          } catch (error) {
+            for (const release of releases.splice(0).reverse()) release()
+            throw error
+          }
+        }),
       ),
     )
   } catch (error) {

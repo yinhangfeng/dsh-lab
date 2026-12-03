@@ -91,6 +91,11 @@
   /* Keep this unpositioned: AnimatedRows exits use the common workspaceTree stage. */
   padding: 0;
 }
+.flatList {
+  margin: 0;
+  padding: 0 0 16px;
+  list-style: none;
+}
 .list + .list {
   margin-top: 4px;
 }
@@ -505,6 +510,11 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+/* The global toolbar summary uses the same palette, one quiet type step below a row. */
+.toolbarCounts {
+  font-size: 12px;
+  line-height: 20px;
 }
 /* Same state colours as the Workspace row above it, so a category and its parent cannot
    describe the same Session in two different colours. */

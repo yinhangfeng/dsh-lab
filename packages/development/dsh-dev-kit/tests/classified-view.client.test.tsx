@@ -19,7 +19,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ViewConfig } from '../src/client/settings.tsx'
 import { NS as MAIN_NS, text as MAIN_COPY } from '../src/client/locale.ts'
-import { OrganizationBody, OrganizationSecondary } from '../src/client/organization/OrganizationView.tsx'
+import { AttentionBody, OrganizationBody, OrganizationSecondary } from '../src/client/organization/OrganizationView.tsx'
 import {
   ORGANIZATION_SECONDARY as SECONDARY,
   ORGANIZATION_SECONDARY_DEFAULT,
@@ -28,6 +28,7 @@ import {
 } from '../src/client/organization/contracts.ts'
 import { ORGANIZATION_NS } from '../src/client/organization/locale.ts'
 import {
+  ATTENTION_VIEW_ID as ATTENTION_ID,
   CLASSIFIED_VIEW_BODY as BODY,
   CLASSIFIED_VIEW_COPY as COPY,
   CLASSIFIED_VIEW_ID as ID,
@@ -109,12 +110,17 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
   const effects: Dispose[] = []
   const events = new Map<string, Set<() => void>>()
   const declared = new Set(declarations)
-  const entries = new Map<ViewSlot, Entry>()
+  const entries = new Map<string, Entry>()
+  const entryKey = (descriptor: Descriptor): string =>
+    descriptor.id === ATTENTION_ID || descriptor.key === ATTENTION_ID
+      ? `${descriptor.name}:${ATTENTION_ID}`
+      : descriptor.name
   const history: Entry[] = []
   const dictionaries = new Map<string, Record<'zh' | 'en', Record<string, string>>>([[MAIN_NS, MAIN_COPY]])
   const waits = new Map<ViewSlot, Set<{ activate: () => void; deactivate: () => void; dispose: Dispose }>>()
   let language: 'en' | 'zh' = 'en'
   let failRegister: ViewSlot | undefined
+  let failRegisterId: string | undefined
   const localeRelease = vi.fn()
   const ctx = {
     on(name: string, listener: () => void) {
@@ -197,21 +203,26 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
       },
       register(descriptor: Descriptor, component: Entry['component']): Dispose {
         if (!declared.has(descriptor.name)) throw new Error('slot is not declared')
-        if (failRegister === descriptor.name) throw new Error('registration refused')
-        if (entries.has(descriptor.name)) throw new Error('duplicate registration')
+        if (
+          failRegister === descriptor.name &&
+          (failRegisterId === undefined || failRegisterId === (descriptor.key ?? descriptor.id))
+        )
+          throw new Error('registration refused')
+        const key = entryKey(descriptor)
+        if (entries.has(key)) throw new Error('duplicate registration')
         // Delegate metadata validation/child declaration ownership to the real
         // rc.5 SlotCore when requested; this test-only boundary is type-erased.
         const releaseCore =
           core && (core.register.bind(core) as (options: Descriptor, value: unknown) => Dispose)(descriptor, component)
         const entry = { descriptor, component }
-        entries.set(descriptor.name, entry)
+        entries.set(key, entry)
         history.push(entry)
         const children = Object.keys(descriptor.children ?? {}) as ViewSlot[]
         for (const child of children) declared.add(child)
         return () => {
-          if (entries.get(descriptor.name) !== entry) return
+          if (entries.get(key) !== entry) return
           releaseCore?.()
-          entries.delete(descriptor.name)
+          entries.delete(key)
           for (const child of children) {
             declared.delete(child)
             entries.delete(child)
@@ -231,8 +242,9 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
     eventListeners: (event: string) => events.get(event)?.size ?? 0,
     localeRelease,
     waitCount: () => [...waits.values()].reduce((total, group) => total + group.size, 0),
-    failRegistrationAt(name: ViewSlot | undefined) {
+    failRegistrationAt(name: ViewSlot | undefined, id?: string) {
       failRegister = name
+      failRegisterId = id
     },
     declare(name: ViewSlot) {
       declared.add(name)
@@ -300,7 +312,7 @@ describe('classified view registration lifetime', () => {
       locale: ORGANIZATION_NS,
     })
     expect(footerState.states).toBe(bodyState.states)
-    expect(mount.entries.size).toBe(5)
+    expect(mount.entries.size).toBe(7)
     state.publish(snapshot({ sessionOrganization: false }))
     expect(mount.entries.size).toBe(0)
     expect(mount.waitCount()).toBe(0)
@@ -365,11 +377,11 @@ describe('classified view registration lifetime', () => {
     }
   })
 
-  it('accepts the parent ConfigForm<ViewConfig> and registers only the paired tab and keyed body', () => {
+  it('registers independent attention and classified tabs/bodies under the same accepted ConfigForm', () => {
     const mount = harness()
     const host = createForm<ViewConfig>(snapshot({ sessionOrganization: true, directoryMenu: false }))
     registerClassifiedView(mount.ctx, host.form)
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     expect(mount.entries.get(TAB)?.descriptor).toMatchObject({ name: TAB, id: ID, order: 100, locale: NS })
     expect(mount.entries.get(TAB)?.descriptor.label?.()).toBe(COPY.en.tab)
     expect(mount.entries.get(BODY)?.descriptor).toMatchObject({
@@ -400,6 +412,19 @@ describe('classified view registration lifetime', () => {
     expect(mount.dictionaries.get(ORGANIZATION_BATCH_NS)).toBe(ORGANIZATION_BATCH_COPY)
     expect(mount.entries.get(TAB)?.component).toBe(ClassifiedViewTab)
     expect(mount.entries.get(BODY)?.component).toBe(OrganizationBody)
+    const attentionTab = mount.entries.get(`${TAB}:${ATTENTION_ID}`)!
+    const attentionBody = mount.entries.get(`${BODY}:${ATTENTION_ID}`)!
+    expect(attentionTab.descriptor).toMatchObject({ name: TAB, id: ATTENTION_ID, order: 50, locale: NS })
+    expect(attentionTab.descriptor.label?.()).toBe('Needs attention')
+    expect(attentionBody.descriptor).toMatchObject({ name: BODY, key: ATTENTION_ID, locale: ORGANIZATION_NS })
+    expect(attentionBody.descriptor.children).toBeUndefined()
+    expect(attentionBody.component).toBe(AttentionBody)
+    expect(mount.history.filter(({ descriptor }) => descriptor.children)).toHaveLength(1)
+    const classified = mount.entries.get(BODY)!.descriptor.inject!() as Record<string, unknown>
+    const attention = attentionBody.descriptor.inject!() as Record<string, unknown>
+    for (const field of ['controller', 'states', 'presets']) expect(attention[field]).toBe(classified[field])
+    expect(attention).not.toHaveProperty('presentation')
+    expect(attention).not.toHaveProperty('searchRequest')
     expect(host.form.mutate).not.toHaveBeenCalled()
     expect(host.form.set).not.toHaveBeenCalled()
     expect(host.form.unset).not.toHaveBeenCalled()
@@ -413,7 +438,7 @@ describe('classified view registration lifetime', () => {
     expect(registerClassifiedView(mount.ctx, host.form)).toBe(dispose)
     host.publish(snapshot({ sessionOrganization: true }))
     host.publish(snapshot({ sessionOrganization: true }))
-    expect(mount.history).toHaveLength(4)
+    expect(mount.history).toHaveLength(6)
     expect(mount.waitCount()).toBe(5)
     expect(host.subscribe).toHaveBeenCalledTimes(1)
     dispose()
@@ -433,7 +458,7 @@ describe('classified view registration lifetime', () => {
     expect(mount.entries.size).toBe(0)
     expect(mount.waitCount()).toBe(0)
     host.publish(snapshot({ sessionOrganization: true }))
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     expect(mount.entries.get(BODY)?.component).toBe(OrganizationBody)
     expect(mount.entries.get(TAB)?.component).toBe(ClassifiedViewTab)
     host.publish(snapshot({ sessionOrganization: true }, 'unavailable'))
@@ -441,7 +466,7 @@ describe('classified view registration lifetime', () => {
     host.publish(snapshot({ sessionOrganization: true }, 'loading'))
     expect(mount.entries.size).toBe(0)
     host.publish(snapshot({ sessionOrganization: true }))
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     mount.unload()
   })
 
@@ -458,7 +483,7 @@ describe('classified view registration lifetime', () => {
     expect(mount.waitCount()).toBe(0)
     const second = registerClassifiedView(mount.ctx, host.form)
     expect(second).not.toBe(first)
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     second()
     expect(mount.entries.size).toBe(0)
   })
@@ -473,7 +498,7 @@ describe('classified view registration lifetime', () => {
     expect(nextHost.listeners.size).toBe(1)
     oldDispose()
     expect(registerClassifiedView(mount.ctx, nextHost.form)).toBe(nextDispose)
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     mount.unload()
   })
 
@@ -488,13 +513,14 @@ describe('classified view registration lifetime', () => {
       expect(mount.waitCount()).toBe(5)
       expect(mount.entries.size).toBe(0)
       mount.declare(order[0])
-      expect(mount.entries.size).toBe(order[0] === BODY ? 3 : 1)
+      expect(mount.entries.size).toBe(order[0] === BODY ? 4 : 2)
       expect(mount.entries.has(SECONDARY)).toBe(order[0] === BODY)
       expect(mount.entries.has(TOOLBAR)).toBe(order[0] === BODY)
       mount.declare(order[1])
-      expect(mount.entries.size).toBe(4)
+      expect(mount.entries.size).toBe(6)
       mount.undeclare(BODY)
       expect(mount.entries.has(BODY)).toBe(false)
+      expect(mount.entries.has(`${BODY}:${ATTENTION_ID}`)).toBe(false)
       expect(mount.entries.has(SECONDARY)).toBe(false)
       expect(mount.entries.has(TOOLBAR)).toBe(false)
       mount.declare(BODY)
@@ -531,7 +557,7 @@ describe('classified view registration lifetime', () => {
     ctx.set('contextMenus', mount.ctx.contextMenus)
     try {
       const dispose = registerClassifiedView(ctx, host.form)
-      expect(mount.entries.size).toBe(4)
+      expect(mount.entries.size).toBe(6)
       await ctx.fiber.dispose()
       expect(mount.entries.size).toBe(0)
       expect(mount.waitCount()).toBe(0)
@@ -559,7 +585,7 @@ describe('classified view registration lifetime', () => {
     expect(mount.dictionaries.has(ORGANIZATION_BATCH_NS)).toBe(false)
     mount.failRegistrationAt(undefined)
     const dispose = registerClassifiedView(mount.ctx, host.form)
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     dispose()
   })
 
@@ -575,12 +601,35 @@ describe('classified view registration lifetime', () => {
     mount.failRegistrationAt(undefined)
     host.publish(snapshot({ sessionOrganization: false }))
     host.publish(snapshot({ sessionOrganization: true }))
-    expect(mount.entries.size).toBe(4)
+    expect(mount.entries.size).toBe(6)
     mount.unload()
   })
 })
 
 describe('organization toolbar ownership transaction', () => {
+  it('wraps attention without borrowing or rendering the classified entry’s child seats', () => {
+    const props = { wide: true, active: true } as React.ComponentProps<typeof AttentionBody>
+    const body = AttentionBody(props)
+    expect(body.type).toBe(OrganizationBody)
+    expect(body.props.attentionFirst).toBe(true)
+    expect(body.props.wide).toBe(true)
+    expect(body.props.active).toBe(true)
+    expect(body.props.renderSlot(SECONDARY, {})).toBeNull()
+    expect(body.props.renderSlot(TOOLBAR, {})).toBeNull()
+  })
+
+  it.each([BODY, TAB] as const)('rolls back both views when the attention %s registration is refused', (slot) => {
+    const mount = harness(),
+      host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
+    mount.failRegistrationAt(slot, ATTENTION_ID)
+    expect(() => registerClassifiedView(mount.ctx, host.form)).toThrow('registration refused')
+    expect(mount.entries.size).toBe(0)
+    expect(mount.waitCount()).toBe(0)
+    expect(host.listeners.size).toBe(0)
+    expect(mount.dictionaries.has(ORGANIZATION_NS)).toBe(false)
+    mount.unload()
+  })
+
   it('declares root/list metadata once with real SlotCore and removes both child seats on off/on', () => {
     const core = new SlotCore()
     const viewInjected: SidebarWorkspaceViewInjected = {
@@ -599,6 +648,21 @@ describe('organization toolbar ownership transaction', () => {
     registerClassifiedView(mount.ctx, host.form)
     expect(core.spec(TOOLBAR)).toMatchObject({ kind: 'list', scope: 'root' })
     expect(core.spec(SECONDARY)).toMatchObject({ kind: 'list', scope: 'root' })
+    expect(
+      core
+        .entriesOfSlot(BODY)
+        .map((entry) => entry.options.key)
+        .sort(),
+    ).toEqual([ATTENTION_ID, ID].sort())
+    expect(
+      core
+        .entriesOfSlot(TAB)
+        .map((entry) => entry.options.id)
+        .sort(),
+    ).toEqual([ATTENTION_ID, ID].sort())
+    expect(mount.history.filter(({ descriptor }) => descriptor.children)).toHaveLength(1)
+    expect(mount.entries.get(`${BODY}:${ATTENTION_ID}`)?.descriptor.children).toBeUndefined()
+    expect(core.entriesOfSlot(SECONDARY).map((entry) => entry.options.id)).toEqual([ORGANIZATION_SECONDARY_DEFAULT])
     expect(core.entriesOfSlot(TOOLBAR).map((entry) => entry.options.id)).toEqual([ORGANIZATION_TOOLBAR_DEFAULT])
     host.publish(snapshot({ sessionOrganization: true, sessionOrganizationDetails: true }))
     expect(core.entriesOfSlot(TOOLBAR)).toHaveLength(1)
@@ -690,6 +754,31 @@ describe('organization toolbar ownership transaction', () => {
 })
 
 describe('organization paired-resource cleanup', () => {
+  it('fences sibling occurrence cleanup against the current exact menu owner', () => {
+    const mount = harness(),
+      host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
+    registerClassifiedView(mount.ctx, host.form)
+    type MenuFace = { rememberMenu: (target: unknown) => void; closeOwnedMenu: (expected?: unknown) => void }
+    const classified = mount.entries.get(BODY)!.descriptor.inject!() as MenuFace
+    const attention = mount.entries.get(`${BODY}:${ATTENTION_ID}`)!.descriptor.inject!() as MenuFace
+    const a = { kind: 'session' as const, value: { sessionId: 'a' as never, displayTitle: 'A' } }
+    const b = { kind: 'session' as const, value: { sessionId: 'b' as never, displayTitle: 'B' } }
+    const active = vi.spyOn(mount.ctx.contextMenus.active, 'getSnapshot')
+    const close = vi.spyOn(mount.ctx.contextMenus, 'close')
+    attention.rememberMenu(a)
+    classified.rememberMenu(b)
+    active.mockReturnValue(b)
+    attention.closeOwnedMenu(a)
+    expect(close).not.toHaveBeenCalled()
+    classified.closeOwnedMenu(b)
+    expect(close).toHaveBeenCalledOnce()
+    attention.rememberMenu(a)
+    active.mockReturnValue({ ...a })
+    attention.closeOwnedMenu(a)
+    expect(close).toHaveBeenCalledOnce()
+    mount.unload()
+  })
+
   it('observes the official pickers flow availability without declaring it or calling the native picker', () => {
     const mount = harness()
     const host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
@@ -839,10 +928,13 @@ describe('classified empty view and independent locale', () => {
     registerClassifiedView(mount.ctx, host.form)
     expect(mount.dictionaries.get(MAIN_NS)).toBe(MAIN_COPY)
     const label = mount.entries.get(TAB)?.descriptor.label
+    const attentionLabel = mount.entries.get(`${TAB}:${ATTENTION_ID}`)?.descriptor.label
     expect(label?.()).toBe('Classified')
+    expect(attentionLabel?.()).toBe('Needs attention')
     mount.language('zh')
     expect(label?.()).toBe('分类')
-    expect(mount.history).toHaveLength(4)
+    expect(attentionLabel?.()).toBe('待处理')
+    expect(mount.history).toHaveLength(6)
     mount.unload()
     expect(mount.dictionaries.has(NS)).toBe(false)
     expect(mount.dictionaries.has(ORGANIZATION_NS)).toBe(false)

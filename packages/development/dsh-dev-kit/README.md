@@ -48,7 +48,7 @@ the others:
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
 | Turn navigation | `questionJump` (true) | `turnRail` (true) |
 | Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
-| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; requires the separately installed native sidebar adapter |
+| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; uses the bundled sidebar shell |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |
 | RPX (read-only) | `rpx.enabled` (true) | `rpx.stateDirectory` (empty uses `~/.stacks/rpx`) |
 | Idle-window restart | `idleRestart.enabled` (false) | schedule, limits and the explicit restart control |
@@ -84,9 +84,10 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **常用模型** — the model menu's quick picks disappear, the Host stops counting
   model calls, and the owner-only usage route is unregistered. The saved counters stay
   in storage, so re-enabling continues the same ranking instead of starting over.
-- **Session organization** — the classified-view tab, body and secondary-row seat are unregistered,
+- **Session organization** — both Needs attention and Classified tabs/bodies and the classified
+  secondary-row/toolbar seats are unregistered,
   declaration waits and UI polling stop, and the owned data route withdraws before its KV drains.
-  Saved task sets and assignments remain. The separately installed sidebar adapter falls back to
+  Saved task sets and assignments remain. The bundled sidebar shell keeps
   the unchanged official browser. Owned model and batch work is cancelled and drained before the
   audit/data units close; no Session Agent or acknowledged assignment is rolled back.
 - **GWM** — the `gwm` shim and its PATH entry are removed, and the status route and
@@ -470,14 +471,99 @@ already chose to expose.
 
 ## Session organization
 
-The optional `sessionOrganization` switch (default false) registers a **Classified** view through
-[the native sidebar adapter](<../dsh-native-sidebar-adapter/README.md>), using `dev-kit:classified`
-for its namespaced tab id and body key. The separately installed adapter retains the actual
-unmodified official WorkspaceBrowser as **Sessions** (`会话`). Missing/loading configuration fails closed.
-Off removes the view, secondary-row seat, declaration waits and polling, immediately withdraws the
-owned HTTP route, and drains/closes its KV before reopening. Saved task sets and assignments are
-retained. The adapter has an independent lifetime; changing organization does not remove the native
-browser. Neither workspace membership nor execution cwd is changed by category moves.
+The optional `sessionOrganization` switch (default false) adds **Needs attention** (`待处理`)
+and **Classified** (`分类`) tabs to DevKit's bundled sidebar shell. The strip is
+**[Sessions / Needs attention / Classified]** (`[会话 / 待处理 / 分类]`). **Sessions remains the
+real, unmodified official WorkspaceBrowser**: its content, search, native order and public
+shortcuts are not replaced by DevKit rows. Both extension tabs have independent keyed bodies
+(`dev-kit:attention`, order 50; `dev-kit:classified`, order 100). Only the Classified body declares
+the organization secondary-row and toolbar child seats, once; the attention wrapper renders no
+organization child slots.
+
+Missing/loading configuration fails closed. Off removes both extension tabs/bodies, child seats,
+declaration waits and polling, immediately withdraws the owned HTTP route, and drains/closes its
+KV before reopening. Saved task sets and assignments are retained. The adapter has an independent
+lifetime; changing organization never removes the native browser. A failed extension body or icon
+is isolated from its sibling and falls back to the official Sessions pane when necessary. Neither
+workspace membership nor execution cwd is changed by category moves.
+
+### Needs attention first, not attention only
+
+The separate Needs attention tab is one flat list across native Workspaces and categories.
+**Needs attention is an ordering mode, not a status filter**: running work and handled/idle
+Sessions remain visible. Its default order matches the Classified view's **Needs attention first**:
+**pins first**, then waiting for approval/input, unseen and seen-but-unacknowledged completions
+in one tier, running work, and idle. Within each pinned/unpinned state tier, newest updates lead
+and Session identity breaks ties. The toolbar also offers **Manual** and **Last updated**: all
+modes keep pins first; Manual follows each scope's saved Session order, appends unlisted IDs in
+native membership order and retains scope order; Last updated sorts newest first, using those
+scope/manual ranks for timestamp ties. This selects an existing order, not a new drag editor.
+
+Attention order is an independent browser-local preference, stored under
+`dev-kit.session-organization.attention-sort.v1`. It defaults to state order and survives refresh;
+the Classified tree retains its original preference key and manual default. Changing either view's
+order does not change the other or the official Sessions browser. Blocked/unavailable storage
+loses reload persistence, not the current view's usable selection.
+
+Live facts still decide a row's marker; stale durable
+waiting/running records are not evidence of current activity. Opening a completion changes its
+marker without changing its tier; acknowledging it moves it into idle rather than removing it.
+The normal **empty Sessions** state is used only when no eligible roots remain, not when all
+Sessions have been handled.
+
+The same native root-eligibility rules remain: duplicate memberships appear once, addressed
+subagents stay in their parent tree, ordinary blank Sessions remain creation metadata and an
+explicitly filed blank may appear as a category row. Archived Sessions are hidden by default.
+Every attention row keeps its title, state, time and shared Session menu on the first line.
+Only a valid assigned category adds a quiet second line (48px row); uncategorized or unknown
+category data adds no subtitle, leaving the ordinary compact 32px row. **Only the Uncategorized
+wording is hidden, never its Sessions.** A Workspace or cwd is never repeated. The Classified
+tree keeps its Uncategorized headers. Category updates arrive through the shared controller
+without changing native membership.
+
+The flat list initially shows **20** eligible rows. Its **Show N more sessions** action names the
+whole remaining count but reveals only **10 more per click**, clamped to the actual total. State
+changes never automatically expand it. State/category updates preserve the current expanded
+limit; changing the search query, ordering mode or archive filter resets that limit to 20.
+This is one global preview, not a preview per Workspace/category, and it adds no category folds.
+
+The toolbar's left side shows **read-only global counts**, not a repeated Needs attention title:
+**to handle / running / total** (`待处理 / 运行中 / 总数`), for example `12/2/60`. They cover all
+eligible root Sessions across scopes after the current archive filter, **before search and the
+20-row preview**. Waiting, unseen and seen-but-unacknowledged completions share the attention
+count; live main/child activity uses the same effective running state as the rows. Stale durable
+waiting/running records do not promote idle Sessions. Opening a completion preserves attention;
+acknowledging it reduces attention without reducing total. Sorting, expanding and searching never
+reinterpret these totals; changing archive visibility does.
+
+Counts reuse Classified's colors and localized group label/Tooltip: non-zero attention is green,
+running is blue and zero stays neutral. They are not buttons and do not filter on click. Expanded
+search temporarily takes their space without changing the statistics. While native membership or
+the catalog is pending, the toolbar retains its last known counts or initially shows `—/—/—`
+with a loading label, rather than publishing invented zeroes. Only an active, ready roster updates
+the existing counts; this adds no independent Session activation or counting service.
+
+Its toolbar offers **search, ordering, archive filtering and Add Workspace** when the public
+Workspace flow is available. Search merges title and content hits across all eligible states;
+the archive filter can show all Sessions, show archived only or return to the default hidden
+archive mode. Add Workspace renders the same public `workspace.picker` factory as Classified;
+the official flow owns directory selection, adoption, cancellation and retry. Category management, drag and manual-order editing remain in the
+Classified tree. None of these rules replaces or changes the official Sessions tab's rows,
+ordering or pagination.
+
+The two owned bodies share existing controllers but keep independent occurrence activity,
+scroller and exact menu-target ownership. Only an active, wide, visible owned body leases its
+organization/task-state readers; inactive cleanup cannot release the visible sibling's scroller
+or close its menu. The official browser stays mounted in its original pane and is hidden/inert
+only when another tab is selected. DevKit does not suspend its native work or forward native
+search into the attention toolbar. The native search action returns to Sessions using its
+existing expand/focus contract. An explicit reclassification request from a Session menu selects
+Classified before the active category body consumes it; attention never consumes it. A scope
+with categories disabled reports a refusal instead of retaining a hidden dialog.
+
+These are source-level behavior contracts, not a claim that this checkout has been installed
+into a live profile. Local/factory tests, packed/Loader checks and actual browser validation
+remain separate evidence layers; the sidebar sync guide lists the required page checks.
 
 ### Task sets, rows and storage
 
@@ -764,7 +850,9 @@ Session that is not open still shows the amber `待审批` chip, and the marker 
 marked after switching Sessions and after `location.reload()`). What DevKit adds is durability
 across reload/processes, workspace counters, and independence from whether those plugins are loaded.
 
-`sessionOrganizationDetails` (default false) enables the second metadata line. Other plugins can
+`sessionOrganizationDetails` (default false) enables the optional assignment-reason metadata line
+in the Classified tree; the Needs attention list shows a category line only for valid assignments,
+independently of this option. Other plugins can
 contribute to the root/list `dev-kit.session-organization.row.secondary` seat, whose public owner
 props are exported from this package's Client entry. It establishes no Session binding; consumers
 use root getter/model APIs. The stock contribution shows an automatic assignment reason only, so a
@@ -802,8 +890,10 @@ DevKit owns the left sidebar shell. Its bundle patch disables the official
 `@deepseek-ai/dsh-client-ui-sidebar` and mounts an adapted copy of that shell
 (`src/client/sidebar-shell/`, MIT, see THIRD-PARTY-NOTICES). The official
 `ui-workspace` plugin stays enabled and still registers the real, unmodified
-WorkspaceBrowser into `sidebar.workspaces`, so the session list, search, picker and
-row menus are the shipped ones.
+WorkspaceBrowser into `sidebar.workspaces`. It remains the unchanged Sessions tab, mounted in
+its original pane with its own search, rows, public shortcuts and dialogs. Organization adds two
+independent panes beside it; DevKit owns only their attention rows/category tree and continues to
+use the shared Session menu and public Workspace actions.
 
 Nothing visible changes until another plugin registers a browser view: the tab strip
 renders only when `sidebar.workspaces.view.tab` has at least one entry. With the
@@ -826,28 +916,28 @@ the shell's own scroll container.
 The tab strip above the view is part of that viewport, so the shell publishes its height
 (`--dev-kit-view-strip`, one 32px row) and the **pane** — not each body — owns the room
 under it: every pane is a size container of `100cqh - strip`, so a body's `100cqh` means
-"the room this view actually gets". That is what keeps the strip visible in both views.
+"the room this view actually gets". That keeps the strip visible across all three panes.
 The official browser sizes itself against the shell viewport and knows nothing about the
 strip, so without the pane rule the native view was exactly one strip taller than its
 room and scrolled the tab strip out of view the moment its own list started scrolling.
 
 ### The pinned band
 
-Scrolling never takes the top of the sidebar away. Both views keep the tab strip; each
-view then keeps its own chrome under it, and only the levels that stand for a scope are
-replaced as the list moves on:
+All three panes keep the tab strip. The two owned views keep their own chrome beneath it;
+the official Sessions pane retains its shipped controls and layout. Only levels that stand
+for a scope are replaced as the owned list moves on:
 
-| Level | Classified view | Sessions view | Replaced by |
+| Level | Classified view | Needs attention view | Replaced by |
 | --- | --- | --- | --- |
-| View strip | `会话 / 分类` | `会话 / 分类` | never |
-| Toolbar | search, sort, archive filter | the official search and view options | never |
-| Workspace row | sticky under the toolbar | native row, not sticky | the next Workspace (push-up) |
+| View strip | `会话 / 待处理 / 分类` | `会话 / 待处理 / 分类` | never |
+| Toolbar | Workspaces label; search, sort, archive filter; Add Workspace when available | read-only global counts; search, sort (state default), archive filter; Add Workspace when available | never |
+| Workspace row | sticky under the toolbar | none | the next Workspace (push-up) |
 | Category header | sticky under the Workspace row | — | the next category (push-up) |
 
-The pinned band is therefore 32 + 36 + 32 + 32 = 132px in the classified view and
-32 + 36 = 68px in the Sessions view. The Sessions view keeps the native row behaviour: the
-official list has no sticky rows, and DevKit does not reach into the plugin's DOM to add
-one.
+The owned pinned band is 32 + 36 + 32 + 32 = 132px in Classified and 32 + 36 = 68px in
+Needs attention. Attention rows form one flat list without sticky Workspace or category headers.
+These owned measurements do not redefine the official Sessions chrome. DevKit does not reach
+into the official browser's DOM to rearrange rows.
 
 ### Row markers follow the official precedence
 
@@ -908,8 +998,8 @@ visible because they are this view's own read rather than an action.
 of the `sidebar.workspaces` entry, and a slot may be declared only once. Re-declaring them from this
 view is rejected (`slot "…" is already declared`), and rendering them without declaring them crashes
 the entry (`slot "…" is not declared by this entry's children`). A plugin that decorates a native row
-therefore decorates the Sessions view only, until `ui-workspace` exposes a seat a sibling view can
-render.
+therefore decorates only the official Sessions browser, not the owned Needs attention or Classified
+rows, until `ui-workspace` exposes a seat a sibling view can render.
 
 ### Confirm completion beside the composer
 

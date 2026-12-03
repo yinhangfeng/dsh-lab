@@ -26,7 +26,6 @@ import {
   type OrganizationClientState,
   type OrganizationMutation,
   type OrganizationSnapshot,
-  type SessionAssignment,
   type TaskSet,
   type WorkspaceDefaults,
 } from '../../session-organization/types.ts'
@@ -35,7 +34,13 @@ import type { OrganizationPresetsController } from './presets-controller.ts'
 import { entryFields } from './entry-template.ts'
 import { organizationRequestId } from './controller.ts'
 import { browserStorage } from '../sidebar-default.ts'
-import { readOrganizationSort, writeOrganizationSort, type OrganizationSort } from './sort-preference.ts'
+import {
+  readAttentionSort,
+  writeAttentionSort,
+  readOrganizationSort,
+  writeOrganizationSort,
+  type OrganizationSort,
+} from './sort-preference.ts'
 import {
   readOrganizationFolds,
   withCategoryFolded,
@@ -43,6 +48,9 @@ import {
   writeOrganizationFolds,
 } from './fold-preference.ts'
 import { SessionRow } from './SessionRow.tsx'
+import { STATE_PRIORITY, taskStateOf, type OrganizationRow as Row, type PendingKind } from './row-state.ts'
+import { FlatSessions } from './FlatSessions.tsx'
+import { StateCounts } from './StateCounts.tsx'
 import { GroupHeader } from './GroupHeader.tsx'
 import {
   ORGANIZATION_DRAG_MIME,
@@ -126,19 +134,6 @@ interface WorkspaceView {
   readonly title: string
   readonly sessionIds: readonly SessionId[]
 }
-interface Row {
-  summary: SessionSummary
-  assignment?: SessionAssignment | undefined
-  status: 'pending' | 'running' | 'unread' | 'idle'
-  /** Which prompt is waiting, when the official status names one. */
-  pendingKind?: PendingKind | undefined
-  archived: boolean
-  pinned: boolean
-  /** Running direct children, counted the way the official rows count them. */
-  runningSubagents: number
-}
-/** The official pending-interaction kinds the row can name. */
-type PendingKind = 'approval' | 'plan-review' | 'question'
 
 /** Read the kind defensively: the snapshot is a public face, not our type. */
 /**
@@ -198,7 +193,28 @@ type Dialog =
   | { kind: 'workspace-defaults'; defaults: WorkspaceDefaults | undefined; revision: string }
 
 /** Active-body lease gates all owned fetches; native Browser remains outside this subtree. */
-export function OrganizationBody(props: OrganizationBodyProps) {
+/** The independent attention seat never declares or renders the category body's child slots. */
+export function AttentionBody(props: Omit<OrganizationBodyProps, 'renderSlot' | '__renders'>) {
+  return <OrganizationBody {...props} attentionFirst renderSlot={() => null} />
+}
+
+export function OrganizationBody(props: OrganizationBodyProps & { readonly attentionFirst?: boolean }) {
+  // Independent tab bodies share the list composition and data controllers. Each
+  // occurrence closes only a target it opened, never a sibling's current popup.
+  const menuTarget = React.useRef<ContextMenuTarget>()
+  const rememberMenu = React.useCallback(
+    (target: ContextMenuTarget) => {
+      menuTarget.current = target
+      props.rememberMenu(target)
+    },
+    [props.rememberMenu],
+  )
+  const closeOwnedMenu = React.useCallback(() => {
+    if (menuTarget.current !== undefined) props.closeOwnedMenu(menuTarget.current)
+    menuTarget.current = undefined
+  }, [props.closeOwnedMenu])
+  const ownedProps = { ...props, rememberMenu, closeOwnedMenu }
+  const flat = props.attentionFirst === true
   const {
     wide,
     active,
@@ -276,10 +292,27 @@ export function OrganizationBody(props: OrganizationBodyProps) {
   const details = useDetails((value) => value),
     visible = useVisible()
   const enabled = wide && active && visible
-  const [sort, setSort] = React.useState<OrganizationSort>(() => readOrganizationSort(browserStorage()))
-  const chooseSort = React.useCallback((next: OrganizationSort) => {
-    setSort(next)
-    writeOrganizationSort(next, browserStorage())
+  const [sort, setSort] = React.useState<OrganizationSort>(() =>
+    flat ? readAttentionSort(browserStorage()) : readOrganizationSort(browserStorage()),
+  )
+  const chooseSort = React.useCallback(
+    (next: OrganizationSort) => {
+      setSort(next)
+      if (flat) writeAttentionSort(next, browserStorage())
+      else writeOrganizationSort(next, browserStorage())
+    },
+    [flat],
+  )
+  const [flatCounts, setFlatCounts] = React.useState<WorkspaceHeaderCounts>()
+  const publishFlatCounts = React.useCallback((next: WorkspaceHeaderCounts) => {
+    setFlatCounts((previous) =>
+      previous &&
+      previous.attention === next.attention &&
+      previous.running === next.running &&
+      previous.total === next.total
+        ? previous
+        : next,
+    )
   }, [])
   const [archivedFilter, setArchivedFilter] = React.useState<ArchivedFilter>('default')
   const [query, setQuery] = React.useState('')
@@ -334,9 +367,9 @@ export function OrganizationBody(props: OrganizationBodyProps) {
     return statesController.retain().dispose
   }, [statesController, enabled])
   React.useEffect(() => {
-    if (!enabled) props.closeOwnedMenu()
-    return props.closeOwnedMenu
-  }, [enabled, props.closeOwnedMenu])
+    if (!enabled) closeOwnedMenu()
+    return closeOwnedMenu
+  }, [enabled, closeOwnedMenu])
   const catalog = organizationCatalog(sessions)
   // Remember every name this catalog delivered, and forget the Sessions it no longer holds. The
   // Client empties its per-Session projection stores on every reconnect, so without this a whole
@@ -362,9 +395,9 @@ export function OrganizationBody(props: OrganizationBodyProps) {
   const hasUngrouped = membership.ungrouped.length > 0
   React.useEffect(() => {
     // The reserved scope is leased only while its bucket is actually on screen.
-    if (!enabled || !hasUngrouped) return
+    if (!enabled || !hasUngrouped || flat) return
     return props.controller.retain(UNGROUPED_SCOPE).dispose
-  }, [props.controller, enabled, hasUngrouped])
+  }, [props.controller, enabled, hasUngrouped, flat])
   const archived = React.useMemo(() => new Set(workspaces.archivedSessionIds), [workspaces.archivedSessionIds]),
     pinned = React.useMemo(() => new Set(workspaces.pinnedSessionIds), [workspaces.pinnedSessionIds])
   const rows: ReadonlyMap<string, Row> = React.useMemo(
@@ -392,6 +425,18 @@ export function OrganizationBody(props: OrganizationBodyProps) {
         }),
       ),
     [catalog, statuses, archived, pinned],
+  )
+  const flatScopes = React.useMemo(
+    () => [
+      ...workspaces.items.map((workspace: WorkspaceView) => ({
+        id: workspace.workspaceId,
+        sessionIds: (membership.byWorkspace.get(workspace.workspaceId) ?? []).map((summary) => summary.id),
+      })),
+      ...(membership.ungrouped.length
+        ? [{ id: UNGROUPED_SCOPE, sessionIds: membership.ungrouped.map((summary) => summary.id) }]
+        : []),
+    ],
+    [workspaces.items, membership],
   )
   if (!wide) return null
   /**
@@ -466,8 +511,9 @@ export function OrganizationBody(props: OrganizationBodyProps) {
     <section
       ref={bindScroller}
       className={css.scroller}
-      aria-label={t('title')}
+      aria-label={t(flat ? 'attentionSection' : 'title')}
       data-organization-sort={sort}
+      data-organization-presentation={flat ? 'attention' : 'categories'}
       onDragOver={trackDragPointer}
       onDragEnd={stopDragScroll}
       onDrop={stopDragScroll}
@@ -478,6 +524,8 @@ export function OrganizationBody(props: OrganizationBodyProps) {
         <OrganizationToolbar
           enabled={enabled}
           sort={sort}
+          attentionFirst={flat}
+          counts={flatCounts}
           archivedFilter={archivedFilter}
           query={query}
           onSort={chooseSort}
@@ -497,49 +545,83 @@ export function OrganizationBody(props: OrganizationBodyProps) {
         </p>
       )}
       <div className={css.workspaceTree}>
-        {workspaces.items.map((workspace: WorkspaceView) => (
-          <WorkspaceOrganization
-            key={workspace.workspaceId}
-            {...props}
-            workspaceDrag={workspaceDragFor(workspace.workspaceId)}
-            workspace={workspace}
-            rows={(membership.byWorkspace.get(workspace.workspaceId) ?? []).map((summary) => rows.get(summary.id)!)}
+        {flat ? (
+          <FlatSessions
+            {...ownedProps}
+            attentionFirst
+            countsReady={workspaces.phase !== 'pending' && sessions.phase !== 'pending'}
+            onCountsChange={publishFlatCounts}
+            emptyState={
+              workspaces.phase === 'pending' ? 'loading' : workspaces.state === 'error' ? 'failed' : 'emptySessions'
+            }
             enabled={enabled}
-            toolbarActive={active && visible}
-            details={details}
+            rows={rows}
+            scopes={flatScopes}
+            taskStates={taskStates.states}
             sort={sort}
             archivedFilter={archivedFilter}
             query={query}
             contentMatches={contentMatches}
             onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
-            taskStates={taskStates.states}
-            onAcknowledge={(id) => void statesController.acknowledge(id)}
+            renderRenameDialog={(target, close) =>
+              props.onRenameSession && (
+                <SessionRenameDialog
+                  key={target.sessionId}
+                  target={target}
+                  onRename={props.onRenameSession}
+                  onClose={close}
+                  t={t}
+                />
+              )
+            }
           />
-        ))}
-        {workspaces.phase !== 'pending' && membership.ungrouped.length > 0 && (
-          <OrganizationList
-            {...props}
-            enabled={enabled}
-            toolbarActive={active && visible}
-            details={false}
-            state={ungroupedState}
-            scopeId={UNGROUPED_SCOPE}
-            // The bucket owns its own assignments, exactly like a Workspace does.
-            rows={membership.ungrouped.map((summary) => {
-              const row = rows.get(summary.id)!
-              return { ...row, assignment: ungroupedAssignments.get(summary.id) }
-            })}
-            sort={sort}
-            archivedFilter={archivedFilter}
-            query={query}
-            contentMatches={contentMatches}
-            onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
-            taskStates={taskStates.states}
-            onRefresh={() => props.controller.refresh(UNGROUPED_SCOPE)}
-            onMutate={(operation) => props.controller.mutate(operation)}
-            blankIds={[]}
-            onAcknowledge={(id) => void statesController.acknowledge(id)}
-          />
+        ) : (
+          <>
+            {workspaces.items.map((workspace: WorkspaceView) => (
+              <WorkspaceOrganization
+                key={workspace.workspaceId}
+                {...ownedProps}
+                workspaceDrag={workspaceDragFor(workspace.workspaceId)}
+                workspace={workspace}
+                rows={(membership.byWorkspace.get(workspace.workspaceId) ?? []).map((summary) => rows.get(summary.id)!)}
+                enabled={enabled}
+                toolbarActive={active && visible}
+                details={details}
+                sort={sort}
+                archivedFilter={archivedFilter}
+                query={query}
+                contentMatches={contentMatches}
+                onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
+                taskStates={taskStates.states}
+                onAcknowledge={(id) => void statesController.acknowledge(id)}
+              />
+            ))}
+            {workspaces.phase !== 'pending' && membership.ungrouped.length > 0 && (
+              <OrganizationList
+                {...ownedProps}
+                enabled={enabled}
+                toolbarActive={active && visible}
+                details={false}
+                state={ungroupedState}
+                scopeId={UNGROUPED_SCOPE}
+                // The bucket owns its own assignments, exactly like a Workspace does.
+                rows={membership.ungrouped.map((summary) => {
+                  const row = rows.get(summary.id)!
+                  return { ...row, assignment: ungroupedAssignments.get(summary.id) }
+                })}
+                sort={sort}
+                archivedFilter={archivedFilter}
+                query={query}
+                contentMatches={contentMatches}
+                onArchived={(sessionId, title) => setUndoArchive({ sessionId, title })}
+                taskStates={taskStates.states}
+                onRefresh={() => props.controller.refresh(UNGROUPED_SCOPE)}
+                onMutate={(operation) => props.controller.mutate(operation)}
+                blankIds={[]}
+                onAcknowledge={(id) => void statesController.acknowledge(id)}
+              />
+            )}
+          </>
         )}
       </div>
       {/* The native archive notice with its undo, pinned to the bottom of the list so it stays
@@ -564,7 +646,8 @@ export function OrganizationBody(props: OrganizationBodyProps) {
           </button>
         </div>
       )}
-      {query.trim() &&
+      {!flat &&
+        query.trim() &&
         ![...rows.values()].some(
           (row) =>
             !row.summary.blank &&
@@ -575,7 +658,7 @@ export function OrganizationBody(props: OrganizationBodyProps) {
                 .toLocaleLowerCase()
                 .includes(query.trim().toLocaleLowerCase())),
         ) && <p className={css.notice}>{t('noMatch')}</p>}
-      {!workspaces.items.length && !membership.ungrouped.length && (
+      {!flat && !workspaces.items.length && !membership.ungrouped.length && (
         <p className={css.notice}>
           {t(workspaces.phase === 'pending' ? 'loading' : workspaces.state === 'error' ? 'failed' : 'noWorkspace')}
         </p>
@@ -629,6 +712,8 @@ function WorkspaceOrganization(
 
 function OrganizationToolbar({
   enabled,
+  attentionFirst = false,
+  counts,
   sort,
   archivedFilter,
   query,
@@ -641,6 +726,8 @@ function OrganizationToolbar({
   t,
 }: {
   enabled: boolean
+  attentionFirst?: boolean
+  counts?: WorkspaceHeaderCounts | undefined
   sort: OrganizationSort
   archivedFilter: ArchivedFilter
   query: string
@@ -664,7 +751,7 @@ function OrganizationToolbar({
     <>
       <header className={css.sectionHeader} data-expanded={expanded ? '' : undefined}>
         <span className={css.sectionLabel} data-hidden={expanded ? '' : undefined}>
-          {t('workspacesSection')}
+          {attentionFirst ? <StateCounts counts={counts} t={t} /> : t('workspacesSection')}
         </span>
         <div className={css.searchSlot} data-expanded={expanded ? '' : undefined}>
           <div className={css.search} data-expanded={expanded ? '' : undefined}>
@@ -798,35 +885,6 @@ function ViewOptions({
 
 /** `state` orders each category by waiting → unseen/unhandled → running → other. */
 export type { OrganizationSort } from './sort-preference.ts'
-
-/** Lower sorts first; anything unrecognised is "other". */
-/**
- * Ordering tiers. `unviewed` and `unacknowledged` share one tier on purpose: opening a
- * Session moves it from the first to the second, so a separate tier would make the row
- * jump out from under the pointer the moment it is clicked. The marker still tells them
- * apart (solid vs hollow); only the position is shared. A row leaves the tier when it is
- * acknowledged, which is an explicit action and moving then is expected.
- */
-const STATE_PRIORITY: Readonly<Record<SessionTaskState, number>> = Object.freeze({
-  waiting: 0,
-  unviewed: 1,
-  unacknowledged: 1,
-  running: 2,
-  idle: 3,
-})
-
-/**
- * One effective primary state for markers, counts AND sorting. Live pending/running
- * follow official precedence, including running children; live unread and durable
- * completion reminders follow. Stale Host running/waiting cannot promote an idle row.
- */
-function taskStateOf(row: Row, taskStates: ReadonlyMap<string, SessionTaskState>): SessionTaskState {
-  if (row.status === 'pending') return 'waiting'
-  if (row.status === 'running' || row.runningSubagents > 0) return 'running'
-  if (row.status === 'unread') return 'unviewed'
-  const host = taskStates.get(row.summary.id)
-  return host === 'unviewed' || host === 'unacknowledged' ? host : 'idle'
-}
 
 /** How long a waiting report stays suppressed while the Host catches up, in ms. */
 const WAITING_REPORT_RETRY_MS = 15_000
@@ -1179,11 +1237,18 @@ function OrganizationList({
   const reclassify = React.useSyncExternalStore(subscribeReclassify, reclassifyRequest, () => undefined)
   const [reclassifyId, setReclassifyId] = React.useState<string>()
   React.useEffect(() => {
-    if (reclassify === undefined) return
-    if (!rows.some((row) => row.summary.id === reclassify.sessionId)) return
+    if (!enabled || !toolbarActive || reclassify === undefined) return
+    if (!rows.some((row) => row.summary.id === reclassify.sessionId) || !snapshot) return
+    if (!classificationEnabled) {
+      setReclassifyId(undefined)
+      setRefusal('classificationDisabled')
+      setAnnouncement(t('classificationDisabled'))
+      clearReclassify(reclassify.serial)
+      return
+    }
     setReclassifyId(reclassify.sessionId)
     clearReclassify(reclassify.serial)
-  }, [reclassify, rows])
+  }, [reclassify, rows, enabled, toolbarActive, snapshot, classificationEnabled, t])
   const scopedSessionIds = reclassifyId === undefined ? undefined : [reclassifyId]
 
   const [dropTarget, setDropTarget] = React.useState<{ key: string; edge: OrganizationDropEdge }>()
@@ -1683,6 +1748,7 @@ function OrganizationList({
   // the old state. A short cooldown retries a report that never landed.
   const reported = React.useRef(new Map<string, { waiting: boolean; at: number }>())
   React.useEffect(() => {
+    if (!enabled) return
     const now = Date.now()
     for (const row of rows) {
       const id = row.summary.id,
@@ -1704,7 +1770,7 @@ function OrganizationList({
       const present = new Set<string>(rows.map((row) => row.summary.id))
       for (const id of reported.current.keys()) if (!present.has(id)) reported.current.delete(id)
     }
-  }, [rows, taskStates, onReportWaiting])
+  }, [rows, taskStates, onReportWaiting, enabled])
   // Do not add another state resolver here: the comparator must see exactly this marker.
   const markerOf = (row: Row): SessionTaskState => {
     const state = taskStateOf(row, taskStates)
@@ -1725,9 +1791,11 @@ function OrganizationList({
   React.useEffect(() => {
     const previous = watchedSession.current
     watchedSession.current = watched
+    // Hidden siblings observe the same catalog but never settle the active one's state.
+    if (!enabled) return
     // Opening only moves `unviewed` to `unacknowledged`; every other state is left alone.
     if (previous !== undefined && previous !== watched) onViewSession(previous)
-  }, [watched, onViewSession])
+  }, [watched, onViewSession, enabled])
   // One timer per Workspace section, not one per row: a title that has not arrived within this
   // window is no longer "loading" and falls back to the localized untitled label.
   React.useEffect(() => {

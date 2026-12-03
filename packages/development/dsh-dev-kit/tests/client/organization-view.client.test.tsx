@@ -13,18 +13,24 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   OrganizationBody,
+  AttentionBody,
   OrganizationSecondary,
   ORGANIZATION_DRAG_MIME,
   organizationListResetKey,
   readOrganizationDrag,
 } from '../../src/client/organization/OrganizationView.tsx'
-import { clearReclassify, requestReclassify } from '../../src/client/organization/reclassify-request.ts'
+import {
+  clearReclassify,
+  requestReclassify,
+  reclassifyRequest,
+} from '../../src/client/organization/reclassify-request.ts'
 import { clearRememberedSessionTitles } from '../../src/client/organization/title-memory.ts'
+import { StateCounts } from '../../src/client/organization/StateCounts.tsx'
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
 import rowCss from '../../src/client/organization/session-row.module.css'
 import organizationCss from '../../src/client/organization/organization.module.css'
 import { createOrganizationPresetsController } from '../../src/client/organization/presets-controller.ts'
-import { ORGANIZATION_SORT_KEY } from '../../src/client/organization/sort-preference.ts'
+import { ATTENTION_SORT_KEY, ORGANIZATION_SORT_KEY } from '../../src/client/organization/sort-preference.ts'
 import { ORGANIZATION_FOLDS_KEY } from '../../src/client/organization/fold-preference.ts'
 import {
   ORGANIZATION_SECONDARY,
@@ -85,12 +91,14 @@ const baseline = (workspaceId = 'ws'): OrganizationSnapshot => ({
   ],
   sessionOrder: ['b', 'a'],
 })
-const translate = (language: 'en' | 'zh') => (key: OrganizationLocaleKey, params?: Record<string, unknown>) => {
-  let value = ORGANIZATION_COPY[language][key]
-  for (const [name, replacement] of Object.entries(params ?? {}))
-    value = value.replace(`{${name}}`, String(replacement))
-  return value
-}
+const translate =
+  (language: 'en' | 'zh'): OrganizationBodyProps['t'] =>
+  (key, params) => {
+    let value = (ORGANIZATION_COPY[language] as Record<string, string>)[key] ?? key
+    for (const [name, replacement] of Object.entries(params ?? {}))
+      value = value.replace(`{${name}}`, String(replacement))
+    return value
+  }
 function model(initial: OrganizationClientState = { status: 'ready', snapshot: baseline(), pending: false }) {
   const cache = new Map([
     ['ws', initial],
@@ -321,13 +329,14 @@ function harness(
     select: menuSelect,
     dispose: menuDispose,
   }))
+  const taskLeaseDispose = vi.fn()
   const states = {
     getSnapshot: () => taskSnapshot,
     subscribe: (listener: () => void) => {
       taskListeners.add(listener)
       return () => taskListeners.delete(listener)
     },
-    retain: () => ({ dispose: () => undefined }),
+    retain: vi.fn(() => ({ dispose: taskLeaseDispose })),
     refresh: () => undefined,
     acknowledge,
     view: vi.fn(async () => true),
@@ -387,7 +396,11 @@ function harness(
     renderFactorySlot: (name: string, owner: { target: unknown; label: string }) => {
       if (name === 'workspace.picker') return null
       nativeMenu(name, owner)
-      return <button aria-label={owner.label}>Native menu</button>
+      return (
+        <button aria-label={owner.label} onClick={(event) => event.stopPropagation()}>
+          Native menu
+        </button>
+      )
     },
     renderSlot: (name: string, owner: OrganizationSecondaryOwnerProps | OrganizationToolbarOwnerProps) => {
       if (name === ORGANIZATION_TOOLBAR) {
@@ -452,6 +465,7 @@ function harness(
     },
     summary,
     tasks,
+    taskLeaseDispose,
     publishTasks,
     reportWaiting,
     viewSession,
@@ -520,15 +534,16 @@ function openBatchMenu(workspaceId = 'ws') {
   return view
 }
 // A native sibling proves the view does not steal the official search box's identity.
-const page = (props: OrganizationBodyProps) => (
+type BodyProps = React.ComponentProps<typeof OrganizationBody>
+const page = (props: BodyProps) => (
   <>
     <input aria-label="Native search" defaultValue="kept" />
-    <OrganizationBody {...props} />
+    {props.attentionFirst ? <AttentionBody {...props} /> : <OrganizationBody {...props} />}
   </>
 )
-const mount = (props: OrganizationBodyProps) => render(page(props))
+const mount = (props: BodyProps) => render(page(props))
 /** Re-render one mount after the harness published a new Session list snapshot. */
-const repaint = (view: ReturnType<typeof mount>, props: OrganizationBodyProps) => view.rerender(page(props))
+const repaint = (view: ReturnType<typeof mount>, props: BodyProps) => view.rerender(page(props))
 /**
  * The list the Client holds right after a reconnect: it clears every per-Session projection
  * store before re-pulling, so rows keep their identity but lose their titles for one round trip.
@@ -570,6 +585,7 @@ afterEach(() => {
   // Delivered names outlive one mount on purpose, so one test's rows must not seed the next.
   clearRememberedSessionTitles()
   window.localStorage.removeItem(ORGANIZATION_SORT_KEY)
+  window.localStorage.removeItem(ATTENTION_SORT_KEY)
   // Fold state is persisted now, so one test's explicit fold must not seed the next mount.
   window.localStorage.removeItem(ORGANIZATION_FOLDS_KEY)
 })
@@ -944,7 +960,8 @@ describe('owned classified source adapter UI', () => {
     )
     expect(screen.getByRole('textbox', { name: 'Native search' })).toBe(native)
     expect((native as HTMLInputElement).value).toBe('kept')
-    expect(h.closeOwnedMenu).toHaveBeenCalled()
+    // This occurrence never opened a menu; deactivation cannot dismiss another pane's popup.
+    expect(h.closeOwnedMenu).not.toHaveBeenCalled()
   })
   it('binds its own scroll ref; inactive, narrow and hidden bodies stop the organization lease', () => {
     const h = harness(),
@@ -3284,5 +3301,562 @@ describe('official section header parity', () => {
     fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
     fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.showArchived }))
     expect(rowIds('ws')).toEqual(['a', 'b'])
+  })
+})
+
+describe('read-only global StateCounts', () => {
+  it('uses the category counter material, localized group label and tooltip without count buttons', async () => {
+    const counts = { attention: 12, running: 2, total: 60 }
+    render(<StateCounts counts={counts} t={translate('en')} />)
+    const label = translate('en')('groupCounts', counts)
+    const group = screen.getByRole('group', { name: label })
+    expect(group.textContent).toBe('12/2/60')
+    expect(group.classList.contains(organizationCss.groupCounts)).toBe(true)
+    expect(group.classList.contains(organizationCss.toolbarCounts)).toBe(true)
+    expect(group.hasAttribute('data-attention-counts')).toBe(true)
+    expect(group.querySelector('[data-count="attention"]')?.hasAttribute('data-active')).toBe(true)
+    expect(group.querySelector('[data-count="running"]')?.hasAttribute('data-active')).toBe(true)
+    expect(within(group).queryByRole('button')).toBeNull()
+    fireEvent.pointerEnter(group)
+    // This suite's ResizeObserver stub supplies no layout. Assert the emitted bubble,
+    // while the browser fixture verifies its measured visibility with a real observer.
+    const tooltip = await screen.findByRole('tooltip', { hidden: true }, { timeout: 2000 })
+    expect(tooltip.textContent).toBe(label)
+  })
+
+  it.each(['en', 'zh'] as const)('keeps zero and unknown counts neutral, with truthful %s labels', (language) => {
+    const t = translate(language),
+      counts = { attention: 0, running: 0, total: 0 }
+    const view = render(<StateCounts counts={counts} t={t} />)
+    const zero = screen.getByRole('group', { name: t('groupCounts', counts) })
+    expect(zero.textContent).toBe('0/0/0')
+    expect(zero.querySelector('[data-active]')).toBeNull()
+    view.rerender(<StateCounts t={t} />)
+    const unknown = screen.getByRole('group', { name: t('countsLoading') })
+    expect(unknown.textContent).toBe('—/—/—')
+    expect(unknown.querySelector('[data-active]')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+})
+
+describe('independent attention body integration', () => {
+  it.each([45, 55])('replaces the duplicate attention title with global counters for all %i roots', (total) => {
+    const h = harness()
+    for (let index = 0; index < total - 3; index++) fileSession(h, `extra-${index}`, 'g')
+    h.sessions.ids.push('child')
+    h.sessions.byId.child = { ...h.summary('child'), origin: 'subagent', parentId: 'extra-2' }
+    h.tasks.set('c', 'unviewed')
+    h.tasks.set('extra-0', 'unacknowledged')
+    h.tasks.set('extra-3', 'running')
+    h.tasks.set('extra-4', 'waiting')
+    h.publishTasks()
+    const status = new Map<string, unknown>([
+      ['a', { running: true }],
+      ['b', { pendingInteraction: {} }],
+      ['child', { running: true }],
+    ])
+    const props = {
+      ...h.props,
+      attentionFirst: true,
+      useSessionStatus: ((select: (value: unknown) => unknown) =>
+        select(status)) as OrganizationBodyProps['useSessionStatus'],
+    }
+    const view = mount(props)
+    const counter = () => view.container.querySelector('[data-attention-counts]')!
+    expect(counter().textContent).toBe(`3/2/${total}`)
+    expect(counter().getAttribute('aria-label')).toBe(h.props.t('groupCounts', { attention: 3, running: 2, total }))
+    expect(screen.queryByText(ORGANIZATION_COPY.en.attentionSection)).toBeNull()
+    fireEvent.click(counter())
+    expect(view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')).toHaveLength(20)
+    expect(h.open).not.toHaveBeenCalled()
+    expect(h.c.mutate).not.toHaveBeenCalled()
+    fireEvent.click(view.container.querySelector('[data-flat-sessions] [data-session-id=c]')!)
+    act(() => {
+      h.tasks.set('c', 'unacknowledged')
+      h.publishTasks()
+    })
+    expect(counter().textContent).toBe(`3/2/${total}`)
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Title c done' }))
+    expect(counter().textContent).toBe(`2/2/${total}`)
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: total - 20 }) }))
+    expect(counter().textContent).toBe(`2/2/${total}`)
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.sortRecent }))
+    expect(counter().textContent).toBe(`2/2/${total}`)
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    fireEvent.change(screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }), {
+      target: { value: 'no title matches' },
+    })
+    expect(view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')).toHaveLength(0)
+    expect(counter().textContent).toBe(`2/2/${total}`)
+    expect(counter().closest('[data-hidden]')).toBeTruthy()
+    expect(within(counter() as HTMLElement).queryByRole('button')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.clearSearch }))
+    expect(counter().closest('[data-hidden]')).toBeNull()
+  })
+
+  it('keeps global counters tied to archive visibility, not search or category assignments', () => {
+    const h = harness()
+    h.tasks.set('b', 'unacknowledged')
+    h.publishTasks()
+    h.workspaces.archivedSessionIds = ['b']
+    const view = mount({ ...h.props, attentionFirst: true })
+    const counter = () => view.container.querySelector('[data-attention-counts]')!
+    const choose = (key: OrganizationLocaleKey) => {
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+      fireEvent.click(screen.getByRole('menuitem', { name: h.props.t(key) }))
+    }
+    expect(counter().textContent).toBe('0/1/2')
+    act(() =>
+      h.publish('ws', {
+        status: 'ready',
+        pending: false,
+        snapshot: {
+          ...h.cache.get('ws')!.snapshot!,
+          taskSets: [group('g', 'Renamed category'), group('h', 'Other category')],
+        },
+      }),
+    )
+    expect(counter().textContent).toBe('0/1/2')
+    choose('showArchived')
+    expect(counter().textContent).toBe('1/1/3')
+    choose('onlyArchived')
+    expect(counter().textContent).toBe('1/0/1')
+    choose('hideArchived')
+    expect(counter().textContent).toBe('0/1/2')
+  })
+
+  it.each(['catalog', 'membership'] as const)('starts with unknown counters while native %s is pending', (source) => {
+    const h = harness()
+    if (source === 'catalog') h.sessions.phase = 'pending'
+    else h.workspaces.phase = 'pending'
+    const view = mount({ ...h.props, attentionFirst: true })
+    const counter = view.container.querySelector('[data-attention-counts]')!
+    expect(counter.textContent).toBe('—/—/—')
+    expect(counter.getAttribute('aria-label')).toBe(ORGANIZATION_COPY.en.countsLoading)
+    expect(counter.querySelector('[data-active]')).toBeNull()
+  })
+
+  it('retains the last known statistics during reconnect, publishing truthful zero only after the roster is ready', () => {
+    const h = harness(),
+      view = mount({ ...h.props, attentionFirst: true })
+    const counter = () => view.container.querySelector('[data-attention-counts]')!
+    expect(counter().textContent).toBe('0/1/3')
+    h.workspaces.phase = 'pending'
+    h.workspaces.items = []
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'pending' })
+    repaint(view, { ...h.props, attentionFirst: true })
+    expect(counter().textContent).toBe('0/1/3')
+    h.workspaces.phase = 'ready'
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'ready' })
+    repaint(view, { ...h.props, attentionFirst: true })
+    expect(counter().textContent).toBe('0/0/0')
+    expect(counter().querySelector('[data-active]')).toBeNull()
+    view.unmount()
+    mount(h.props)
+    expect(screen.getByText(ORGANIZATION_COPY.en.workspacesSection)).toBeTruthy()
+    expect(document.querySelector('[data-attention-counts]')).toBeNull()
+  })
+
+  it('applies all three attention ordering controls and reloads their independent browser preference', () => {
+    localStorage.setItem(ORGANIZATION_SORT_KEY, 'recent')
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const h = harness()
+    h.sessions.byId.a!.updatedAt = 10
+    h.sessions.byId.c!.updatedAt = 20
+    const view = mount({ ...h.props, attentionFirst: true })
+    const ids = () =>
+      [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      )
+    const choose = (key: OrganizationLocaleKey) => {
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+      fireEvent.click(screen.getByRole('menuitem', { name: h.props.t(key) }))
+    }
+    expect(document.querySelector('[data-organization-sort]')?.getAttribute('data-organization-sort')).toBe('state')
+    expect(ids()).toEqual(['a', 'c', 'b'])
+    expect(write).not.toHaveBeenCalled()
+    choose('sortManual')
+    expect(ids()).toEqual(['b', 'a', 'c'])
+    expect(write).toHaveBeenCalledExactlyOnceWith(ATTENTION_SORT_KEY, 'manual')
+    choose('sortRecent')
+    expect(ids()).toEqual(['c', 'a', 'b'])
+    choose('sortState')
+    expect(ids()).toEqual(['a', 'c', 'b'])
+    choose('sortManual')
+    expect(localStorage.getItem(ATTENTION_SORT_KEY)).toBe('manual')
+    expect(localStorage.getItem(ORGANIZATION_SORT_KEY)).toBe('recent')
+    expect(write.mock.calls.every(([key]) => key === ATTENTION_SORT_KEY)).toBe(true)
+    view.unmount()
+    const refreshed = mount({ ...h.props, attentionFirst: true })
+    expect(document.querySelector('[data-organization-sort]')?.getAttribute('data-organization-sort')).toBe('manual')
+    expect(
+      [...refreshed.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      ),
+    ).toEqual(['b', 'a', 'c'])
+    refreshed.unmount()
+    mount(h.props)
+    expect(document.querySelector('[data-organization-sort]')?.getAttribute('data-organization-sort')).toBe('recent')
+    expect(localStorage.getItem(ATTENTION_SORT_KEY)).toBe('manual')
+  })
+
+  it('applies archived show/only/default filters to attention rows without changing native membership', () => {
+    const h = harness()
+    h.workspaces.archivedSessionIds = ['b']
+    const membership = h.workspaces.items.map((workspace) => [...workspace.sessionIds])
+    const view = mount({ ...h.props, attentionFirst: true })
+    const ids = () =>
+      [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      )
+    const choose = (key: OrganizationLocaleKey) => {
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+      fireEvent.click(screen.getByRole('menuitem', { name: h.props.t(key) }))
+    }
+    expect(ids()).toEqual(['a', 'c'])
+    choose('showArchived')
+    expect(ids()).toEqual(['a', 'b', 'c'])
+    choose('onlyArchived')
+    expect(ids()).toEqual(['b'])
+    choose('hideArchived')
+    expect(ids()).toEqual(['a', 'c'])
+    expect(h.workspaces.items.map((workspace) => workspace.sessionIds)).toEqual(membership)
+    expect(h.c.mutate).not.toHaveBeenCalled()
+  })
+
+  it('uses the same official Workspace picker from the attention toolbar', () => {
+    const h = harness()
+    const picker = vi.fn()
+    const renderFactorySlot: OrganizationBodyProps['renderFactorySlot'] = (name, input) => {
+      if (name !== 'workspace.picker') return h.props.renderFactorySlot(name, input)
+      picker(input)
+      return null
+    }
+    mount({ ...h.props, attentionFirst: true, renderFactorySlot, useWorkspaceAddAvailable: (select) => select(true) })
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
+    expect(picker.mock.lastCall![0].open).toBe(true)
+    act(() => picker.mock.lastCall![0].onClose())
+    expect(picker.mock.lastCall![0].open).toBe(false)
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
+  })
+
+  it('hides only uncategorized subtitles while retaining compact rows and the Classified Uncategorized header', () => {
+    const h = harness(),
+      attention = mount({ ...h.props, attentionFirst: true })
+    for (const id of ['b', 'c']) {
+      const row = attention.container.querySelector(`[data-flat-sessions] [data-session-id=${id}]`)!
+      expect(row.querySelector('[data-session-category]')).toBeNull()
+      expect(row.classList.contains(rowCss.withCategory)).toBe(false)
+    }
+    const filed = attention.container.querySelector('[data-flat-sessions] [data-session-id=a]')!
+    expect(filed.classList.contains(rowCss.withCategory)).toBe(true)
+    expect(filed.querySelector('[data-session-category]')?.textContent).toBe('Category')
+    expect(attention.container.querySelectorAll('[data-flat-sessions] [data-session-id]')).toHaveLength(3)
+    expect(screen.queryByText(ORGANIZATION_COPY.en.uncategorized)).toBeNull()
+    attention.unmount()
+    mount(h.props)
+    expect(screen.getAllByText(ORGANIZATION_COPY.en.uncategorized).length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-session-id=b]')).toBeTruthy()
+    expect(document.querySelector('[data-session-id=a]')?.classList.contains(rowCss.withCategory)).toBe(false)
+  })
+
+  it.each(['idle', 'loading', 'failed'] as const)(
+    'keeps known running and idle roots browsable while the marker controller is %s',
+    (status) => {
+      const h = harness(),
+        snapshot = { status, states: new Map() }
+      const view = mount({
+        ...h.props,
+        attentionFirst: true,
+        states: { ...h.props.states, getSnapshot: () => snapshot },
+      })
+      expect(
+        [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+          row.getAttribute('data-session-id'),
+        ),
+      ).toEqual(['a', 'b', 'c'])
+      expect(screen.queryByText(ORGANIZATION_COPY.en.emptySessions)).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+      fireEvent.change(screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }), {
+        target: { value: 'no match' },
+      })
+      expect(screen.getByText(ORGANIZATION_COPY.en.noMatch)).toBeTruthy()
+    },
+  )
+
+  it('uses the normal empty Sessions state only when no eligible root Sessions exist', () => {
+    const h = harness()
+    h.workspaces.items = []
+    h.sessions.ids = []
+    mount({ ...h.props, attentionFirst: true })
+    expect(screen.getByText(ORGANIZATION_COPY.en.emptySessions)).toBeTruthy()
+  })
+  it('joins attention across scopes without Workspace chrome or organization child seats', () => {
+    const h = harness()
+    h.tasks.set('b', 'unviewed')
+    h.tasks.set('c', 'unacknowledged')
+    h.sessions.byId.c!.updatedAt = 10
+    h.publishTasks()
+    const view = mount({ ...h.props, attentionFirst: true, useWorkspaceAddAvailable: (select) => select(true) })
+    const ids = () =>
+      [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      )
+    expect(ids()).toEqual(['c', 'b', 'a'])
+    expect(view.container.querySelector('[data-session-id=b] [data-session-category]')).toBeNull()
+    expect(screen.queryByText('Workspace one')).toBeNull()
+    expect(screen.queryByText('Workspace two')).toBeNull()
+    expect(view.container.querySelector('[data-workspace-key]')).toBeNull()
+    expect(h.c.retain).toHaveBeenCalledTimes(2)
+    expect(h.secondary).not.toHaveBeenCalled()
+    expect(h.toolbar).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeTruthy()
+    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace })).toBeTruthy()
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+    for (const key of [
+      'sortManual',
+      'sortRecent',
+      'sortState',
+      'hideArchived',
+      'showArchived',
+      'onlyArchived',
+    ] as const)
+      expect(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en[key] })).toBeTruthy()
+  })
+
+  it('reorders acknowledged completions into idle while preserving running and handled Sessions', async () => {
+    const h = harness()
+    h.tasks.set('b', 'unviewed')
+    h.tasks.set('c', 'unacknowledged')
+    h.publishTasks()
+    const view = mount({ ...h.props, attentionFirst: true })
+    const ids = () =>
+      [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      )
+    const b = document.querySelector('[data-flat-sessions] [data-session-id=b]')!
+    expect(ids()).toEqual(['b', 'c', 'a'])
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Mark Title b done' })))
+    expect(h.acknowledge).toHaveBeenCalledWith('b')
+    expect(document.querySelector('[data-flat-sessions] [data-session-id=b]')).toBe(b)
+    expect(ids()).toEqual(['c', 'a', 'b'])
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Mark Title c done' })))
+    expect(ids()).toEqual(['a', 'b', 'c'])
+    expect(screen.queryByRole('button', { name: 'Mark Title b done' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Mark Title c done' })).toBeNull()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.emptySessions)).toBeNull()
+    expect(h.c.mutate).not.toHaveBeenCalled()
+  })
+
+  it('matches Classified Needs attention first ordering, including pins ahead of unpinned waits', () => {
+    const h = harness()
+    for (const id of ['wait', 'pin-idle', 'pin-wait']) fileSession(h, id, 'g')
+    const previous = h.cache.get('ws')!
+    h.cache.set('ws', {
+      ...previous,
+      snapshot: {
+        ...previous.snapshot!,
+        assignments: [
+          ...previous.snapshot!.assignments,
+          ...['b', 'c'].map((sessionId) => ({ ...previous.snapshot!.assignments[0]!, sessionId })),
+        ],
+      },
+    })
+    h.workspaces.items = [{ ...h.workspaces.items[0]!, sessionIds: ['a', 'b', 'c', 'wait', 'pin-idle', 'pin-wait'] }]
+    h.workspaces.pinnedSessionIds = ['pin-idle', 'pin-wait']
+    h.sessions.byId.c!.updatedAt = 10
+    h.tasks.set('b', 'unviewed')
+    h.tasks.set('c', 'unacknowledged')
+    h.publishTasks()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) =>
+      select(
+        new Map<string, unknown>([
+          ['a', { running: true }],
+          ['wait', { pendingInteraction: {} }],
+          ['pin-wait', { pendingInteraction: {} }],
+        ]),
+      )) as OrganizationBodyProps['useSessionStatus']
+    const classified = mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.sortState }))
+    const expected = workspaceView('ws')
+      .getAllByRole('treeitem')
+      .map((row) => row.getAttribute('data-session-id'))
+    expect(expected).toEqual(['pin-wait', 'pin-idle', 'wait', 'c', 'b', 'a'])
+    classified.unmount()
+    const attention = mount({ ...h.props, attentionFirst: true })
+    expect(
+      [...attention.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      ),
+    ).toEqual(expected)
+  })
+
+  it('starts at 20 across workspaces, adds ten per click and retains expansion through shared updates', () => {
+    const h = harness()
+    for (let index = 0; index < 42; index++) fileSession(h, `extra-${index}`, 'g')
+    const view = mount({ ...h.props, attentionFirst: true })
+    const ids = () =>
+      [...view.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id'),
+      )
+    expect(ids()).toHaveLength(20)
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: 25 }) }))
+    expect(ids()).toHaveLength(30)
+    act(() => {
+      h.tasks.set('extra-41', 'unviewed')
+      h.publishTasks()
+    })
+    expect(ids()).toHaveLength(30)
+    expect(ids()[0]).toBe('extra-41')
+    act(() =>
+      h.publish('ws', {
+        status: 'ready',
+        pending: false,
+        snapshot: {
+          ...h.cache.get('ws')!.snapshot!,
+          taskSets: [group('g', 'Updated category'), group('h', 'Other category')],
+        },
+      }),
+    )
+    expect(ids()).toHaveLength(30)
+    expect(
+      document.querySelector('[data-flat-sessions] [data-session-id="extra-41"] [data-session-category]')?.textContent,
+    ).toBe('Updated category')
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: 15 }) }))
+    expect(ids()).toHaveLength(40)
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: 5 }) }))
+    expect(ids()).toHaveLength(45)
+    expect(new Set(ids()).size).toBe(45)
+    expect(screen.queryByRole('button', { name: /Show .* more sessions/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    fireEvent.change(screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }), { target: { value: 'Title' } })
+    expect(ids()).toHaveLength(20)
+    expect(screen.getByRole('button', { name: h.props.t('showMore', { n: 25 }) })).toBeTruthy()
+    const choose = (key: OrganizationLocaleKey) => {
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions }))
+      fireEvent.click(screen.getByRole('menuitem', { name: h.props.t(key) }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: 25 }) }))
+    expect(ids()).toHaveLength(30)
+    choose('sortManual')
+    expect(ids()).toHaveLength(20)
+    fireEvent.click(screen.getByRole('button', { name: h.props.t('showMore', { n: 25 }) }))
+    expect(ids()).toHaveLength(30)
+    choose('showArchived')
+    expect(ids()).toHaveLength(20)
+    choose('onlyArchived')
+    expect(ids()).toHaveLength(0)
+    choose('hideArchived')
+    expect(ids()).toHaveLength(20)
+  })
+
+  it('updates category metadata from the shared controller without remounting the attention row', () => {
+    const h = harness()
+    h.tasks.set('b', 'unacknowledged')
+    h.publishTasks()
+    mount({ ...h.props, attentionFirst: true })
+    const original = document.querySelector('[data-flat-sessions] [data-session-id=b]')!
+    const previous = h.cache.get('ws')!.snapshot!
+    act(() =>
+      h.publish('ws', {
+        status: 'ready',
+        pending: false,
+        snapshot: {
+          ...previous,
+          assignments: [...previous.assignments, { ...previous.assignments[0]!, sessionId: 'b' }],
+        },
+      }),
+    )
+    expect(original.querySelector('[data-session-category]')?.textContent).toBe('Category')
+    act(() =>
+      h.publish('ws', {
+        status: 'ready',
+        pending: false,
+        snapshot: {
+          ...h.cache.get('ws')!.snapshot!,
+          taskSets: [group('g', 'Updated category'), group('h', 'Other category')],
+        },
+      }),
+    )
+    expect(document.querySelector('[data-flat-sessions] [data-session-id=b]')).toBe(original)
+    expect(original.querySelector('[data-session-category]')?.textContent).toBe('Updated category')
+    expect(original.textContent).not.toMatch(/Workspace one|\/same\/path/)
+    expect(h.c.retain).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens search only by its own action and never steals native focus on reactivation', async () => {
+    const h = harness(),
+      view = mount({ ...h.props, attentionFirst: true })
+    const native = screen.getByRole('textbox', { name: 'Native search' })
+    native.focus()
+    expect(document.activeElement).toBe(native)
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    const input = screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search })
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    repaint(view, { ...h.props, attentionFirst: true, active: false })
+    native.focus()
+    repaint(view, { ...h.props, attentionFirst: true })
+    expect(document.activeElement).toBe(native)
+    expect(screen.getByRole('textbox', { name: 'Native search' })).toBe(native)
+  })
+
+  it('an attention body and inactive category occurrence leave reclassification for the active category body', () => {
+    const h = harness()
+    const attention = render(<AttentionBody {...h.props} />)
+    const view = mount({ ...h.props, active: false })
+    act(() => requestReclassify('a'))
+    expect(reclassifyRequest()?.sessionId).toBe('a')
+    expect(h.toolbar).not.toHaveBeenCalledWith(ORGANIZATION_TOOLBAR, expect.objectContaining({ open: true }))
+    repaint(view, h.props)
+    expect(h.toolbar).toHaveBeenCalledWith(
+      ORGANIZATION_TOOLBAR,
+      expect.objectContaining({ open: true, sessionIds: ['a'] }),
+    )
+    attention.unmount()
+  })
+
+  it('explicitly refuses reclassification in an off scope rather than reopening a hidden old request later', () => {
+    const h = harness({ status: 'ready', pending: false, snapshot: { ...baseline(), classificationEnabled: false } })
+    mount(h.props)
+    act(() => requestReclassify('a'))
+    expect(screen.getByRole('alert').textContent).toBe(ORGANIZATION_COPY.en.classificationDisabled)
+    expect(h.toolbar).not.toHaveBeenCalledWith(ORGANIZATION_TOOLBAR, expect.objectContaining({ open: true }))
+    act(() => h.publish('ws', { status: 'ready', pending: false, snapshot: baseline() }))
+    expect(h.toolbar).not.toHaveBeenCalledWith(ORGANIZATION_TOOLBAR, expect.objectContaining({ open: true }))
+  })
+
+  it('releases inactive attention leases and closes only its remembered target, never a sibling menu', () => {
+    const h = harness()
+    h.tasks.set('b', 'unacknowledged')
+    h.publishTasks()
+    const view = mount({ ...h.props, attentionFirst: true })
+    const row = document.querySelector('[data-flat-sessions] [data-session-id=b]')!
+    fireEvent.contextMenu(row)
+    const target = h.props.rememberMenu
+      ? (h.props.rememberMenu as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]
+      : undefined
+    expect(target).toEqual({ kind: 'session', value: { sessionId: 'b', displayTitle: 'Title b' } })
+    const sibling = render(<OrganizationBody {...h.props} active={false} />)
+    expect(h.closeOwnedMenu).not.toHaveBeenCalled()
+    sibling.unmount()
+    expect(h.closeOwnedMenu).not.toHaveBeenCalled()
+    repaint(view, { ...h.props, attentionFirst: true, active: false })
+    expect(h.closeOwnedMenu).toHaveBeenCalledWith(target)
+    expect(h.closeOwnedMenu).toHaveBeenCalledOnce()
+    expect(h.retainDispose).toHaveBeenCalledTimes(2)
+    expect(h.taskLeaseDispose).toHaveBeenCalledOnce()
+    fireEvent.click(row)
+    expect(h.open).not.toHaveBeenCalled()
+    repaint(view, { ...h.props, attentionFirst: true })
+    expect(h.c.retain).toHaveBeenCalledTimes(4)
+    view.unmount()
+    expect(h.retainDispose).toHaveBeenCalledTimes(4)
+    expect(h.taskLeaseDispose).toHaveBeenCalledTimes(2)
+    expect(h.closeOwnedMenu).toHaveBeenCalledOnce()
   })
 })

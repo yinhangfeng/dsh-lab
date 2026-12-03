@@ -163,6 +163,8 @@ export interface SessionRowProps {
    * the row, the title filter and the drag/reorder announcements reading one rule instead of two.
    */
   readonly name: string
+  /** The attention view shows only category membership on its second line. */
+  readonly category?: string | undefined
   readonly t: (key: OrganizationLocaleKey, params?: Record<string, unknown>) => string
   readonly getTriggerProps: (
     target: ContextMenuTarget | undefined,
@@ -222,6 +224,7 @@ export function SessionRow({
   now,
   titlePending = false,
   name,
+  category,
   t,
   getTriggerProps,
   renderMenuTrigger,
@@ -293,6 +296,7 @@ export function SessionRow({
     <div
       className={clsx(
         css.sessionRow,
+        category !== undefined && css.withCategory,
         archived && css.archived,
         selected && css.selected,
         dropEdge === 'before' && css.dropBefore,
@@ -301,7 +305,7 @@ export function SessionRow({
       role="treeitem"
       aria-selected={selected}
       aria-label={`${titlePending ? t('titleLoading') : name}, ${stateLabel}${childRunning ? `, ${t('subagentsRunning', { count: runningSubagents })}` : ''}`}
-      aria-description={t('dragHint')}
+      aria-description={orderable ? t('dragHint') : category}
       data-session-id={summary.id}
       tabIndex={0}
       draggable={orderable && !disabled && !archived}
@@ -409,6 +413,11 @@ export function SessionRow({
       >
         {titlePending ? <span className={css.titleSkeleton} aria-hidden="true" /> : name}
       </span>
+      {category !== undefined && (
+        <span className={css.category} data-session-category="" title={category}>
+          {category}
+        </span>
+      )}
       {!summary.blank && (
         <span className={css.rowResting}>
           {status === 'pending' ? (
@@ -438,7 +447,9 @@ export function SessionRow({
               </button>
             </Tooltip>
           )}
-          {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton })}
+          <span className={css.menuTrigger} onClickCapture={() => rememberMenu(target)}>
+            {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton })}
+          </span>
           {/* Native order: the menu trigger leads the strip, then archive, then pin. */}
           {onToggleArchive !== undefined && (
             <Tooltip
