@@ -60,8 +60,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 export interface OrganizationViewInjected {
-  /** Adds a Workspace through the public directory flow; absent when it is unavailable. */
-  readonly onAddWorkspace?: () => Promise<boolean>
   /**
    * Moves a Workspace in the public registry order; absent when the Host service cannot.
    * The registry order is shared with the official browser, so this is the same write.
@@ -73,7 +71,11 @@ export interface OrganizationViewInjected {
   readonly states: TaskStateController
   /** Read-only Agent-preset roster behind the two entry dialogs. */
   readonly presets: OrganizationPresetsController
-  readonly hooks: { readonly details: HostObservable<boolean> }
+  readonly hooks: {
+    readonly details: HostObservable<boolean>
+    /** Occupancy of the official picker's composed native/browse directory flow. */
+    readonly workspaceAddAvailable: HostObservable<boolean>
+  }
   readonly onOpenSession: (sessionId: string) => void
   /**
    * Starts a blank Session in this workspace, applying the resolved entry template.

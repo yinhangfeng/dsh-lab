@@ -232,7 +232,6 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
   const workspaceRegistry = () =>
     (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
       | {
-          create?: (input: { path: string }) => Promise<unknown>
           insertBefore?: (workspaceId: string, beforeWorkspaceId?: string) => Promise<unknown>
         }
       | undefined
@@ -282,6 +281,11 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
       return snapshot.status === 'ready' && snapshot.value?.sessionOrganizationDetails === true
     },
     subscribe: (listener: () => void): Dispose => form.subscribe(listener),
+  }
+  // Observe the official Factory's flow without taking ownership of its child slot.
+  const workspaceAddAvailable = {
+    getSnapshot: (): boolean => ctx.slots.entries('workspace.picker.directoryFlow').length > 0,
+    subscribe: (listener: () => void): Dispose => ctx.slots.subscribe('workspace.picker.directoryFlow', listener),
   }
   let ownedMenu: Parameters<typeof ctx.contextMenus.open>[0] | undefined
   const closeOwnedMenu = (): void => {
@@ -358,7 +362,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
                 controller,
                 states,
                 presets,
-                hooks: { details: detailsSource },
+                hooks: { details: detailsSource, workspaceAddAvailable },
                 closeOwnedMenu,
                 resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
                   contextMenus.resolve(target),
@@ -468,26 +472,12 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
                     ),
                   )
                 },
-                // The header's add control mirrors the native flow: pick a directory,
-                // then let the public Workspace registry create it. No private picker.
                 ...(typeof workspaceRegistry()?.insertBefore === 'function'
                   ? {
                       onReorderWorkspace: async (workspaceId: string, beforeWorkspaceId?: string): Promise<boolean> => {
                         const registry = workspaceRegistry()
                         if (typeof registry?.insertBefore !== 'function') return false
                         await registry.insertBefore(workspaceId, beforeWorkspaceId)
-                        return true
-                      },
-                    }
-                  : {}),
-                ...(typeof workspaceRegistry()?.create === 'function'
-                  ? {
-                      onAddWorkspace: async (): Promise<boolean> => {
-                        const registry = workspaceRegistry()
-                        if (typeof registry?.create !== 'function') return false
-                        const path = await ctx.uiWorkspace.pickDirectory()
-                        if (path === null) return false
-                        await registry.create({ path })
                         return true
                       },
                     }

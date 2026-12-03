@@ -11,7 +11,6 @@ import {
   IconArchiveOffOutlineRegular,
   IconChevronsUpDownOutlineRegular,
   IconClockOutlineRegular,
-  IconProjectAddOutlineRegular,
   IconQueueOutlineRegular,
   IconSearchOutlineRegular,
   IconSlidersTwoOutlineRegular,
@@ -57,6 +56,7 @@ import {
 import { organizationAssignments, organizationCatalog, organizationWorkspaceMembers, sessionTitleOf } from './model.ts'
 import { rememberedSessionTitle, recordSessionTitles } from './title-memory.ts'
 import { WorkspaceHeader } from './WorkspaceHeader.tsx'
+import { WorkspaceAdd } from './WorkspaceAdd.tsx'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import {
   ORGANIZATION_SECONDARY,
@@ -483,7 +483,9 @@ export function OrganizationBody(props: OrganizationBodyProps) {
           onSort={chooseSort}
           onArchivedFilter={setArchivedFilter}
           onQuery={setQuery}
-          onAddWorkspace={props.onAddWorkspace}
+          useWorkspaceAddAvailable={props.useWorkspaceAddAvailable}
+          useWorkspaces={useWorkspaces}
+          renderFactorySlot={props.renderFactorySlot}
           t={t}
         />
       </div>
@@ -633,7 +635,9 @@ function OrganizationToolbar({
   onSort,
   onArchivedFilter,
   onQuery,
-  onAddWorkspace,
+  useWorkspaceAddAvailable,
+  useWorkspaces,
+  renderFactorySlot,
   t,
 }: {
   enabled: boolean
@@ -643,13 +647,12 @@ function OrganizationToolbar({
   onSort: (value: OrganizationSort) => void
   onArchivedFilter: (value: ArchivedFilter) => void
   onQuery: (value: string) => void
-  /** Absent when this composition has no directory picker to add a Workspace with. */
-  onAddWorkspace?: (() => Promise<boolean>) | undefined
+  useWorkspaceAddAvailable: OrganizationBodyProps['useWorkspaceAddAvailable']
+  useWorkspaces: OrganizationBodyProps['useWorkspaces']
+  renderFactorySlot: OrganizationBodyProps['renderFactorySlot']
   t: OrganizationBodyProps['t']
 }) {
   const [expanded, setExpanded] = React.useState(false)
-  const [adding, setAdding] = React.useState(false)
-  const [notice, setNotice] = React.useState<'addWorkspaceFailed' | undefined>(undefined)
   const input = React.useRef<HTMLInputElement>(null),
     button = React.useRef<HTMLButtonElement>(null)
   const close = () => {
@@ -714,35 +717,15 @@ function OrganizationToolbar({
             onArchivedFilter={onArchivedFilter}
             t={t}
           />
-          {onAddWorkspace && (
-            <Tooltip label={t('addWorkspace')} side="bottom" delayMs={500} portal>
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t('addWorkspace')}
-                disabled={!enabled || adding}
-                onClick={() => {
-                  setAdding(true)
-                  setNotice(undefined)
-                  void onAddWorkspace()
-                    .then((added) => {
-                      if (!added) setNotice('addWorkspaceFailed')
-                    })
-                    .catch(() => setNotice('addWorkspaceFailed'))
-                    .finally(() => setAdding(false))
-                }}
-              >
-                <IconProjectAddOutlineRegular size={16} />
-              </button>
-            </Tooltip>
-          )}
+          <WorkspaceAdd
+            enabled={enabled}
+            useWorkspaceAddAvailable={useWorkspaceAddAvailable}
+            useWorkspaces={useWorkspaces}
+            renderFactorySlot={renderFactorySlot}
+            t={t}
+          />
         </div>
       </header>
-      {notice && (
-        <p className={css.notice} role="status">
-          {t(notice)}
-        </p>
-      )}
     </>
   )
 }

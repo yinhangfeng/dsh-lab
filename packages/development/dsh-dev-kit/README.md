@@ -654,8 +654,14 @@ boundary reports why instead of writing an order the list would ignore.
 
 The Classified section row mirrors the native one: the **Workspaces** label at the left, then
 search, view options and the add-workspace control, at the same 36px height and icon sizes. Adding
-opens the Host directory picker and creates the Workspace through the public registry; the control
-is omitted when that flow is unavailable, and a refused add is reported instead of failing silently.
+renders the official public `workspace.picker` Factory rather than calling the native-only
+`pickDirectory()` RPC. With existing Workspaces it first shows their picker menu and **Add workspace**;
+with none it goes directly to the composed native/browse directory flow. The Factory owns Workspace
+registration, cancellation and its error/retry dialog. Cancelling is not an add failure, and picking
+an existing Workspace neither navigates nor creates a Session. The control is omitted without a
+composed directory flow. Its Factory occurrence stays mounted when the menu closes to open the
+directory interaction, but retires when the view becomes inactive or the flow unloads; reopening
+starts a fresh interaction. An already submitted registration is not rolled back.
 Expanding search hides the label and the trailing controls exactly like the native row. The owned
 scroller scrolls only vertically (`overflow-x: hidden`), and the section header is inset instead of
 using the native -4px overhang, so a stray pixel can never paint a horizontal bar that would also

@@ -352,6 +352,7 @@ function harness(
     states,
     t: translate(language),
     useDetails: (select: (value: boolean) => unknown) => select(details),
+    useWorkspaceAddAvailable: (select: (value: boolean) => unknown) => select(false),
     useSectionScroller: () => ({ bindScrollerRef: bind }),
     useSessions: (select: (value: unknown) => unknown) => select(sessions),
     useWorkspaces: (select: (value: unknown) => unknown) => select(workspaces),
@@ -384,6 +385,7 @@ function harness(
     closeOwnedMenu,
     resolveWorkspaceMenu,
     renderFactorySlot: (name: string, owner: { target: unknown; label: string }) => {
+      if (name === 'workspace.picker') return null
       nativeMenu(name, owner)
       return <button aria-label={owner.label}>Native menu</button>
     },
@@ -3244,18 +3246,25 @@ describe('official section header parity', () => {
     expect(label.hasAttribute('data-hidden')).toBe(true)
     expect(viewOptions.closest('[data-hidden]')).toBeTruthy()
   })
-  it('adds a Workspace through the public flow and reports a refused one instead of failing silently', async () => {
+  it('opens the official Workspace picker without invoking a Session creation or navigation action', () => {
     const h = harness()
-    const add = vi.fn(async () => true)
-    mount({ ...h.props, onAddWorkspace: add } as OrganizationBodyProps)
+    const picker = vi.fn()
+    const renderFactorySlot: OrganizationBodyProps['renderFactorySlot'] = (name, input) => {
+      if (name !== 'workspace.picker') return h.props.renderFactorySlot(name, input)
+      picker(input)
+      return null
+    }
+    mount({ ...h.props, renderFactorySlot, useWorkspaceAddAvailable: (select) => select(true) })
+    expect(picker.mock.lastCall![0].open).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
-    expect(add).toHaveBeenCalledTimes(1)
+    const input = picker.mock.lastCall![0]
+    expect(input.open).toBe(true)
+    expect(input.anchorRef.current).toBe(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
+    act(() => input.onPick('created'))
+    expect(picker.mock.lastCall![0].open).toBe(false)
+    expect(h.props.onStartSession).not.toHaveBeenCalled()
+    expect(h.open).not.toHaveBeenCalled()
     expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
-    cleanup()
-    const refused = harness()
-    mount({ ...refused.props, onAddWorkspace: vi.fn(async () => false) } as OrganizationBodyProps)
-    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
-    expect(await screen.findByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeTruthy()
   })
   it('mirrors the official view options without a group-by section and can show archived rows only', () => {
     const h = harness()

@@ -661,6 +661,52 @@ describe('organization toolbar ownership transaction', () => {
 })
 
 describe('organization paired-resource cleanup', () => {
+  it('observes the official pickers flow availability without declaring it or calling the native picker', () => {
+    const mount = harness()
+    const host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
+    let occupied = false
+    const listeners = new Set<() => void>()
+    const entries = vi.fn((slot: string) => {
+      expect(slot).toBe('workspace.picker.directoryFlow')
+      return occupied ? [{}] : []
+    })
+    const unsubscribe = vi.fn()
+    const subscribe = vi.fn((slot: string, listener: () => void) => {
+      expect(slot).toBe('workspace.picker.directoryFlow')
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+        unsubscribe()
+      }
+    })
+    const pickDirectory = vi.fn()
+    Object.assign(mount.ctx.slots, { entries, subscribe })
+    Object.assign(mount.ctx, { uiWorkspace: { pickDirectory } })
+    registerClassifiedView(mount.ctx, host.form)
+    const inject = mount.entries.get(BODY)!.descriptor.inject!
+    type Face = {
+      hooks: { workspaceAddAvailable: { getSnapshot: () => boolean; subscribe: (notify: () => void) => Dispose } }
+      onAddWorkspace?: unknown
+    }
+    const face = inject() as Face
+    const source = face.hooks.workspaceAddAvailable
+    expect((inject() as Face).hooks.workspaceAddAvailable).toBe(source)
+    expect(source.getSnapshot()).toBe(false)
+    const notify = vi.fn()
+    const release = source.subscribe(notify)
+    occupied = true
+    for (const listener of listeners) listener()
+    expect(source.getSnapshot()).toBe(true)
+    expect(notify).toHaveBeenCalledOnce()
+    expect(face.onAddWorkspace).toBeUndefined()
+    expect(pickDirectory).not.toHaveBeenCalled()
+    expect(mount.entries.get(BODY)!.descriptor.children).not.toHaveProperty('workspace.picker.directoryFlow')
+    release()
+    expect(listeners.size).toBe(0)
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    mount.unload()
+  })
+
   it('uses an owned bare observable for the renderer-generated details Hook and fails closed without shared menus', () => {
     const mount = harness(),
       host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
