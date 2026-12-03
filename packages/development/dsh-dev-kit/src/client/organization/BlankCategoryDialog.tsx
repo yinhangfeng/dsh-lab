@@ -1,7 +1,13 @@
 import * as React from 'react'
-import { Button, Modal, SegmentedControl, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button,
+  Input,
+  Modal,
+  SegmentedControl,
+  rankByName,
+  writeClipboard,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
-import { SearchableModelPicker, type ModelPickerOption } from './SearchableModelPicker.tsx'
 import type { OrganizationPresetsState } from './presets-controller.ts'
 import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'
 import css from './blank-category-dialog.module.css'
@@ -41,6 +47,13 @@ export interface BlankCategoryDialogProps {
   readonly t: BlankCategoryTranslate
 }
 
+interface CategoryOption {
+  readonly id: string
+  readonly label: string
+  readonly detail?: string
+  readonly disabled?: boolean
+}
+
 function entryOf(snapshot: OrganizationSnapshot, taskSetId: string | null) {
   const group = snapshot.taskSets.find((item) => item.id === taskSetId)
   return {
@@ -74,6 +87,7 @@ function BlankCategoryDialogBody({
 }: BlankCategoryDialogProps) {
   const id = React.useId()
   const [taskSetId, setTaskSetId] = React.useState<string | null>(currentTaskSetId)
+  const [query, setQuery] = React.useState('')
   const [mode, setMode] = React.useState<BlankCategorySelection['mode']>('category')
   const [busy, setBusy] = React.useState(false)
   const [confirmation, setConfirmation] = React.useState<string>()
@@ -106,8 +120,8 @@ function BlankCategoryDialogBody({
     setCopyNotice(undefined)
   }, [key])
 
-  const options = React.useMemo<readonly ModelPickerOption[]>(() => {
-    const rows: ModelPickerOption[] = [{ id: '', label: t('unspecified') }]
+  const options = React.useMemo<readonly CategoryOption[]>(() => {
+    const rows: CategoryOption[] = [{ id: '', label: t('unspecified') }]
     for (const item of snapshot.taskSets) {
       rows.push({ id: item.id, label: item.name, ...(item.description === '' ? {} : { detail: item.description }) })
     }
@@ -115,6 +129,17 @@ function BlankCategoryDialogBody({
     if (invalidCategory && taskSetId !== null) rows.push({ id: taskSetId, label: taskSetId, disabled: true })
     return rows
   }, [snapshot.taskSets, invalidCategory, taskSetId, t])
+  const visibleOptions = React.useMemo(
+    () =>
+      rankByName(
+        options.map((option) => ({ option, name: `${option.label} ${option.detail ?? ''}`, label: option.label })),
+        query.trim(),
+      ).map((item) => item.option),
+    [options, query],
+  )
+  const selectedCaption =
+    options.find((option) => option.id === (taskSetId ?? ''))?.label ?? taskSetId ?? t('unspecified')
+  const choicesDisabled = busy || classificationOff
 
   const rosterReady = presets.status === 'ready' && presets.available
   const preset =
@@ -135,7 +160,9 @@ function BlankCategoryDialogBody({
     latest.current.onClose()
   }
   const changeCategory = (next: string) => {
-    if (applying.current) return
+    // An event saved before a roster refresh cannot select a removed category.
+    if (applying.current || latest.current.snapshot.classificationEnabled === false) return
+    if (next !== '' && !latest.current.snapshot.taskSets.some((item) => item.id === next)) return
     setTaskSetId(next === '' ? null : next)
     setConfirmation(undefined)
     setNotice(undefined)
@@ -242,20 +269,65 @@ function BlankCategoryDialogBody({
           </div>
         )}
         <div className={css.field}>
-          <label htmlFor={`${id}-category`} className={css.label}>
-            {t('category')}
-          </label>
-          <SearchableModelPicker
-            id={`${id}-category`}
-            label={t('trigger')}
-            value={taskSetId ?? ''}
-            options={options}
-            onSelect={changeCategory}
-            disabled={busy || classificationOff}
-            invalid={invalidCategory}
-            searchPlaceholder={t('search')}
-            emptyText={t('empty')}
+          <div className={css.choiceHeading}>
+            <span id={`${id}-category-label`} className={css.label}>
+              {t('category')}
+            </span>
+            <span className={css.selection}>{selectedCaption}</span>
+          </div>
+          <Input
+            type="search"
+            className={css.categorySearch}
+            aria-label={t('search')}
+            placeholder={t('search')}
+            autoComplete="off"
+            value={query}
+            disabled={choicesDisabled}
+            onChange={(event) => setQuery(event.currentTarget.value)}
           />
+          <div
+            className={css.choices}
+            role="radiogroup"
+            aria-labelledby={`${id}-category-label`}
+            aria-invalid={invalidCategory}
+          >
+            {visibleOptions.map((option) => {
+              const choiceId = `${id}-category-${option.id === '' ? 'none' : `id-${option.id}`}`
+              const selected = option.id === (taskSetId ?? '')
+              return (
+                <label key={option.id} htmlFor={choiceId} className={css.choice} data-selected={selected || undefined}>
+                  <input
+                    id={choiceId}
+                    className={css.choiceControl}
+                    type="radio"
+                    name={`${id}-category`}
+                    value={option.id}
+                    checked={selected}
+                    data-modal-autofocus={selected && !choicesDisabled && !option.disabled ? '' : undefined}
+                    disabled={choicesDisabled || option.disabled === true}
+                    aria-labelledby={`${choiceId}-name`}
+                    aria-describedby={option.detail === undefined ? undefined : `${choiceId}-detail`}
+                    onChange={() => changeCategory(option.id)}
+                  />
+                  <span className={css.choiceCopy}>
+                    <span id={`${choiceId}-name`} className={css.choiceName}>
+                      {option.label}
+                    </span>
+                    {option.detail !== undefined && (
+                      <span id={`${choiceId}-detail`} className={css.hint}>
+                        {option.detail}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              )
+            })}
+            {visibleOptions.length === 0 && (
+              <p className={css.emptyChoices} role="status">
+                {t('empty')}
+              </p>
+            )}
+          </div>
           {taskSetId === null && <p className={css.hint}>{t('unspecifiedHint')}</p>}
           {invalidCategory && (
             <p className={css.error} role="alert">

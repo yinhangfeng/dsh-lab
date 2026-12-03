@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BlankCategoryDialog,
@@ -83,9 +83,14 @@ async function flush() {
     for (let index = 0; index < 8; index++) await Promise.resolve()
   })
 }
+function categoryRadio(name: string) {
+  return screen.getByRole('radio', { name }) as HTMLInputElement
+}
 function chooseCategory(name: string) {
-  fireEvent.click(screen.getByRole('button', { name: t('trigger') }))
-  fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: new RegExp(name) }))
+  fireEvent.click(categoryRadio(name))
+}
+function categorySearch() {
+  return screen.getByRole('searchbox', { name: t('search') }) as HTMLInputElement
 }
 function chooseTemplate() {
   fireEvent.click(screen.getByRole('tab', { name: t('templateMode') }))
@@ -127,11 +132,44 @@ afterEach(() => {
 })
 
 describe('blank category dialog with real shared primitives', () => {
-  it('seeds the current category, defaults to category only and previews independent field sources', () => {
+  it('opens directly onto search and every native radio, seeds focus and previews independent field sources', async () => {
     const p = props()
     render(<BlankCategoryDialog {...p} />)
-    expect(screen.getByRole('dialog', { name: t('title') })).toBeDefined()
-    expect(screen.getByRole('button', { name: t('trigger') }).textContent).toContain('Research')
+    const dialog = screen.getByRole('dialog', { name: t('title') })
+    const search = categorySearch()
+    expect(search.type).toBe('search')
+    expect(search.value).toBe('')
+    expect(search.hasAttribute('data-modal-autofocus')).toBe(false)
+    const group = within(dialog).getByRole('radiogroup', { name: t('category') })
+    const radios = within(group).getAllByRole('radio') as HTMLInputElement[]
+    expect(radios).toHaveLength(p.snapshot.taskSets.length + 1)
+    expect(radios.map((radio) => radio.value).sort()).toEqual(['', 'cat-a', 'cat-b'])
+    expect(new Set(radios.map((radio) => radio.name)).size).toBe(1)
+    for (const radio of radios) {
+      expect(radio.tagName).toBe('INPUT')
+      expect(radio.type).toBe('radio')
+      expect(radio.name).not.toBe('')
+      expect(radio.disabled).toBe(false)
+      expect(radio.getAttribute('aria-labelledby')).toBeTruthy()
+    }
+    const research = categoryRadio('Research')
+    expect(research.checked).toBe(true)
+    expect(categoryRadio('Implementation').checked).toBe(false)
+    expect(categoryRadio(t('unspecified')).checked).toBe(false)
+    expect(research.getAttribute('data-modal-autofocus')).toBe('')
+    expect(categoryRadio('Implementation').hasAttribute('data-modal-autofocus')).toBe(false)
+    expect(within(group).getByRole('radio', { name: 'Research', description: 'Explore current source' })).toBe(research)
+    expect(
+      within(group).getByRole('radio', {
+        name: 'Implementation',
+        description: 'Build the approved feature',
+      }),
+    ).toBe(categoryRadio('Implementation'))
+    expect(categoryRadio(t('unspecified')).hasAttribute('aria-describedby')).toBe(false)
+    expect(screen.queryByRole('button', { name: t('trigger') })).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByRole('menuitem')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(research))
     expect(screen.getByRole('tab', { name: t('categoryMode') }).getAttribute('aria-selected')).toBe('true')
     const prompt = screen.getByRole('region', { name: t('prompt') })
     const preset = screen.getByRole('region', { name: t('preset') })
@@ -144,16 +182,60 @@ describe('blank category dialog with real shared primitives', () => {
     expect(p.onApply).not.toHaveBeenCalled()
   })
 
-  it('searches a single category selection and changes method without applying anything', () => {
+  it.each([
+    ['name', '  IMPLEMENTATION  '],
+    ['description', 'approved feature'],
+  ])('filters category %s without choosing the matching radio', (_field, query) => {
     const p = props()
     render(<BlankCategoryDialog {...p} />)
-    fireEvent.click(screen.getByRole('button', { name: t('trigger') }))
-    fireEvent.change(screen.getByRole('textbox', { name: t('search') }), { target: { value: 'Implementation' } })
-    const menu = screen.getByRole('menu')
-    expect(within(menu).queryByRole('menuitem', { name: /Research/ })).toBeNull()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Implementation/ }))
+    fireEvent.change(categorySearch(), { target: { value: query } })
+    const group = screen.getByRole('radiogroup', { name: t('category') })
+    expect(within(group).getAllByRole('radio')).toHaveLength(1)
+    expect(within(group).queryByRole('radio', { name: 'Research' })).toBeNull()
+    expect(categoryRadio('Implementation').checked).toBe(false)
+    expect(screen.getByText('Research')).toBeDefined()
+    expect(screen.getByText('Category prompt')).toBeDefined()
+    expect(applyButton().disabled).toBe(false)
+    expect(p.onApply).not.toHaveBeenCalled()
+    fireEvent.change(categorySearch(), { target: { value: '' } })
+    expect(within(group).getAllByRole('radio')).toHaveLength(3)
+    expect(categoryRadio('Research').checked).toBe(true)
+  })
+
+  it('preserves the current selection and preview through no matches and applies the selection, not the query', async () => {
+    const p = props()
+    render(<BlankCategoryDialog {...p} />)
+    chooseCategory('Implementation')
+    fireEvent.change(categorySearch(), { target: { value: 'Research' } })
+    expect(categoryRadio('Research').checked).toBe(false)
+    fireEvent.change(categorySearch(), { target: { value: 'no matching category' } })
+    const group = screen.getByRole('radiogroup', { name: t('category') })
+    expect(within(group).queryAllByRole('radio')).toHaveLength(0)
+    expect(within(group).getByRole('status').textContent).toBe(t('empty'))
+    expect(screen.getByText('Implementation')).toBeDefined()
+    expect(screen.getByText('Workspace prompt')).toBeDefined()
+    expect(screen.getByText('Implementation Agent')).toBeDefined()
+    expect(applyButton().disabled).toBe(false)
+    expect(p.onApply).not.toHaveBeenCalled()
+    fireEvent.click(applyButton())
+    await flush()
+    expect(p.onApply).toHaveBeenCalledExactlyOnceWith({
+      taskSetId: 'cat-b',
+      mode: 'category',
+      replaceDraft: false,
+    })
+  })
+
+  it('changes a single radio selection and method immediately without applying anything', () => {
+    const p = props()
+    render(<BlankCategoryDialog {...p} />)
+    chooseCategory('Implementation')
+    expect(categoryRadio('Implementation').checked).toBe(true)
+    expect(categoryRadio('Research').checked).toBe(false)
+    expect(screen.getByRole('radiogroup').querySelectorAll('input:checked')).toHaveLength(1)
+    expect(categorySearch()).toBeDefined()
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(screen.getByRole('button', { name: t('trigger') }).textContent).toContain('Implementation')
     expect(within(screen.getByRole('region', { name: t('prompt') })).getByText('Workspace prompt')).toBeDefined()
     expect(
       within(screen.getByRole('region', { name: t('preset') })).getByText(
@@ -172,7 +254,10 @@ describe('blank category dialog with real shared primitives', () => {
   it('keeps Unspecified eligible for automatic classification and applies it only explicitly', async () => {
     const p = props({ currentTaskSetId: null })
     render(<BlankCategoryDialog {...p} />)
-    expect(screen.getByRole('button', { name: t('trigger') }).textContent).toContain(t('unspecified'))
+    const unspecified = categoryRadio(t('unspecified'))
+    expect(unspecified.checked).toBe(true)
+    expect(unspecified.getAttribute('data-modal-autofocus')).toBe('')
+    await waitFor(() => expect(document.activeElement).toBe(unspecified))
     expect(screen.getByText(t('unspecifiedHint'))).toBeDefined()
     fireEvent.click(applyButton())
     await flush()
@@ -301,12 +386,26 @@ describe('blank category dialog with real shared primitives', () => {
         snapshot={{ ...p.snapshot, taskSets: p.snapshot.taskSets.filter((item) => item.id !== 'cat-a') }}
       />,
     )
-    expect(screen.getByRole('button', { name: t('trigger') }).textContent).toContain('cat-a')
+    expect(categoryRadio('cat-a').checked).toBe(true)
+    expect(categoryRadio('cat-a').disabled).toBe(true)
+    expect(categoryRadio('cat-a').hasAttribute('data-modal-autofocus')).toBe(false)
+    expect(screen.getByRole('radiogroup').getAttribute('aria-invalid')).toBe('true')
     expect(screen.getByRole('alert').textContent).toBe(t('categoryUnavailable'))
+    expect(applyButton().disabled).toBe(true)
+    fireEvent.change(categorySearch(), { target: { value: 'Implementation' } })
+    expect(categoryRadio('Implementation').checked).toBe(false)
+    expect(screen.getByText('cat-a')).toBeDefined()
+    expect(applyButton().disabled).toBe(true)
+    fireEvent.change(categorySearch(), { target: { value: 'nothing matches this search' } })
+    expect(screen.getByRole('radiogroup').querySelectorAll('input')).toHaveLength(0)
+    expect(screen.getByRole('status').textContent).toBe(t('empty'))
     expect(applyButton().disabled).toBe(true)
     fireEvent.click(applyButton())
     expect(p.onApply).not.toHaveBeenCalled()
+    fireEvent.change(categorySearch(), { target: { value: '' } })
     chooseCategory('Implementation')
+    expect(categoryRadio('Implementation').checked).toBe(true)
+    expect(screen.getByRole('radiogroup').getAttribute('aria-invalid')).toBe('false')
     expect(applyButton().disabled).toBe(false)
   })
 
@@ -318,10 +417,13 @@ describe('blank category dialog with real shared primitives', () => {
     fireEvent.click(applyButton())
     await flush()
     expect(screen.getByRole('button', { name: t('confirmReplace') })).toBeDefined()
+    fireEvent.change(categorySearch(), { target: { value: 'Research' } })
     view.rerender(
       <BlankCategoryDialog {...p} currentTaskSetId={null} snapshot={{ ...p.snapshot, workspaceId: 'ws-two' }} />,
     )
-    expect(screen.getByRole('button', { name: t('trigger') }).textContent).toContain(t('unspecified'))
+    expect(categorySearch().value).toBe('')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(categoryRadio(t('unspecified')).checked).toBe(true)
     expect(screen.getByRole('tab', { name: t('categoryMode') }).getAttribute('aria-selected')).toBe('true')
     expect(screen.queryByRole('button', { name: t('confirmReplace') })).toBeNull()
     expect(applyButton().disabled).toBe(false)
@@ -380,15 +482,53 @@ describe('blank category dialog with real shared primitives', () => {
     },
   )
 
-  it('prevents repeated application while busy and still allows closing without late navigation', async () => {
+  it('retains replacement confirmation when search only hides or matches another category', async () => {
+    const p = props({
+      onApply: vi
+        .fn<BlankCategoryDialogProps['onApply']>()
+        .mockResolvedValue({ status: 'applied' })
+        .mockResolvedValueOnce({ status: 'confirm-replace' }),
+    })
+    render(<BlankCategoryDialog {...p} />)
+    chooseTemplate()
+    fireEvent.click(applyButton())
+    await flush()
+    for (const query of ['Implementation', 'no matching category']) {
+      fireEvent.change(categorySearch(), { target: { value: query } })
+      expect(screen.getByRole('button', { name: t('confirmReplace') })).toBeDefined()
+      expect(screen.getByText('Research')).toBeDefined()
+      expect(screen.getByText('Category prompt')).toBeDefined()
+      expect(p.onApply).toHaveBeenCalledTimes(1)
+    }
+    fireEvent.click(screen.getByRole('button', { name: t('confirmReplace') }))
+    await flush()
+    expect(p.onApply).toHaveBeenLastCalledWith({ taskSetId: 'cat-a', mode: 'template', replaceDraft: true })
+    expect(p.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents synchronous selection and repeated application while busy, but allows closing without late navigation', async () => {
     const work = deferred<BlankCategoryApplyResult>()
     const onApply = vi.fn<BlankCategoryDialogProps['onApply']>().mockReturnValue(work.promise)
     const p = props({ onApply })
     render(<BlankCategoryDialog {...p} />)
     const apply = applyButton()
-    fireEvent.click(apply)
-    fireEvent.click(apply)
-    expect(onApply).toHaveBeenCalledTimes(1)
+    const implementation = categoryRadio('Implementation')
+    // Batch both events before busy renders: the selection guard must not rely on disabled DOM alone.
+    act(() => {
+      fireEvent.click(apply)
+      expect(implementation.disabled).toBe(false)
+      fireEvent.click(implementation)
+      fireEvent.click(apply)
+    })
+    expect(onApply).toHaveBeenCalledExactlyOnceWith({ taskSetId: 'cat-a', mode: 'category', replaceDraft: false })
+    expect(categoryRadio('Research').checked).toBe(true)
+    expect(implementation.checked).toBe(false)
+    expect(screen.getByText('Category prompt')).toBeDefined()
+    expect(categorySearch().disabled).toBe(true)
+    for (const radio of screen.getAllByRole('radio') as HTMLInputElement[]) {
+      expect(radio.disabled).toBe(true)
+      expect(radio.hasAttribute('data-modal-autofocus')).toBe(false)
+    }
     expect((screen.getByRole('button', { name: t('applying') }) as HTMLButtonElement).disabled).toBe(true)
     const cancel = screen.getByRole('button', { name: t('cancel') }) as HTMLButtonElement
     expect(cancel.disabled).toBe(false)
@@ -448,11 +588,39 @@ describe('blank category dialog with real shared primitives', () => {
     expect(p.onClose).not.toHaveBeenCalled()
   })
 
-  it('disables application in a classification-off scope and keeps locale key sets aligned', () => {
+  it('blocks Apply after a category read failure and retries without applying the preview', () => {
+    const p = props({ categoryReadFailed: true, onRetryCategories: vi.fn() })
+    const view = render(<BlankCategoryDialog {...p} />)
+    expect(screen.getByRole('alert').textContent).toBe(t('readFailed'))
+    expect(applyButton().disabled).toBe(true)
+    chooseCategory('Implementation')
+    expect(categoryRadio('Implementation').checked).toBe(true)
+    expect(screen.getByText('Workspace prompt')).toBeDefined()
+    fireEvent.click(applyButton())
+    fireEvent.click(screen.getByRole('button', { name: t('retry') }))
+    expect(p.onRetryCategories).toHaveBeenCalledTimes(1)
+    expect(p.onApply).not.toHaveBeenCalled()
+    view.rerender(<BlankCategoryDialog {...p} categoryReadFailed={false} />)
+    expect(applyButton().disabled).toBe(false)
+    expect(categoryRadio('Implementation').checked).toBe(true)
+  })
+
+  it('disables application and category changes in a classification-off scope and keeps locale key sets aligned', () => {
     const p = props({ snapshot: { ...snapshot(), classificationEnabled: false } })
     render(<BlankCategoryDialog {...p} />)
     expect(screen.getByRole('alert').textContent).toBe(t('classificationOff'))
     expect(applyButton().disabled).toBe(true)
+    expect(categorySearch().disabled).toBe(true)
+    for (const radio of screen.getAllByRole('radio') as HTMLInputElement[]) {
+      expect(radio.disabled).toBe(true)
+      expect(radio.hasAttribute('data-modal-autofocus')).toBe(false)
+    }
+    chooseCategory('Implementation')
+    fireEvent.click(applyButton())
+    expect(categoryRadio('Research').checked).toBe(true)
+    expect(categoryRadio('Implementation').checked).toBe(false)
+    expect(screen.getByText('Category prompt')).toBeDefined()
+    expect(p.onApply).not.toHaveBeenCalled()
     expect(Object.keys(BLANK_CATEGORY_COPY.zh).sort()).toEqual(Object.keys(BLANK_CATEGORY_COPY.en).sort())
     for (const key of Object.keys(BLANK_CATEGORY_COPY.en) as BlankCategoryLocaleKey[])
       expect(BLANK_CATEGORY_COPY.zh[key]).not.toBe('')

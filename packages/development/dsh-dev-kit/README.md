@@ -626,6 +626,14 @@ carries the previous dialog's selection, apply method or draft-replacement confi
 A blank already filed through a category's `+` shows that assignment. **Unspecified** removes the
 category through the ordinary manual move; it does not disable the existing automatic rules.
 
+The dialog opens directly onto a searchable, scrollable single-choice category roster; there is
+no nested category dropdown to open first. The existing selection is shown above the roster and
+remains selected when search filters it out. The selected radio receives initial focus, rather than
+the search box, so opening on a phone does not raise the keyboard over the choices. The search uses
+the public Input and ranking helper; rc.5 primitives has no radio-group component, so the roster
+uses native grouped radio inputs with the existing Checkbox's theme-token geometry and native
+keyboard semantics.
+
 The dialog offers **Category only** (the initial method) and **Category and entry settings**.
 Selecting a category or method only changes the preview. Each field shows its independently resolved
 category value, workspace fallback or Host-default/absent state. Long prompts can be expanded,
