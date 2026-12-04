@@ -31,15 +31,19 @@ export function taskStateOf(row: OrganizationRow, taskStates: ReadonlyMap<string
   return host === 'unviewed' || host === 'unacknowledged' ? host : 'idle'
 }
 
-/** Match the Classified view's attention ordering: pins, state tier, then newest update. */
+/**
+ * Needs-attention first: the state tier leads, so everything waiting for the user stays
+ * contiguous. A pin only leads inside its own tier; it never pushes an idle Session above
+ * one that needs a decision. Newest update leads within a tier and identity breaks ties.
+ */
 export function attentionOrder(
   a: OrganizationRow,
   b: OrganizationRow,
   states: ReadonlyMap<string, SessionTaskState>,
 ): number {
   return (
-    Number(b.pinned) - Number(a.pinned) ||
     STATE_PRIORITY[taskStateOf(a, states)] - STATE_PRIORITY[taskStateOf(b, states)] ||
+    Number(b.pinned) - Number(a.pinned) ||
     b.summary.updatedAt - a.summary.updatedAt ||
     a.summary.id.localeCompare(b.summary.id)
   )

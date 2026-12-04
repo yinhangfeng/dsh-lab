@@ -3652,7 +3652,7 @@ describe('independent attention body integration', () => {
     expect(h.c.mutate).not.toHaveBeenCalled()
   })
 
-  it('matches Classified Needs attention first ordering, including pins ahead of unpinned waits', () => {
+  it('keeps the Classified pins-first tree while the flat tab leads with the attention tier', () => {
     const h = harness()
     for (const id of ['wait', 'pin-idle', 'pin-wait']) fileSession(h, id, 'g')
     const previous = h.cache.get('ws')!
@@ -3689,11 +3689,12 @@ describe('independent attention body integration', () => {
     expect(expected).toEqual(['pin-wait', 'pin-idle', 'wait', 'c', 'b', 'a'])
     classified.unmount()
     const attention = mount({ ...h.props, attentionFirst: true })
+    // The flat tab keeps every waiting row together: a pinned idle Session orders inside its own tier.
     expect(
       [...attention.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
         row.getAttribute('data-session-id'),
       ),
-    ).toEqual(expected)
+    ).toEqual(['pin-wait', 'wait', 'c', 'b', 'a', 'pin-idle'])
   })
 
   it('starts at 20 across workspaces, adds ten per click and retains expansion through shared updates', () => {

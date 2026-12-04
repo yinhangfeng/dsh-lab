@@ -491,11 +491,14 @@ workspace membership nor execution cwd is changed by category moves.
 
 The separate Needs attention tab is one flat list across native Workspaces and categories.
 **Needs attention is an ordering mode, not a status filter**: running work and handled/idle
-Sessions remain visible. Its default order matches the Classified view's **Needs attention first**:
-**pins first**, then waiting for approval/input, unseen and seen-but-unacknowledged completions
-in one tier, running work, and idle. Within each pinned/unpinned state tier, newest updates lead
-and Session identity breaks ties. The toolbar also offers **Manual** and **Last updated**: all
-modes keep pins first; Manual follows each scope's saved Session order, appends unlisted IDs in
+Sessions remain visible. Its default order leads with the state tier — waiting for approval/input,
+unseen and seen-but-unacknowledged completions in one tier, running work, then idle — so the
+Sessions that need the user stay contiguous even when an idle Session is pinned. Inside a tier a
+pinned Session leads, then newest updates, and Session identity breaks ties: pinning raises a row
+within its own tier instead of pushing it above work that is waiting. The Classified tree keeps its
+own rule, where a category's pinned block leads that category. The toolbar also offers **Manual**
+and **Last updated**: both are explicit orders, so they keep the native pin band first and then
+Manual follows each scope's saved Session order, appends unlisted IDs in
 native membership order and retains scope order; Last updated sorts newest first, using those
 scope/manual ranks for timestamp ties. This selects an existing order, not a new drag editor.
 
@@ -1018,7 +1021,9 @@ Turning classification off unregisters this action along with the classified vie
 ### Attention ordering
 
 `Needs attention first` sorts by the same effective primary state that the marker and counts
-use, following the live/durable precedence above. `待查看` (unviewed) and `待确认` (unacknowledged)
+use, following the live/durable precedence above. The tier is the primary key in the flat list, so
+waiting, completion and running rows stay grouped no matter how many idle Sessions are pinned; a pin
+orders inside its tier. `待查看` (unviewed) and `待确认` (unacknowledged)
 share one tier: opening a Session moves it from the first to the second without changing its
 priority. The marker still distinguishes them — solid versus hollow. Acknowledging clears the
 reminder; new live work or a new update may legitimately move the row.

@@ -292,13 +292,13 @@ describe('owned flat snapshot and attention ordering', () => {
       row('unread', { status: 'unread', pinned: true }),
       row('wait', { status: 'pending' }),
     ]
-    // Pin-first matches the Classified tree's Needs attention first order.
+    // The state tier leads, so a pinned idle Session never outranks one waiting for the user.
     expect(items.sort((a, b) => attentionOrder(a, b, states)).map((item) => item.summary.id)).toEqual([
-      'unread',
-      'idle',
       'wait',
+      'unread',
       'viewed',
       'run',
+      'idle',
     ])
     const ties = [
       row('b', { updatedAt: 5 }),
@@ -463,14 +463,14 @@ describe('flat attention rows and shared row mechanics', () => {
       },
     )
     const view = render(<FlatSessions {...h.props} attentionFirst />)
-    expect(listedIds()).toEqual(['d', 'f', 'c', 'aa', 'b', 'a'])
+    expect(listedIds()).toEqual(['c', 'd', 'f', 'aa', 'b', 'a'])
     const original = getRow('b')
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="manual" />)
     expect(listedIds()).toEqual(['d', 'f', 'b', 'a', 'c', 'aa'])
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="recent" />)
     expect(listedIds()).toEqual(['d', 'f', 'b', 'c', 'aa', 'a'])
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="state" />)
-    expect(listedIds()).toEqual(['d', 'f', 'c', 'aa', 'b', 'a'])
+    expect(listedIds()).toEqual(['c', 'd', 'f', 'aa', 'b', 'a'])
     expect(getRow('b')).toBe(original)
     expect(h.c.mutate).not.toHaveBeenCalled()
   })
@@ -547,15 +547,15 @@ describe('flat attention rows and shared row mechanics', () => {
       ['running', 'unviewed'],
     ])
     const view = render(<FlatSessions {...h.props} attentionFirst taskStates={taskStates} />)
-    // Pins precede every unpinned tier; completions share a tier and identity breaks timestamp ties.
+    // Tiers lead; a pin only orders inside its tier, completions share one and identity breaks ties.
     expect(listedIds()).toEqual([
-      'running',
-      'idle',
       'filed-blank',
       'waiting',
       'seen',
       'unseen',
+      'running',
       'child-running',
+      'idle',
       'stale-waiting',
     ])
     expect(h.c.mutate).not.toHaveBeenCalled()
@@ -653,7 +653,7 @@ describe('flat attention rows and shared row mechanics', () => {
       },
     )
     render(<FlatSessions {...h.props} attentionFirst taskStates={new Map([['reminder', 'unacknowledged']])} />)
-    expect(listedIds()).toEqual(['waiting-pin', 'unread-pin', 'idle-pin', 'waiting', 'reminder', 'running'])
+    expect(listedIds()).toEqual(['waiting-pin', 'waiting', 'unread-pin', 'reminder', 'running', 'idle-pin'])
     expect(getRow('waiting').querySelector('[data-session-category]')?.textContent).toBe('Red category')
     expect(getRow('waiting-pin').querySelector('[data-session-category]')?.textContent).toBe('Blue category')
     expect(getRow('reminder').querySelector('[data-session-category]')).toBeNull()
