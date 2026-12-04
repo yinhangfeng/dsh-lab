@@ -1,5 +1,11 @@
 import * as React from 'react'
-import { Button, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import clsx from 'clsx'
+import {
+  Button,
+  IconChevronDownOutlineRegular,
+  IconLayersOutlineRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -39,7 +45,12 @@ export type BlankCategoryEntryProps = Pick<
   readonly t: BlankCategoryTranslate
   readonly lifecycle?: { readonly getSnapshot: () => number; readonly subscribe: (listener: () => void) => () => void }
   readonly visible?: boolean
+  /** `options` shares the hero's Workspace row; `row` is the narrow-screen accessory line. */
+  readonly presentation?: BlankCategoryPlacement
 }
+export type BlankCategoryPlacement = 'row' | 'options'
+/** Narrow layouts keep the accessory on its own line instead of squeezing the hero row. */
+export const BLANK_CATEGORY_NARROW_VIEWPORT = '(max-width: 767px)'
 
 const EMPTY: OrganizationClientState = Object.freeze({ status: 'loading', pending: false })
 const STABLE_LIFECYCLE = { getSnapshot: () => 0, subscribe: (_listener: () => void) => () => {} }
@@ -60,6 +71,7 @@ export function BlankCategoryEntry({
   t,
   lifecycle = STABLE_LIFECYCLE,
   visible = true,
+  presentation = 'row',
 }: BlankCategoryEntryProps) {
   const lifecycleRevision = React.useSyncExternalStore(
     lifecycle.subscribe,
@@ -159,38 +171,37 @@ export function BlankCategoryEntry({
   const assignedId = organizationAssignments(snapshot).get(sessionId)?.taskSetId ?? null
   const category = snapshot?.taskSets.find((item) => item.id === assignedId)
   const caption = category?.name ?? t('unspecified')
-  const failed = state.status !== 'ready' && state.status !== 'loading'
+  const loading = state.status === 'loading'
+  const failed = state.status !== 'ready' && !loading
+  const disabled = !enabled || loading || state.pending
+  // No inline copy: the icon plus value stay quiet, and the tooltip explains a blocked or failed read.
+  const tooltip = !enabled ? t('classificationOff') : failed ? t('readFailedRetry') : loading ? t('loading') : caption
+  const trigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={css.trigger}
+      aria-label={t('caption', { name: caption })}
+      aria-haspopup={ready ? 'dialog' : undefined}
+      aria-expanded={ready ? showing : undefined}
+      disabled={disabled}
+      onClick={failed ? () => void controller.refresh(workspaceId!) : open}
+    >
+      <IconLayersOutlineRegular size={14} className={css.icon} aria-hidden="true" />
+      <span className={css.value}>{caption}</span>
+      <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
+    </Button>
+  )
   return (
-    <div className={css.row} data-dev-kit-blank-category="">
-      <Button
-        size="sm"
-        variant="ghost"
-        className={css.trigger}
-        aria-label={t('caption', { name: caption })}
-        aria-haspopup="dialog"
-        aria-expanded={showing}
-        disabled={!ready || state.pending}
-        onClick={open}
-      >
-        <span className={css.caption}>{t('caption', { name: caption })}</span>
-        <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
-      </Button>
-      {state.status === 'loading' && (
-        <span className={css.hint} role="status">
-          {t('loading')}
-        </span>
-      )}
-      {failed && (
-        <>
-          <span className={css.hint} role="alert">
-            {t('readFailed')}
-          </span>
-          <Button size="sm" variant="ghost" onClick={() => void controller.refresh(workspaceId!)}>
-            {t('retry')}
-          </Button>
-        </>
-      )}
-      {!enabled && <span className={css.hint}>{t('classificationOff')}</span>}
+    <div
+      className={clsx(css.row, presentation === 'options' && css.inline)}
+      data-dev-kit-blank-category=""
+      data-presentation={presentation}
+    >
+      {/* A disabled button swallows pointer events, so the bubble anchors the wrapping span instead. */}
+      <Tooltip label={tooltip} side="bottom" align={presentation === 'options' ? 'end' : 'center'} delayMs={400} portal>
+        {disabled ? <span className={css.anchor}>{trigger}</span> : trigger}
+      </Tooltip>
       {showing && snapshot !== undefined && enabled && (
         <BlankCategoryDialog
           key={sessionId + ':' + workspaceId}
@@ -207,4 +218,29 @@ export function BlankCategoryEntry({
       )}
     </div>
   )
+}
+
+const subscribeViewport = (listener: () => void) => {
+  const query = typeof window === 'undefined' ? undefined : window.matchMedia?.(BLANK_CATEGORY_NARROW_VIEWPORT)
+  if (query === undefined) return () => {}
+  query.addEventListener('change', listener)
+  return () => query.removeEventListener('change', listener)
+}
+const narrowViewport = () =>
+  typeof window === 'undefined' ? false : (window.matchMedia?.(BLANK_CATEGORY_NARROW_VIEWPORT)?.matches ?? false)
+
+/** Reads the same breakpoint the CSS uses; an absent matchMedia keeps the wide layout. */
+export function useNarrowViewport(): boolean {
+  return React.useSyncExternalStore(subscribeViewport, narrowViewport, () => false)
+}
+
+/**
+ * One accessory, two public seats: the hero's Workspace row on wide screens and the accessory
+ * line above the composer on narrow ones. Exactly one of them renders, so only one dialog owner,
+ * one lease and one poll lifetime can exist.
+ */
+export function BlankCategorySlot(props: BlankCategoryEntryProps & { readonly placement: BlankCategoryPlacement }) {
+  const narrow = useNarrowViewport()
+  if ((props.placement === 'row') !== narrow) return null
+  return <BlankCategoryEntry {...props} presentation={props.placement} />
 }

@@ -47,31 +47,16 @@
   overflow-wrap: anywhere;
 }
 /* Direct choices, not another menu: the user can search or select as soon as the dialog opens. */
-.choiceHeading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.selection {
-  max-width: 70%;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
+/* The primitive wraps its input in a padded, bordered box; border-box keeps it on the same
+   right edge as the roster and the preview values below. */
 .categorySearch {
+  box-sizing: border-box;
   min-width: 0;
   width: 100%;
 }
 .choices {
   min-width: 0;
-  max-height: min(180px, 26vh);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+  overflow: hidden;
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
 }
@@ -123,6 +108,11 @@
   padding: 12px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
+}
+/* One quiet line instead of a tab control and two hint paragraphs. */
+.applyToggle {
+  align-self: flex-start;
+  min-width: 0;
 }
 .preview {
   display: flex;
@@ -180,6 +170,13 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+.presetId {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .presetName {
   display: flex;

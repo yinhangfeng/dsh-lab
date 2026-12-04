@@ -5,7 +5,7 @@ import { SlotCore, type PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slot
 import type { SidebarWorkspaceViewInjected } from '../src/client/sidebar-shell/index.ts'
 import { BatchPanel } from '../src/client/organization/BatchPanel.tsx'
 import { CompletionButton } from '../src/client/organization/CompletionButton.tsx'
-import { BlankCategoryEntry } from '../src/client/organization/BlankCategoryEntry.tsx'
+import { BlankCategorySlot } from '../src/client/organization/BlankCategoryEntry.tsx'
 import { BLANK_CATEGORY_NS } from '../src/client/organization/blank-category-locale.ts'
 import type { TaskStateController } from '../src/client/organization/task-state-controller.ts'
 import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from '../src/client/organization/batch-locale.ts'
@@ -325,7 +325,7 @@ describe('classified view registration lifetime', () => {
     const host = createForm<ClassifiedViewConfig>(snapshot({ sessionOrganization: true }))
     registerClassifiedView(mount.ctx, host.form)
     const entry = mount.entries.get(INPUT_DOCK)!
-    expect(entry.component).toBe(BlankCategoryEntry)
+    expect(entry.component).toBe(BlankCategorySlot)
     expect(mount.entries.get(HERO_FRAME)?.descriptor).toMatchObject({ id: 'dev-kit:blank-category-scope', order: 20 })
     expect(entry.descriptor).toMatchObject({ id: 'dev-kit:blank-category', order: 20, locale: BLANK_CATEGORY_NS })
     const accessory = entry.descriptor.inject!() as { controller: unknown; presets: unknown }
@@ -343,7 +343,7 @@ describe('classified view registration lifetime', () => {
     const state = createForm(snapshot<ClassifiedViewConfig>({ sessionOrganization: true }))
     registerClassifiedView(mount.ctx, state.form)
     expect(mount.entries.has(INPUT_LEFT)).toBe(false)
-    expect(mount.waitCount()).toBe(5)
+    expect(mount.waitCount()).toBe(6)
     mount.declare(INPUT_LEFT)
     expect(mount.entries.get(INPUT_LEFT)?.component).toBe(CompletionButton)
     state.publish(snapshot({ sessionOrganization: false }))
@@ -439,7 +439,7 @@ describe('classified view registration lifetime', () => {
     host.publish(snapshot({ sessionOrganization: true }))
     host.publish(snapshot({ sessionOrganization: true }))
     expect(mount.history).toHaveLength(6)
-    expect(mount.waitCount()).toBe(5)
+    expect(mount.waitCount()).toBe(6)
     expect(host.subscribe).toHaveBeenCalledTimes(1)
     dispose()
     dispose()
@@ -510,7 +510,7 @@ describe('classified view registration lifetime', () => {
       const mount = harness([])
       const host = createForm(snapshot({ sessionOrganization: true }))
       registerClassifiedView(mount.ctx, host.form)
-      expect(mount.waitCount()).toBe(5)
+      expect(mount.waitCount()).toBe(6)
       expect(mount.entries.size).toBe(0)
       mount.declare(order[0])
       expect(mount.entries.size).toBe(order[0] === BODY ? 4 : 2)

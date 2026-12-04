@@ -3,7 +3,7 @@ import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionInputResolver } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { OrganizationClientController } from '../../session-organization/types.ts'
-import { BlankCategoryEntry, type BlankCategoryIntent } from './BlankCategoryEntry.tsx'
+import { BlankCategorySlot, type BlankCategoryIntent } from './BlankCategoryEntry.tsx'
 import { createBlankCategoryApply } from './blank-category-apply.ts'
 import { BlankCategoryHeroFrame } from './blank-category-hero.tsx'
 import { BLANK_CATEGORY_COPY, BLANK_CATEGORY_NS } from './blank-category-locale.ts'
@@ -89,6 +89,22 @@ export function registerBlankCategoryEntry(
         ),
       ),
     )
+    // Wide screens reuse the hero's own Workspace row; narrow screens keep a line of their own.
+    // Both seats render the same component, and the viewport gate keeps exactly one mounted.
+    cleanups.push(
+      ctx.slots.inject('conversation.hero.options', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.hero.options',
+            id: 'dev-kit:blank-category',
+            order: 10,
+            locale: BLANK_CATEGORY_NS,
+            inject: () => ({ ...resources, createApply, lifecycle, placement: 'options' as const }),
+          },
+          BlankCategorySlot,
+        ),
+      ),
+    )
     cleanups.push(
       ctx.slots.inject('conversation.input.dock', () =>
         ctx.slots.register(
@@ -97,9 +113,9 @@ export function registerBlankCategoryEntry(
             id: 'dev-kit:blank-category',
             order: 20,
             locale: BLANK_CATEGORY_NS,
-            inject: () => ({ ...resources, createApply, lifecycle }),
+            inject: () => ({ ...resources, createApply, lifecycle, placement: 'row' as const }),
           },
-          BlankCategoryEntry,
+          BlankCategorySlot,
         ),
       ),
     )

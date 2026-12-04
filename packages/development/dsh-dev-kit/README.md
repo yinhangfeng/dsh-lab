@@ -706,31 +706,44 @@ that local control uses the actual Host Input border, radius and background toke
 
 ### Choose a category on the New Session page
 
-With Session organization enabled, an available blank Session has a **Category** accessory above
-its resident composer (`conversation.input.dock`). A transparent, owned `conversation.hero.frame`
+With Session organization enabled, an available blank Session has a **Category** accessory. On wide
+screens it sits in the hero's own Workspace row (`conversation.hero.options`, the public compact
+options seat after the Workspace and preset controls); under 768px the same component moves to
+`conversation.input.dock`, so the row keeps its width and the accessory gets a line of its own
+inset to the Workspace row's leading edge. Exactly one seat renders at a time, so only one dialog
+owner, lease and poll lifetime exist. A transparent, owned `conversation.hero.frame`
 layer supplies the public standalone-home marker; embedded occurrences are excluded even when they
 show the same blank Session. It reuses the module's organization and preset controllers, without
 changing the official workspace/preset controls or replacing the composer.
+
+The trigger is an icon plus the current category name — no "Category:" label text. Its accessible
+name still reads `Category: {name}` and a tooltip repeats it on hover. When the Workspace turns
+classification off the trigger is simply disabled and the tooltip says why; a failed read makes the
+trigger retry instead of adding an inline error line and a second button.
 Native workspace membership determines the category roster; switching workspaces or Sessions never
 carries the previous dialog's selection, apply method or draft-replacement confirmation across.
 A blank already filed through a category's `+` shows that assignment. **Unspecified** removes the
 category through the ordinary manual move; it does not disable the existing automatic rules.
 
-The dialog opens directly onto a searchable, scrollable single-choice category roster; there is
-no nested category dropdown to open first. The existing selection is shown above the roster and
-remains selected when search filters it out. The selected radio receives initial focus, rather than
+The dialog opens directly onto a searchable single-choice category roster; there is no nested
+category dropdown and no second scroll area inside the modal — the dialog body is the only scroller,
+so a row is never clipped in half. The roster carries the selection itself; when a search or a
+removed roster entry hides that row, one quiet line under the search names what is still selected
+instead of repeating the choice above the list. The selected radio receives initial focus, rather than
 the search box, so opening on a phone does not raise the keyboard over the choices. The search uses
 the public Input and ranking helper; rc.5 primitives has no radio-group component, so the roster
 uses native grouped radio inputs with the existing Checkbox's theme-token geometry and native
 keyboard semantics.
 
-The dialog offers **Category only** (the initial method) and **Category and entry settings**.
-Selecting a category or method only changes the preview. Each field shows its independently resolved
-category value, workspace fallback or Host-default/absent state. Long prompts can be expanded,
-scrolled, selected and copied as plain text. Presets show their name and stable id; a roster that has
-not arrived is not evidence that an id is missing. Missing/broken/default-unavailable presets block
-entry-setting application, while category-only application remains available. No prompt means the
-existing input stays unchanged.
+The dialog has no subtitle and no apply-method tabs: one checkbox, **Also apply this category's entry
+prompt and Agent preset**, is off by default and switches between category-only and category-plus-entry
+settings. The entry preview exists only while that checkbox is on, so a category-only dialog stays a
+list plus one line. A field's source line appears only when the category or the Workspace explicitly
+configures it — the Host default is named by the preset itself, not by an extra sentence. Long prompts
+can be expanded, scrolled, selected and copied as plain text. Presets show their name and stable id; a
+roster that has not arrived is not evidence that an id is missing. Missing/broken/default-unavailable
+presets block entry-setting application, while category-only application remains available. No prompt
+means the existing input stays unchanged.
 
 **Apply** writes the exact current blank's revision-checked manual assignment and confirms its
 acknowledgement. Entry settings then use the public strict `remote.agentPresets.select` on that same

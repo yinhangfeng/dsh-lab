@@ -280,7 +280,8 @@ describe('workspace-scoped blank category accessory', () => {
     const f = fixture()
     f.states.get('work-a')!.set({ status: 'failed', pending: false })
     render(<BlankCategoryEntry {...f.props} />)
-    fireEvent.click(screen.getByRole('button', { name: t('retry') }))
+    // The chip itself retries: no inline error copy and no second button beside it.
+    fireEvent.click(screen.getByRole('button', { name: t('caption', { name: t('unspecified') }) }))
     expect(f.controller.refresh).toHaveBeenCalledWith('work-a')
     act(() => f.states.get('work-a')!.set({ status: 'ready', pending: false, snapshot: snapshot('work-a') }))
     open()
@@ -292,7 +293,21 @@ describe('workspace-scoped blank category accessory', () => {
     )
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(owned.current()).toBe(false)
-    expect(screen.getByText(t('classificationOff'))).toBeTruthy()
+    expect(
+      (screen.getByRole('button', { name: t('caption', { name: t('unspecified') }) }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(screen.queryByText(t('classificationOff'))).toBeNull()
+  })
+  it('shows an icon and the value only, keeping the meaning in the accessible name', () => {
+    const f = fixture()
+    render(<BlankCategoryEntry {...f.props} />)
+    const trigger = screen.getByRole('button', { name: t('caption', { name: t('unspecified') }) })
+    // The row carries no "Category:" label; the icon stands in for it and the name still says it.
+    expect(screen.queryByText(t('caption', { name: t('unspecified') }))).toBeNull()
+    expect(screen.getByText(t('unspecified'))).toBeTruthy()
+    expect(trigger.querySelector('svg')).not.toBeNull()
+    // The bubble itself needs layout, which jsdom lacks; the real hover is verified in the browser.
+    expect(trigger.closest('[data-dev-kit-blank-category]')?.getAttribute('data-presentation')).toBe('row')
   })
   it('keeps read failure and retry inside the dialog and recovers without changing the selection', () => {
     const f = fixture()

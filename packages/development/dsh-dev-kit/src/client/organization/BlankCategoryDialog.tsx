@@ -1,12 +1,5 @@
 import * as React from 'react'
-import {
-  Button,
-  Input,
-  Modal,
-  SegmentedControl,
-  rankByName,
-  writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal, Checkbox, rankByName, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
 import type { OrganizationPresetsState } from './presets-controller.ts'
 import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'
@@ -139,6 +132,8 @@ function BlankCategoryDialogBody({
   )
   const selectedCaption =
     options.find((option) => option.id === (taskSetId ?? ''))?.label ?? taskSetId ?? t('unspecified')
+  // A filtered or removed row must not look like "nothing is selected": say so under the search.
+  const selectionHidden = !visibleOptions.some((option) => option.id === (taskSetId ?? ''))
   const choicesDisabled = busy || classificationOff
 
   const rosterReady = presets.status === 'ready' && presets.available
@@ -232,14 +227,15 @@ function BlankCategoryDialogBody({
       return t(field === 'prompt' ? 'promptSourceCategory' : 'presetSourceCategory', { name: selected!.name })
     if ((field === 'prompt' ? snapshot.defaults?.prompt : snapshot.defaults?.agentPreset) !== undefined)
       return t(field === 'prompt' ? 'promptSourceWorkspace' : 'presetSourceWorkspace')
-    return t(field === 'prompt' ? 'promptSourceNone' : 'presetSourceHost')
+    return undefined
   }
+  const promptSource = source('prompt', group)
+  const presetSource = source('preset', group)
 
   return (
     <Modal
       open
       title={t('title')}
-      description={t('description')}
       closeLabel={t('close')}
       onClose={close}
       className={css.dialog}
@@ -269,12 +265,9 @@ function BlankCategoryDialogBody({
           </div>
         )}
         <div className={css.field}>
-          <div className={css.choiceHeading}>
-            <span id={`${id}-category-label`} className={css.label}>
-              {t('category')}
-            </span>
-            <span className={css.selection}>{selectedCaption}</span>
-          </div>
+          <span id={`${id}-category-label`} className={css.label}>
+            {t('category')}
+          </span>
           <Input
             type="search"
             className={css.categorySearch}
@@ -328,7 +321,11 @@ function BlankCategoryDialogBody({
               </p>
             )}
           </div>
-          {taskSetId === null && <p className={css.hint}>{t('unspecifiedHint')}</p>}
+          {selectionHidden && (
+            <p className={css.hint} role="status">
+              {t('hiddenSelection', { name: selectedCaption })}
+            </p>
+          )}
           {invalidCategory && (
             <p className={css.error} role="alert">
               {t('categoryUnavailable')}
@@ -340,113 +337,94 @@ function BlankCategoryDialogBody({
             </p>
           )}
         </div>
-        <div className={css.field}>
-          <span className={css.label}>{t('mode')}</span>
-          <SegmentedControl
-            id={`${id}-mode`}
-            value={mode}
-            label={t('mode')}
-            options={[
-              { value: 'category', label: t('categoryMode') },
-              { value: 'template', label: t('templateMode') },
-            ]}
-            onChange={changeMode}
-            disabled={busy}
-          />
-          {(['category', 'template'] as const).map((value) => (
-            <div
-              key={value}
-              id={`${id}-mode-${value}-panel`}
-              role="tabpanel"
-              aria-labelledby={`${id}-mode-${value}`}
-              hidden={mode !== value}
-            >
-              <p className={css.hint}>{t(value === 'category' ? 'categoryHint' : 'templateHint')}</p>
-            </div>
-          ))}
-        </div>
-        <section className={css.preview} aria-labelledby={`${id}-preview`}>
-          <div className={css.previewHeading}>
+        <Checkbox
+          className={css.applyToggle}
+          checked={mode === 'template'}
+          onChange={(next) => changeMode(next ? 'template' : 'category')}
+          label={t('applyEntrySettings')}
+          disabled={busy}
+        />
+        {mode === 'template' && (
+          <section className={css.preview} aria-labelledby={`${id}-preview`}>
             <h3 id={`${id}-preview`} className={css.label}>
               {t('preview')}
             </h3>
-            {mode === 'category' && <p className={css.hint}>{t('previewOnly')}</p>}
-          </div>
-          <section className={css.previewField} aria-labelledby={`${id}-prompt-label`}>
-            <div className={css.previewLabel}>
-              <h4 id={`${id}-prompt-label`} className={css.label}>
-                {t('prompt')}
-              </h4>
-              <span className={css.source}>{source('prompt', group)}</span>
-            </div>
-            {prompt === undefined ? (
-              <p className={css.hint}>{t('promptNone')}</p>
-            ) : (
-              <>
-                <pre
-                  id={`${id}-prompt`}
-                  className={expanded ? css.fullPrompt : css.prompt}
-                  tabIndex={expanded ? 0 : undefined}
-                  aria-label={t('promptFull')}
-                >
-                  {expanded ? prompt : prompt.length > 240 ? `${Array.from(prompt).slice(0, 240).join('')}…` : prompt}
-                </pre>
-                <div className={css.promptActions}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-expanded={expanded}
-                    aria-controls={`${id}-prompt`}
-                    onClick={() => setExpanded((value) => !value)}
+            <section className={css.previewField} aria-labelledby={`${id}-prompt-label`}>
+              <div className={css.previewLabel}>
+                <h4 id={`${id}-prompt-label`} className={css.label}>
+                  {t('prompt')}
+                </h4>
+                {promptSource !== undefined && <span className={css.source}>{promptSource}</span>}
+              </div>
+              {prompt === undefined ? (
+                <p className={css.hint}>{t('promptNone')}</p>
+              ) : (
+                <>
+                  <pre
+                    id={`${id}-prompt`}
+                    className={expanded ? css.fullPrompt : css.prompt}
+                    tabIndex={expanded ? 0 : undefined}
+                    aria-label={t('promptFull')}
                   >
-                    {t(expanded ? 'collapsePrompt' : 'expandPrompt')}
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void copy()}>
-                    {t('copyPrompt')}
+                    {expanded ? prompt : prompt.length > 240 ? `${Array.from(prompt).slice(0, 240).join('')}…` : prompt}
+                  </pre>
+                  <div className={css.promptActions}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-expanded={expanded}
+                      aria-controls={`${id}-prompt`}
+                      onClick={() => setExpanded((value) => !value)}
+                    >
+                      {t(expanded ? 'collapsePrompt' : 'expandPrompt')}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => void copy()}>
+                      {t('copyPrompt')}
+                    </Button>
+                  </div>
+                  {copyNotice && (
+                    <p className={css.hint} role="status">
+                      {t(copyNotice)}
+                    </p>
+                  )}
+                </>
+              )}
+            </section>
+            <section className={css.previewField} aria-labelledby={`${id}-preset-label`}>
+              <div className={css.previewLabel}>
+                <h4 id={`${id}-preset-label`} className={css.label}>
+                  {t('preset')}
+                </h4>
+                {presetSource !== undefined && <span className={css.source}>{presetSource}</span>}
+              </div>
+              <p className={css.presetName}>
+                <span>{presetCaption}</span>
+                {preset?.isDefault && <span className={css.source}>{t('presetDefault')}</span>}
+              </p>
+              {preset?.name !== undefined && <p className={css.presetId}>{preset.id}</p>}
+              {presetMissing && <p className={css.error}>{t('presetMissing', { name: agentPreset! })}</p>}
+              {presetBroken && <p className={css.error}>{t('presetBroken', { reason: preset!.broken! })}</p>}
+              {rosterReady && preset === undefined && agentPreset === undefined && (
+                <p className={css.error}>{t('presetUnavailable')}</p>
+              )}
+              {presets.status === 'loading' && (
+                <p className={css.hint} role="status">
+                  {t('presetsLoading')}
+                </p>
+              )}
+              {presets.status === 'idle' && <p className={css.hint}>{t('presetUnverified')}</p>}
+              {presets.status === 'unavailable' && <p className={css.hint}>{t('presetsUnavailable')}</p>}
+              {presets.status === 'failed' && <p className={css.error}>{t('presetsReadFailed')}</p>}
+              {presets.status === 'failed' && (
+                <div>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={onRetryPresets}>
+                    {t('retry')}
                   </Button>
                 </div>
-                {copyNotice && (
-                  <p className={css.hint} role="status">
-                    {t(copyNotice)}
-                  </p>
-                )}
-              </>
-            )}
+              )}
+            </section>
           </section>
-          <section className={css.previewField} aria-labelledby={`${id}-preset-label`}>
-            <div className={css.previewLabel}>
-              <h4 id={`${id}-preset-label`} className={css.label}>
-                {t('preset')}
-              </h4>
-              <span className={css.source}>{source('preset', group)}</span>
-            </div>
-            <p className={css.presetName}>
-              <span>{presetCaption}</span>
-              {preset?.isDefault && <span className={css.source}>{t('presetDefault')}</span>}
-            </p>
-            {preset?.name !== undefined && <p className={css.source}>{preset.id}</p>}
-            {presetMissing && <p className={css.error}>{t('presetMissing', { name: agentPreset! })}</p>}
-            {presetBroken && <p className={css.error}>{t('presetBroken', { reason: preset!.broken! })}</p>}
-            {rosterReady && preset === undefined && agentPreset === undefined && (
-              <p className={css.error}>{t('presetUnavailable')}</p>
-            )}
-            {presets.status === 'loading' && (
-              <p className={css.hint} role="status">
-                {t('presetsLoading')}
-              </p>
-            )}
-            {presets.status === 'idle' && <p className={css.hint}>{t('presetUnverified')}</p>}
-            {presets.status === 'unavailable' && <p className={css.hint}>{t('presetsUnavailable')}</p>}
-            {presets.status === 'failed' && <p className={css.error}>{t('presetsReadFailed')}</p>}
-            {presets.status === 'failed' && (
-              <div>
-                <Button size="sm" variant="outline" disabled={busy} onClick={onRetryPresets}>
-                  {t('retry')}
-                </Button>
-              </div>
-            )}
-          </section>
-        </section>
+        )}
         {confirming && (
           <section className={css.confirmation} aria-labelledby={`${id}-confirmation`}>
             <h3 id={`${id}-confirmation`} className={css.label}>
