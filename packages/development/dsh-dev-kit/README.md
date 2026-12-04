@@ -497,10 +497,11 @@ Sessions that need the user stay contiguous even when an idle Session is pinned.
 pinned Session leads, then newest updates, and Session identity breaks ties: pinning raises a row
 within its own tier instead of pushing it above work that is waiting. The Classified tree keeps its
 own rule, where a category's pinned block leads that category. The toolbar also offers **Manual**
-and **Last updated**: both are explicit orders, so they keep the native pin band first and then
-Manual follows each scope's saved Session order, appends unlisted IDs in
-native membership order and retains scope order; Last updated sorts newest first, using those
-scope/manual ranks for timestamp ties. This selects an existing order, not a new drag editor.
+and **Last updated**: both are explicit orders inside the state tiers, so a pin leads inside its
+tier and never above waiting work. Manual follows each scope's saved Session order, appends
+unlisted IDs in native membership order and retains scope order; Last updated sorts newest first,
+using those scope/manual ranks for timestamp ties. This selects an existing order, not a new drag
+editor.
 
 Attention order is an independent browser-local preference, stored under
 `dev-kit.session-organization.attention-sort.v1`. It defaults to state order and survives refresh;

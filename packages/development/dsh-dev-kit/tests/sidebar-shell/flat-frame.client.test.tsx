@@ -212,6 +212,12 @@ describe('native Sessions plus independent attention and classified tabs', () =>
     act(() => requestReclassify('session'))
     expect(h.model.getSnapshot().active).toBe(CLASSIFIED_VIEW)
     expect(reclassifyRequest()?.sessionId).toBe('session')
+    // The owning section retires the request. Until it does, an unanswered request must
+    // not drag the reader back to Classified every time they select Sessions.
+    act(() => h.model.select(NATIVE_VIEW))
+    expect(h.model.getSnapshot().active).toBe(NATIVE_VIEW)
+    act(() => h.model.select(ATTENTION_VIEW_ID))
+    expect(h.model.getSnapshot().active).toBe(ATTENTION_VIEW_ID)
   })
 
   it.each([ATTENTION_VIEW_ID, CLASSIFIED_VIEW])(

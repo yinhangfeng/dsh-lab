@@ -88,10 +88,18 @@ export function BrowserViewsFrame({
   const active = wide ? views.active : NATIVE_VIEW
   const reclassify = useSyncExternalStore(subscribeReclassify, reclassifyRequest, () => undefined)
   const categoriesAvailable = views.tabs.some((tab) => tab.id === CLASSIFIED_VIEW && tab.available)
+  /** The one request this frame already routed; a request it cannot answer stays inert. */
+  const routedReclassify = useRef<number | undefined>(undefined)
   useEffect(() => {
     // This explicit DevKit menu action opens the category editor. It never replaces
     // the native browser or changes its search, rows or ordering.
-    if (reclassify && wide && categoriesAvailable && active !== CLASSIFIED_VIEW) selectView(CLASSIFIED_VIEW)
+    if (!reclassify || !wide || !categoriesAvailable) return
+    // Route each request once. Retiring it is the owning category section's job, so a
+    // request that section never answers must not drag the reader back to Classified
+    // every time they select Sessions again.
+    if (routedReclassify.current === reclassify.serial) return
+    routedReclassify.current = reclassify.serial
+    if (active !== CLASSIFIED_VIEW) selectView(CLASSIFIED_VIEW)
   }, [reclassify, wide, categoriesAvailable, active, selectView])
   useLayoutEffect(() => {
     broker.activate(active)

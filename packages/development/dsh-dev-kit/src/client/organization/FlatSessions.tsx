@@ -7,7 +7,7 @@ import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import type { OrganizationSort } from './sort-preference.ts'
 import { organizationAssignments, sessionTitleOf } from './model.ts'
 import { rememberedSessionTitle } from './title-memory.ts'
-import { attentionOrder, taskStateOf, type OrganizationRow } from './row-state.ts'
+import { attentionOrder, STATE_PRIORITY, taskStateOf, type OrganizationRow } from './row-state.ts'
 import { SessionRow } from './SessionRow.tsx'
 import css from './organization.module.css'
 
@@ -149,6 +149,10 @@ export function FlatSessions(props: FlatSessionsProps) {
       counts,
       listed: members.sort((a, b) => {
         if (sort === 'state') return attentionOrder(a, b, taskStates)
+        // Manual and recent are explicit orders *inside* the state tiers: a pinned idle
+        // Session must not jump above work that is waiting, whichever order is chosen.
+        const tier = STATE_PRIORITY[taskStateOf(a, taskStates)] - STATE_PRIORITY[taskStateOf(b, taskStates)]
+        if (tier) return tier
         const pinned = Number(b.pinned) - Number(a.pinned)
         if (pinned) return pinned
         if (sort === 'recent') return b.summary.updatedAt - a.summary.updatedAt || a.manualRank - b.manualRank

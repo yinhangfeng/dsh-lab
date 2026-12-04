@@ -443,7 +443,7 @@ describe('global attention counters', () => {
 })
 
 describe('flat attention rows and shared row mechanics', () => {
-  it('switches state, manual and recent order using pins, scope order and durable per-scope ranks', () => {
+  it('switches state, manual and recent order while every mode keeps the state tier first', () => {
     const h = harness(
       [
         row('a', { updatedAt: 1 }),
@@ -466,9 +466,10 @@ describe('flat attention rows and shared row mechanics', () => {
     expect(listedIds()).toEqual(['c', 'd', 'f', 'aa', 'b', 'a'])
     const original = getRow('b')
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="manual" />)
-    expect(listedIds()).toEqual(['d', 'f', 'b', 'a', 'c', 'aa'])
+    // `c` is waiting, so no pinned idle row may lead it: pins order inside the idle tier.
+    expect(listedIds()).toEqual(['c', 'd', 'f', 'b', 'a', 'aa'])
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="recent" />)
-    expect(listedIds()).toEqual(['d', 'f', 'b', 'c', 'aa', 'a'])
+    expect(listedIds()).toEqual(['c', 'd', 'f', 'b', 'aa', 'a'])
     view.rerender(<FlatSessions {...h.props} attentionFirst sort="state" />)
     expect(listedIds()).toEqual(['c', 'd', 'f', 'aa', 'b', 'a'])
     expect(getRow('b')).toBe(original)

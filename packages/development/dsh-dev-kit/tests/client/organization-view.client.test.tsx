@@ -3477,10 +3477,11 @@ describe('independent attention body integration', () => {
     expect(ids()).toEqual(['a', 'c', 'b'])
     expect(write).not.toHaveBeenCalled()
     choose('sortManual')
-    expect(ids()).toEqual(['b', 'a', 'c'])
+    // `a` is running (tier 2), so an explicit order still keeps it above the idle rows.
+    expect(ids()).toEqual(['a', 'b', 'c'])
     expect(write).toHaveBeenCalledExactlyOnceWith(ATTENTION_SORT_KEY, 'manual')
     choose('sortRecent')
-    expect(ids()).toEqual(['c', 'a', 'b'])
+    expect(ids()).toEqual(['a', 'c', 'b'])
     choose('sortState')
     expect(ids()).toEqual(['a', 'c', 'b'])
     choose('sortManual')
@@ -3494,7 +3495,7 @@ describe('independent attention body integration', () => {
       [...refreshed.container.querySelectorAll('[data-flat-sessions] [data-session-id]')].map((row) =>
         row.getAttribute('data-session-id'),
       ),
-    ).toEqual(['b', 'a', 'c'])
+    ).toEqual(['a', 'b', 'c'])
     refreshed.unmount()
     mount(h.props)
     expect(document.querySelector('[data-organization-sort]')?.getAttribute('data-organization-sort')).toBe('recent')
