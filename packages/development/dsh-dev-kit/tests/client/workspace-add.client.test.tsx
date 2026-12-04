@@ -1,292 +1,345 @@
 // @vitest-environment jsdom
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
-import type { DirectoryFlowOwnerProps, WorkspacePickerInput } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { WorkspaceAdd } from '../../src/client/organization/WorkspaceAdd.tsx'
 import { ORGANIZATION_COPY } from '../../src/client/organization/locale.ts'
 import type { OrganizationBodyProps } from '../../src/client/organization/contracts.ts'
+import type {
+  WorkspaceDirectoryActions,
+  WorkspaceDirectoryListing,
+} from '../../src/client/organization/WorkspaceDirectoryDialog.tsx'
 
-// Test-only Factory stand-in: verifies the caller's public contract and instance lifecycle,
-// not Host Loader, real directory-picker behavior or the upstream Factory implementation.
-function WorkspacePickerFactory(props: FactoryComponentPropsOf<'workspace.picker'>) {
-  const [flowOpen, setFlowOpen] = React.useState(false)
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState<string>()
-  const snapshot = props.useWorkspaces((value) => value)
-  const workspaces = snapshot.items
-  const openFlow = React.useCallback(() => {
-    props.onClose()
-    setError(undefined)
-    setFlowOpen(true)
-  }, [props.onClose])
-  React.useEffect(() => {
-    if (props.open && snapshot.phase === 'ready' && workspaces.length === 0 && !flowOpen && !busy) openFlow()
-  }, [props.open, snapshot.phase, workspaces.length, flowOpen, busy, openFlow])
-  const owner: DirectoryFlowOwnerProps = {
-    open: flowOpen,
-    busy,
-    onPicked: (path) => {
-      setBusy(true)
-      return props
-        .createWorkspace({ path })
-        .then((workspace) => {
-          setFlowOpen(false)
-          props.onPick(workspace.workspaceId)
-        })
-        .catch((reason: unknown) => {
-          setFlowOpen(false)
-          setError(reason instanceof Error ? reason.message : String(reason))
-        })
-        .finally(() => setBusy(false))
+// Real owned Dialog and primitives; only public Host operations are fake. No filesystem/registry writes.
+if (!globalThis.ResizeObserver) {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
     },
-    onCancel: () => setFlowOpen(false),
-    onError: (message) => {
-      setFlowOpen(false)
-      setError(message)
-    },
-  }
-  return (
-    <>
-      {props.open && workspaces.length > 0 && (
-        <div role="menu">
-          {workspaces.map(
-            (workspace: { workspaceId: Parameters<WorkspacePickerInput['onPick']>[0]; title: string }) => (
-              <button key={workspace.workspaceId} role="menuitem" onClick={() => props.onPick(workspace.workspaceId)}>
-                {workspace.title}
-              </button>
-            ),
-          )}
-          <button role="menuitem" onClick={openFlow}>
-            menu.addWorkspace
-          </button>
-        </div>
-      )}
-      {props.renderSlot('workspace.picker.directoryFlow', owner)}
-      {error && (
-        <div role="dialog" aria-label="Adoption failed">
-          {error}
-          <button onClick={openFlow}>folderError.retry</button>
-        </div>
-      )}
-    </>
   )
 }
 afterEach(cleanup)
-
-/** Fake Factory, directory interaction and registry; no native RPC, filesystem or Host writes. */
+const copy = ORGANIZATION_COPY.en
+const listing = (path = '/home'): WorkspaceDirectoryListing => ({
+  path,
+  home: '/home',
+  truncated: false,
+  crumbs:
+    path === '/'
+      ? [{ name: '/', path: '/', hidden: false }]
+      : [
+          { name: '/', path: '/', hidden: false },
+          { name: path.split('/').at(-1)!, path, hidden: false },
+        ],
+  entries: [
+    { name: 'project', path: `${path}/project`, hidden: false },
+    { name: '.hidden', path: `${path}/.hidden`, hidden: true },
+  ],
+})
 function harness() {
   let available = true
-  let flowOwner: DirectoryFlowOwnerProps | undefined
-  const availability = new Set<() => void>()
-  const createWorkspace = vi.fn(async ({ path }: { path: string }) => ({ workspaceId: 'created', path }))
-  const picker = vi.fn()
-  const workspaceSnapshot = {
-    phase: 'ready',
-    items: [{ workspaceId: 'existing', title: 'Existing', path: '/existing' }],
-  }
-  const useAvailable: OrganizationBodyProps['useWorkspaceAddAvailable'] = (select) =>
-    select(
-      React.useSyncExternalStore(
-        (notify) => {
-          availability.add(notify)
-          return () => {
-            availability.delete(notify)
-          }
-        },
-        () => available,
-      ),
-    )
-  function DirectoryFlow(owner: DirectoryFlowOwnerProps) {
-    flowOwner = owner
-    return owner.open ? (
-      <div role="dialog" aria-label="Directory browser">
-        <button disabled={owner.busy} onClick={() => owner.onPicked('/chosen')}>
-          Use directory
-        </button>
-        <button disabled={owner.busy} onClick={owner.onCancel}>
-          Cancel directory
-        </button>
-      </div>
-    ) : null
-  }
-  const renderFactorySlot: OrganizationBodyProps['renderFactorySlot'] = (name, input) => {
-    expect(name).toBe('workspace.picker')
-    picker(name, input)
-    const props = {
-      ...(input as WorkspacePickerInput),
-      useWorkspaces: (select: (value: typeof workspaceSnapshot) => unknown) => select(workspaceSnapshot),
-      useDirectoryFlow: (select: (value: boolean) => unknown) => select(available),
-      createWorkspace,
-      renderSlot: (slot: string, owner: DirectoryFlowOwnerProps) => {
-        expect(slot).toBe('workspace.picker.directoryFlow')
-        return <DirectoryFlow {...owner} />
-      },
-      t: (key: string) => key,
-    } as unknown as FactoryComponentPropsOf<'workspace.picker'>
-    return <WorkspacePickerFactory {...props} />
-  }
+  const listeners = new Set<() => void>()
+  const open = vi.fn<WorkspaceDirectoryActions['open']>(async () => ({ kind: 'browse', listing: listing() }))
+  const list = vi.fn<WorkspaceDirectoryActions['list']>(async (path) => listing(path))
+  const createDirectory = vi.fn<WorkspaceDirectoryActions['createDirectory']>(async (path, name) => `${path}/${name}`)
+  const createWorkspace = vi.fn<WorkspaceDirectoryActions['createWorkspace']>(async () => {})
+  const workspaceDirectory: WorkspaceDirectoryActions = { open, list, createDirectory, createWorkspace }
   const props = {
     enabled: true,
-    useWorkspaceAddAvailable: useAvailable,
-    useWorkspaces: ((select) => select(workspaceSnapshot)) as OrganizationBodyProps['useWorkspaces'],
-    renderFactorySlot,
-    t: (key: string) => (ORGANIZATION_COPY.en as Record<string, string>)[key] ?? key,
+    workspaceDirectory,
+    useWorkspaceAddAvailable: ((select) =>
+      select(
+        React.useSyncExternalStore(
+          (notify) => {
+            listeners.add(notify)
+            return () => {
+              listeners.delete(notify)
+            }
+          },
+          () => available,
+        ),
+      )) as OrganizationBodyProps['useWorkspaceAddAvailable'],
+    t: (key: string) => (copy as Record<string, string>)[key] ?? key,
   }
   return {
     props,
-    picker,
+    open,
+    list,
+    createDirectory,
     createWorkspace,
-    flow: () => flowOwner!,
     available: (value: boolean) => {
       available = value
-      for (const notify of availability) notify()
-    },
-    noWorkspaces: () => {
-      workspaceSnapshot.items = []
-    },
-    baseline: (phase: string) => {
-      workspaceSnapshot.phase = phase
+      for (const listener of listeners) listener()
     },
   }
 }
-function openAdd() {
-  fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
+async function openDialog() {
+  fireEvent.click(screen.getByRole('button', { name: copy.addWorkspace }))
+  await screen.findByRole('dialog', { name: copy.workspaceDirectoryTitle })
+  await act(async () => {})
 }
-async function openDirectory() {
-  openAdd()
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'menu.addWorkspace' }))
-  return screen.findByRole('dialog', { name: 'Directory browser' })
-}
+const openSelected = () => fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryOpen }))
 
-describe('official Workspace picker integration', () => {
-  it('keeps the same Factory mounted after onClose consumes the menu, then adopts the picked directory', async () => {
+describe('add-only Workspace directory selection', () => {
+  it('opens the directory Dialog in one click with no Workspace menu and only registers after confirmation', async () => {
     const h = harness()
     render(<WorkspaceAdd {...h.props} />)
-    expect(h.picker).toHaveBeenCalledTimes(1)
-    expect(h.picker.mock.calls[0]![1].open).toBe(false)
-    await openDirectory()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-    expect(h.flow().open).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Use directory' }))
-    await act(async () => {})
-    expect(h.createWorkspace).toHaveBeenCalledExactlyOnceWith({ path: '/chosen' })
-    expect(screen.queryByRole('dialog', { name: 'Directory browser' })).toBeNull()
-    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
-  })
-
-  it('lets the official flow cancel without creating or reporting an add failure, then reopen', async () => {
-    const h = harness()
-    render(<WorkspaceAdd {...h.props} />)
-    await openDirectory()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel directory' }))
+    expect(h.open).not.toHaveBeenCalled()
+    await openDialog()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(h.open).toHaveBeenCalledOnce()
     expect(h.createWorkspace).not.toHaveBeenCalled()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
-    await openDirectory()
-    expect(h.flow().open).toBe(true)
+    openSelected()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(h.createWorkspace).toHaveBeenCalledExactlyOnceWith('/home')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: copy.addWorkspace })))
   })
-
-  it('uses the official adoption error and Choose again flow instead of a boolean failure notice', async () => {
+  it('cancels without writes or failure notices and can reopen', async () => {
     const h = harness()
-    h.createWorkspace.mockRejectedValueOnce(new Error('Directory is unreadable'))
     render(<WorkspaceAdd {...h.props} />)
-    await openDirectory()
-    fireEvent.click(screen.getByRole('button', { name: 'Use directory' }))
-    expect(await screen.findByText('Directory is unreadable')).toBeTruthy()
-    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'folderError.retry' }))
-    expect(await screen.findByRole('dialog', { name: 'Directory browser' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Use directory' }))
+    await openDialog()
+    fireEvent.click(screen.getAllByRole('button', { name: copy.cancel }).at(-1)!)
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+    expect(screen.queryByText(copy.addWorkspaceFailed)).toBeNull()
+    await openDialog()
+    expect(h.open).toHaveBeenCalledTimes(2)
+  })
+  it('does not steal a newer control focus while deferred restoration is pending', async () => {
+    const h = harness()
+    render(
+      <>
+        <input aria-label="Other control" />
+        <WorkspaceAdd {...h.props} />
+      </>,
+    )
+    await openDialog()
+    fireEvent.click(screen.getAllByRole('button', { name: copy.cancel }).at(-1)!)
+    const other = screen.getByRole('textbox', { name: 'Other control' })
+    other.focus()
+    await act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    })
+    expect(document.activeElement).toBe(other)
+  })
+  it('cancels an unfinished directory read and ignores its late listing', async () => {
+    const h = harness()
+    let finish!: (value: { kind: 'browse'; listing: WorkspaceDirectoryListing }) => void
+    h.open.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    const signal = h.open.mock.calls[0]![0]
+    fireEvent.click(screen.getAllByRole('button', { name: copy.cancel }).at(-1)!)
+    expect(signal.aborted).toBe(true)
+    await act(async () => {
+      finish({ kind: 'browse', listing: listing('/late') })
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+  })
+  it('browses actual directories, breadcrumbs and Home while hiding hidden folders until requested', async () => {
+    const h = harness()
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    expect(screen.queryByRole('button', { name: '.hidden' })).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: copy.workspaceDirectoryShowHidden }))
+    expect(screen.getByRole('button', { name: '.hidden' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'project' }))
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: copy.workspaceDirectoryPath })).toHaveProperty(
+        'value',
+        '/home/project',
+      ),
+    )
+    expect(h.list.mock.calls[0]![0]).toBe('/home/project')
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryHome }))
     await act(async () => {})
+    expect(h.list.mock.lastCall![0]).toBe('/home')
+    fireEvent.click(screen.getByRole('button', { name: '/' }))
+    await act(async () => {})
+    expect(h.list.mock.lastCall![0]).toBe('/')
+  })
+  it('cannot adopt an edited path or an old directory after a failed read', async () => {
+    const h = harness()
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    const path = screen.getByRole('textbox', { name: copy.workspaceDirectoryPath })
+    fireEvent.change(path, { target: { value: '/denied' } })
+    expect(screen.getByRole('button', { name: copy.workspaceDirectoryOpen })).toHaveProperty('disabled', true)
+    h.list.mockRejectedValueOnce(new Error('denied'))
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryBrowse }))
+    expect(await screen.findByText(copy.workspaceDirectoryReadFailed)).toBeTruthy()
+    fireEvent.change(path, { target: { value: '/home' } })
+    openSelected()
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryBrowse }))
+    await act(async () => {})
+    openSelected()
+    await act(async () => {})
+    expect(h.createWorkspace).toHaveBeenCalledExactlyOnceWith('/home')
+  })
+  it('creates a child directory and only registers it after its successful listing and explicit Open', async () => {
+    const h = harness()
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryNewFolder }))
+    fireEvent.change(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }), {
+      target: { value: 'new' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryCreateFolder }))
+    await act(async () => {})
+    expect(h.createDirectory).toHaveBeenCalledExactlyOnceWith('/home', 'new')
+    expect(h.list.mock.lastCall![0]).toBe('/home/new')
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+    openSelected()
+    await act(async () => {})
+    expect(h.createWorkspace).toHaveBeenCalledExactlyOnceWith('/home/new')
+  })
+  it.each(['', '.', '..', 'a/b', 'a\\b'])('rejects invalid folder names (%s) before any Host write', async (name) => {
+    const h = harness()
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryNewFolder }))
+    fireEvent.change(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }), {
+      target: { value: name },
+    })
+    fireEvent.submit(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }).closest('form')!)
+    expect(await screen.findByText(copy.workspaceDirectoryInvalidName)).toBeTruthy()
+    expect(h.createDirectory).not.toHaveBeenCalled()
+  })
+  it('lets the operator change a failed folder name and retry without registering the old directory', async () => {
+    const h = harness()
+    h.createDirectory.mockRejectedValueOnce(new Error('exists'))
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryNewFolder }))
+    fireEvent.change(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }), {
+      target: { value: 'exists' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryCreateFolder }))
+    expect(await screen.findByText(copy.workspaceDirectoryCreateFolderFailed)).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }), {
+      target: { value: 'fresh' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryCreateFolder }))
+    await act(async () => {})
+    expect(h.createDirectory.mock.lastCall).toEqual(['/home', 'fresh'])
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+  })
+  it('keeps a failed registration retryable without starting another Session or closing silently', async () => {
+    const h = harness()
+    h.createWorkspace.mockRejectedValueOnce(new Error('refused'))
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    openSelected()
+    expect(await screen.findByText(copy.addWorkspaceFailed)).toBeTruthy()
+    openSelected()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(h.createWorkspace).toHaveBeenCalledTimes(2)
-    expect(screen.queryByRole('dialog')).toBeNull()
   })
-
-  it('uses the official direct-to-directory behavior when no Workspaces exist', async () => {
+  it('retries an unavailable initial directory read without leaving a Workspace menu', async () => {
     const h = harness()
-    h.noWorkspaces()
+    h.open.mockRejectedValueOnce(new Error('offline'))
     render(<WorkspaceAdd {...h.props} />)
-    openAdd()
-    expect(await screen.findByRole('dialog', { name: 'Directory browser' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'menu.addWorkspace' })).toBeNull()
+    await openDialog()
+    expect(screen.getByText(copy.workspaceDirectoryReadFailed)).toBeTruthy()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryRetry }))
+    await act(async () => {})
+    expect(h.open).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(copy.workspaceDirectoryReadFailed)).toBeNull()
+    openSelected()
+    await act(async () => {})
+    expect(h.createWorkspace).toHaveBeenCalledOnce()
   })
-
-  it('does not leave a second open request queued while an empty-workspace native-style chooser is pending', async () => {
+  it.each([null, '/native'])(
+    'handles a confirmed native result (%s) without a menu or duplicate chooser',
+    async (path) => {
+      const h = harness()
+      let finish!: (value: { kind: 'native'; path: string | null }) => void
+      h.open.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+      render(<WorkspaceAdd {...h.props} />)
+      await openDialog()
+      fireEvent.click(screen.getByRole('button', { name: copy.addWorkspace }))
+      expect(h.open).toHaveBeenCalledOnce()
+      await act(async () => {
+        finish({ kind: 'native', path })
+      })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      if (path === null) expect(h.createWorkspace).not.toHaveBeenCalled()
+      else expect(h.createWorkspace).toHaveBeenCalledExactlyOnceWith(path)
+    },
+  )
+  it('drops a late native selection after deactivation and reopens a fresh instance', async () => {
     const h = harness()
-    h.noWorkspaces()
-    render(<WorkspaceAdd {...h.props} />)
-    openAdd()
-    expect(await screen.findByRole('dialog', { name: 'Directory browser' })).toBeTruthy()
-    openAdd()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel directory' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(h.createWorkspace).not.toHaveBeenCalled()
-    openAdd()
-    expect(await screen.findByRole('dialog', { name: 'Directory browser' })).toBeTruthy()
-  })
-
-  it('retains the open request while the Workspace baseline is pending, then hands it to the settled empty picker', async () => {
-    const h = harness()
-    h.noWorkspaces()
-    h.baseline('pending')
-    const view = render(<WorkspaceAdd {...h.props} />)
-    openAdd()
-    expect(h.picker.mock.lastCall![1].open).toBe(true)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    h.baseline('ready')
-    view.rerender(<WorkspaceAdd {...h.props} />)
-    expect(await screen.findByRole('dialog', { name: 'Directory browser' })).toBeTruthy()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-  })
-
-  it('selecting an existing Workspace neither creates a Session nor adopts another directory', async () => {
-    const h = harness()
-    render(<WorkspaceAdd {...h.props} />)
-    openAdd()
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Existing' }))
-    expect(h.createWorkspace).not.toHaveBeenCalled()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-  })
-
-  it('withdraws the add control and owned flow when the occupant unloads and starts a fresh interaction on return', async () => {
-    const h = harness()
-    render(<WorkspaceAdd {...h.props} />)
-    await openDirectory()
-    act(() => h.available(false))
-    expect(screen.queryByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace })).toBeNull()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    act(() => h.available(true))
-    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace })).toBeTruthy()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-  })
-
-  it('retires the Factory on tab suspension; a late adoption cannot reopen the replacement instance', async () => {
-    const h = harness()
-    let finish!: (value: { workspaceId: string; path: string }) => void
-    h.createWorkspace.mockImplementationOnce(
+    let finish!: (value: { kind: 'native'; path: string }) => void
+    h.open.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finish = resolve
         }),
     )
     const view = render(<WorkspaceAdd {...h.props} />)
-    await openDirectory()
-    fireEvent.click(screen.getByRole('button', { name: 'Use directory' }))
-    expect(h.flow().busy).toBe(true)
+    await openDialog()
+    const signal = h.open.mock.calls[0]![0]
     view.rerender(<WorkspaceAdd {...h.props} enabled={false} />)
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(signal.aborted).toBe(true)
     view.rerender(<WorkspaceAdd {...h.props} />)
     await act(async () => {
-      finish({ workspaceId: 'created', path: '/chosen' })
+      finish({ kind: 'native', path: '/late' })
     })
+    expect(h.createWorkspace).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(h.picker.mock.lastCall![1].open).toBe(false)
-    expect(h.createWorkspace).toHaveBeenCalledTimes(1)
-    await openDirectory()
+    await openDialog()
+    expect(h.open).toHaveBeenCalledTimes(2)
+  })
+  it('withdraws an owned directory Dialog when availability disappears without reopening it on return', async () => {
+    const h = harness()
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    act(() => h.available(false))
+    expect(screen.queryByRole('button', { name: copy.addWorkspace })).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => h.available(true))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await openDialog()
+    expect(h.open).toHaveBeenCalledTimes(2)
+  })
+  it('does not follow a late mkdir result or affect a replacement interaction after close', async () => {
+    const h = harness()
+    let finish!: (value: string) => void
+    h.createDirectory.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    render(<WorkspaceAdd {...h.props} />)
+    await openDialog()
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryNewFolder }))
+    fireEvent.change(screen.getByRole('textbox', { name: copy.workspaceDirectoryFolderName }), {
+      target: { value: 'new' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.workspaceDirectoryCreateFolder }))
+    fireEvent.click(screen.getAllByRole('button', { name: copy.cancel }).at(-1)!)
+    await openDialog()
+    await act(async () => {
+      finish('/late/new')
+    })
+    expect(h.list).not.toHaveBeenCalled()
+    expect(h.createWorkspace).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: copy.workspaceDirectoryPath })).toHaveProperty('value', '/home')
   })
 })

@@ -1,38 +1,40 @@
 import * as React from 'react'
 import { IconProjectAddOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { OrganizationBodyProps } from './contracts.ts'
+import { WorkspaceDirectoryDialog } from './WorkspaceDirectoryDialog.tsx'
 import css from './organization.module.css'
 
-type WorkspaceAddProps = Pick<
-  OrganizationBodyProps,
-  'renderFactorySlot' | 'useWorkspaceAddAvailable' | 'useWorkspaces' | 't'
-> & {
+type WorkspaceAddProps = Pick<OrganizationBodyProps, 'useWorkspaceAddAvailable' | 'workspaceDirectory' | 't'> & {
   readonly enabled: boolean
 }
 
-/** The official Factory owns directory selection, adoption, cancellation and retry. */
+/** Add-only interaction: the + opens directory selection, never a Workspace-choice menu. */
 export function WorkspaceAdd({ enabled, useWorkspaceAddAvailable, ...props }: WorkspaceAddProps) {
   const available = useWorkspaceAddAvailable((occupied) => occupied)
-  // Retire the entire interaction when this tab or its composed picker goes away.
-  // Re-enabling mounts a new instance, never a previous instance's open request.
+  // Re-enabling mounts a fresh interaction and cannot inherit a retired chooser's answer.
   return available && enabled ? <WorkspaceAddInteraction {...props} /> : null
 }
 
-function WorkspaceAddInteraction({
-  renderFactorySlot,
-  useWorkspaces,
-  t,
-}: Pick<WorkspaceAddProps, 'renderFactorySlot' | 'useWorkspaces' | 't'>) {
+function WorkspaceAddInteraction({ workspaceDirectory, t }: Pick<WorkspaceAddProps, 'workspaceDirectory' | 't'>) {
   const anchorRef = React.useRef<HTMLButtonElement>(null)
   const [open, setOpen] = React.useState(false)
-  const close = React.useCallback(() => setOpen(false), [])
-  const direct = useWorkspaces((snapshot) => snapshot.phase === 'ready' && snapshot.items.length === 0)
+  const restoreFocus = React.useRef(false)
+  const close = React.useCallback(() => {
+    restoreFocus.current = true
+    setOpen(false)
+  }, [])
   React.useEffect(() => {
-    // With no Workspaces the Factory consumes an open request into its directory flow,
-    // not a menu. Clear even an ignored busy request so cancelling cannot queue a reopen.
-    // A pending baseline still keeps its menu request until the official list settles.
-    if (open && direct) close()
-  }, [open, direct, close])
+    if (open || !restoreFocus.current) return
+    const frame = requestAnimationFrame(() => {
+      restoreFocus.current = false
+      const anchor = anchorRef.current
+      const focused = document.activeElement
+      if (focused !== document.body && focused !== anchor) return
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+      if (anchor?.isConnected && !anchor.disabled) anchor.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
   return (
     <>
       <Tooltip label={t('addWorkspace')} side="bottom" delayMs={500} portal>
@@ -41,19 +43,13 @@ function WorkspaceAddInteraction({
           type="button"
           className={css.iconButton}
           aria-label={t('addWorkspace')}
+          disabled={open}
           onClick={() => setOpen(true)}
         >
           <IconProjectAddOutlineRegular size={16} />
         </button>
       </Tooltip>
-      {/* Keep this occurrence mounted: onClose consumes the menu before its directory flow opens. */}
-      {renderFactorySlot('workspace.picker', {
-        open,
-        anchorRef,
-        onClose: close,
-        // No navigation or Session creation: useWorkspaces publishes the adopted Workspace.
-        onPick: close,
-      })}
+      {open && <WorkspaceDirectoryDialog actions={workspaceDirectory} onClose={close} t={t} />}
     </>
   )
 }

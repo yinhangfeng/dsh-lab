@@ -16,6 +16,7 @@ import type {} from '../sidebar-shell/contract/slots.ts'
 import type {} from '../sidebar-shell/contract/views.ts'
 import type { OrganizationClientController } from '../../session-organization/types.ts'
 import type { ORGANIZATION_NS } from './locale.ts'
+import type { WorkspaceDirectoryActions } from './WorkspaceDirectoryDialog.tsx'
 
 import type { EntryTemplate, EntryTemplateOutcome } from './entry-template.ts'
 export type { EntryTemplate, EntryTemplateOutcome } from './entry-template.ts'
@@ -60,6 +61,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 export interface OrganizationViewInjected {
+  /** Public directory operations for this view's add-only interaction. */
+  readonly workspaceDirectory: WorkspaceDirectoryActions
   /**
    * Moves a Workspace in the public registry order; absent when the Host service cannot.
    * The registry order is shared with the official browser, so this is the same write.
@@ -73,7 +76,7 @@ export interface OrganizationViewInjected {
   readonly presets: OrganizationPresetsController
   readonly hooks: {
     readonly details: HostObservable<boolean>
-    /** Occupancy of the official picker's composed native/browse directory flow. */
+    /** Add operations are available while the composed picker and public registry are live. */
     readonly workspaceAddAvailable: HostObservable<boolean>
   }
   readonly onOpenSession: (sessionId: string) => void

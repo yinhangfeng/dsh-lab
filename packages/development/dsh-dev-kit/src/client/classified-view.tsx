@@ -29,6 +29,7 @@ import { createOrganizationBatchController, organizationBatchUrl } from './organ
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
 import { createOrganizationPresetsController, organizationPresetsUrl } from './organization/presets-controller.ts'
 import { startCategorySession } from './organization/start-category-session.ts'
+import { createWorkspaceDirectoryActions } from './organization/workspace-directory-actions.ts'
 import { registerBlankCategoryEntry } from './organization/register-blank-category.ts'
 import { connectEntrySession } from './organization/connect-entry-session.ts'
 import { entryOutcome } from './organization/entry-template.ts'
@@ -236,6 +237,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
   const workspaceRegistry = () =>
     (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
       | {
+          create?: (input: { path: string }) => Promise<unknown>
           insertBefore?: (workspaceId: string, beforeWorkspaceId?: string) => Promise<unknown>
         }
       | undefined
@@ -287,8 +289,23 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
     subscribe: (listener: () => void): Dispose => form.subscribe(listener),
   }
   // Observe the official Factory's flow without taking ownership of its child slot.
+  const workspaceDirectory = createWorkspaceDirectoryActions(
+    {
+      listDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
+      createDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
+      pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
+    },
+    async (path) => {
+      const registry = workspaceRegistry()
+      if (typeof registry?.create !== 'function')
+        throw new Error(ctx.locale.bind(ORGANIZATION_NS)('addWorkspaceFailed'))
+      await registry.create({ path })
+    },
+  )
   const workspaceAddAvailable = {
-    getSnapshot: (): boolean => ctx.slots.entries('workspace.picker.directoryFlow').length > 0,
+    getSnapshot: (): boolean =>
+      ctx.slots.entries('workspace.picker.directoryFlow').length > 0 &&
+      typeof workspaceRegistry()?.create === 'function',
     subscribe: (listener: () => void): Dispose => ctx.slots.subscribe('workspace.picker.directoryFlow', listener),
   }
   let ownedMenu: Parameters<typeof ctx.contextMenus.open>[0] | undefined
@@ -368,6 +385,7 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               states,
               presets,
               hooks: { details: detailsSource, workspaceAddAvailable },
+              workspaceDirectory,
               closeOwnedMenu,
               resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
                 contextMenus.resolve(target),

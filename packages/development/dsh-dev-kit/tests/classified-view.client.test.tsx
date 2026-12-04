@@ -799,7 +799,7 @@ describe('organization paired-resource cleanup', () => {
     })
     const pickDirectory = vi.fn()
     Object.assign(mount.ctx.slots, { entries, subscribe })
-    Object.assign(mount.ctx, { uiWorkspace: { pickDirectory } })
+    Object.assign(mount.ctx, { uiWorkspace: { pickDirectory }, workspaces: { create: vi.fn() } })
     registerClassifiedView(mount.ctx, host.form)
     const inject = mount.entries.get(BODY)!.descriptor.inject!
     type Face = {

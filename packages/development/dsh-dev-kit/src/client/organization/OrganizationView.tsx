@@ -532,8 +532,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
           onArchivedFilter={setArchivedFilter}
           onQuery={setQuery}
           useWorkspaceAddAvailable={props.useWorkspaceAddAvailable}
-          useWorkspaces={useWorkspaces}
-          renderFactorySlot={props.renderFactorySlot}
+          workspaceDirectory={props.workspaceDirectory}
           t={t}
         />
       </div>
@@ -721,8 +720,7 @@ function OrganizationToolbar({
   onArchivedFilter,
   onQuery,
   useWorkspaceAddAvailable,
-  useWorkspaces,
-  renderFactorySlot,
+  workspaceDirectory,
   t,
 }: {
   enabled: boolean
@@ -735,8 +733,7 @@ function OrganizationToolbar({
   onArchivedFilter: (value: ArchivedFilter) => void
   onQuery: (value: string) => void
   useWorkspaceAddAvailable: OrganizationBodyProps['useWorkspaceAddAvailable']
-  useWorkspaces: OrganizationBodyProps['useWorkspaces']
-  renderFactorySlot: OrganizationBodyProps['renderFactorySlot']
+  workspaceDirectory: OrganizationBodyProps['workspaceDirectory']
   t: OrganizationBodyProps['t']
 }) {
   const [expanded, setExpanded] = React.useState(false)
@@ -807,8 +804,7 @@ function OrganizationToolbar({
           <WorkspaceAdd
             enabled={enabled}
             useWorkspaceAddAvailable={useWorkspaceAddAvailable}
-            useWorkspaces={useWorkspaces}
-            renderFactorySlot={renderFactorySlot}
+            workspaceDirectory={workspaceDirectory}
             t={t}
           />
         </div>

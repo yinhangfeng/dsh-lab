@@ -550,8 +550,8 @@ the existing counts; this adds no independent Session activation or counting ser
 Its toolbar offers **search, ordering, archive filtering and Add Workspace** when the public
 Workspace flow is available. Search merges title and content hits across all eligible states;
 the archive filter can show all Sessions, show archived only or return to the default hidden
-archive mode. Add Workspace renders the same public `workspace.picker` factory as Classified;
-the official flow owns directory selection, adoption, cancellation and retry. Category management, drag and manual-order editing remain in the
+archive mode. Add Workspace opens the same add-only directory dialog as Classified, without an
+existing-Workspace menu; the shared owned interaction handles selection, adoption, cancellation and retry. Category management, drag and manual-order editing remain in the
 Classified tree. None of these rules replaces or changes the official Sessions tab's rows,
 ordering or pagination.
 
@@ -788,14 +788,20 @@ boundary reports why instead of writing an order the list would ignore.
 
 The Classified section row mirrors the native one: the **Workspaces** label at the left, then
 search, view options and the add-workspace control, at the same 36px height and icon sizes. Adding
-renders the official public `workspace.picker` Factory rather than calling the native-only
-`pickDirectory()` RPC. With existing Workspaces it first shows their picker menu and **Add workspace**;
-with none it goes directly to the composed native/browse directory flow. The Factory owns Workspace
-registration, cancellation and its error/retry dialog. Cancelling is not an add failure, and picking
-an existing Workspace neither navigates nor creates a Session. The control is omitted without a
-composed directory flow. Its Factory occurrence stays mounted when the menu closes to open the
-directory interaction, but retires when the view becomes inactive or the flow unloads; reopening
-starts a fresh interaction. An already submitted registration is not rolled back.
+opens an add-only directory dialog directly, regardless of how many Workspaces already exist:
+there is no existing-Workspace menu. The dialog is owned by DevKit because the rc.5 public
+`workspace.picker` Factory does not expose its private add-only option. It uses the public
+`uiWorkspace.listDirectory` / `createDirectory` and `workspaces.create({ path })` operations, with
+breadcrumbs, explicit path browsing, hidden folders and a new-folder action. Only a successfully
+listed directory can be adopted; failed reads or edited paths cannot silently submit an older path.
+A read, folder creation or registration failure remains retryable, while cancellation does not
+register a Workspace or create/navigate to a Session. Only an explicit structured `native` capability
+refusal from the first listing switches to the public Host-native `pickDirectory()` call; permission,
+transport and unreadable failures never trigger that fallback. The unpublished desktop-local chooser
+bridge is not accessed. The control is omitted without a composed directory flow or Workspace registry.
+Closing, deactivating the view or unloading its flow retires the interaction and cancels reads; late
+results cannot affect a new instance. Already submitted folder/Workspace creation is not rolled back,
+and the public native call cannot close an already-open OS chooser.
 Expanding search hides the label and the trailing controls exactly like the native row. The owned
 scroller scrolls only vertically (`overflow-x: hidden`), and the section header is inset instead of
 using the native -4px overhang, so a stray pixel can never paint a horizontal bar that would also

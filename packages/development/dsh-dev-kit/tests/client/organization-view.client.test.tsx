@@ -362,6 +362,15 @@ function harness(
     t: translate(language),
     useDetails: (select: (value: boolean) => unknown) => select(details),
     useWorkspaceAddAvailable: (select: (value: boolean) => unknown) => select(false),
+    workspaceDirectory: {
+      open: vi.fn(async () => ({
+        kind: 'browse',
+        listing: { path: '/chosen', home: '/home', crumbs: [], entries: [], truncated: false },
+      })),
+      list: vi.fn(),
+      createDirectory: vi.fn(),
+      createWorkspace: vi.fn(async () => {}),
+    },
     useSectionScroller: () => ({ bindScrollerRef: bind }),
     useSessions: (select: (value: unknown) => unknown) => select(sessions),
     useWorkspaces: (select: (value: unknown) => unknown) => select(workspaces),
@@ -3263,25 +3272,20 @@ describe('official section header parity', () => {
     expect(label.hasAttribute('data-hidden')).toBe(true)
     expect(viewOptions.closest('[data-hidden]')).toBeTruthy()
   })
-  it('opens the official Workspace picker without invoking a Session creation or navigation action', () => {
+  it('opens directory selection directly without a Workspace menu, Session creation or navigation', async () => {
     const h = harness()
-    const picker = vi.fn()
-    const renderFactorySlot: OrganizationBodyProps['renderFactorySlot'] = (name, input) => {
-      if (name !== 'workspace.picker') return h.props.renderFactorySlot(name, input)
-      picker(input)
-      return null
-    }
-    mount({ ...h.props, renderFactorySlot, useWorkspaceAddAvailable: (select) => select(true) })
-    expect(picker.mock.lastCall![0].open).toBe(false)
+    mount({ ...h.props, useWorkspaceAddAvailable: (select) => select(true) })
     fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
-    const input = picker.mock.lastCall![0]
-    expect(input.open).toBe(true)
-    expect(input.anchorRef.current).toBe(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
-    act(() => input.onPick('created'))
-    expect(picker.mock.lastCall![0].open).toBe(false)
+    expect(await screen.findByRole('dialog', { name: ORGANIZATION_COPY.en.workspaceDirectoryTitle })).toBeTruthy()
+    expect(screen.queryByRole('menu')).toBeNull()
+    await act(async () => {})
+    expect(h.props.workspaceDirectory.open).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.workspaceDirectoryOpen }))
+    await act(async () => {})
+    expect(h.props.workspaceDirectory.createWorkspace).toHaveBeenCalledExactlyOnceWith('/chosen')
     expect(h.props.onStartSession).not.toHaveBeenCalled()
     expect(h.open).not.toHaveBeenCalled()
-    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
   it('mirrors the official view options without a group-by section and can show archived rows only', () => {
     const h = harness()
@@ -3526,21 +3530,16 @@ describe('independent attention body integration', () => {
     expect(h.c.mutate).not.toHaveBeenCalled()
   })
 
-  it('uses the same official Workspace picker from the attention toolbar', () => {
+  it('uses the same add-only directory dialog from the attention toolbar', async () => {
     const h = harness()
-    const picker = vi.fn()
-    const renderFactorySlot: OrganizationBodyProps['renderFactorySlot'] = (name, input) => {
-      if (name !== 'workspace.picker') return h.props.renderFactorySlot(name, input)
-      picker(input)
-      return null
-    }
-    mount({ ...h.props, attentionFirst: true, renderFactorySlot, useWorkspaceAddAvailable: (select) => select(true) })
+    mount({ ...h.props, attentionFirst: true, useWorkspaceAddAvailable: (select) => select(true) })
     fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace }))
-    expect(picker.mock.lastCall![0].open).toBe(true)
-    act(() => picker.mock.lastCall![0].onClose())
-    expect(picker.mock.lastCall![0].open).toBe(false)
+    expect(await screen.findByRole('dialog', { name: ORGANIZATION_COPY.en.workspaceDirectoryTitle })).toBeTruthy()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: ORGANIZATION_COPY.en.cancel }).at(-1)!)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(h.props.workspaceDirectory.createWorkspace).not.toHaveBeenCalled()
     expect(h.props.onStartSession).not.toHaveBeenCalled()
-    expect(screen.queryByText(ORGANIZATION_COPY.en.addWorkspaceFailed)).toBeNull()
   })
 
   it('hides only uncategorized subtitles while retaining compact rows and the Classified Uncategorized header', () => {
