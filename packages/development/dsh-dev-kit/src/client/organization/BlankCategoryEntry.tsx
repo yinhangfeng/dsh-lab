@@ -1,5 +1,4 @@
 import * as React from 'react'
-import clsx from 'clsx'
 import {
   Button,
   IconChevronDownOutlineRegular,
@@ -45,12 +44,7 @@ export type BlankCategoryEntryProps = Pick<
   readonly t: BlankCategoryTranslate
   readonly lifecycle?: { readonly getSnapshot: () => number; readonly subscribe: (listener: () => void) => () => void }
   readonly visible?: boolean
-  /** `options` shares the hero's Workspace row; `row` is the narrow-screen accessory line. */
-  readonly presentation?: BlankCategoryPlacement
 }
-export type BlankCategoryPlacement = 'row' | 'options'
-/** Narrow layouts keep the accessory on its own line instead of squeezing the hero row. */
-export const BLANK_CATEGORY_NARROW_VIEWPORT = '(max-width: 767px)'
 
 const EMPTY: OrganizationClientState = Object.freeze({ status: 'loading', pending: false })
 const STABLE_LIFECYCLE = { getSnapshot: () => 0, subscribe: (_listener: () => void) => () => {} }
@@ -71,7 +65,6 @@ export function BlankCategoryEntry({
   t,
   lifecycle = STABLE_LIFECYCLE,
   visible = true,
-  presentation = 'row',
 }: BlankCategoryEntryProps) {
   const lifecycleRevision = React.useSyncExternalStore(
     lifecycle.subscribe,
@@ -193,13 +186,9 @@ export function BlankCategoryEntry({
     </Button>
   )
   return (
-    <div
-      className={clsx(css.row, presentation === 'options' && css.inline)}
-      data-dev-kit-blank-category=""
-      data-presentation={presentation}
-    >
+    <div className={css.row} data-dev-kit-blank-category="">
       {/* A disabled button swallows pointer events, so the bubble anchors the wrapping span instead. */}
-      <Tooltip label={tooltip} side="bottom" align={presentation === 'options' ? 'end' : 'center'} delayMs={400} portal>
+      <Tooltip label={tooltip} side="bottom" delayMs={400} portal>
         {disabled ? <span className={css.anchor}>{trigger}</span> : trigger}
       </Tooltip>
       {showing && snapshot !== undefined && enabled && (
@@ -218,29 +207,4 @@ export function BlankCategoryEntry({
       )}
     </div>
   )
-}
-
-const subscribeViewport = (listener: () => void) => {
-  const query = typeof window === 'undefined' ? undefined : window.matchMedia?.(BLANK_CATEGORY_NARROW_VIEWPORT)
-  if (query === undefined) return () => {}
-  query.addEventListener('change', listener)
-  return () => query.removeEventListener('change', listener)
-}
-const narrowViewport = () =>
-  typeof window === 'undefined' ? false : (window.matchMedia?.(BLANK_CATEGORY_NARROW_VIEWPORT)?.matches ?? false)
-
-/** Reads the same breakpoint the CSS uses; an absent matchMedia keeps the wide layout. */
-export function useNarrowViewport(): boolean {
-  return React.useSyncExternalStore(subscribeViewport, narrowViewport, () => false)
-}
-
-/**
- * One accessory, two public seats: the hero's Workspace row on wide screens and the accessory
- * line above the composer on narrow ones. Exactly one of them renders, so only one dialog owner,
- * one lease and one poll lifetime can exist.
- */
-export function BlankCategorySlot(props: BlankCategoryEntryProps & { readonly placement: BlankCategoryPlacement }) {
-  const narrow = useNarrowViewport()
-  if ((props.placement === 'row') !== narrow) return null
-  return <BlankCategoryEntry {...props} presentation={props.placement} />
 }

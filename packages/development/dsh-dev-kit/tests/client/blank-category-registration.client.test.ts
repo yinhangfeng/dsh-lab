@@ -88,19 +88,12 @@ describe('blank category public slot registration lifetime', () => {
     const dispose = registerBlankCategoryEntry(f.ctx, f.resources)
     expect(f.raw.locale.register).toHaveBeenCalledWith(BLANK_CATEGORY_NS, expect.any(Object))
     expect(f.raw.inject).toHaveBeenCalledWith(['conversation', 'remote.agentPresets'], expect.any(Function))
-    expect(f.raw.slots.inject).toHaveBeenCalledWith('conversation.hero.options', expect.any(Function))
     expect(f.raw.slots.inject).toHaveBeenCalledWith('conversation.input.dock', expect.any(Function))
-    expect(f.raw.slots.register).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'conversation.hero.options', id: 'dev-kit:blank-category', order: 10 }),
-      expect.any(Function),
-    )
     expect(f.raw.slots.register).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'conversation.input.dock', id: 'dev-kit:blank-category', order: 20 }),
       expect.any(Function),
     )
     expect(f.injected().controller).toBe(f.resources.controller)
-    // The dock entry is the narrow-screen seat; the hero row gets its own registration.
-    expect((f.injected() as { placement?: string }).placement).toBe('row')
     expect(f.injected().presets).toBe(f.resources.presets)
     applied.mockClear()
     const abort = new AbortController()
@@ -115,13 +108,13 @@ describe('blank category public slot registration lifetime', () => {
     expect(dependencies.getPresetRemote()).toBe(f.remote)
     dispose()
     expect(dependencies.current()).toBe(false)
-    expect(f.releaseEntry).toHaveBeenCalledTimes(3)
-    expect(f.releaseWait).toHaveBeenCalledTimes(3)
+    expect(f.releaseEntry).toHaveBeenCalledTimes(2)
+    expect(f.releaseWait).toHaveBeenCalledTimes(2)
     expect(f.localeRelease).toHaveBeenCalledOnce()
     expect(f.disposeFiber).toHaveBeenCalledOnce()
     expect(f.events.size).toBe(0)
     dispose()
-    expect(f.releaseEntry).toHaveBeenCalledTimes(3)
+    expect(f.releaseEntry).toHaveBeenCalledTimes(2)
   })
   it('keeps manual classification registered without template services', () => {
     const f = harness(false)
@@ -131,7 +124,7 @@ describe('blank category public slot registration lifetime', () => {
     const dependencies = applied.mock.calls[0]![0] as unknown as { input: unknown; getPresetRemote(): unknown }
     expect(dependencies.input).toBeUndefined()
     expect(dependencies.getPresetRemote()).toBeUndefined()
-    expect(f.raw.slots.register).toHaveBeenCalledTimes(3)
+    expect(f.raw.slots.register).toHaveBeenCalledTimes(2)
     dispose()
   })
   it('invalidates dialog scope and old application closures on connection reset or service loss', () => {

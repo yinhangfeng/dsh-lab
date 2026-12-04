@@ -307,7 +307,6 @@ describe('workspace-scoped blank category accessory', () => {
     expect(screen.getByText(t('unspecified'))).toBeTruthy()
     expect(trigger.querySelector('svg')).not.toBeNull()
     // The bubble itself needs layout, which jsdom lacks; the real hover is verified in the browser.
-    expect(trigger.closest('[data-dev-kit-blank-category]')?.getAttribute('data-presentation')).toBe('row')
   })
   it('keeps read failure and retry inside the dialog and recovers without changing the selection', () => {
     const f = fixture()

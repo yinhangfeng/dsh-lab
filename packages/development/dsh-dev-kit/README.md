@@ -706,12 +706,12 @@ that local control uses the actual Host Input border, radius and background toke
 
 ### Choose a category on the New Session page
 
-With Session organization enabled, an available blank Session has a **Category** accessory. On wide
-screens it sits in the hero's own Workspace row (`conversation.hero.options`, the public compact
-options seat after the Workspace and preset controls); under 768px the same component moves to
-`conversation.input.dock`, so the row keeps its width and the accessory gets a line of its own
-inset to the Workspace row's leading edge. Exactly one seat renders at a time, so only one dialog
-owner, lease and poll lifetime exist. A transparent, owned `conversation.hero.frame`
+With Session organization enabled, an available blank Session has a **Category** accessory on its
+own line above the composer (`conversation.input.dock`), inset to the hero Workspace row's leading
+edge. The seat immediately after the Workspace chip is a `single` slot the official workspace plugin
+already owns, and the only other seat in that row (`conversation.hero.options`) is right-aligned by
+the Host's own styles, so an accessory that belongs beside the Workspace control has no public home
+yet. A transparent, owned `conversation.hero.frame`
 layer supplies the public standalone-home marker; embedded occurrences are excluded even when they
 show the same blank Session. It reuses the module's organization and preset controllers, without
 changing the official workspace/preset controls or replacing the composer.
