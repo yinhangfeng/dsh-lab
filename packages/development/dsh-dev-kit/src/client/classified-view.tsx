@@ -24,6 +24,9 @@ import {
 import { ORGANIZATION_COPY, ORGANIZATION_NS } from './organization/locale.ts'
 import { BatchPanel } from './organization/BatchPanel.tsx'
 import { requestReclassify } from './organization/reclassify-request.ts'
+import { requestMoveToCategory } from './organization/move-to-category-request.ts'
+import { moveToCategoryActions, type WorkspaceListFace } from './organization/move-to-category.ts'
+import { MoveToCategoryEntry } from './organization/MoveToCategoryEntry.tsx'
 import { CompletionButton } from './organization/CompletionButton.tsx'
 import { createOrganizationBatchController, organizationBatchUrl } from './organization/batch-controller.ts'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
@@ -241,6 +244,16 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
           insertBefore?: (workspaceId: string, beforeWorkspaceId?: string) => Promise<unknown>
         }
       | undefined
+  /**
+   * The same registry read as a snapshot source. The Session menu needs the row that owns
+   * the clicked Session before it can offer a category; nothing is fetched for that.
+   */
+  const workspacesFace = (): WorkspaceListFace | undefined => {
+    const service = (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
+      | { readonly list?: WorkspaceListFace['list'] }
+      | undefined
+    return service?.list && typeof service.list.getSnapshot === 'function' ? { list: service.list } : undefined
+  }
   const cleanups: Dispose[] = []
   const organizationURL = () => organizationUrl(document.baseURI, window.location.origin)
   const controller = createOrganizationController({
@@ -578,6 +591,44 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
           ]
         },
       }),
+    )
+    // A manual move sits beside the classifier's preview: this entry names the destination
+    // itself, while `reclassify` asks the classifier what the destination should be. The
+    // roster belongs to one Workspace and the dialog to the frame overlay, so the click only
+    // publishes a request; the overlay entry owns the lease and the write.
+    own(() =>
+      ctx.contextMenus.register({
+        id: 'dev-kit:move-to-category',
+        target: 'session',
+        order: 510,
+        resolve: (target) =>
+          moveToCategoryActions(target, {
+            controller,
+            workspaces: workspacesFace,
+            t: ctx.locale.bind(ORGANIZATION_NS),
+            request: requestMoveToCategory,
+          }),
+      }),
+    )
+    own(() =>
+      ctx.slots.inject('shell.overlay', () =>
+        guarded(() =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'dev-kit:move-to-category',
+              order: 93,
+              locale: ORGANIZATION_NS,
+              inject: () => ({
+                controller,
+                workspaces: workspacesFace,
+                notify: (text: string) => contextMenus.notify(text),
+              }),
+            },
+            MoveToCategoryEntry,
+          ),
+        ),
+      ),
     )
     own(() =>
       ctx.slots.inject('conversation.input.left', () =>

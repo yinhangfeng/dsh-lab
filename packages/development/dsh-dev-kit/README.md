@@ -48,7 +48,7 @@ the others:
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
 | Turn navigation | `questionJump` (true) | `turnRail` (true) |
 | Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
-| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; uses the bundled sidebar shell |
+| Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and so do the Session menu's move and reclassify entries; the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; uses the bundled sidebar shell |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |
 | RPX (read-only) | `rpx.enabled` (true) | `rpx.stateDirectory` (empty uses `~/.stacks/rpx`) |
 | Idle-window restart | `idleRestart.enabled` (false) | schedule, limits and the explicit restart control |
@@ -906,6 +906,36 @@ invalid preference retains the existing manual-order default. Storage is read on
 written only on explicit menu selection, never on status updates; refused storage leaves the
 current selection working but cannot restore it after reload. This does not change the official
 browser's order, category order or Host configuration.
+
+### Moving a Session from the Session menu
+
+The shared Session menu carries two independent category entries. **Reclassify now** asks the
+classifier what the destination should be and previews the answer; **Move to category** lets the
+user name the destination directly, without a classifier run. Neither replaces the other, and the
+manual entry writes nothing on its own until the dialog's **Move** is pressed.
+
+The entry is decided from state the Client already holds: the native Workspace registry says which
+Workspace accounts for the clicked Session, and that Workspace's current organization snapshot says
+whether categories are on. It is absent when no Workspace owns the Session and when the owner has
+categories switched off — a control whose only outcome is a refusal is a dead end. A Workspace whose
+snapshot has not arrived yet keeps the entry; the dialog is where a failed read is reported, and
+hiding the item on a cold cache would make the feature look missing on a slow connection. No request
+is issued to decide presence.
+
+A click publishes a request, and one `shell.overlay` entry answers it: the entry resolves the owning
+Workspace, leases only that Workspace's organization state for as long as the dialog is open, and
+releases the lease on close, so a dismissed menu leaves no poller behind. The dialog reuses the New
+Session page's roster contract — searchable single choice, **Uncategorized** first, then the
+Workspace's categories ranked by name, the current category preselected and labelled **Current** —
+and it creates, renames and deletes nothing.
+
+**Move** writes one revision-checked `move` carrying the acknowledged assignment revision (0 when the
+Session carries none), the same expectation the list's own drag writes. It sends no placement, so the
+Session keeps its position in the owned manual order, and the Host records it as a manual assignment
+with `locked: false` exactly as a drag does. A category's entry prompt and Agent preset are **not**
+applied: they belong to starting a Session, not to filing an existing one. A refusal keeps the dialog
+open with the outcome reported in place; a successful move closes it and names the destination through
+the shared menu notice. A failed read offers **Retry**, which re-reads the same Workspace.
 
 ### Sidebar shell
 

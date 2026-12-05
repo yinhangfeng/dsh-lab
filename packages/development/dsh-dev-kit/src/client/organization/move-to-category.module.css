@@ -1,0 +1,109 @@
+/* One quiet picker: a search field and the roster. The Host owns palette, typography,
+   menu material, focus and control geometry; this file only lays out the composition. */
+.dialog.dialog {
+  width: min(480px, 100%);
+  max-height: 100%;
+}
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.label {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-weight: 500;
+}
+.hint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.error {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* The primitive wraps its input in a padded, bordered box; border-box keeps it on the same
+   right edge as the roster below it. */
+.search {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+}
+.choices {
+  min-width: 0;
+  overflow: hidden;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+}
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.choice:hover,
+.choice[data-selected] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.choice:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+.choiceControl {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: inherit;
+}
+.choiceControl:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.choiceCopy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.choiceName {
+  overflow-wrap: anywhere;
+}
+.choiceCopy .hint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.emptyChoices {
+  margin: 0;
+  padding: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}

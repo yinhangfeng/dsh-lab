@@ -277,10 +277,11 @@ it('uses the published SlotRegistry/Core renderer for catalog inject, locale and
   ctx.provide('configForms')
   ctx.set('configForms', { get: (name: string) => (name === 'dev-kit' ? form : undefined) })
   ctx.provide('contextMenus')
+  // The published service registers contributions and hands back their disposer.
+  const menuRegister = vi.fn((_contribution: unknown) => () => undefined)
   ctx.set('contextMenus', {
     active: { getSnapshot: () => null, subscribe: () => () => undefined },
-    // The published service registers contributions and hands back their disposer.
-    register: vi.fn(() => () => undefined),
+    register: menuRegister,
     open: vi.fn(),
     close: vi.fn(),
   })
@@ -333,6 +334,11 @@ it('uses the published SlotRegistry/Core renderer for catalog inject, locale and
     expect(request).toMatchObject({ method: 'GET', credentials: 'same-origin', cache: 'no-store' })
     const visibility = added.mock.calls.find(([name]) => name === 'visibilitychange')![1]
     expect(request!.signal!.aborted).toBe(false)
+    // The manual move and the classifier preview are two independent Session menu entries:
+    // the first names a destination, the second asks the classifier for one.
+    expect(menuRegister.mock.calls.map(([contribution]) => (contribution as { readonly id: string }).id)).toEqual(
+      expect.arrayContaining(['dev-kit:move-to-category', 'dev-kit:reclassify']),
+    )
     // Keep an owned lease while unmounting the shell so scope teardown cannot rerender a disposed framework.
     // The HTTP request stays live after UI release; Context disposal, not UI unmount, must abort it.
     const retained = injected.catalog.retain()
