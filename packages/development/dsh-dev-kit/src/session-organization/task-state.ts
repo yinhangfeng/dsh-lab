@@ -155,7 +155,12 @@ export class SessionTaskStateStore {
   live(sessionId: string, waiting: boolean, isCurrent: () => boolean = () => true): Promise<void> {
     return this.set(
       sessionId,
-      (previous) => (waiting ? 'waiting' : previous === 'waiting' ? 'running' : (previous ?? 'idle')),
+      (previous) => {
+        // Browser snapshots and their POSTs can lag a Host turn/end. A new
+        // Host turn/start resets the state; live reports never demote a completion.
+        if (previous === 'unviewed' || previous === 'unacknowledged') return previous
+        return waiting ? 'waiting' : previous === 'waiting' ? 'running' : (previous ?? 'idle')
+      },
       isCurrent,
     )
   }

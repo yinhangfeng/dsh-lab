@@ -859,7 +859,9 @@ live fact and the Host keeps it as `waiting`. Reporting converges instead of rem
 value sent per Session only suppresses a resend while the Host catches up, the entry is forgotten as
 soon as the Host agrees, and a short cooldown retries a report that never landed. Without that, a
 second approval in the same Session (waiting → resumed → waiting) was silently swallowed and the
-amber marker stuck on the old state.
+amber marker stuck on the old state. A delayed browser waiting report cannot replace an already
+finished `unviewed` or `unacknowledged` reminder: only a new Host turn starts work again. This keeps
+an old phone snapshot from erasing a completion that another device has already received.
 
 The marker names what is being awaited — `Waiting for approval`, `Plan awaiting review` or
 `Waiting for an answer` — using the official `pendingInteraction.kind`; a bare interaction keeps the
@@ -1067,6 +1069,14 @@ updates both immediately and removes the button; failure preserves the reminder 
 GET cannot overwrite an accepted acknowledgement, and a late result from a previous Session cannot
 change the current button. This action never sends a prompt, stops an Agent, or archives a Session.
 Turning classification off unregisters this action along with the classified view.
+
+The shared state mirror polls while a visible sidebar view or eligible composer holds a lease.
+The normal interval is five seconds **after the previous read settles**, not an independent
+five-second heartbeat. Each read, including its response body, has a ten-second deadline and
+retries after five seconds on failure, so a hung phone request cannot stop synchronization forever.
+Hiding the page cancels the owned read and timers; returning to the foreground refreshes immediately.
+Retired reads cannot publish stale states or postpone the replacement read's next poll. This mirrors
+Host-owned records; polling cannot reconstruct a completion that was never recorded by the Host.
 
 ### Attention ordering
 

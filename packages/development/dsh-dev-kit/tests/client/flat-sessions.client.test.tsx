@@ -6,6 +6,7 @@ import { FlatSessions, organizationScopes, type FlatSessionScope } from '../../s
 import { attentionOrder, taskStateOf, type OrganizationRow } from '../../src/client/organization/row-state.ts'
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
 import { clearRememberedSessionTitles } from '../../src/client/organization/title-memory.ts'
+import { createTaskStateController } from '../../src/client/organization/task-state-controller.ts'
 import rowCss from '../../src/client/organization/session-row.module.css'
 import type { OrganizationBodyProps } from '../../src/client/organization/contracts.ts'
 import type { SessionTaskState } from '../../src/session-organization/task-state-types.ts'
@@ -246,6 +247,63 @@ afterEach(() => {
 })
 
 describe('owned flat snapshot and attention ordering', () => {
+  it('refreshes the visible completion marker, attention order and counts after a suspended mobile read', async () => {
+    vi.useFakeTimers()
+    const hung = deferred<Response>()
+    const answer = (state: string) => new Response(JSON.stringify({ states: [{ sessionId: 'a', state }] }))
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(answer('idle'))
+      .mockImplementationOnce(() => hung.promise)
+      .mockResolvedValueOnce(answer('unviewed'))
+    const visibility = new EventTarget() as EventTarget & { visibilityState: DocumentVisibilityState }
+    visibility.visibilityState = 'visible'
+    const states = createTaskStateController({
+      url: () => 'https://example.test/dev-kit/api/session-organization/states',
+      fetch: fetcher,
+      document: visibility,
+    })
+    const h = harness([row('b', { updatedAt: 100 }), row('a')])
+    const counts = vi.fn()
+    function ConnectedList() {
+      const snapshot = React.useSyncExternalStore(states.subscribe, states.getSnapshot, states.getSnapshot)
+      React.useEffect(() => states.retain().dispose, [])
+      return <FlatSessions {...h.props} states={states} taskStates={snapshot.states} onCountsChange={counts} />
+    }
+    try {
+      const view = render(<ConnectedList />)
+      await act(async () => {
+        for (let i = 0; i < 30; i++) await Promise.resolve()
+      })
+      expect(listedIds()).toEqual(['b', 'a'])
+      expect(counts).toHaveBeenLastCalledWith({ attention: 0, running: 0, total: 2 })
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      act(() => {
+        visibility.visibilityState = 'hidden'
+        visibility.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(fetcher.mock.calls[1]![1]!.signal!.aborted).toBe(true)
+      await act(async () => {
+        visibility.visibilityState = 'visible'
+        visibility.dispatchEvent(new Event('visibilitychange'))
+        for (let i = 0; i < 30; i++) await Promise.resolve()
+      })
+      expect(getRow('a').getAttribute('aria-label')).toContain(ORGANIZATION_COPY.en.unviewedState)
+      expect(listedIds()).toEqual(['a', 'b'])
+      expect(counts).toHaveBeenLastCalledWith({ attention: 1, running: 0, total: 2 })
+      await act(async () => {
+        hung.resolve(answer('idle'))
+        for (let i = 0; i < 30; i++) await Promise.resolve()
+      })
+      expect(getRow('a').getAttribute('aria-label')).toContain(ORGANIZATION_COPY.en.unviewedState)
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      states.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('caches snapshot identity, scopes notifications and releases every subscription', () => {
     const owned = controller({ a: ready(snapshot('a')), b: ready(snapshot('b')) })
     const source = organizationScopes(owned.c, ['a', 'b']),

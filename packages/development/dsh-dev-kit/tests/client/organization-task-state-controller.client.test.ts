@@ -17,11 +17,18 @@ function deferred<T>() {
   return { promise, resolve }
 }
 const response = (state = 'unacknowledged') => new Response(JSON.stringify({ states: [{ sessionId: 'a', state }] }))
-function setup(fetcher: typeof fetch) {
+class VisibilityDocument extends EventTarget {
+  visibilityState: DocumentVisibilityState = 'visible'
+  setVisibility(state: DocumentVisibilityState) {
+    this.visibilityState = state
+    this.dispatchEvent(new Event('visibilitychange'))
+  }
+}
+function setup(fetcher: typeof fetch, document = new VisibilityDocument()) {
   const controller = createTaskStateController({
     url: () => 'https://example.test/dev-kit/api/session-organization/states',
     fetch: fetcher,
-    document: { visibilityState: 'visible' },
+    document,
   })
   controllers.push(controller)
   return controller
@@ -47,6 +54,116 @@ describe('shared Session completion state controller', () => {
     await vi.advanceTimersByTimeAsync(15000)
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retires a hung request and retries instead of stopping the five-second poll forever', async () => {
+    vi.useFakeTimers()
+    const hung = deferred<Response>()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response('idle'))
+      .mockImplementationOnce(() => hung.promise)
+      .mockResolvedValueOnce(response('unviewed'))
+    const controller = setup(fetcher)
+    controller.retain()
+    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    const signal = fetcher.mock.calls[1]![1]!.signal!
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(signal.aborted).toBe(true)
+    expect(controller.getSnapshot().status).toBe('failed')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+    hung.resolve(response('idle'))
+    await flush()
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+    expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('aborts a suspended response body on hide and refreshes immediately on return to the foreground', async () => {
+    vi.useFakeTimers()
+    const document = new VisibilityDocument()
+    const body = deferred<unknown>()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response('idle'))
+      .mockResolvedValueOnce({ ok: true, json: () => body.promise } as unknown as Response)
+      .mockResolvedValueOnce(response('unviewed'))
+    const controller = setup(fetcher, document)
+    controller.retain()
+    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    document.setVisibility('hidden')
+    expect(fetcher.mock.calls[1]![1]!.signal!.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    document.setVisibility('visible')
+    await flush()
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+    // A retired body's finally must not postpone the current polling deadline.
+    await vi.advanceTimersByTimeAsync(4000)
+    body.resolve({ states: [{ sessionId: 'a', state: 'idle' }] })
+    await flush()
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+    fetcher.mockResolvedValueOnce(response('unviewed'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds response-body parsing as well as the initial fetch', async () => {
+    vi.useFakeTimers()
+    const body = deferred<unknown>()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce({ ok: true, json: () => body.promise } as unknown as Response)
+      .mockResolvedValueOnce(response('unviewed'))
+    const controller = setup(fetcher)
+    controller.retain()
+    await flush()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetcher.mock.calls[0]![1]!.signal!.aborted).toBe(true)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+    body.resolve({ states: [{ sessionId: 'a', state: 'idle' }] })
+    await flush()
+    expect(controller.getSnapshot().states.get('a')).toBe('unviewed')
+  })
+
+  it('keeps hidden leases dormant and removes its listener after the last idempotent release', async () => {
+    vi.useFakeTimers()
+    const document = new VisibilityDocument()
+    document.setVisibility('hidden')
+    const add = vi.spyOn(document, 'addEventListener')
+    const remove = vi.spyOn(document, 'removeEventListener')
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => response())
+    const controller = setup(fetcher, document)
+    const sidebar = controller.retain(),
+      composer = controller.retain()
+    controller.refresh()
+    await flush()
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(add).toHaveBeenCalledTimes(1)
+    document.setVisibility('visible')
+    await flush()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    sidebar.dispose()
+    sidebar.dispose()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    composer.dispose()
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    document.setVisibility('hidden')
+    document.setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    controller.dispose()
+    controller.retain().dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it('does not resurrect the finished state from a GET still parsing after accepted acknowledgement', async () => {
@@ -83,6 +200,32 @@ describe('shared Session completion state controller', () => {
     controller.retain()
     await flush()
     expect(await controller.acknowledge('a')).toBe(false)
+    expect(controller.getSnapshot().states.get('a')).toBe('unacknowledged')
+  })
+
+  it('does not restart a read when a view POST settles after the last lease was released', async () => {
+    vi.useFakeTimers()
+    const post = deferred<Response>()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response('unviewed'))
+      .mockImplementationOnce(() => post.promise)
+    const controller = setup(fetcher)
+    const lease = controller.retain()
+    await flush()
+    const viewing = controller.view('a')
+    lease.dispose()
+    post.resolve(new Response('{}'))
+    expect(await viewing).toBe(true)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    // A later owner still refreshes from Host instead of trusting the old snapshot.
+    fetcher.mockResolvedValueOnce(response('unacknowledged'))
+    controller.retain()
+    await flush()
+    expect(fetcher).toHaveBeenCalledTimes(3)
     expect(controller.getSnapshot().states.get('a')).toBe('unacknowledged')
   })
 

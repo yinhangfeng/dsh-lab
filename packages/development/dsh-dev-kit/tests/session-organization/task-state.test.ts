@@ -60,6 +60,65 @@ describe('Host-owned Session task state', () => {
     expect(store.list()[0]?.state).toBe('running')
     await store.close()
   })
+  it.each(['unviewed', 'unacknowledged'] as const)(
+    'preserves a %s completion when stale browser waiting reports arrive after turn end',
+    async (completion) => {
+      let now = 1000
+      const medium = unit()
+      const store = new SessionTaskStateStore(medium as never, { now: () => now++ })
+      await store.load()
+      await store.observe(SESSION, 'running')
+      await store.turnEnded(SESSION)
+      if (completion === 'unacknowledged') await store.view(SESSION)
+      const finished = store.list()
+      const durable = structuredClone(medium.tables.states![SESSION])
+
+      await store.live(SESSION, true)
+      expect(store.list()).toEqual(finished)
+      await store.live(SESSION, false)
+      expect(store.list()).toEqual(finished)
+      expect(medium.tables.states![SESSION]).toEqual(durable)
+      await store.close()
+
+      const reopened = new SessionTaskStateStore(medium as never)
+      await reopened.load()
+      expect(reopened.list()).toEqual(finished)
+      await reopened.close()
+    },
+  )
+  it.each(['unviewed', 'unacknowledged'] as const)(
+    'lets an authoritative new turn replace %s and receive live waiting reports',
+    async (completion) => {
+      const store = new SessionTaskStateStore(unit() as never)
+      await store.load()
+      await store.turnEnded(SESSION)
+      if (completion === 'unacknowledged') await store.view(SESSION)
+      expect(store.list()[0]?.state).toBe(completion)
+
+      await store.observe(SESSION, 'running')
+      expect(store.list()[0]?.state).toBe('running')
+      await store.live(SESSION, true)
+      expect(store.list()[0]?.state).toBe('waiting')
+      await store.live(SESSION, false)
+      expect(store.list()[0]?.state).toBe('running')
+      await store.turnEnded(SESSION)
+      expect(store.list()[0]?.state).toBe('unviewed')
+      await store.close()
+    },
+  )
+  it('keeps browser waiting reports usable when observation starts midway through a turn', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    // There may be no observed turn/start or only an existing idle record after enable.
+    await store.live(SESSION, true)
+    expect(store.list()[0]?.state).toBe('waiting')
+    await store.live(SESSION, false)
+    expect(store.list()[0]?.state).toBe('running')
+    await store.observe(SESSION, 'idle')
+    await store.live(SESSION, true)
+    expect(store.list()[0]?.state).toBe('waiting')
+    await store.close()
+  })
   it('turns a live turn into working and a finished turn into pending until acknowledged', async () => {
     let now = 1000
     const store = new SessionTaskStateStore(unit() as never, { now: () => now++ })

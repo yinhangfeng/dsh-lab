@@ -30,17 +30,30 @@ export interface TaskStateController {
 }
 const EMPTY: TaskStateSnapshot = Object.freeze({ status: 'idle', states: new Map<string, SessionTaskState>() })
 const POLL_MS = 5_000
+/** Includes body parsing: a suspended mobile request must not own the poll forever. */
+const REQUEST_TIMEOUT_MS = 10_000
 
 export function createTaskStateController(options: {
   readonly url: () => string
   readonly fetch: typeof fetch
-  readonly document?: Pick<Document, 'visibilityState'>
+  readonly document?: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>
 }): TaskStateController {
   let snapshot = EMPTY
   let disposed = false
   let users = 0
   let timer: ReturnType<typeof setTimeout> | undefined
-  let request: AbortController | undefined
+  let request: { readonly controller: AbortController; readonly deadline: ReturnType<typeof setTimeout> } | undefined
+  const stopTimer = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const stopRequest = (): void => {
+    const previous = request
+    request = undefined
+    if (!previous) return
+    clearTimeout(previous.deadline)
+    previous.controller.abort()
+  }
   const listeners = new Set<() => void>()
   const publish = (next: TaskStateSnapshot): void => {
     if (
@@ -54,33 +67,43 @@ export function createTaskStateController(options: {
   }
   const visible = () => !options.document || options.document.visibilityState === 'visible'
   const schedule = (): void => {
-    clearTimeout(timer)
-    timer = undefined
-    if (disposed || users === 0) return
+    stopTimer()
+    if (disposed || users === 0 || !visible()) return
     timer = setTimeout(() => {
       timer = undefined
-      if (visible()) void load()
-      else schedule()
+      void load()
     }, POLL_MS)
   }
   const load = async (): Promise<void> => {
-    if (disposed) return
-    request?.abort()
+    if (disposed || !visible()) return
+    stopTimer()
+    stopRequest()
     const controller = new AbortController()
-    request = controller
+    const current = {
+      controller,
+      deadline: setTimeout(() => {
+        if (request !== current) return
+        stopRequest()
+        publish({ status: 'failed', states: snapshot.states })
+        // Schedule independently of fetch's settlement: abort is not a promise deadline.
+        schedule()
+      }, REQUEST_TIMEOUT_MS),
+    }
+    request = current
+    const valid = () => !disposed && !controller.signal.aborted && request === current
     try {
       const response = await options.fetch(options.url(), {
         credentials: 'same-origin',
         signal: controller.signal,
         headers: { Accept: 'application/json' },
       })
-      if (disposed || controller.signal.aborted) return
+      if (!valid()) return
       if (!response.ok) {
         publish({ status: 'failed', states: snapshot.states })
         return
       }
       const body = (await response.json()) as SessionTaskStateListResponse
-      if (disposed || controller.signal.aborted || request !== controller || !Array.isArray(body?.states)) return
+      if (!valid() || !Array.isArray(body?.states)) return
       const states = new Map<string, SessionTaskState>()
       for (const entry of body.states)
         if (
@@ -95,11 +118,21 @@ export function createTaskStateController(options: {
           states.set(entry.sessionId, entry.state)
       publish({ status: 'ready', states })
     } catch {
-      if (!disposed && !controller.signal.aborted && request === controller)
-        publish({ status: 'failed', states: snapshot.states })
+      if (valid()) publish({ status: 'failed', states: snapshot.states })
     } finally {
-      if (request === controller) request = undefined
-      schedule()
+      if (request === current) {
+        clearTimeout(current.deadline)
+        request = undefined
+        schedule()
+      }
+    }
+  }
+  const visibility = (): void => {
+    if (visible()) {
+      if (users > 0) void load()
+    } else {
+      stopTimer()
+      stopRequest()
     }
   }
   const post = async (body: Record<string, unknown>, settle?: SessionTaskState): Promise<boolean> => {
@@ -114,13 +147,13 @@ export function createTaskStateController(options: {
       if (disposed || !response.ok) return false
       // A GET begun before this accepted mutation can still be parsing its body.
       // Retire it before publishing the acknowledgement so it cannot resurrect a dot.
-      request?.abort()
-      request = undefined
+      stopRequest()
       if (settle !== undefined && typeof body.sessionId === 'string') {
         const states = new Map(snapshot.states)
         states.set(body.sessionId, settle)
         publish({ status: 'ready', states })
-      } else void load()
+        schedule()
+      } else if (users > 0) void load()
       return true
     } catch {
       return false
@@ -133,18 +166,23 @@ export function createTaskStateController(options: {
       return () => listeners.delete(listener)
     },
     retain: () => {
+      if (disposed) return { dispose: () => {} }
+      let released = false
       users++
       if (users === 1) {
+        options.document?.addEventListener('visibilitychange', visibility)
         publish({ status: 'loading', states: snapshot.states })
         void load()
       }
       return {
         dispose: () => {
-          users = Math.max(0, users - 1)
+          if (released || disposed) return
+          released = true
+          users--
           if (users === 0) {
-            clearTimeout(timer)
-            timer = undefined
-            request?.abort()
+            options.document?.removeEventListener('visibilitychange', visibility)
+            stopTimer()
+            stopRequest()
           }
         },
       }
@@ -155,10 +193,10 @@ export function createTaskStateController(options: {
     reportWaiting: (sessionId, waiting) => post({ action: 'live', sessionId, waiting }),
     dispose: () => {
       disposed = true
+      if (users > 0) options.document?.removeEventListener('visibilitychange', visibility)
       users = 0
-      clearTimeout(timer)
-      timer = undefined
-      request?.abort()
+      stopTimer()
+      stopRequest()
       listeners.clear()
       snapshot = EMPTY
     },
