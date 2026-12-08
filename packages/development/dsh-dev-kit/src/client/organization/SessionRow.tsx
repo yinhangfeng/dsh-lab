@@ -58,7 +58,7 @@ function childDotSeats(running: number): readonly ChildDotSeat[] {
   })
 }
 
-/** Match the official spinner's document-time animation phase, without a JS frame loop. */
+/** Keep child orbits in step on the document clock, independently of the main spinner's speed. */
 function syncChildOrbit(element: SVGSVGElement | null): void {
   const animated = element as (SVGSVGElement & { getAnimations?: SVGSVGElement['getAnimations'] }) | null
   for (const animation of animated?.getAnimations?.() ?? []) animation.startTime = 0

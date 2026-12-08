@@ -15,7 +15,10 @@ describe('shared activity cell stylesheet', () => {
     expect(styles).toMatch(
       /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.childOrbit\s*\{\s*animation:\s*none/s,
     )
-    expect(styles).toMatch(/animation:\s*child-orbit 1\.5s linear infinite/)
+  })
+
+  it('rotates child dots every 1.2 seconds, 25% faster than the native main loading', () => {
+    expect(styles).toMatch(/\.childOrbit\s*\{[^}]*animation:\s*child-orbit 1\.2s linear infinite/s)
   })
 
   it('keeps a pinned row resting like the native list: time and marker, actions on hover', () => {

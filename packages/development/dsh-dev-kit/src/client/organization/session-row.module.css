@@ -297,7 +297,8 @@
   color: var(--dsw-alias-label-secondary);
   fill: currentColor;
   transform-origin: center;
-  animation: child-orbit 1.5s linear infinite;
+  /* 1.2 seconds per turn: 1.25x the native main loading, which keeps its 1.5s period. */
+  animation: child-orbit 1.2s linear infinite;
 }
 @keyframes child-orbit {
   to {

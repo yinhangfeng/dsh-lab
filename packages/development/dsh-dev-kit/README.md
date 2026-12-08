@@ -1014,7 +1014,8 @@ to three — a fourth child adds no fourth dot, so the cell stops growing where 
 reading as separate dots. Simultaneous activity overlays those dots on the existing main loading,
 without a second circle or visible text. Titles never shift when children start or stop. Pending
 approval/input remains the primary amber marker; live child activity otherwise takes precedence
-over completion reminders and sorts in the running tier. The dots' CSS animation honours reduced
+over completion reminders and sorts in the running tier. The dots rotate every 1.2 seconds, 25%
+faster than the official main loading's unchanged 1.5-second turn. Their CSS animation honours reduced
 motion, like the official loading.
 
 The exact child count remains in the row's screen-reader label, including counts above the
