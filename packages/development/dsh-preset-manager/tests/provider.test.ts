@@ -36,6 +36,12 @@ async function nativeFixture(existing?: Awaited<ReturnType<typeof cacheFixture>>
     dshHome = join(f.root, 'isolated-dsh'),
     agentsHome = join(f.root, 'isolated-agents')
   await Promise.all([cwd, dshHome, agentsHome].map((path) => mkdir(path, { recursive: true })))
+  // Mark the workspace as its own project root. The skill provider resolves the project root
+  // by walking up to the first ancestor holding `.git`, and this fixture lives under the
+  // system temp directory: any unrelated process that leaves a `.git` in that directory would
+  // otherwise be adopted as the project root, moving the project skill roots out of the
+  // workspace and making these assertions depend on machine state rather than on the code.
+  await mkdir(join(cwd, '.git'), { recursive: true })
   ctx.baseUrl = pathToFileURL(join(f.root, 'configuration.json')).href
   await ctx.plugin(Loader)
   await ctx.plugin(ProjectionPlugin.default)
