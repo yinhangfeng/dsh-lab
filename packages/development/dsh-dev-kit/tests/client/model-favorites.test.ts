@@ -151,6 +151,13 @@ describe('model favorites projection', () => {
       model: 'flash',
       reasoningEffort: 'high',
     })
+    // Same route: the Session's live effort wins over what the Host remembers for the pair.
+    expect(
+      favoriteSelection(
+        directory({ current: { provider: 'acme', model: 'flash', reasoningEffort: 'low' } }),
+        favorite({ reasoningEffort: 'high' }),
+      ),
+    ).toEqual({ provider: 'acme', model: 'flash', reasoningEffort: 'low' })
   })
 
   it('falls back to the catalog default when the remembered effort is no longer offered', () => {
@@ -173,6 +180,21 @@ describe('model favorites projection', () => {
     // A provider that left the catalog cannot vouch for the effort either.
     expect(favoriteSelection(directory({ current }), favorite({ provider: 'gone', reasoningEffort: 'low' }))).toEqual({
       provider: 'gone',
+      model: 'flash',
+    })
+    // Remembered but no longer offered, and no catalog default to fall back to: submit no effort.
+    const noDefault: ModelDirectoryState = {
+      ...directory(),
+      groups: [
+        {
+          id: 'acme',
+          name: 'acme-cn',
+          models: [{ id: 'flash', name: 'F', reasoning: { efforts: [{ id: 'low', name: 'low' }] } }],
+        },
+      ],
+    }
+    expect(favoriteSelection(noDefault, favorite({ reasoningEffort: 'high' }))).toEqual({
+      provider: 'acme',
       model: 'flash',
     })
   })

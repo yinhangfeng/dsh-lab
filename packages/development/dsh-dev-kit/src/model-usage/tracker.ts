@@ -17,7 +17,10 @@ import type { ModelUsageStore } from './store.js'
  *
  * The request's reasoning effort is remembered with the pair, so the model menu can
  * replay the effort this model last ran with. Only a real request updates it: an effort
- * picked in the menu but never sent is not yet "the one this model was used with".
+ * picked in the menu but never sent is not yet "the one this model was used with". The
+ * value is the effort in effect for the request: a loop-built request already carries the
+ * model's catalog default when the Session chose no level, so that default is what gets
+ * remembered. The effort is absent only for a model that offers no catalog default.
  *
  * @param ctx - Host context carrying the global waterfall.
  * @param store - the counters to increment.

@@ -61,7 +61,7 @@ export class ModelUsageStore {
    * @param provider - the request's provider route.
    * @param model - the request's model.
    * @param request - when the request ran, and the reasoning effort it ran with;
-   * an absent effort means the provider default and clears the remembered one.
+   * an absent effort (a model without a catalog default) clears the remembered one.
    */
   record(provider: string, model: string, request: { at?: number; reasoningEffort?: string } = {}): void {
     if (!this.loaded) return

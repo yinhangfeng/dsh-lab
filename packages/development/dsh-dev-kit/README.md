@@ -1695,7 +1695,9 @@ the same list, and a browser never learns another profile's counters. One source
   a compaction-heavy Session skew the ranking. The listener forwards `next()` untouched and
   keeps the per-request work flat: one map increment plus a debounced write mark. Each counted
   request also records the reasoning effort it ran with, so the pair remembers the level it
-  was last used at; a request on the provider default clears it again.
+  was last used at. That is the effort in effect for the request: when no level was chosen for
+  the Session, the loop has already filled in the model's catalog default, so the pair remembers
+  that default rather than "no choice".
 
 Counting starts with the first request the Host serves after the module is mounted; history
 is **never** backfilled. A fresh install therefore shows no rows until models are used, and
@@ -1716,10 +1718,12 @@ the catalog row it stands for. Applying a row submits the same selection the shi
 list would: the model that is already in use keeps its reasoning effort (clicking a row that
 looks like the current model must not silently reset it). Any other model starts from **the
 effort it last ran with on this Host**, so switching back restores the level it was used with
-instead of resetting to the catalog default; a model that has only run on the provider default,
-or whose remembered effort the catalog no longer offers, starts from its own catalog default.
-The memory follows real requests, not menu clicks: a level picked in the menu but never sent is
-not yet the one the model was used with. A rejected switch closes nothing: the menu stays open and its
+instead of resetting to the catalog default. A model whose remembered effort the catalog no
+longer offers starts from its own catalog default. Because the memory holds the effort that was
+in effect, a model only ever run without a chosen level remembers the catalog default it ran
+with, and keeps replaying that value even after the catalog default changes, as long as the
+model still offers it. The memory follows real requests, not menu clicks: a level picked in the
+menu but never sent is not yet the one the model was used with. A rejected switch closes nothing: the menu stays open and its
 toast names the Host's reason, with a dedicated sentence for a Session another process holds.
 
 Storage is one `dev_kit_model_usage` unit with a single `usage`/`counters` record (schema
