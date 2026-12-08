@@ -74,7 +74,9 @@ describe('model favorites payload', () => {
       count: FAVORITE_ROWS,
     })
     expect(readFavorites({ favorites: [favorite({ reasoningEffort: '' })] })).toBeUndefined()
-    expect(readFavorites({ favorites: [favorite({ reasoningEffort: 7 })] })).toBeUndefined()
+    // The validator must reject a non-string effort; the cast is only to state that
+    // intent, because a correctly typed literal would never reach the reader.
+    expect(readFavorites({ favorites: [favorite({ reasoningEffort: 7 as never })] })).toBeUndefined()
     expect(readFavorites({ favorites: [] })).toEqual({ entries: [], count: FAVORITE_ROWS })
     expect(readFavorites({ favorites: [{ provider: 'p' }] })).toBeUndefined()
     expect(readFavorites({ favorites: [favorite({ uses: -1 })] })).toBeUndefined()

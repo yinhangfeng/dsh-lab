@@ -81,7 +81,8 @@ describe('model usage validation', () => {
     expect(validUsageEntry(entry({ reasoningEffort: 'high' }))).toBe(true)
     expect(validUsageEntry(entry())).toBe(true)
     expect(validUsageEntry(entry({ reasoningEffort: '' }))).toBe(false)
-    expect(validUsageEntry(entry({ reasoningEffort: 3 }))).toBe(false)
+    // A non-string effort is a malformed entry, not a compile error to work around.
+    expect(validUsageEntry(entry({ reasoningEffort: 3 as never }))).toBe(false)
     expect(validUsageEntry(entry({ reasoningEffort: 'x'.repeat(MODEL_USAGE_LIMITS.id + 1) }))).toBe(false)
   })
 
