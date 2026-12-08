@@ -157,6 +157,8 @@ function open() {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  // The entry-settings checkbox is remembered per Workspace and category; do not leak it between tests.
+  window.localStorage.clear()
 })
 
 describe('workspace-scoped blank category accessory', () => {
@@ -312,6 +314,11 @@ describe('workspace-scoped blank category accessory', () => {
     const f = fixture()
     render(<BlankCategoryEntry {...f.props} />)
     open()
+    // This fixture's roster is empty, so entry settings cannot apply; the read failure is what is under test.
+    const entryToggle = () =>
+      screen.getByRole('checkbox', { name: t('applyEntrySettingsFor', { name: t('unspecified') }) })
+    fireEvent.click(entryToggle())
+    expect((entryToggle() as HTMLInputElement).checked).toBe(false)
     const previous = f.states.get('work-a')!.getSnapshot().snapshot!
     act(() => f.states.get('work-a')!.set({ status: 'unavailable', pending: false, snapshot: previous }))
     const dialog = screen.getByRole('dialog')

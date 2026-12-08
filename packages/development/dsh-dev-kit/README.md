@@ -735,15 +735,22 @@ the public Input and ranking helper; rc.5 primitives has no radio-group componen
 uses native grouped radio inputs with the existing Checkbox's theme-token geometry and native
 keyboard semantics.
 
-The dialog has no subtitle and no apply-method tabs: one checkbox, **Also apply this category's entry
-prompt and Agent preset**, is off by default and switches between category-only and category-plus-entry
-settings. The entry preview exists only while that checkbox is on, so a category-only dialog stays a
-list plus one line. A field's source line appears only when the category or the Workspace explicitly
-configures it — the Host default is named by the preset itself, not by an extra sentence. Long prompts
-can be expanded, scrolled, selected and copied as plain text. Presets show their name and stable id; a
-roster that has not arrived is not evidence that an id is missing. Missing/broken/default-unavailable
-presets block entry-setting application, while category-only application remains available. No prompt
-means the existing input stays unchanged.
+The dialog has no subtitle and no apply-method tabs. The sentence **Also apply entry prompt and Agent
+preset** appears once as a right-aligned heading over the checkbox column, and every row carries only its own
+checkbox at the right edge, which switches that category between category-only and category-plus-entry
+settings; the row's radio
+and its checkbox are separate labels, so toggling the checkbox records that category's choice without
+selecting it. The checkbox is on by default and remembered per
+Workspace and category in the browser's local storage: toggling it saves that category's choice immediately,
+and selecting a category shows that category's own remembered choice. A category without a record — or a
+Workspace other than the one that recorded it — opens on the default, as does a missing, corrupt or unavailable
+stored record; the record is a local UI preference, never Workspace or Session data. The entry preview for the
+selected category exists only while its checkbox is on, so a category-only dialog stays a list plus one line.
+A field's source line appears only when the category or the Workspace explicitly configures it — the Host
+default is named by the preset itself, not by an extra sentence. Long prompts can be expanded, scrolled,
+selected and copied as plain text. Presets show their name and stable id; a roster that has not arrived is not
+evidence that an id is missing. Missing/broken/default-unavailable presets block entry-setting application,
+while category-only application remains available. No prompt means the existing input stays unchanged.
 
 **Apply** writes the exact current blank's revision-checked manual assignment and confirms its
 acknowledgement. Entry settings then use the public strict `remote.agentPresets.select` on that same

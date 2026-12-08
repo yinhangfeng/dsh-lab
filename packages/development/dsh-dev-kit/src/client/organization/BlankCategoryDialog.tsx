@@ -1,8 +1,9 @@
 import * as React from 'react'
-import { Button, Input, Modal, Checkbox, rankByName, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal, rankByName, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
 import type { OrganizationPresetsState } from './presets-controller.ts'
 import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'
+import { loadEntryMode, saveEntryMode } from './blank-category-entry-mode.ts'
 import css from './blank-category-dialog.module.css'
 
 export interface BlankCategorySelection {
@@ -60,7 +61,11 @@ function previewKey(snapshot: OrganizationSnapshot, taskSetId: string | null, mo
   return JSON.stringify([snapshot.workspaceId, taskSetId, mode, group?.id, prompt, agentPreset])
 }
 
-/** Pure UI. The registering owner supplies one scoped snapshot and owns all Session writes. */
+/**
+ * Pure UI. The registering owner supplies one scoped snapshot and owns all Session writes.
+ * The entry-settings checkbox is the one exception: it is a per-category local preference,
+ * remembered on toggle and re-read whenever the selected category changes.
+ */
 export function BlankCategoryDialog(props: BlankCategoryDialogProps) {
   // Never let a new Workspace inherit another Workspace's menu choice or replacement confirmation.
   // The registering owner additionally keys this component by Session identity.
@@ -81,7 +86,12 @@ function BlankCategoryDialogBody({
   const id = React.useId()
   const [taskSetId, setTaskSetId] = React.useState<string | null>(currentTaskSetId)
   const [query, setQuery] = React.useState('')
-  const [mode, setMode] = React.useState<BlankCategorySelection['mode']>('category')
+  // Each category remembers its own checkbox; an unremembered category opens checked.
+  const [mode, setMode] = React.useState<BlankCategorySelection['mode']>(() =>
+    loadEntryMode(snapshot.workspaceId, currentTaskSetId),
+  )
+  // Choices toggled in this dialog, by row id; they re-render a row whose checkbox changed while unselected.
+  const [toggled, setToggled] = React.useState<Record<string, BlankCategorySelection['mode']>>({})
   const [busy, setBusy] = React.useState(false)
   const [confirmation, setConfirmation] = React.useState<string>()
   const [notice, setNotice] = React.useState<BlankCategoryLocaleKey>()
@@ -159,12 +169,19 @@ function BlankCategoryDialogBody({
     if (applying.current || latest.current.snapshot.classificationEnabled === false) return
     if (next !== '' && !latest.current.snapshot.taskSets.some((item) => item.id === next)) return
     setTaskSetId(next === '' ? null : next)
+    // The checkbox follows the category being selected, not the one being left.
+    setMode(loadEntryMode(latest.current.snapshot.workspaceId, next === '' ? null : next))
     setConfirmation(undefined)
     setNotice(undefined)
     setCategoryApplied(false)
   }
-  const changeMode = (next: BlankCategorySelection['mode']) => {
+  const changeMode = (next: BlankCategorySelection['mode'], target: string | null = taskSetId) => {
     if (applying.current) return
+    // Remember on toggle so the stored value always matches what that category shows now.
+    saveEntryMode(latest.current.snapshot.workspaceId, target, next)
+    setToggled((previous) => ({ ...previous, [target ?? '']: next }))
+    // Toggling another row's checkbox only records that category's choice; it does not select it.
+    if (target !== taskSetId) return
     setMode(next)
     setConfirmation(undefined)
     setNotice(undefined)
@@ -278,6 +295,10 @@ function BlankCategoryDialogBody({
             disabled={choicesDisabled}
             onChange={(event) => setQuery(event.currentTarget.value)}
           />
+          {/* A column heading over the checkbox column: the sentence is said once, right above the boxes it explains. */}
+          <p id={`${id}-entry-caption`} className={css.entryCaption}>
+            {t('applyEntrySettings')}
+          </p>
           <div
             className={css.choices}
             role="radiogroup"
@@ -287,32 +308,58 @@ function BlankCategoryDialogBody({
             {visibleOptions.map((option) => {
               const choiceId = `${id}-category-${option.id === '' ? 'none' : `id-${option.id}`}`
               const selected = option.id === (taskSetId ?? '')
+              const rowDisabled = choicesDisabled || option.disabled === true
               return (
-                <label key={option.id} htmlFor={choiceId} className={css.choice} data-selected={selected || undefined}>
-                  <input
-                    id={choiceId}
-                    className={css.choiceControl}
-                    type="radio"
-                    name={`${id}-category`}
-                    value={option.id}
-                    checked={selected}
-                    data-modal-autofocus={selected && !choicesDisabled && !option.disabled ? '' : undefined}
-                    disabled={choicesDisabled || option.disabled === true}
-                    aria-labelledby={`${choiceId}-name`}
-                    aria-describedby={option.detail === undefined ? undefined : `${choiceId}-detail`}
-                    onChange={() => changeCategory(option.id)}
-                  />
-                  <span className={css.choiceCopy}>
-                    <span id={`${choiceId}-name`} className={css.choiceName}>
-                      {option.label}
-                    </span>
-                    {option.detail !== undefined && (
-                      <span id={`${choiceId}-detail`} className={css.hint}>
-                        {option.detail}
+                <div key={option.id} className={css.choice} data-selected={selected || undefined}>
+                  <label htmlFor={choiceId} className={css.choicePick}>
+                    <input
+                      id={choiceId}
+                      className={css.choiceControl}
+                      type="radio"
+                      name={`${id}-category`}
+                      value={option.id}
+                      checked={selected}
+                      data-modal-autofocus={selected && !rowDisabled ? '' : undefined}
+                      disabled={rowDisabled}
+                      aria-labelledby={`${choiceId}-name`}
+                      aria-describedby={option.detail === undefined ? undefined : `${choiceId}-detail`}
+                      onChange={() => changeCategory(option.id)}
+                    />
+                    <span className={css.choiceCopy}>
+                      <span id={`${choiceId}-name`} className={css.choiceName}>
+                        {option.label}
                       </span>
-                    )}
-                  </span>
-                </label>
+                      {option.detail !== undefined && (
+                        <span id={`${choiceId}-detail`} className={css.hint}>
+                          {option.detail}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                  {/* Every row carries its own remembered checkbox; the selected one drives the preview. */}
+                  <label htmlFor={`${choiceId}-entry`} className={css.choiceEntry}>
+                    <input
+                      id={`${choiceId}-entry`}
+                      className={css.choiceControl}
+                      type="checkbox"
+                      checked={
+                        selected
+                          ? mode === 'template'
+                          : (toggled[option.id] ??
+                              loadEntryMode(snapshot.workspaceId, option.id === '' ? null : option.id)) === 'template'
+                      }
+                      disabled={rowDisabled}
+                      aria-label={t('applyEntrySettingsFor', { name: option.label })}
+                      onChange={(event) =>
+                        changeMode(
+                          event.currentTarget.checked ? 'template' : 'category',
+                          option.id === '' ? null : option.id,
+                        )
+                      }
+                      aria-describedby={`${id}-entry-caption`}
+                    />
+                  </label>
+                </div>
               )
             })}
             {visibleOptions.length === 0 && (
@@ -337,13 +384,6 @@ function BlankCategoryDialogBody({
             </p>
           )}
         </div>
-        <Checkbox
-          className={css.applyToggle}
-          checked={mode === 'template'}
-          onChange={(next) => changeMode(next ? 'template' : 'category')}
-          label={t('applyEntrySettings')}
-          disabled={busy}
-        />
         {mode === 'template' && (
           <section className={css.preview} aria-labelledby={`${id}-preview`}>
             <h3 id={`${id}-preview`} className={css.label}>

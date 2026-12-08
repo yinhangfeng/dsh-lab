@@ -14,6 +14,7 @@ import {
 } from '../../src/client/organization/blank-category-locale.ts'
 import type { OrganizationSnapshot } from '../../src/session-organization/types.ts'
 import type { OrganizationPresetsState } from '../../src/client/organization/presets-controller.ts'
+import { loadEntryMode, saveEntryMode } from '../../src/client/organization/blank-category-entry-mode.ts'
 
 const t: BlankCategoryTranslate = (key, params) => {
   let text: string = BLANK_CATEGORY_COPY.en[key]
@@ -92,8 +93,12 @@ function chooseCategory(name: string) {
 function categorySearch() {
   return screen.getByRole('searchbox', { name: t('search') }) as HTMLInputElement
 }
-function applyEntrySettings() {
-  return screen.getByRole('checkbox', { name: t('applyEntrySettings') }) as HTMLInputElement
+/** Every row carries its own entry-settings checkbox; without a name this is the selected row's. */
+function applyEntrySettings(name?: string) {
+  if (name !== undefined)
+    return screen.getByRole('checkbox', { name: t('applyEntrySettingsFor', { name }) }) as HTMLInputElement
+  const row = screen.getByRole('radiogroup').querySelector('[data-selected]')
+  return within(row as HTMLElement).getByRole('checkbox') as HTMLInputElement
 }
 /** The single checkbox replaced the old tabs: checked applies the entry settings with the category. */
 function chooseTemplate() {
@@ -110,6 +115,8 @@ function applyButton() {
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 const copyText = vi.fn<(text: string) => Promise<void>>()
 beforeEach(() => {
+  // The checkbox is remembered per Workspace and category; every test starts from the default.
+  window.localStorage.clear()
   copyText.mockReset().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copyText } })
   // Real rc.5 primitives; jsdom proves semantics and lifecycle, not layout/portal placement.
@@ -181,24 +188,39 @@ describe('blank category dialog with real shared primitives', () => {
       }),
     ).toBe(categoryRadio('Implementation'))
     expect(categoryRadio(t('unspecified')).hasAttribute('aria-describedby')).toBe(false)
+    // One bare checkbox per row, outside the radio's label, named after its own category; the sentence
+    // explaining it is said once above the roster instead of being repeated on every row.
+    const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[]
+    expect(checkboxes).toHaveLength(radios.length)
+    expect(screen.getAllByText(t('applyEntrySettings'))).toHaveLength(1)
+    expect(within(group).queryByText(t('applyEntrySettings'))).toBeNull()
+    for (const [index, radio] of radios.entries()) {
+      const checkbox = checkboxes[index]!
+      expect(checkbox.tagName).toBe('INPUT')
+      expect(checkbox.type).toBe('checkbox')
+      expect(checkbox.disabled).toBe(false)
+      expect(checkbox.labels![0]!.textContent).toBe('')
+      expect(radio.closest('label')!.contains(checkbox)).toBe(false)
+      expect(checkbox.closest('label')!.contains(radio)).toBe(false)
+      expect(checkbox.getAttribute('aria-describedby')).toBe(screen.getByText(t('applyEntrySettings')).id)
+      expect(checkbox.getAttribute('aria-label')).toBe(
+        t('applyEntrySettingsFor', { name: document.getElementById(`${radio.id}-name`)!.textContent! }),
+      )
+    }
+    expect(applyEntrySettings('Research')).toBe(checkboxes[1])
+    expect(applyEntrySettings('Implementation')).toBe(checkboxes[2])
+    expect(applyEntrySettings(t('unspecified'))).toBe(checkboxes[0])
     expect(screen.queryByRole('button', { name: t('trigger') })).toBeNull()
     expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.queryByRole('menuitem')).toBeNull()
     await waitFor(() => expect(document.activeElement).toBe(research))
-    // Category-only is the default: one checkbox, no tabs, and no preview in the DOM at all.
-    expect(applyEntrySettings().checked).toBe(false)
+    // Entry settings are the default: one checkbox, no tabs, and the preview follows the checkbox.
+    expect(applyEntrySettings().checked).toBe(true)
     expect(screen.queryByRole('tablist')).toBeNull()
     expect(screen.queryByRole('tab')).toBeNull()
     // The retired mode copy is gone with the tabs; the checkbox label carries the only mode affordance.
     expect(screen.queryByText(t('categoryMode'))).toBeNull()
     expect(screen.queryByText(t('templateMode'))).toBeNull()
-    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
-    expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
-    expect(screen.queryByRole('region', { name: t('preset') })).toBeNull()
-    expect(screen.queryByText('Category prompt')).toBeNull()
-    expect(p.onApply).not.toHaveBeenCalled()
-    chooseTemplate()
-    expect(applyEntrySettings().checked).toBe(true)
     const preview = screen.getByRole('region', { name: t('preview') })
     const prompt = within(preview).getByRole('region', { name: t('prompt') })
     const preset = within(preview).getByRole('region', { name: t('preset') })
@@ -207,6 +229,14 @@ describe('blank category dialog with real shared primitives', () => {
     expect(within(preset).getByText(t('presetSourceWorkspace'))).toBeDefined()
     expect(within(preset).getByText('Workspace Agent')).toBeDefined()
     expect(within(preset).getByText('preset-w')).toBeDefined()
+    expect(p.onApply).not.toHaveBeenCalled()
+    chooseCategoryOnly()
+    expect(applyEntrySettings().checked).toBe(false)
+    // Unchecked is category-only: no preview in the DOM at all.
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
+    expect(screen.queryByRole('region', { name: t('preset') })).toBeNull()
+    expect(screen.queryByText('Category prompt')).toBeNull()
     expect(p.onApply).not.toHaveBeenCalled()
   })
 
@@ -236,9 +266,13 @@ describe('blank category dialog with real shared primitives', () => {
     const p = props()
     render(<BlankCategoryDialog {...p} />)
     chooseCategory('Implementation')
-    // Unchecked means category-only: the preview section is not mounted at all.
+    // A category without a remembered choice opens checked; unchecked means category-only and unmounts the preview.
+    expect(applyEntrySettings().checked).toBe(true)
+    chooseCategoryOnly()
     expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
     chooseTemplate()
+    // The checkbox lives on the selected row, so it is reachable while that row is listed.
+    expect(applyEntrySettings()).toBe(applyEntrySettings('Implementation'))
     fireEvent.change(categorySearch(), { target: { value: 'Research' } })
     expect(categoryRadio('Research').checked).toBe(false)
     fireEvent.change(categorySearch(), { target: { value: 'no matching category' } })
@@ -250,6 +284,9 @@ describe('blank category dialog with real shared primitives', () => {
     expect(screen.getByText('Implementation Agent')).toBeDefined()
     expect(applyButton().disabled).toBe(false)
     expect(p.onApply).not.toHaveBeenCalled()
+    // The checkbox belongs to the hidden row, so it is not reachable until the search is cleared.
+    expect(within(group).queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.change(categorySearch(), { target: { value: '' } })
     chooseCategoryOnly()
     expect(applyEntrySettings().checked).toBe(false)
     expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
@@ -268,10 +305,11 @@ describe('blank category dialog with real shared primitives', () => {
     chooseCategory('Implementation')
     expect(categoryRadio('Implementation').checked).toBe(true)
     expect(categoryRadio('Research').checked).toBe(false)
-    expect(screen.getByRole('radiogroup').querySelectorAll('input:checked')).toHaveLength(1)
+    expect(screen.getByRole('radiogroup').querySelectorAll('input[type=radio]:checked')).toHaveLength(1)
     expect(categorySearch()).toBeDefined()
     expect(screen.getAllByRole('radio')).toHaveLength(3)
     expect(screen.queryByRole('menu')).toBeNull()
+    chooseCategoryOnly()
     expect(applyEntrySettings().checked).toBe(false)
     expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
     chooseTemplate()
@@ -293,8 +331,9 @@ describe('blank category dialog with real shared primitives', () => {
     expect(unspecified.checked).toBe(true)
     expect(unspecified.getAttribute('data-modal-autofocus')).toBe('')
     await waitFor(() => expect(document.activeElement).toBe(unspecified))
-    // Nothing is hidden while the selected row is listed, and nothing is previewed until the checkbox opts in.
+    // Nothing is hidden while the selected row is listed; Unspecified is applied category-only only when unchecked.
     expect(screen.queryByText(t('hiddenSelection', { name: t('unspecified') }))).toBeNull()
+    chooseCategoryOnly()
     expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
     fireEvent.click(applyButton())
     await flush()
@@ -465,7 +504,6 @@ describe('blank category dialog with real shared primitives', () => {
     const onApply = vi.fn<BlankCategoryDialogProps['onApply']>().mockResolvedValue({ status: 'confirm-replace' })
     const p = props({ onApply })
     const view = render(<BlankCategoryDialog {...p} />)
-    chooseTemplate()
     fireEvent.click(applyButton())
     await flush()
     expect(screen.getByRole('button', { name: t('confirmReplace') })).toBeDefined()
@@ -476,8 +514,8 @@ describe('blank category dialog with real shared primitives', () => {
     expect(categorySearch().value).toBe('')
     expect(screen.getAllByRole('radio')).toHaveLength(3)
     expect(categoryRadio(t('unspecified')).checked).toBe(true)
-    expect(applyEntrySettings().checked).toBe(false)
-    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    // The other Workspace has no remembered choice, so it opens on the default.
+    expect(applyEntrySettings().checked).toBe(true)
     expect(screen.queryByRole('button', { name: t('confirmReplace') })).toBeNull()
     expect(applyButton().disabled).toBe(false)
   })
@@ -566,6 +604,7 @@ describe('blank category dialog with real shared primitives', () => {
     const onApply = vi.fn<BlankCategoryDialogProps['onApply']>().mockReturnValue(work.promise)
     const p = props({ onApply })
     render(<BlankCategoryDialog {...p} />)
+    chooseCategoryOnly()
     const apply = applyButton()
     const implementation = categoryRadio('Implementation')
     // Batch both events before busy renders: the selection guard must not rely on disabled DOM alone.
@@ -650,11 +689,11 @@ describe('blank category dialog with real shared primitives', () => {
     const view = render(<BlankCategoryDialog {...p} />)
     expect(screen.getByRole('alert').textContent).toBe(t('readFailed'))
     expect(applyButton().disabled).toBe(true)
-    // No preview while the checkbox is unchecked, even after a category read failure.
-    expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
+    // The default-checked preview is shown, but a read failure still blocks Apply.
+    expect(screen.getByText('Category prompt')).toBeDefined()
     chooseCategory('Implementation')
     expect(categoryRadio('Implementation').checked).toBe(true)
-    chooseTemplate()
+    expect(applyEntrySettings().checked).toBe(true)
     expect(screen.getByText('Workspace prompt')).toBeDefined()
     expect(applyButton().disabled).toBe(true)
     fireEvent.click(applyButton())
@@ -681,10 +720,99 @@ describe('blank category dialog with real shared primitives', () => {
     fireEvent.click(applyButton())
     expect(categoryRadio('Research').checked).toBe(true)
     expect(categoryRadio('Implementation').checked).toBe(false)
-    expect(screen.queryByRole('region', { name: t('prompt') })).toBeNull()
+    expect(applyEntrySettings().checked).toBe(true)
     expect(p.onApply).not.toHaveBeenCalled()
     expect(Object.keys(BLANK_CATEGORY_COPY.zh).sort()).toEqual(Object.keys(BLANK_CATEGORY_COPY.en).sort())
     for (const key of Object.keys(BLANK_CATEGORY_COPY.en) as BlankCategoryLocaleKey[])
       expect(BLANK_CATEGORY_COPY.zh[key]).not.toBe('')
+  })
+
+  it('remembers the entry-settings checkbox per category and Workspace, opening checked without a record', () => {
+    const p = props()
+    const view = render(<BlankCategoryDialog {...p} />)
+    expect(applyEntrySettings().checked).toBe(true)
+    expect(screen.getByRole('region', { name: t('preview') })).toBeDefined()
+    // Unchecking Research is remembered immediately, before anything is applied.
+    chooseCategoryOnly()
+    expect(loadEntryMode('ws-one', 'cat-a')).toBe('category')
+    // Toggling another row's checkbox records that category without selecting it or touching this one.
+    fireEvent.click(applyEntrySettings('Implementation'))
+    expect(loadEntryMode('ws-one', 'cat-b')).toBe('category')
+    expect(categoryRadio('Research').checked).toBe(true)
+    expect(applyEntrySettings().checked).toBe(false)
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    fireEvent.click(applyEntrySettings('Implementation'))
+    expect(loadEntryMode('ws-one', 'cat-b')).toBe('template')
+    // Another category has no record yet, so it opens on the default.
+    chooseCategory('Implementation')
+    expect(applyEntrySettings().checked).toBe(true)
+    expect(screen.getByText('Implementation Agent')).toBeDefined()
+    // Returning to Research restores its own remembered choice.
+    chooseCategory('Research')
+    expect(applyEntrySettings().checked).toBe(false)
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    // Unspecified is a selection of its own and keeps a separate record.
+    chooseCategory(t('unspecified'))
+    expect(applyEntrySettings().checked).toBe(true)
+    chooseCategoryOnly()
+    expect(loadEntryMode('ws-one', null)).toBe('category')
+    chooseCategory('Implementation')
+    expect(applyEntrySettings().checked).toBe(true)
+    expect(p.onApply).not.toHaveBeenCalled()
+    // A fresh dialog, as after closing and reopening, starts from the stored choices.
+    view.unmount()
+    render(<BlankCategoryDialog {...p} />)
+    expect(applyEntrySettings().checked).toBe(false)
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    // Another Workspace never inherits this Workspace's record.
+    expect(loadEntryMode('ws-two', 'cat-a')).toBe('template')
+    expect(loadEntryMode('ws-one', 'cat-b')).toBe('template')
+  })
+
+  it('applies with the remembered mode and keeps the record when the dialog is cancelled', async () => {
+    saveEntryMode('ws-one', 'cat-a', 'category')
+    const p = props()
+    const view = render(<BlankCategoryDialog {...p} />)
+    expect(applyEntrySettings().checked).toBe(false)
+    fireEvent.click(applyButton())
+    await flush()
+    expect(p.onApply).toHaveBeenCalledExactlyOnceWith({ taskSetId: 'cat-a', mode: 'category', replaceDraft: false })
+    view.unmount()
+    render(<BlankCategoryDialog {...p} />)
+    chooseTemplate()
+    fireEvent.click(screen.getByRole('button', { name: t('cancel') }))
+    expect(p.onApply).toHaveBeenCalledTimes(1)
+    expect(loadEntryMode('ws-one', 'cat-a')).toBe('template')
+  })
+
+  it('falls back to the checked default for a corrupt record and keeps working when storage is unavailable', () => {
+    window.localStorage.setItem('dsh-blank-category:entry-mode:ws-one:cat-a', 'yes')
+    expect(loadEntryMode('ws-one', 'cat-a')).toBe('template')
+    const p = props()
+    const view = render(<BlankCategoryDialog {...p} />)
+    expect(applyEntrySettings().checked).toBe(true)
+    view.unmount()
+    // Ids containing the separator stay distinct keys.
+    saveEntryMode('ws:a', 'cat:b', 'category')
+    expect(loadEntryMode('ws:a', 'cat:b')).toBe('category')
+    expect(loadEntryMode('ws', 'a:cat:b')).toBe('template')
+    expect(loadEntryMode('ws:a:cat', 'b')).toBe('template')
+    // A storage that refuses to read or write is the same as no record at all.
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {
+        throw new Error('denied')
+      },
+    })
+    expect(loadEntryMode('ws:a', 'cat:b')).toBe('template')
+    expect(() => saveEntryMode('ws-one', 'cat-a', 'category')).not.toThrow()
+    render(<BlankCategoryDialog {...p} />)
+    expect(applyEntrySettings().checked).toBe(true)
+    chooseCategoryOnly()
+    expect(applyEntrySettings().checked).toBe(false)
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    expect(applyButton().disabled).toBe(false)
   })
 })

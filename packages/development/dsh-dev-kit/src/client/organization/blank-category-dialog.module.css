@@ -60,6 +60,9 @@
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
 }
+/* Each row is the radio line plus its own entry-settings checkbox at the right edge; the sentence
+   explaining the checkbox is said once above the roster. Radio and checkbox are separate labels so
+   toggling the checkbox never selects the row. */
 .choice {
   display: flex;
   align-items: flex-start;
@@ -77,6 +80,20 @@
 .choice:has(input:disabled) {
   opacity: 0.5;
   cursor: default;
+}
+.choicePick,
+.choiceEntry {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  cursor: inherit;
+}
+.choicePick {
+  flex: 1 1 auto;
+}
+.choiceEntry {
+  flex: 0 0 auto;
 }
 .choiceControl {
   flex: 0 0 auto;
@@ -109,10 +126,16 @@
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
 }
-/* One quiet line instead of a tab control and two hint paragraphs. */
-.applyToggle {
-  align-self: flex-start;
-  min-width: 0;
+/* Heading of the checkbox column: right-aligned to the boxes' edge (row padding is 8px) so the
+   sentence visibly belongs to that column rather than to the search box above it. */
+.entryCaption {
+  margin: 0;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .preview {
   display: flex;
