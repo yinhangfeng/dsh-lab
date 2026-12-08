@@ -103,7 +103,6 @@ export async function registerSessionOrganizationData(
       registry: () => ctx.get('agentPresets') as PresetRegistryFace | undefined,
     })
     releasePresets = ctx.webServer.register({ kind: 'exact', path: ORGANIZATION_PRESETS_ROUTE, handler: presetsRoute })
-    stateRoute = sessionOrganizationStateRoute(ctx.connection, { states })
     stateRoute = sessionOrganizationStateRoute(admissionFor(ctx), { states })
     for (const path of ORGANIZATION_STATE_PATHS)
       stateReleases.push(ctx.webServer.register({ ...path, handler: stateRoute }))

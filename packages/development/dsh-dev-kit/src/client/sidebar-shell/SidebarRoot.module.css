@@ -498,6 +498,40 @@
     opacity: 1;
   }
 }
+/* Trailing content registered beside a panel's icon. The row keeps 38px for the unpin action, so
+   where the pointer hovers the content rests at the row's end and gives way to that action; on
+   the collapsed rail it sits over the icon's top trailing corner. */
+.panelTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.collapsed .panelTrailing {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+}
+
+@media (hover: hover) {
+  .panelEntryWide .panelRow {
+    padding-right: 7px;
+  }
+  .panelEntryWide .panelTrailing {
+    justify-content: flex-end;
+    min-width: 31px;
+  }
+  .panelEntry:has(.panelUnpin):hover .panelTrailing,
+  .panelEntry:has(.panelUnpin):has(:focus-visible) .panelTrailing {
+    opacity: 0;
+  }
+}
+
 .panelList {
   grid-column: 2;
   grid-row: 2;

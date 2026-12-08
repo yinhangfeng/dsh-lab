@@ -1353,7 +1353,7 @@ describe('owned classified source adapter UI', () => {
     const waiting = screen.getByRole('treeitem', { name: /^Title b, Waiting for input$/ })
     expect(completed.querySelector('[data-state="warning"]')?.classList.contains(rowCss.confirmationRing)).toBe(true)
     expect(waiting.querySelector('[data-state="warning"]')?.classList.contains(rowCss.confirmationRing)).toBe(false)
-    expect(completed.querySelector('svg[data-state="ongoing"]')).toBeNull()
+    expect(completed.querySelector('[data-state="ongoing"]')).toBeNull()
     fireEvent.click(within(completed).getByRole('button', { name: 'Mark Title a done' }))
     expect(h.acknowledge).toHaveBeenCalledWith('a')
     expect(document.querySelector(`.${rowCss.confirmationRing}`)).toBeNull()
@@ -1365,7 +1365,7 @@ describe('owned classified source adapter UI', () => {
       select(new Map([['a', { running: true, pendingInteraction: undefined, completionUnread: false }]]))) as never
     mount(h.props)
     // StateDot's `ongoing` is the shared loader the native list uses.
-    expect(document.querySelector('svg[data-state="ongoing"]')).toBeTruthy()
+    expect(document.querySelector('[data-state="ongoing"]')).toBeTruthy()
     expect(screen.getByRole('treeitem', { name: /^Title a, Running$/ })).toBeTruthy()
   })
   it('draws the Host unviewed state in green and offers the explicit done action', () => {
@@ -1581,7 +1581,7 @@ describe('owned classified source adapter UI', () => {
     mount(h.props)
     const parent = screen.getByRole('treeitem', { name: /^Title b, Idle, 1 subagents running$/ })
     // Only a dot orbits the static loading track; no main-agent arc or visible count.
-    expect(parent.querySelector('svg[data-state="ongoing"]')).toBeNull()
+    expect(parent.querySelector('[data-state="ongoing"]')).toBeNull()
     expect(parent.querySelector('[data-child-orbit]')).toBeTruthy()
     expect(parent.querySelector('[data-child-track]')).toBeTruthy()
   })
@@ -2860,7 +2860,7 @@ describe('workspace → category → Session hierarchy', () => {
     h.publishTasks()
     mount(h.props)
     expect(
-      screen.getByRole('treeitem', { name: 'Title a, Running' }).querySelector('svg[data-state="ongoing"]'),
+      screen.getByRole('treeitem', { name: 'Title a, Running' }).querySelector('[data-state="ongoing"]'),
     ).toBeTruthy()
     expect(
       screen.getByRole('treeitem', { name: 'Title b, Waiting for an answer' }).querySelector('[data-state="warning"]'),

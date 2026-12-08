@@ -17,7 +17,7 @@ import { createBrowserViewsModel, NATIVE_VIEW, type ViewCandidate, type BodyCand
 import { SidebarRoot } from './SidebarRoot.tsx'
 import { SidebarFallback } from './SidebarFallback.tsx'
 import { HeaderLeadingControls } from './HeaderLeadingControls.tsx'
-import { PanelIcon } from './PanelIcon.tsx'
+import { PanelIcon, PanelTrailing } from './PanelIcon.tsx'
 import { en, zh } from './locales.ts'
 
 export type {
@@ -167,9 +167,20 @@ function claimMinimal(ctx: Context): () => void {
       {
         name: 'sidebar.panel.icon',
         scope: 'root',
+        inline: true,
         children: { 'sidebar.panellist': { kind: 'list', scope: 'root' } },
       },
       PanelIcon,
+    )
+    // `0.3.0` added the trailing seat beside the icon; a panel row draws it after its label.
+    yield ctx.slots.registerFactory(
+      {
+        name: 'sidebar.panel.trailing',
+        scope: 'root',
+        inline: true,
+        children: { 'sidebar.panellist.trailing': { kind: 'list', scope: 'root', inline: true } },
+      },
+      PanelTrailing,
     )
     yield ctx.slots.register(
       {
@@ -321,9 +332,19 @@ function claim(ctx: Context): () => void {
           {
             name: 'sidebar.panel.icon',
             scope: 'root',
+            inline: true,
             children: { 'sidebar.panellist': { kind: 'list', scope: 'root' } },
           },
           PanelIcon,
+        )
+        yield ctx.slots.registerFactory(
+          {
+            name: 'sidebar.panel.trailing',
+            scope: 'root',
+            inline: true,
+            children: { 'sidebar.panellist.trailing': { kind: 'list', scope: 'root', inline: true } },
+          },
+          PanelTrailing,
         )
         yield ctx.slots.register(
           {

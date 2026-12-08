@@ -163,16 +163,10 @@ async function report<T>(ctx: Context, operation: () => Promise<T>, signal?: Abo
 }
 /**
  * The application root Context. cordis 4.2 keys it by the static symbol
- * `ctx[Context.root]`; 4.1 exposed it as the instance property `ctx.root`.
- * Both shapes are resolved here so one build serves either Host line.
+ * `ctx[Context.root]`; the pre-4.2 instance property `ctx.root` is gone.
  */
 function rootContextOf(ctx: Context): Context {
-  const symbol = (Context as unknown as { root?: symbol }).root
-  if (symbol !== undefined) {
-    const root = (ctx as unknown as Record<symbol, Context | undefined>)[symbol]
-    if (root !== undefined) return root
-  }
-  return (ctx as unknown as { root: Context }).root
+  return (ctx as unknown as Record<symbol, Context | undefined>)[Context.root] ?? ctx
 }
 
 export class PresetSourceService extends TypertRemoteService {

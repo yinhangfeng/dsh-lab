@@ -107,7 +107,18 @@ export async function verifyPacked(tarball) {
     if (check === undefined) throw new Error(`No packed checks for package: ${String(pkg.name)}`)
     const require = createRequire(new URL(`../packages/${check.sourceDir}/package.json`, import.meta.url))
     const modules = join(unpacked.directory, 'node_modules')
-    const selectedDependencies = { ...pkg.peerDependencies, ...pkg.dependencies }
+    // An optional peer is allowed to be absent: the plugin resolves it at runtime and keeps
+    // working when the running Host ships the other generation of that package.
+    const optionalPeers = new Set(
+      Object.entries(pkg.peerDependenciesMeta ?? {})
+        .filter(([, meta]) => meta?.optional === true)
+        .map(([name]) => name),
+    )
+    const selectedDependencies = Object.fromEntries(
+      Object.entries({ ...pkg.peerDependencies, ...pkg.dependencies }).filter(
+        ([name]) => !optionalPeers.has(name) || Object.hasOwn(pkg.dependencies ?? {}, name),
+      ),
+    )
     if (check.clientConsumer) {
       // Type-only Client consumption uses the package's explicitly selected SDK inputs,
       // not private source aliases or implicit global type packages.

@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { makeSession } from './session-fixture.ts'
 import {
   registerOrganizationModelModule,
   type OrganizationModelModuleConfig,
@@ -46,7 +47,7 @@ async function setup(
 ) {
   const ctx = new Context(),
     order: string[] = []
-  const session = Session.create(SessionId('s'))
+  const session = makeSession('s')
   const tables: Record<string, Record<string, unknown>> = { requests: {}, jobs: {} }
   const auditUnits: Array<ReturnType<typeof auditUnit>> = []
   function auditUnit() {

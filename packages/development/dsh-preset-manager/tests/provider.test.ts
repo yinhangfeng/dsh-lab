@@ -13,7 +13,15 @@ import * as NativePlugin from '@deepseek-ai/dsh-tool-executor-native'
 import * as SkillTool from '@deepseek-ai/dsh-tool-skill'
 import * as FileSystem from '@deepseek-ai/dsh-fs-local'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import {
+  checkSessionLog,
+  SessionId,
+  SessionLogOffset,
+  SESSION_FORMAT_VERSION,
+  type SessionHeader,
+} from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import * as provider from '../src/provider.js'
@@ -107,19 +115,16 @@ async function nativeFixture(existing?: Awaited<ReturnType<typeof cacheFixture>>
     const scope = createScope(ctx, agent)
     scopes.push(scope)
     await ctx.agentPresets.mount(scope.ctx, preset)
-    const session = Session.create(
+    const header: SessionHeader = {
+      version: SESSION_FORMAT_VERSION,
       id,
-      seed,
-      {
-        version: SESSION_FORMAT_VERSION,
-        id,
-        createdAt: Date.now(),
-        cwd,
-        isSeeded: seed.length > 0,
-        agentPreset: preset,
-      },
-      SessionLogOffset(seed.length),
-    )
+      createdAt: Date.now(),
+      cwd,
+      isSeeded: seed.length > 0,
+      agentPreset: preset,
+    }
+    const log = checkSessionLog(id, header, seed, SessionLogOffset(seed.length), 'detached')
+    const session = Session.fromData(new ArraySessionData(log, undefined as never), { mode: 'create' })
     const inject = vi.fn(),
       followup = vi.fn()
     Object.assign(agent, { id, ctx: scope.ctx, session, inject, followup })

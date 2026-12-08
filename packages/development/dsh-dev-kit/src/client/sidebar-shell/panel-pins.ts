@@ -1,4 +1,4 @@
-// Adapted from @deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.5.
+// Adapted from @deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.1.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 import { createSnapshot, type SnapshotSource } from './snapshot.ts'
 

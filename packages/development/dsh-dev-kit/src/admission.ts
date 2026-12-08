@@ -7,14 +7,15 @@
  * do not distinguish principal kinds: every principal the Host can currently mint is the
  * owner, and the plugin's own UI is only ever loaded into that owner's browser.
  *
- * Two Host shapes have to work with one implementation:
+ * Two shapes have to work with one implementation:
  *
- * - Newer Hosts resolve services through a proxy that refuses a nested dependency the
+ * - A real Host resolves services through a proxy that refuses a nested dependency the
  *   caller did not declare, so `connection.admit()` throws unless it is called from a
  *   fiber that injected `connection.authentication`. That is what the child fiber below
  *   is for; better-sidebar solves the same problem the same way.
- * - Older Hosts (and the Host verifier, which substitutes its own `connection`) have no
- *   such nested service, so the direct call is the only path and stays as the fallback.
+ * - The Host verifier substitutes its own flat `connection` with no nested service, and
+ *   minimal test Contexts have no `inject` at all. The direct call is their only path, so
+ *   it stays as the fallback.
  */
 import type { IncomingMessage } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -58,7 +59,7 @@ export function admissionFor(ctx: Context): RequestAdmission {
   const admission: RequestAdmission = {
     admit(request: IncomingMessage) {
       if (throughProvider !== undefined) return throughProvider(request) ? ADMITTED : { rejection: 401 }
-      // Older Hosts and the verifier's substituted service have no nested dependency.
+      // A substituted service (the verifier) or a minimal Context has no nested dependency.
       try {
         const connection = (ctx as unknown as { connection?: { admit?: (request: unknown) => unknown } }).connection
         const call = connection?.admit

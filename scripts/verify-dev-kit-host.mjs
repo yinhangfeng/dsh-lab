@@ -11,7 +11,7 @@ const SELF = fileURLToPath(import.meta.url)
 const PACKAGE = '@vuact/dsh-dev-kit'
 // Host releases a built tarball may be qualified against. Alpha joins the list only after the
 // packages declare it; the check stays exact — no range, no exemption.
-const HOST_VERSIONS = ['0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.3']
+const HOST_VERSIONS = ['0.3.0-rc.1']
 const REQUIRED_PEERS = [
   '@deepseek-ai/cordis',
   ...[
@@ -227,6 +227,7 @@ async function hostChild(directory, installDirectory, root) {
   const ctx = new Context()
   let handle
   let registryDetach
+  let sessionDetach
   try {
     await ctx.plugin(boot.PluginPackages, { resolution })
     const parent = pathToFileURL(join(destination, 'lib/index.js')).href
@@ -253,6 +254,10 @@ async function hostChild(directory, installDirectory, root) {
     }
     const meta = ctx.pluginPackages.metaOf(PACKAGE, parent)
     assert.ok(!meta?.error && typeof meta?.title?.zh === 'string' && meta.icon, 'Host package metadata must load')
+    // 0.2.3-alpha.4 replaced `ctx.sessions.create` with a data-owned flow: the
+    // `sessionData` service creates the storage, `sessions.prepare` builds the Session from
+    // it, and `enter`/`announce` publish it. The `sessions` service also moved out of
+    // `dsh-session` (now a pure library) into `dsh-session-store`.
     const load = async (name, config) => {
       const packageName = '@deepseek-ai/dsh-' + name
       const module = host.require(packageName)
@@ -263,7 +268,10 @@ async function hostChild(directory, installDirectory, root) {
       )
       await ctx.plugin(module.default ?? module, config)
     }
-    await load('session')
+    // alpha.4 moved the `sessions` service out of `dsh-session` (now a pure library with no
+    // plugin export) into `dsh-session-store`; loading the old package there throws
+    // "invalid plugin, expect function or object with an apply method".
+    await load('session-store')
     await load('session-projection')
     await load('system-prompt')
     await load('tools')
@@ -302,8 +310,19 @@ async function hostChild(directory, installDirectory, root) {
       },
     })
     const { SessionId } = host.require('@deepseek-ai/dsh-session')
-    const session = ctx.sessions.create(SessionId('dev-kit-host-fixture'), { meta: { cwd: workspace } })
-    handle = await ctx.sessionPersistence.create(session.header)
+    /** Publish one Session through the data-owned construction flow. */
+    const newSession = async (id, meta) => {
+      const data = await ctx.sessionData.create(SessionId(id), meta)
+      const created = ctx.sessions.prepare(data, { mode: 'create' })
+      await data.flush()
+      ctx.sessions.enter(created)
+      ctx.sessions.announce(created)
+      return created
+    }
+    // `session-store` already arrived through `load()` above; only the data service is new.
+    // The base `SessionDataService` has no `createData`; the persisted subclass supplies it.
+    await load('session-data-persisted')
+    const session = await newSession('dev-kit-host-fixture', { cwd: workspace })
     const notices = []
     const agent = {
       id: session.id,
@@ -412,12 +431,8 @@ async function hostChild(directory, installDirectory, root) {
     assert.equal((await request(snapshotPath + '&revision=' + snapshot.revision)).status, 304)
     // Public parent-owned catalog vocabulary differs by Host generation. No
     // subagent provider/driver is started: these are genuine committed events.
-    const child = ctx.sessions.create(SessionId('dev-kit-host-child'), {
-      meta: { cwd: workspace, parentSession: session.id },
-    })
-    const unrelated = ctx.sessions.create(SessionId('dev-kit-host-unrelated'), {
-      meta: { cwd: workspace, parentSession: session.id },
-    })
+    const child = await newSession('dev-kit-host-child', { cwd: workspace, parentSession: session.id })
+    const unrelated = await newSession('dev-kit-host-unrelated', { cwd: workspace, parentSession: session.id })
     await ctx.workingDirectory.set({ session: child, ctx, inject() {} }, repoA)
     await ctx.workingDirectory.set({ session: unrelated, ctx, inject() {} }, repoB)
     session.append('subagent/catalog', {
@@ -520,9 +535,13 @@ async function hostChild(directory, installDirectory, root) {
       registryDetach?.()
     } finally {
       try {
-        if (handle) await handle.close()
+        sessionDetach?.()
       } finally {
-        await ctx.fiber.dispose()
+        try {
+          if (handle) await handle.close()
+        } finally {
+          await ctx.fiber.dispose()
+        }
       }
     }
   }

@@ -24,48 +24,18 @@ minimumReleaseAgeExclude:
 
 # 开发基线：把 DSH 家族固定到当前适配目标，避免 peer 区间把旧版本解析回依赖树。
 # 只影响本工作区（根包 private，从不发布）；各包发布清单仍声明 rc.5 + alpha.3 双支持。
-# tool-executor-native 没有 alpha.3，停在 alpha.2；它不在运行时主链路上。
+# tool-executor-native 上游始终停在 alpha.2（没有 alpha.3、alpha.4 与 0.3.0），
+# 且它不在运行时主链路上，所以单独钉住而不是跟随基线。
 overrides:
-  '@deepseek-ai/cosmokit': 1.10.0-alpha.2
-  '@deepseek-ai/dsh-agent': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-api-gateway': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-api-remote-access': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-api-remotes': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-api-session-controller': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-api-terminal-controller': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-brand': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-connection': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-locale': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-store': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-context-menu': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-conversation': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-layout': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-model-selection': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-primitives': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-renderer': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-session': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-settings': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-sidebar-right': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-sidebar-terminal': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-slots': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-client-ui-workspace': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-fs-local': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-llm': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-scope': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-session': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-session-query': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-session-turn-outline': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-skill': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-storage': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-subagent': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-subprocess': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-subprocess-local': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-system-prompt': 0.2.3-alpha.3
+  # 整个 DSH 家族统一到当前开发基线。逐条列举会漏掉传递依赖里的包，让它们解析回
+  # 旧版本并触发 peer 冲突，所以用通配兜底、只对例外单独钉住。
+  '@deepseek-ai/dsh-*': 0.3.0-rc.1
+  # 上游始终停在 alpha.2（没有 alpha.3、alpha.4 与 0.3.0），且不在运行时主链路上。
   '@deepseek-ai/dsh-tool-executor-native': 0.2.3-alpha.2
-  '@deepseek-ai/dsh-tool-skill': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-typert-protocol': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-typert-registry': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-util-code-language': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-util-time': 0.2.3-alpha.3
-  '@deepseek-ai/dsh-util-workspace-path': 0.2.3-alpha.3
-  '@deepseek-ai/schemastery': 3.20.0-alpha.2
+  '@deepseek-ai/cordis': 4.2.0
+  '@deepseek-ai/cordis-plugin-group': 1.2.0
+  '@deepseek-ai/cordis-plugin-include': 1.2.0
+  '@deepseek-ai/cordis-plugin-loader': 1.2.0
+  '@deepseek-ai/cordis-plugin-timer': 1.3.0
+  '@deepseek-ai/cosmokit': 1.10.0
+  '@deepseek-ai/schemastery': 3.20.0

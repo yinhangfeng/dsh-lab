@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { foldSurface, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import {
   createOrganizationInput,
   foldOrganizationInput,

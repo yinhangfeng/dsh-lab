@@ -148,7 +148,7 @@ export async function integrateMaintenance(
       ctx.webServer.register({
         kind: 'exact',
         path: MAINTENANCE_CANCEL_ROUTE,
-        handler: maintenanceCancelRoute(ctx.connection, () => service.cancelWait()),
+        handler: maintenanceCancelRoute(admissionFor(ctx), () => service.cancelWait()),
       }),
     'dev-kit: maintenance restart cancel route',
   )

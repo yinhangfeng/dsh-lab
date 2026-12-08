@@ -13,7 +13,7 @@ const { parseArguments, validateHostManifest, validateCandidateManifest } = (awa
   validateHostManifest(manifest: unknown): string
   validateCandidateManifest(manifest: unknown, host: unknown, peers: Record<string, unknown>): void
 }
-const versions = ['0.2.2-rc.1', '0.2.2-rc.5']
+const versions = ['0.3.0-rc.1']
 const union = versions.join(' || ')
 const peerNames = [
   '@deepseek-ai/cordis',
@@ -90,7 +90,7 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
     expect(validateHostManifest(f.host)).toBe(version)
     expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).not.toThrow()
   })
-  it.each(['0.2.2-rc.2', '0.2.2-rc.4', '0.2.2-rc.6', '0.2.2', '^0.2.2-rc.1', 'v0.2.2-rc.1', undefined])(
+  it.each(['0.3.0-rc.2', '0.3.0-alpha.1', '0.3.0', '^0.3.0-rc.1', 'v0.3.0-rc.1', undefined])(
     'rejects unqualified/nonexact Host %s',
     (version) => {
       expect(() => validateHostManifest({ name: '@deepseek-ai/dsh', version })).toThrow('exact')
@@ -99,10 +99,10 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
   it('refuses a package masquerading as the selected Host', () => {
     expect(() => validateHostManifest({ name: 'fake-dsh', version: versions[0] })).toThrow('exact')
   })
-  it.each(['0.2.2-rc.1', '>=0.2.2', 'not-semver', ''])(
-    'rejects engines.dsh that excludes selected rc.5: %s',
+  it.each(['0.2.2-rc.5', '^0.2.2', 'not-semver', ''])(
+    'rejects engines.dsh that excludes the selected Host: %s',
     (range) => {
-      const f = fixture(versions[1])
+      const f = fixture()
       f.candidate.engines.dsh = range
       expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).toThrow('engines.dsh')
     },
@@ -110,14 +110,17 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
   it.each(peerNames.filter((name) => name !== '@deepseek-ai/cordis'))(
     'rejects each incompatible DSH peer independently: %s',
     (name) => {
-      const f = fixture(versions[1])
-      f.candidate.peerDependencies[name] = '0.2.2-rc.1'
+      const f = fixture()
+      f.candidate.peerDependencies[name] = '0.2.2-rc.5'
       expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).toThrow('version')
     },
   )
   it('rejects mixed-install DSH peer even when a broad range would admit it', () => {
-    const f = fixture(versions[1])
-    f.peers['@deepseek-ai/dsh-session']!.version = '0.2.2-rc.1'
+    const f = fixture()
+    // The range has to admit a version other than the Host's for this case to mean anything;
+    // the exact-version ranges the packages declare cannot express that.
+    f.candidate.peerDependencies['@deepseek-ai/dsh-session'] = '>=0.3.0-alpha.1 <0.4.0'
+    f.peers['@deepseek-ai/dsh-session']!.version = '0.3.0-alpha.1'
     expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).toThrow('exactly match Host')
   })
   it('checks Cordis semver separately from the DSH service version', () => {

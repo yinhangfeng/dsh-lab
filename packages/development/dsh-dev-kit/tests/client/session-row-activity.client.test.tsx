@@ -52,7 +52,7 @@ describe('shared main/child activity cell', () => {
   it('keeps the existing official loading when only the main agent runs', () => {
     render(<SessionRow {...props()} status="running" marker="running" />)
     const row = screen.getByRole('treeitem', { name: 'Task, Running' })
-    expect(row.querySelectorAll('svg[data-state="ongoing"]')).toHaveLength(1)
+    expect(row.querySelectorAll('[data-state="ongoing"]')).toHaveLength(1)
     expect(row.querySelector('[data-child-orbit]')).toBeNull()
     expect(row.querySelector('[data-child-track]')).toBeNull()
   })
@@ -60,7 +60,7 @@ describe('shared main/child activity cell', () => {
   it('keeps one child at the original twelve o’clock seat', () => {
     render(<SessionRow {...props()} marker="running" runningSubagents={1} />)
     const row = screen.getByRole('treeitem', { name: 'Task, Idle, 1 subagents running' })
-    expect(row.querySelector('svg[data-state="ongoing"]')).toBeNull()
+    expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
     expect(row.querySelectorAll('[data-child-orbit]')).toHaveLength(1)
     expect(row.querySelectorAll('[data-child-track]')).toHaveLength(1)
     expect(row.querySelector(`.${css.slot}`)?.textContent).toBe('')
@@ -79,7 +79,7 @@ describe('shared main/child activity cell', () => {
   it('orbits one dot per running child on the shared track, without text or numbers', () => {
     render(<SessionRow {...props()} marker="running" runningSubagents={3} />)
     const row = screen.getByRole('treeitem', { name: 'Task, Idle, 3 subagents running' })
-    expect(row.querySelector('svg[data-state="ongoing"]')).toBeNull()
+    expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
     expect(row.querySelectorAll('[data-child-orbit]')).toHaveLength(1)
     expect(row.querySelectorAll('[data-child-track]')).toHaveLength(1)
     expect(row.querySelector(`.${css.slot}`)?.textContent).toBe('')
@@ -121,7 +121,7 @@ describe('shared main/child activity cell', () => {
   it('overlays the child dots on the single main loading and reuses its circle', () => {
     render(<SessionRow {...props()} status="running" marker="running" runningSubagents={2} />)
     const row = screen.getByRole('treeitem', { name: 'Task, Running, 2 subagents running' })
-    expect(row.querySelectorAll('svg[data-state="ongoing"]')).toHaveLength(1)
+    expect(row.querySelectorAll('[data-state="ongoing"]')).toHaveLength(1)
     expect(row.querySelectorAll('[data-child-orbit]')).toHaveLength(1)
     expect(row.querySelectorAll('[data-child-orbit] circle')).toHaveLength(2)
     expect(row.querySelector('[data-child-track]')).toBeNull()

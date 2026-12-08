@@ -1,7 +1,8 @@
 // Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.5 SidebarRoot.tsx.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 // The official shell responsibilities remain; only its browser seat becomes a fixed views frame.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
   FishLogo,
@@ -37,7 +38,6 @@ import { BrowserViewsFrame } from './BrowserViewsFrame.tsx'
 import css from './SidebarRoot.module.css'
 
 const COLLAPSE_SETTLE_MS = 150
-const SCROLLBAR_LINGER_MS = 2000
 
 type PanelRowProps = Pick<SidebarPanelMetadata, 'id' | 'label'> &
   Pick<SidebarSectionOwnerProps, 'wide'> &
@@ -65,6 +65,7 @@ function PanelRow({
   renderFactorySlot,
 }: PanelRowProps) {
   const active = usePanelInfo((info) => info.activePanelId === id)
+  const trailing = useId()
   return (
     <div className={clsx(css.panelEntry, wide && css.panelEntryWide, active && css.panelEntryActive)}>
       <Tooltip label={label} delayMs={500} disabled={wide}>
@@ -72,6 +73,7 @@ function PanelRow({
           type="button"
           className={css.panelRow}
           aria-label={label}
+          aria-describedby={trailing}
           aria-current={active ? 'page' : undefined}
           onClick={() => {
             const entry = officialEntry(id)
@@ -83,6 +85,10 @@ function PanelRow({
             {renderFactorySlot('sidebar.panel.icon', { id, size: wide ? 16 : 18, active })}
           </span>
           {wide && <span className={clsx(css.panelTitle, css.wide)}>{label}</span>}
+          {/* `0.3.0` added the trailing seat; it renders after the label in the same row. */}
+          <span id={trailing} className={css.panelTrailing}>
+            {renderFactorySlot('sidebar.panel.trailing', { id, wide, active })}
+          </span>
         </button>
       </Tooltip>
       {wide && canUnpin && (
@@ -162,6 +168,7 @@ export function SidebarRoot({
   collapsed,
   width,
   drawer,
+  animating,
   startSession,
   toggleSidebar,
   selectPanel,
@@ -229,44 +236,21 @@ export function SidebarRoot({
     if (opener != null && !isBehindModal(opener)) focusWithoutRing(opener, { preventScroll: true })
   }, [drawer, collapsed])
   const [pointerInside, setPointerInside] = useState(false)
-  const lingerTimer = useRef<number | undefined>(undefined)
-  const armLinger = (): void => {
-    if (lingerTimer.current !== undefined) return
-    lingerTimer.current = window.setTimeout(() => {
-      lingerTimer.current = undefined
-      setPointerInside(false)
-    }, SCROLLBAR_LINGER_MS)
-  }
-  const cancelLinger = (): void => {
-    window.clearTimeout(lingerTimer.current)
-    lingerTimer.current = undefined
-  }
-  useEffect(() => {
-    if (!pointerInside) return
-    const onMove = (event: PointerEvent): void => {
-      const rect = column.current?.getBoundingClientRect()
-      if (rect === undefined) return
-      const inside =
-        event.clientX >= rect.left &&
+  /**
+   * Track the pointer against the column on every move.
+   *
+   * `0.3.0` replaced the linger timer: a pointer that left used to keep the scrollbar visible for
+   * two seconds, which also kept it visible while the pointer sat still outside the column.
+   */
+  const trackPointer = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    setPointerInside(
+      event.clientX >= rect.left &&
         event.clientX < rect.right &&
         event.clientY >= rect.top &&
-        event.clientY < rect.bottom
-      if (inside) cancelLinger()
-      else armLinger()
-    }
-    document.addEventListener('pointermove', onMove)
-    return () => {
-      document.removeEventListener('pointermove', onMove)
-      cancelLinger()
-    }
-  }, [pointerInside])
-  // Also clear linger when a pointer left during initial/collapsed rendering.
-  useEffect(
-    () => () => {
-      window.clearTimeout(lingerTimer.current)
-    },
-    [],
-  )
+        event.clientY < rect.bottom,
+    )
+  }
   const darwinDesktop = isDarwinDesktop()
   const toggle = (
     <Tooltip label={toggleLabel} shortcutKeys={shortcut?.keys} delayMs={500} side={captionTooltipSide} portal={drawer}>
@@ -313,12 +297,11 @@ export function SidebarRoot({
         !pointerInside && css.quietBars,
       )}
       style={wide ? { width: !drawer && collapsed ? lastWideWidth.current : width } : undefined}
-      onPointerEnter={() => {
-        cancelLinger()
-        setPointerInside(true)
-      }}
+      data-sidebar-animating={animating || undefined}
+      onPointerEnter={trackPointer}
+      onPointerMove={trackPointer}
       onPointerLeave={() => {
-        armLinger()
+        setPointerInside(false)
       }}
     >
       {darwinDesktop && (

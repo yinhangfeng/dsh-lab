@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { makeSession, makeSessionData } from './session-fixture.ts'
 import type { ConfigureCall, GenerateOptions, LlmCallConfig, PreparedLlmCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
-  Session,
   SessionId,
   SessionLogOffset,
   SessionSeq,
+  type Session,
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
@@ -172,6 +173,7 @@ async function setup(options: SetupOptions = {}) {
             if (source.broken) throw new Error('private corrupt history')
             return events
           },
+          data: makeSessionData(id, events, source.header, source.inherited),
           [Symbol.dispose]: disposed,
           retain: retained,
         }
@@ -428,7 +430,7 @@ describe('unlimited preview organization end to end', () => {
       f.sources.get('lineage')!.header = { ...f.sources.get('lineage')!.header, parentSession: SessionId('a') }
       f.sources.get('blank')!.events = []
       f.sources.get('liveblank')!.events = []
-      f.live.set('liveblank', Session.create(SessionId('liveblank'), undefined, header('liveblank')))
+      f.live.set('liveblank', makeSession('liveblank', [], header('liveblank')))
       const snapshots = ids
         .filter((id) => id !== 'liveblank')
         .map((id) => ({
@@ -1426,7 +1428,7 @@ describe('cold Workspace history batch classifier', () => {
     })
     const job = await f.runner.start(start())
     await entered.promise
-    const attached = Session.create(SessionId('a'), [], header('a'))
+    const attached = makeSession('a', [], header('a'))
     f.live.set('a', attached)
     gate.resolve()
     expect((await f.terminal(job.jobId)).items[0]).toMatchObject({ status: 'skipped', code: 'stale' })
@@ -1703,7 +1705,7 @@ describe('cold Workspace history batch classifier', () => {
     })
     const job = await f.runner.start(start())
     await queued.promise
-    const attached = Session.create(SessionId('a'), [], header('a'))
+    const attached = makeSession('a', [], header('a'))
     f.live.set('a', attached)
     block.resolve()
     await blocker

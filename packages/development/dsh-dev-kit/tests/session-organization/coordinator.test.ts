@@ -1,5 +1,8 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionLogOffset, SessionSeq, SessionStore, type Session } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
+import { PersistedSessionDataService } from '@deepseek-ai/dsh-session-data-persisted'
+import { prepareSession } from './session-fixture.ts'
 import {
   isAgentLoopRequest,
   markAgentLoopRequest,
@@ -184,8 +187,11 @@ async function fixture(
   register = true,
   options: Partial<OrganizationCoordinatorOptions> = {},
 ) {
-  const ctx = new Context(),
-    sessions = new SessionStore(ctx)
+  const ctx = new Context()
+  // The store and the projection registry both build on `sessionData`; without that provider the
+  // Sessions are detached from the ctx event bus and nothing observes their appends.
+  await ctx.plugin(PersistedSessionDataService)
+  const sessions = new SessionStore(ctx)
   const prepared: OrganizationPreparedRequestAudit[] = [],
     terminals: OrganizationRequestTerminalAudit[] = []
   const outcomes: OrganizationAcceptanceAuditRecord[] = [],
@@ -295,7 +301,7 @@ async function fixture(
   coordinator.start()
   expect(native.register).not.toHaveBeenCalled()
   if (register) native.register(coordinator.provider) // Parent composition, never the coordinator itself.
-  const session = sessions.prepare(SessionId('s'), { meta: { cwd: '/workspace/repo-one' } })
+  const session = prepareSession(sessions, ctx.sessionData, 's', { cwd: '/workspace/repo-one' }, [], false)
   const detach = sessions.enter(session)
   sessions.announce(session)
   sessionIds = [session.id]
@@ -438,11 +444,13 @@ describe('workspace classification off and independent Native titles', () => {
       source: { kind: 'user' },
     })
     // A seeded Session needs an explicit seed; the fork lookup only reads the header.
-    const child = f.sessions.create(SessionId('fork'), {
-      seed: [],
-      inheritedEventCount: SessionLogOffset(0),
-      meta: { cwd: '/workspace/repo-one', isSeeded: true },
-    })
+    const child = prepareSession(
+      f.sessions,
+      f.ctx.sessionData,
+      'fork',
+      { cwd: '/workspace/repo-one', isSeeded: true },
+      [],
+    )
     f.membership([f.session.id, child.id])
     child.append('session/title', {
       title: 'Workspace task (1)',
@@ -780,7 +788,7 @@ describe('Unified live coordinator, real MemoryStore and Context append feed; no
   it('canonical Native input reads only first + last six slots and never recasts old context as own human', async () => {
     const f = await fixture({}, true, false)
     // Existing live Session at enable has no owned observer history.
-    const owner = f.sessions.create(SessionId('old'), { meta: { cwd: '/workspace/repo-two' } })
+    const owner = prepareSession(f.sessions, f.ctx.sessionData, 'old', { cwd: '/workspace/repo-two' })
     f.membership([f.session.id, owner.id])
     const detached = createOrganizationCoordinator(f.deps, {
       config: () => ({
@@ -967,7 +975,7 @@ describe('Unified live coordinator, real MemoryStore and Context append feed; no
 
   it('postcommit callback never appends or dispatches reentrantly, and a bounded queue localizes capacity failures', async () => {
     const f = await fixture({}, true, true, { maxQueuedSessions: 1 })
-    const other = f.sessions.create(SessionId('other'), { meta: { cwd: '/workspace/repo-two' } })
+    const other = prepareSession(f.sessions, f.ctx.sessionData, 'other', { cwd: '/workspace/repo-two' })
     f.membership([f.session.id, other.id])
     f.native.pin(f.session)
     f.native.pin(other)

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
  * When it fails, run the procedure — do not update this constant to make it pass:
  * packages/development/dsh-dev-kit/docs/sidebar-shell-sync.md
  */
-const BASELINE = '0.2.2-rc.5'
+const BASELINE = '0.3.0-rc.1'
 const PACKAGE = '@deepseek-ai/dsh-client-ui-sidebar'
 const SYNC_DOC = 'packages/development/dsh-dev-kit/docs/sidebar-shell-sync.md'
 

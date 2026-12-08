@@ -319,8 +319,9 @@ describe('sidebar shell fallback', () => {
     const minimal = fixture({ options: { useOfficial: () => true } })
     expect(Object.keys(minimal.root.children!).sort()).toEqual([...SEATS].sort())
     expect(Object.keys(minimal.root.children!)).toEqual(Object.keys(full.root.children!))
-    // Panel entries are declared by the icon factory, which several plugins register into.
-    expect(minimal.factories.map(({ name }) => name)).toEqual(['sidebar.panel.icon'])
+    // Panel entries are declared by the icon factory, which several plugins register into;
+    // `0.3.0` added the trailing factory beside it.
+    expect(minimal.factories.map(({ name }) => name)).toEqual(['sidebar.panel.icon', 'sidebar.panel.trailing'])
     full.dispose()
     minimal.dispose()
   })

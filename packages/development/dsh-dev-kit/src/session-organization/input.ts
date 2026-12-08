@@ -4,9 +4,10 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
  * Origins that mark a Session as not an ordinary top-level one, so session
  * organization leaves it alone. Spelled out instead of reusing `SessionOrigin`:
  * `side` (a conversation forked from another Session) only exists on newer
- * Hosts, and this list has to read the same on every Host line we support.
+ * Hosts, `rewind` (a child that takes its source's place) only from `0.3.0`, and
+ * this list has to read the same on every Host line we support.
  */
-export const NON_ORDINARY_ORIGINS = ['subagent', 'side'] as const
+export const NON_ORDINARY_ORIGINS = ['subagent', 'side', 'rewind'] as const
 export type NonOrdinaryOrigin = (typeof NON_ORDINARY_ORIGINS)[number]
 /** Whether a raw origin value is one this model must skip. */
 export function isNonOrdinaryOrigin(value: unknown): value is NonOrdinaryOrigin {

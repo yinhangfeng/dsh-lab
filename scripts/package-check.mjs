@@ -23,13 +23,13 @@ export function validateSelectedPackage(name, range, selected) {
 }
 
 /** Host releases this repository currently qualifies; a package admits these unless its rules narrow the set to its own evidence. */
-const QUALIFIED_HOSTS = ['0.2.2-rc.1', '0.2.2-rc.5']
+const QUALIFIED_HOSTS = ['0.3.0-rc.1']
 /**
  * cordis releases the bundles were qualified against. The platform line the Host ships
- * moved from `4.1` to `4.2.0-alpha.2`, so the peer must be a range admitting both rather
+ * moved from `4.1` to `4.2.0`, so the peer must be a range admitting all of them rather
  * than the single `~4.1.0` it used to be pinned to.
  */
-const QUALIFIED_CORDIS = ['4.1.0', '4.2.0-alpha.2']
+const QUALIFIED_CORDIS = ['4.1.0', '4.2.0-alpha.2', '4.2.0']
 
 /**
  * Whether a declared compatibility range admits every qualified Host.
@@ -88,9 +88,9 @@ const PACKAGES = {
     },
   },
   '@vuact/dsh-dev-kit': {
-    // The merged outline tab is verified on rc.5 only, so the package declares rc.5
-    // rather than advertising an rc.1 range no one has exercised.
-    hosts: ['0.2.2-rc.5'],
+    // The merged outline tab is exercised against the current 0.3.0 line only; older Host
+    // lines cannot load its Client half, so advertising them would be a false promise.
+    hosts: ['0.3.0-rc.1'],
     peers: [
       '@deepseek-ai/cordis',
       '@deepseek-ai/dsh-agent',
