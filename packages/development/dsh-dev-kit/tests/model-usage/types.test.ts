@@ -77,6 +77,14 @@ describe('model usage validation', () => {
     expect(validUsageEntry(null)).toBe(false)
   })
 
+  it('accepts a remembered effort only as a bounded id, and keeps older entries without one', () => {
+    expect(validUsageEntry(entry({ reasoningEffort: 'high' }))).toBe(true)
+    expect(validUsageEntry(entry())).toBe(true)
+    expect(validUsageEntry(entry({ reasoningEffort: '' }))).toBe(false)
+    expect(validUsageEntry(entry({ reasoningEffort: 3 }))).toBe(false)
+    expect(validUsageEntry(entry({ reasoningEffort: 'x'.repeat(MODEL_USAGE_LIMITS.id + 1) }))).toBe(false)
+  })
+
   it('accepts a stored snapshot only when every entry is readable', () => {
     expect(validUsageSnapshot({ entries: [entry()] })).toBe(true)
     expect(validUsageSnapshot({ entries: [{ provider: 'p' }] })).toBe(false)

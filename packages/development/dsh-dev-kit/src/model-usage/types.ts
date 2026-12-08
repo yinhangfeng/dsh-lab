@@ -27,6 +27,11 @@ export interface ModelUsageEntry {
   uses: number
   /** Epoch milliseconds of the most recent counted use. */
   lastUsedAt: number
+  /**
+   * Reasoning effort of the most recent counted request, absent when that request
+   * ran on the provider default. The model menu replays it when the pair is picked again.
+   */
+  reasoningEffort?: string
 }
 
 /** Everything one Host remembers about model usage. */
@@ -52,6 +57,8 @@ export function validUsageEntry(candidate: unknown): candidate is ModelUsageEntr
   if (!boundedId(value.provider) || !boundedId(value.model)) return false
   if (!Number.isSafeInteger(value.uses) || (value.uses as number) < 0) return false
   if (typeof value.lastUsedAt !== 'number' || !Number.isFinite(value.lastUsedAt) || value.lastUsedAt < 0) return false
+  // Optional so a record written before efforts were remembered still loads.
+  if (value.reasoningEffort !== undefined && !boundedId(value.reasoningEffort)) return false
   return true
 }
 

@@ -15,6 +15,10 @@ import type { ModelUsageStore } from './store.js'
  * instead of being a choice of it, and counting those would add one phantom use to
  * every new Session and let a compaction-heavy Session skew the ranking.
  *
+ * The request's reasoning effort is remembered with the pair, so the model menu can
+ * replay the effort this model last ran with. Only a real request updates it: an effort
+ * picked in the menu but never sent is not yet "the one this model was used with".
+ *
  * @param ctx - Host context carrying the global waterfall.
  * @param store - the counters to increment.
  * @returns the listener's disposer.
@@ -23,7 +27,10 @@ export function trackModelUsage(ctx: Context, store: ModelUsageStore): () => voi
   return ctx.on(
     'llm/stream',
     (options, next) => {
-      if (options.purpose === undefined) store.record(options.provider, options.model)
+      if (options.purpose === undefined) {
+        const effort = options.reasoningEffort
+        store.record(options.provider, options.model, effort === undefined ? {} : { reasoningEffort: effort })
+      }
       return next()
     },
     { global: true },

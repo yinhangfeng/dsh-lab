@@ -90,6 +90,42 @@ describe('model favorite row', () => {
     expect(select).toHaveBeenCalledWith({ provider: 'acme', model: 'flash' })
   })
 
+  it('switches to the effort the favorite last ran with', async () => {
+    const remembered: ModelFavorite = { ...favorite, reasoningEffort: 'low' }
+    const { props, dismiss, select } = row({
+      store: createFavoritesStore(() => '/x', (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ favorites: [remembered] }),
+      })) as never),
+    })
+    ;(props.readDirectory() as { groups: unknown }).groups = [
+      {
+        id: 'acme',
+        name: 'acme-cn',
+        models: [
+          {
+            id: 'flash',
+            name: 'F',
+            // The catalog default differs, so the submitted level can only come from the memory.
+            reasoning: {
+              efforts: [
+                { id: 'low', name: 'low' },
+                { id: 'high', name: 'high' },
+              ],
+              defaultEffort: 'high',
+            },
+          },
+        ],
+      },
+    ]
+    await props.store.refresh()
+    render(<ModelFavoriteRow {...props} />)
+    fireEvent.click(screen.getByRole('menuitem'))
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1))
+    expect(select).toHaveBeenCalledWith({ provider: 'acme', model: 'flash', reasoningEffort: 'low' })
+  })
+
   it('reports a rejected selection and keeps the menu open', async () => {
     const { props, dismiss, reportFailure } = row({
       select: (async () => ({ ok: false as const, error: { code: 'session/writer-held', message: 'busy' } })) as never,

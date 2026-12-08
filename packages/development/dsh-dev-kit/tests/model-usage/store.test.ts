@@ -39,12 +39,38 @@ describe('model usage store', () => {
     const u = unit(),
       store = new ModelUsageStore(u as never)
     await store.load()
-    store.record('acme', 'flash', 100)
+    store.record('acme', 'flash', { at: 100 })
     await store.flush()
 
     const reloaded = new ModelUsageStore(unit(u.records.get('counters')) as never)
     await reloaded.load()
     expect(reloaded.top(1)).toEqual([{ provider: 'acme', model: 'flash', uses: 1, lastUsedAt: 100 }])
+  })
+
+  it('remembers the effort of the latest request and round-trips it', async () => {
+    const u = unit(),
+      store = new ModelUsageStore(u as never, () => 50)
+    await store.load()
+    store.record('acme', 'flash', { reasoningEffort: 'low' })
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    store.record('other', 'sol')
+    await store.flush()
+
+    const reloaded = new ModelUsageStore(unit(u.records.get('counters')) as never)
+    await reloaded.load()
+    expect(reloaded.top(5)).toEqual([
+      { provider: 'acme', model: 'flash', uses: 2, lastUsedAt: 50, reasoningEffort: 'high' },
+      // A pair that only ran on the provider default carries no effort at all.
+      { provider: 'other', model: 'sol', uses: 1, lastUsedAt: 50 },
+    ])
+  })
+
+  it('clears a remembered effort once the model runs on the provider default again', async () => {
+    const store = new ModelUsageStore(unit() as never, () => 7)
+    await store.load()
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    store.record('acme', 'flash')
+    expect(store.snapshot().entries).toEqual([{ provider: 'acme', model: 'flash', uses: 2, lastUsedAt: 7 }])
   })
 
   it('refuses a corrupted record instead of dropping counts', async () => {

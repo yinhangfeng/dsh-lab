@@ -56,16 +56,33 @@ export class ModelUsageStore {
     this.loaded = true
   }
 
-  /** Count one request. Safe to call from a per-request listener: no await, no I/O. */
-  record(provider: string, model: string, at: number = this.now()): void {
+  /**
+   * Count one request. Safe to call from a per-request listener: no await, no I/O.
+   * @param provider - the request's provider route.
+   * @param model - the request's model.
+   * @param request - when the request ran, and the reasoning effort it ran with;
+   * an absent effort means the provider default and clears the remembered one.
+   */
+  record(provider: string, model: string, request: { at?: number; reasoningEffort?: string } = {}): void {
     if (!this.loaded) return
     const key = usageKey(provider, model)
+    const at = request.at ?? this.now()
+    const effort = request.reasoningEffort
     const existing = this.entries.get(key)
     if (existing) {
       existing.uses += 1
       existing.lastUsedAt = at
+      // The latest request decides: a later provider-default run must not leave a stale effort.
+      if (effort === undefined) delete existing.reasoningEffort
+      else existing.reasoningEffort = effort
     } else {
-      this.entries.set(key, { provider, model, uses: 1, lastUsedAt: at })
+      this.entries.set(key, {
+        provider,
+        model,
+        uses: 1,
+        lastUsedAt: at,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+      })
       this.trim()
     }
     this.writes.mark(RECORD)

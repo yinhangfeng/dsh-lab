@@ -69,6 +69,12 @@ describe('model favorites payload', () => {
       entries: [favorite()],
       count: 3,
     })
+    expect(readFavorites({ favorites: [favorite({ reasoningEffort: 'low' })] })).toEqual({
+      entries: [favorite({ reasoningEffort: 'low' })],
+      count: FAVORITE_ROWS,
+    })
+    expect(readFavorites({ favorites: [favorite({ reasoningEffort: '' })] })).toBeUndefined()
+    expect(readFavorites({ favorites: [favorite({ reasoningEffort: 7 })] })).toBeUndefined()
     expect(readFavorites({ favorites: [] })).toEqual({ entries: [], count: FAVORITE_ROWS })
     expect(readFavorites({ favorites: [{ provider: 'p' }] })).toBeUndefined()
     expect(readFavorites({ favorites: [favorite({ uses: -1 })] })).toBeUndefined()
@@ -130,6 +136,45 @@ describe('model favorites projection', () => {
       groups: [{ id: 'acme', name: 'acme-cn', models: [{ id: 'flash', name: 'F' }] }],
     }
     expect(favoriteSelection(noMetadata, favorite())).toEqual({ provider: 'acme', model: 'flash' })
+  })
+
+  it('restores the effort another model last ran with instead of its catalog default', () => {
+    const current = { provider: 'acme', model: 'other', reasoningEffort: 'low' }
+    expect(favoriteSelection(directory({ current }), favorite({ reasoningEffort: 'low' }))).toEqual({
+      provider: 'acme',
+      model: 'flash',
+      reasoningEffort: 'low',
+    })
+    // The current model's effort never leaks into the remembered one.
+    expect(favoriteSelection(directory({ current }), favorite({ reasoningEffort: 'high' }))).toEqual({
+      provider: 'acme',
+      model: 'flash',
+      reasoningEffort: 'high',
+    })
+  })
+
+  it('falls back to the catalog default when the remembered effort is no longer offered', () => {
+    const current = { provider: 'acme', model: 'other' }
+    // Not in the model's effort list: submitting it would only be rejected.
+    expect(favoriteSelection(directory({ current }), favorite({ reasoningEffort: 'medium' }))).toEqual({
+      provider: 'acme',
+      model: 'flash',
+      reasoningEffort: 'high',
+    })
+    // A model without reasoning metadata ignores the remembered effort entirely.
+    const noMetadata: ModelDirectoryState = {
+      ...directory(),
+      groups: [{ id: 'acme', name: 'acme-cn', models: [{ id: 'flash', name: 'F' }] }],
+    }
+    expect(favoriteSelection(noMetadata, favorite({ reasoningEffort: 'low' }))).toEqual({
+      provider: 'acme',
+      model: 'flash',
+    })
+    // A provider that left the catalog cannot vouch for the effort either.
+    expect(favoriteSelection(directory({ current }), favorite({ provider: 'gone', reasoningEffort: 'low' }))).toEqual({
+      provider: 'gone',
+      model: 'flash',
+    })
   })
 })
 

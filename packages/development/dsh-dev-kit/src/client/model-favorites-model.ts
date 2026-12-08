@@ -14,6 +14,8 @@ export interface ModelFavorite {
   provider: string
   model: string
   uses: number
+  /** The reasoning effort this pair last ran with; absent when that was the provider default. */
+  reasoningEffort?: string
 }
 
 export type FavoritesStatus = 'idle' | 'loading' | 'ready' | 'stale' | 'failed' | 'invalid' | 'unavailable'
@@ -55,7 +57,14 @@ export function readFavorites(body: unknown): FavoritesPayload | undefined {
     const entry = candidate as Record<string, unknown>
     if (!idOk(entry.provider) || !idOk(entry.model)) return undefined
     if (!Number.isSafeInteger(entry.uses) || (entry.uses as number) < 0) return undefined
-    entries.push({ provider: entry.provider, model: entry.model, uses: entry.uses as number })
+    // Optional: an older Host, or a pair that only ran on the provider default, sends none.
+    if (entry.reasoningEffort !== undefined && !idOk(entry.reasoningEffort)) return undefined
+    entries.push({
+      provider: entry.provider,
+      model: entry.model,
+      uses: entry.uses as number,
+      ...(entry.reasoningEffort === undefined ? {} : { reasoningEffort: entry.reasoningEffort }),
+    })
   }
   const count = value.count === undefined ? FAVORITE_ROWS : value.count
   if (!Number.isSafeInteger(count) || (count as number) < 1 || (count as number) > FAVORITE_ROWS) return undefined
@@ -110,11 +119,34 @@ export function visibleFavorites(state: ModelDirectoryState, snapshot: Favorites
 }
 
 /**
+ * The effort another model starts from when a favorite row picks it.
+ *
+ * The Host remembers the effort each pair last ran with, so switching back to a model
+ * restores the level it was used with instead of its catalog default. The catalog stays
+ * the authority: an effort the model no longer offers (or never offered) falls back to
+ * the default, because submitting it would only produce a rejection.
+ * @param state - the Session's model directory snapshot.
+ * @param favorite - the row's ranked pair.
+ * @returns the effort to submit, or undefined for the provider default.
+ */
+export function favoriteEffort(state: ModelDirectoryState, favorite: ModelFavorite): string | undefined {
+  const remembered = favorite.reasoningEffort
+  if (remembered !== undefined) {
+    for (const group of state.groups) {
+      if (group.id !== favorite.provider) continue
+      const model = group.models.find((entry) => entry.id === favorite.model)
+      if (model?.reasoning?.efforts.some((level) => level.id === remembered)) return remembered
+    }
+  }
+  return favoriteModel(state, favorite)?.defaultEffort
+}
+
+/**
  * The selection a favorite row applies.
  *
  * Picking the model that is already in use keeps its reasoning effort — a row that
  * looks like the current model must not silently reset the effort. Any other model
- * starts from its own catalog default, exactly like a row in the shipped model list.
+ * starts from the effort it last ran with, or its own catalog default when it has none.
  * @param state - the Session's model directory snapshot.
  * @param favorite - the row's ranked pair.
  * @returns the selection to submit.
@@ -132,7 +164,7 @@ export function favoriteSelection(
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
     }
   }
-  const effort = favoriteModel(state, favorite)?.defaultEffort
+  const effort = favoriteEffort(state, favorite)
   return {
     provider: favorite.provider,
     model: favorite.model,
