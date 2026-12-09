@@ -12,7 +12,11 @@ afterEach(async () => {
   cleanup()
   for (const close of cleanups.splice(0)) await close()
 })
-function fixture(denied: string[] = [], overrides: Partial<ManagerView> = {}) {
+function fixture(
+  denied: string[] = [],
+  overrides: Partial<ManagerView> = {},
+  sourceOverrides: Partial<SkillsView> = {},
+) {
   const ctx = new Context(),
     calls: Array<{ namespace: string; method: string; request: unknown }> = []
   let manager: ManagerView = {
@@ -74,6 +78,7 @@ function fixture(denied: string[] = [], overrides: Partial<ManagerView> = {}) {
       { name: 'one', description: 'first', valid: true, selected: true },
       { name: 'two', description: 'second', valid: true, selected: false },
     ],
+    ...sourceOverrides,
   }
   let conflict = false
   const dispatch = async (namespace: string, method: string, request?: unknown) => {
@@ -172,6 +177,57 @@ function fixture(denied: string[] = [], overrides: Partial<ManagerView> = {}) {
 }
 
 describe('typed Preset settings source DOM', () => {
+  it('requires a repository before discovery or manual sync and allows saving a real source', async () => {
+    const config = {
+      repository: '',
+      branch: 'master',
+      cacheRoot: '/cache',
+      manifestPath: '',
+      presetManifestPath: 'dsh/presets',
+      autoSync: true,
+      checkIntervalMinutes: 240,
+    }
+    const f = fixture(
+      [],
+      { candidates: [] },
+      {
+        config,
+        effectiveConfig: config,
+        available: [],
+        status: {
+          state: 'unavailable',
+          commit: null,
+          lastAttempt: null,
+          lastSuccess: null,
+          error: null,
+          nextCheck: null,
+          operation: null,
+        },
+      },
+    )
+    render(<Settings {...f} />)
+    const discoverySync = (await screen.findByRole('button', { name: en.sync })) as HTMLButtonElement
+    expect(discoverySync.disabled).toBe(true)
+    expect(screen.getByRole('button', { name: en.create }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByRole('tab', { name: en.sourceTab }))
+    const repository = (await screen.findByRole('textbox', { name: en.repository })) as HTMLInputElement
+    expect(repository.value).toBe('')
+    expect(repository.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getAllByText(en.repositoryRequired).length).toBeGreaterThan(0)
+    const sync = screen.getByRole('button', { name: en.sync }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+    expect(f.calls.some((call) => call.method === 'sync')).toBe(false)
+    fireEvent.change(repository, { target: { value: 'git@git.example.com:acme/presets.git' } })
+    expect(repository.getAttribute('aria-invalid')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.save }))
+    fireEvent.click(screen.getByRole('button', { name: en.confirm }))
+    await screen.findByText(en.saved)
+    expect(f.calls.find((call) => call.method === 'save')?.request).toMatchObject({
+      repository: 'git@git.example.com:acme/presets.git',
+    })
+    expect(f.calls.some((call) => call.method === 'sync')).toBe(false)
+    expect((screen.getByRole('button', { name: en.sync }) as HTMLButtonElement).disabled).toBe(false)
+  })
   it('renders read-only state without attempting denied operations and uses real tab keyboard navigation', async () => {
     const f = fixture(['presetManager/list', 'presetSource/view'])
     render(<Settings {...f} />)

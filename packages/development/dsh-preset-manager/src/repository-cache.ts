@@ -756,7 +756,7 @@ export class RepositoryCache {
     )
       throw new Error('cacheRoot must be a safe absolute managed directory')
     this.cacheRoot = path.resolve(cacheRoot)
-    this.repository = validateRepository(repository, allowLocalRepository)
+    this.repository = repository === '' ? '' : validateRepository(repository, allowLocalRepository)
     this.branch = validateBranch(branch)
     this.manifestPath = manifestPath ? safeRelative(manifestPath, 'manifest path') : ''
     if (manifestPath && !manifestPath.endsWith('.json')) throw new Error('Manifest path must name a JSON file')
@@ -900,6 +900,10 @@ export class RepositoryCache {
   async initialize() {
     if (this.disposed) throw fail('Repository cache disposed', 'DISPOSED')
     if (this.initialized) return this.snapshot
+    if (!this.repository) {
+      this.initialized = true
+      return null
+    }
     await this.identity()
     try {
       let bytes: Buffer | null = null
@@ -1060,6 +1064,10 @@ export class RepositoryCache {
   }
   sync({ signal }: SyncOptions = {}) {
     if (this.disposed) return Promise.reject(fail('Repository cache disposed', 'DISPOSED'))
+    if (!this.repository)
+      return Promise.reject(
+        fail('Git repository is required; configure and save a source before synchronizing', 'SOURCE_REQUIRED'),
+      )
     if (this.inflight) return this.inflight
     this.controller = new AbortController()
     const controller = this.controller

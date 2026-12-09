@@ -209,7 +209,7 @@ function managerView(): PresetManagerView {
   }
 }
 function skillsView(): SkillsView {
-  const config = normalizeConfig({ autoSync: false })
+  const config = normalizeConfig({ repository: 'git@git.example.com:acme/presets.git', autoSync: false })
   return {
     config,
     effectiveConfig: config,
@@ -238,7 +238,7 @@ function skillsView(): SkillsView {
 }
 function emptySource(autoSync = true): SkillsView {
   const view = skillsView()
-  const config = normalizeConfig({ autoSync })
+  const config = normalizeConfig({ repository: view.config.repository, autoSync })
   return {
     ...view,
     config,
@@ -1120,7 +1120,7 @@ describe('Preset native settings client', () => {
   it('source configuration retains defaults and cancellation wins over a late synchronization result', async () => {
     const f = await fixture()
     click(button(f.render(), 'sourceTab'))
-    expect(input(f.render(), 'repository').props.value).toBe('git@github.com:your-org/dsh-presets.git')
+    expect(input(f.render(), 'repository').props.value).toBe('git@git.example.com:acme/presets.git')
     expect(input(f.render(), 'branch').props.value).toBe('master')
     // The official value field renders text and never rewrites what the user typed.
     expect(input(f.render(), 'interval').props.value).toBe('240')

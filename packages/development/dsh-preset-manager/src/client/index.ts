@@ -149,6 +149,7 @@ const dicts = {
     presetManifestPath: 'Preset catalog file or directory',
     selected: 'Selected',
     sourceEmpty: 'Synchronize the saved repository to discover skills.',
+    repositoryRequired: 'Enter a Git repository and save it before synchronizing.',
     autoSync: 'Check for updates automatically',
     autoHint:
       'Checks start once a preset is actually used. With automatic checks off, only Synchronize now reads the repository.',
@@ -283,6 +284,7 @@ const dicts = {
     presetManifestPath: '预设清单文件或目录',
     selected: '已选',
     sourceEmpty: '同步已保存的仓库以发现技能。',
+    repositoryRequired: '请填写 Git 仓库地址并保存后再同步。',
     autoSync: '自动检查更新',
     autoHint: '实际使用预设后才开始检查。关闭自动检查时，只有「立即同步」会读取仓库。',
     interval: '检查间隔（分钟）',
@@ -1079,14 +1081,18 @@ function Presets({
                 h(
                   'p',
                   { className: css.note, ...(syncingNow ? { role: 'status' } : {}) },
-                  syncingNow ? t('syncingSource') : t('noPresets'),
+                  syncingNow
+                    ? t('syncingSource')
+                    : source.view && !source.view.config.repository
+                      ? t('repositoryRequired')
+                      : t('noPresets'),
                 ),
                 syncFailure && h('p', { className: css.error, role: 'alert' }, syncFailure),
                 !syncingNow &&
                   h(
                     Button,
                     {
-                      disabled: !canSync || Boolean(source.busy),
+                      disabled: !canSync || !source.view?.config.repository || Boolean(source.busy),
                       onClick: () =>
                         source.run('sync', {}, t('synchronized'), () => {
                           state.refresh()
@@ -1446,6 +1452,7 @@ function SkillSource({
     operation = Boolean(view.status.operation) || state.busy === 'sync' || syncing,
     disabled = !canSave || Boolean(state.busy) || operation
   const changed = !equal(draft, view.config)
+  const repositoryMissing = !draft.repository.trim()
   const update = <K extends keyof SourceConfig>(key: K, value: SourceConfig[K]) => {
     setDraft((current) => (current ? { ...current, [key]: value } : null))
     setConfirmation(false)
@@ -1468,8 +1475,8 @@ function SkillSource({
       overriddenLabel: t('fieldChanged'),
       resetLabel: t('fieldReset'),
       onReset: () => update(key, view.config[key]),
-      invalid: false,
-      invalidLabel: '',
+      invalid: key === 'repository' && repositoryMissing,
+      invalidLabel: key === 'repository' ? t('repositoryRequired') : '',
       disabled,
       onEdit: (text: string) => update(key, text),
     })
@@ -1521,7 +1528,7 @@ function SkillSource({
         available: true,
         writable: canSave,
         dirty: changed,
-        invalid: !validInterval(intervalText),
+        invalid: repositoryMissing || !validInterval(intervalText),
         saving: state.busy === 'save',
         failed: false,
       },
@@ -1634,7 +1641,7 @@ function SkillSource({
         Button,
         {
           variant: 'outline',
-          disabled: !canSync || Boolean(state.busy) || operation || changed,
+          disabled: !canSync || !view.config.repository || Boolean(state.busy) || operation || changed,
           onClick: () => state.run('sync', {}, t('synchronized'), () => onSourceChanged()),
         },
         t('sync'),
@@ -1670,7 +1677,7 @@ function Settings(props: Props) {
   React.useEffect(() => {
     const view = discovery.view
     if (discovered.current || !view || !canSync) return
-    if (!view.config.autoSync || view.pending) return
+    if (!view.config.repository || !view.config.autoSync || view.pending) return
     if (view.status.state !== 'unavailable' || view.status.operation) return
     discovered.current = true
     void discovery.run('sync', {}, t('synchronized'), () => setSourceRevision((current) => current + 1))

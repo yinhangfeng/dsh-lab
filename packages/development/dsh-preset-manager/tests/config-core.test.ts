@@ -129,9 +129,93 @@ test('defaults include the preset directory and the source key covers it', () =>
   assert.equal(defaultCacheRoot({}, '/fixture/home'), '/fixture/home/.local/share/preset-manager')
   assert.equal(sourceKey(config), sourceKey({ ...config, autoSync: false }))
   assert.notEqual(sourceKey(config), sourceKey({ ...config, presetManifestPath: 'other/catalog.json' }))
-  assert.equal(normalizeRepository('git@GITHUB.com:your-org/dsh-presets.git'), config.repository)
+  assert.equal(config.repository, 'git@github.com:your-org/dsh-presets.git')
+  assert.equal(createConfigSchema()({ repository: '' } as never).repository, '')
+  assert.equal(normalizeRepository('git@GIT.EXAMPLE.COM:acme/presets.git'), 'git@git.example.com:acme/presets.git')
   assert.notEqual(hostStatePath('profile-a'), hostStatePath('profile-b'))
 })
+test('unconfigured source stays offline and rejects manual synchronization before running Git', async () => {
+  const f = await cacheFixture()
+  let calls = 0
+  const timers: (() => void)[] = []
+  const config = normalizeConfig({ repository: '', cacheRoot: f.cacheRoot })
+  const controller = new PresetSourceController({
+    config,
+    createCache: (value) =>
+      new RepositoryCache({
+        ...value,
+        run: async () => {
+          calls++
+          throw new Error('Unexpected repository command')
+        },
+      }),
+    setTimer: (callback) => timers.push(callback),
+  })
+  onTestFinished(() => controller.dispose())
+  await controller.initialize()
+  assert.equal(await controller.ensure(), null)
+  assert.equal(calls, 0)
+  assert.equal(timers.length, 0)
+  assert.equal((await controller.view()).config.repository, '')
+  await assert.rejects(controller.sync({}), /repository.*required/i)
+  assert.equal(calls, 0)
+  assert.equal(timers.length, 0)
+  assert.equal((await controller.view()).status.nextCheck, null)
+  assert.equal(controller.current(), null)
+})
+
+test('a configured source can activate after an unconfigured startup', async () => {
+  const f = await cacheFixture()
+  const store = memoryStore()
+  const createCache = (value: PresetSourceConfig) =>
+    new RepositoryCache({ ...value, allowLocalRepository: true, run: f.run })
+  let saved!: PresetSourceConfig
+  const options = { allowLocalRepository: true }
+  const controller = new PresetSourceController({
+    config: { repository: '', cacheRoot: f.cacheRoot },
+    createCache,
+    store,
+    options,
+    saveConfig: async (value) => {
+      saved = value
+    },
+  })
+  onTestFinished(() => controller.dispose())
+  await controller.initialize()
+  await controller.save({ ...controller.config, repository: f.remote })
+  const restarted = new PresetSourceController({ config: saved, createCache, store, options })
+  onTestFinished(() => restarted.dispose())
+  await restarted.initialize()
+  assert.equal(restarted.pending, true)
+  assert.equal(await restarted.ensure(), null)
+  assert.equal(f.calls.length, 0)
+  const view = await restarted.sync({})
+  assert.equal(view.pending, false)
+  assert.equal(view.effectiveConfig.repository, saved.repository)
+  assert.equal(restarted.current()!.repository, saved.repository)
+})
+
+test('legacy example source inherits the default and keeps the effective source on sync failure', async () => {
+  const config = normalizeConfig({ repository: 'git@github.com:your-org/dsh-presets.git' })
+  assert.equal(config.repository, normalizeConfig().repository)
+  assert.deepEqual(createConfigSchema()({ repository: 'git@github.com:your-org/dsh-presets.git' } as never), config)
+  const effective = normalizeConfig({ repository: 'git@git.example.com:acme/presets.git', autoSync: false })
+  const store = memoryStore(effective)
+  const fake = fakeFactory({ initial: true })
+  const controller = new PresetSourceController({ config, store, createCache: fake.create })
+  onTestFinished(() => controller.dispose())
+  await controller.initialize()
+  assert.equal(controller.pending, true)
+  assert.equal(fake.caches[1]!.config.repository, config.repository)
+  fake.caches[1]!.sync = async () => {
+    throw new Error('fixture unavailable')
+  }
+  await assert.rejects(controller.sync({}), /fixture unavailable/)
+  assert.equal(controller.current()!.repository, effective.repository)
+  assert.deepEqual(store.value, effective)
+  assert.equal(fake.caches[0]!.disposed, false)
+})
+
 test('config rejects unsafe URL, branch, manifest, preset path and untyped settings', () => {
   for (const repository of [
     'https://user:secret@host/repo.git',
@@ -200,6 +284,7 @@ test('first use coalesces work, arms disposable timer, failed attempts cool down
   const timers = new Map<TimerHandle, () => void>()
   let id = 0
   const controller = new PresetSourceController({
+    config: { repository: 'git@git.example.com:acme/presets.git' },
     createCache: fake.create,
     now: () => 100000,
     setTimer: (callback) => {
@@ -224,7 +309,11 @@ test('first use coalesces work, arms disposable timer, failed attempts cool down
   await controller.dispose()
   assert.equal(timers.size, 0)
   const failure = fakeFactory({ fail: true })
-  const failed = new PresetSourceController({ createCache: failure.create, now: () => 100000 })
+  const failed = new PresetSourceController({
+    config: { repository: 'git@git.example.com:acme/presets.git' },
+    createCache: failure.create,
+    now: () => 100000,
+  })
   onTestFinished(() => failed.dispose())
   await failed.initialize()
   assert.equal(await failed.ensure(), null)

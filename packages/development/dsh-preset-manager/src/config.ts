@@ -18,6 +18,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { validateRepository, canonicalCacheRoot } from './repository-cache.js'
 import { ordinaryDirectory, ordinaryFile } from './skill-materializer.js'
 
+const LEGACY_DEFAULT_REPOSITORY = 'git@github.com:your-org/dsh-presets.git'
 export const DEFAULT_REPOSITORY = 'git@github.com:your-org/dsh-presets.git'
 export const DEFAULT_MANIFEST = ''
 export const DEFAULT_PRESET_MANIFEST = 'dsh/presets'
@@ -78,7 +79,10 @@ export function normalizeConfig(input: unknown = {}, options: ConfigOptions = {}
   for (const key of Object.keys(value))
     if (!FIELDS.includes(key) && !['selectionMode', 'selectedSkills'].includes(key))
       invalid(`Unknown configuration field: ${key}`)
-  const repository = normalizeRepository(value.repository ?? DEFAULT_REPOSITORY, options)
+  // Older profiles may contain the example default; inherit the current default instead.
+  const requestedRepository =
+    value.repository === LEGACY_DEFAULT_REPOSITORY ? DEFAULT_REPOSITORY : (value.repository ?? DEFAULT_REPOSITORY)
+  const repository = requestedRepository === '' ? '' : normalizeRepository(requestedRepository, options)
   const branch = validateBranch(value.branch ?? 'master')
   const cacheRoot = value.cacheRoot ?? defaultCacheRoot(options.env, options.home)
   if (
@@ -326,7 +330,7 @@ export class PresetSourceController {
       status: {
         ...this.requireCache().status(),
         nextCheck:
-          this.active && this.config.autoSync && this.lastAttempt
+          this.active && this.effectiveConfig.repository && this.config.autoSync && this.lastAttempt
             ? new Date(this.lastAttempt + this.interval).toISOString()
             : null,
         operation: this.operation ? { id: this.operation.id, state: 'syncing' } : null,
@@ -345,7 +349,8 @@ export class PresetSourceController {
   arm() {
     if (this.timer !== null) this.clearTimer(this.timer)
     this.timer = null
-    if (!this.active || !this.config.autoSync || this.disposed || this.operation) return
+    if (!this.active || !this.effectiveConfig.repository || !this.config.autoSync || this.disposed || this.operation)
+      return
     this.timer = this.setTimer(
       () => {
         this.timer = null
@@ -368,7 +373,7 @@ export class PresetSourceController {
         if (signal?.aborted) throw error
       }
     }
-    if (this.config.autoSync && this.due()) {
+    if (this.effectiveConfig.repository && this.config.autoSync && this.due()) {
       if (!this.current()) {
         try {
           await this.refreshEffective(signal)
