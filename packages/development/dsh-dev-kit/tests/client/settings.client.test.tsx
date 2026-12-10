@@ -819,6 +819,29 @@ describe('typed DevKit unified settings source DOM', () => {
     await screen.findByText(en.saved)
     expect(f.form.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['mobileDrawerWidth'], value: false }], 7)
   })
+  it('hides the Sessions tab from the shell group and greys it out under the minimal shell', async () => {
+    const f = fixture()
+    render(<DevKitSettings form={f.form} t={t} />)
+    const shellBoxes = () => within(region(en.sidebarWidthSettings)).getAllByRole('checkbox') as HTMLInputElement[]
+    // The width memory owns the group and starts off; both shell switches follow it.
+    expect(shellBoxes()).toHaveLength(3)
+    expect(shellBoxes().map((box) => box.checked)).toEqual([false, false, false])
+    expect(shellBoxes()[2]!.disabled).toBe(false)
+    // The minimal shell draws no strip, so there is no tab to hide there.
+    fireEvent.click(shellBoxes()[1]!)
+    await vi.waitFor(() => {
+      expect(shellBoxes()[2]!.disabled).toBe(true)
+    })
+    fireEvent.click(shellBoxes()[1]!)
+    await vi.waitFor(() => {
+      expect(shellBoxes()[2]!.disabled).toBe(false)
+    })
+    // The switch saves its own leaf, and only that one.
+    fireEvent.click(shellBoxes()[2]!)
+    fireEvent.click(save())
+    await screen.findByText(en.saved)
+    expect(f.form.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['hideSessionTab'], value: true }], 7)
+  })
   it('greys the default-sidebar options out with the module and lists the registered pages', async () => {
     const f = fixture()
     const pages = [

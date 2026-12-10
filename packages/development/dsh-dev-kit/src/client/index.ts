@@ -132,6 +132,7 @@ const LIMITS = CLIENT_LIMITS
 /** The Host's boot-time DevKit switches (`webserver/index-inject`). */
 interface DevKitBoot {
   readonly officialSidebar?: boolean
+  readonly hideSessionTab?: boolean
 }
 
 /**
@@ -180,14 +181,18 @@ export function createClientPlugin() {
     // form is `loading` until its namespace is described, which is long after the shell
     // claims, and the client plugin receives no config of its own.
     let official = devKitBoot()?.officialSidebar === true
+    // The strip is drawn on the first paint too, so this switch takes the same boot value.
+    let hideSessionTab = devKitBoot()?.hideSessionTab === true
     ctx.effect(
       () =>
         sidebarShell.apply(ctx, {
           useOfficial: () => official,
+          hideNativeView: () => hideSessionTab,
           subscribe: (listener) =>
             form?.subscribe(() => {
               if (form.getSnapshot().status !== 'ready') return
               official = form.getSnapshot().value?.officialSidebar === true
+              hideSessionTab = form.getSnapshot().value?.hideSessionTab === true
               listener()
             }) ?? (() => {}),
         }),

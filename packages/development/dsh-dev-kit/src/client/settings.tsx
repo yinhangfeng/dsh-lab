@@ -124,6 +124,8 @@ export interface ViewConfig {
   sidebarWidthMemory?: boolean
   /** Draw the official session list in a minimal shell instead of DevKit's sidebar shell. */
   officialSidebar?: boolean
+  /** Hide the native Sessions tab from the view strip; display only, the list stays mounted. */
+  hideSessionTab?: boolean
   directoryMenu?: boolean
   gitStatus?: boolean
   agentMarkers?: boolean
@@ -205,6 +207,7 @@ export interface SettingsValues {
   sidebarDefaultTab: string
   sidebarWidthMemory: boolean
   officialSidebar: boolean
+  hideSessionTab: boolean
   sessionOrganization: boolean
   sessionOrganizationDetails: boolean
   sessionOrganizationAutomatic: boolean
@@ -320,6 +323,7 @@ export function settingsValues(
     sidebarDefaultTab: config?.sidebarDefault?.tab ?? '',
     sidebarWidthMemory: config?.sidebarWidthMemory === true,
     officialSidebar: config?.officialSidebar === true,
+    hideSessionTab: config?.hideSessionTab === true,
     sessionOrganization: config?.sessionOrganization === true,
     sessionOrganizationDetails: config?.sessionOrganizationDetails === true,
     sessionOrganizationAutomatic: config?.sessionOrganizationAutomatic === true,
@@ -717,6 +721,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   sidebarDefaultTab: ['sidebarDefault', 'tab'],
   sidebarWidthMemory: ['sidebarWidthMemory'],
   officialSidebar: ['officialSidebar'],
+  hideSessionTab: ['hideSessionTab'],
   sessionOrganization: ['sessionOrganization'],
   sessionOrganizationDetails: ['sessionOrganizationDetails'],
   sessionOrganizationAutomatic: ['sessionOrganizationAutomatic'],
@@ -1400,6 +1405,7 @@ export function DevKitSettings({
     | 'sidebarDefaultAutoOpen'
     | 'sidebarWidthMemory'
     | 'officialSidebar'
+    | 'hideSessionTab'
     | 'sessionOrganization'
     | 'sessionOrganizationDetails'
     | 'sessionOrganizationAutomatic'
@@ -1819,6 +1825,8 @@ export function DevKitSettings({
         group('sidebar-width', 'sidebarWidthSettings', 'sidebarWidthHelp', [
           check('sidebarWidthMemory', 'moduleEnabled'),
           check('officialSidebar', 'officialSidebarLabel'),
+          // The minimal shell has no strip at all, so this option only applies to DevKit's.
+          check('hideSessionTab', 'hideSessionTabLabel', value.officialSidebar),
         ]),
         group('model-favorites', 'moduleModelFavorites', 'modelFavoritesHelp', [
           check('modelFavorites', 'moduleEnabled'),

@@ -143,8 +143,9 @@ export const text = {
     sidebarDefaultTabMissing: ' (not registered)',
     sidebarWidthSettings: 'Left sidebar',
     sidebarWidthHelp:
-      'The shell keeps the desktop left sidebar at a fixed width and forgets a drag when the page reloads; the width switch makes this browser remember it. Only one plugin can own the column, so when DevKit’s shell cannot take it, a minimal shell draws the official session list instead of leaving the column empty. The second switch asks for that minimal shell deliberately.',
+      'The shell keeps the desktop left sidebar at a fixed width and forgets a drag when the page reloads; the width switch makes this browser remember it. Only one plugin can own the column, so when DevKit’s shell cannot take it, a minimal shell draws the official session list instead of leaving the column empty. The second switch asks for that minimal shell deliberately. The third one hides the interface only: the Sessions tab leaves the view strip, while the official session list stays mounted and returns whenever no other view can render.',
     officialSidebarLabel: 'Use the official session list',
+    hideSessionTabLabel: 'Hide the Sessions tab',
     moduleSessionOrganization: 'Session organization',
     sessionOrganizationHelp:
       'Manage task sets and move sessions without changing their workspace or execution directory. Requires the native sidebar adapter. Off unregisters this module and stops its owned work; saved task sets, assignments and model settings remain. On alone enables manual organization, not automatic model requests.',
@@ -642,8 +643,9 @@ export const text = {
     sidebarDefaultTabMissing: '（未注册）',
     sidebarWidthSettings: '左侧栏',
     sidebarWidthHelp:
-      '侧栏在桌面端宽度固定，拖动后刷新会回到默认值；宽度开关让本浏览器记住你拖到的宽度。一列只能由一个插件拥有，所以 DevKit 的侧栏接不住时会用一个最小外壳画出官方会话列表，而不是留下空白。第二个开关表示主动使用这个最小外壳。',
+      '侧栏在桌面端宽度固定，拖动后刷新会回到默认值；宽度开关让本浏览器记住你拖到的宽度。一列只能由一个插件拥有，所以 DevKit 的侧栏接不住时会用一个最小外壳画出官方会话列表，而不是留下空白。第二个开关表示主动使用这个最小外壳。第三个开关只隐藏界面：视图条上不再有「会话」，官方会话列表本身仍挂载，没有其它可用视图时照样显示它。',
     officialSidebarLabel: '使用官方会话列表',
+    hideSessionTabLabel: '隐藏「会话」标签页',
     moduleSessionOrganization: '会话归类',
     sessionOrganizationHelp:
       '管理分类名称与简介，人工调整会话归属，不改变工作区或执行目录。需要原生侧栏适配器。关闭会注销本模块、停止其自有工作，保留已保存的分类、归属与模型设置。仅打开模块不会自动发起模型请求。',

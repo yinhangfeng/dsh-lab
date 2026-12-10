@@ -1278,6 +1278,20 @@ pixel track leave the shell's own width alone, and a blocked or full storage deg
 memory" instead of an error. Cost is one attribute observer on one element, one resize listener and
 two capture listeners, all coalesced into a single animation frame; nothing polls or measures rows.
 
+### Hiding the Sessions tab
+
+The view strip appears once another plugin registers a view, and it always seats the native
+Sessions tab first. **Settings → DevKit → Left sidebar** carries a third switch (default off,
+`hideSessionTab`) that takes that tab out of the strip, leaving only the registered views; the
+first one that can render opens.
+
+It is a display switch. The official WorkspaceBrowser stays mounted in its own pane — hidden and
+inert exactly as it is behind any other view — so nothing is unregistered, no session state is
+dropped, and turning the switch off brings the tab back with its remembered selection. The tab also
+stays whenever no other view can render (the classification module off, or a registered tab whose
+body is missing): an empty strip would leave no way back to the session list. The minimal shell
+(`officialSidebar`) draws no strip at all, so the switch greys out there.
+
 ### Automatic organization, model settings and batches
 
 `sessionOrganizationAutomatic` defaults false: manual data and classification-only batch work do

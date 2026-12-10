@@ -23,6 +23,8 @@ export interface BodyCandidate {
 }
 export interface BrowserViewsSnapshot {
   readonly active: string
+  /** The settings switch that keeps the native Sessions tab out of the strip. */
+  readonly hideNative: boolean
   readonly tabs: readonly (ViewTabMetadata & {
     readonly available: boolean
     readonly generation: number
@@ -32,6 +34,7 @@ export interface BrowserViewsSnapshot {
 export interface BrowserViewsModel extends SnapshotSource<BrowserViewsSnapshot> {
   readonly sync: (tabs: readonly ViewCandidate[], bodies: readonly BodyCandidate[]) => void
   readonly select: (id: string) => void
+  readonly setHideNative: (hidden: boolean) => void
   readonly fault: (registration: object) => void
   readonly faultView: (id: string) => void
   readonly faultTab: (id: string) => void
@@ -58,7 +61,8 @@ export function createBrowserViewsModel(): BrowserViewsModel {
   // soon as its tab and body register, and dropped once a real tab list proves
   // the view is gone.
   let desired = readStoredView() ?? NATIVE_VIEW
-  const source = createSnapshot<BrowserViewsSnapshot>({ active: NATIVE_VIEW, tabs: [] })
+  const source = createSnapshot<BrowserViewsSnapshot>({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
+  let hideNative = false
   let tabs: readonly ViewCandidate[] = []
   let bodies: readonly BodyCandidate[] = []
   const faults = new WeakSet<object>()
@@ -126,8 +130,8 @@ export function createBrowserViewsModel(): BrowserViewsModel {
           tab.bodyGeneration === candidate.bodyGeneration
         )
       })
-    if (previous.active === active && equal) return
-    source.set({ active, tabs: equal ? previous.tabs : next })
+    if (previous.active === active && previous.hideNative === hideNative && equal) return
+    source.set({ active, hideNative, tabs: equal ? previous.tabs : next })
   }
   // A faulted view falls back for this session only: the stored preference stays, so a
   // transient crash (a plugin update mid-flight, a slow module) does not silently rewrite
@@ -143,6 +147,10 @@ export function createBrowserViewsModel(): BrowserViewsModel {
     sync: (nextTabs, nextBodies) => {
       tabs = nextTabs
       bodies = nextBodies
+      publish()
+    },
+    setHideNative: (hidden) => {
+      hideNative = hidden
       publish()
     },
     select: (id) => {

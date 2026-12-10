@@ -13,7 +13,13 @@ import type { AdapterRootInjected } from './contract/slots.ts'
 import type { SidebarWorkspaceViewInjected } from './contract/views.ts'
 import { createSnapshot } from './snapshot.ts'
 import { createPanelPins } from './panel-pins.ts'
-import { createBrowserViewsModel, NATIVE_VIEW, type ViewCandidate, type BodyCandidate } from './view-model.ts'
+import {
+  createBrowserViewsModel,
+  NATIVE_VIEW,
+  type BodyCandidate,
+  type BrowserViewsModel,
+  type ViewCandidate,
+} from './view-model.ts'
 import { SidebarRoot } from './SidebarRoot.tsx'
 import { SidebarFallback } from './SidebarFallback.tsx'
 import { HeaderLeadingControls } from './HeaderLeadingControls.tsx'
@@ -80,6 +86,11 @@ export interface SidebarShellOptions {
    * does not depend on DevKit's shell code working.
    */
   readonly useOfficial?: () => boolean
+  /**
+   * True when the profile hides the native Sessions tab from the view strip. Display only:
+   * the official session list stays mounted and returns whenever no other view can render.
+   */
+  readonly hideNativeView?: () => boolean
   /** Live re-evaluation of {@link SidebarShellOptions.useOfficial} (the settings form). */
   readonly subscribe?: (listener: () => void) => () => void
 }
@@ -105,9 +116,13 @@ export function apply(ctx: Context, options: SidebarShellOptions = {}): () => vo
   // Both claims render localized strings under this namespace, so it is registered once,
   // before either claim, instead of inside a claim that may throw.
   const dictionaries = ctx.locale.register(NS, { en, zh })
+  // One model across claims: the settings switch reaches it live, and a shell swap keeps the
+  // reader's selected view instead of re-reading storage into a second copy.
+  const views = createBrowserViewsModel()
   let release: (() => void) | undefined
   let claimed: boolean | undefined
   const sync = (): void => {
+    views.setHideNative(options.hideNativeView?.() === true)
     const official = options.useOfficial?.() === true
     // The settings form notifies on every snapshot replacement, including the one that
     // only marks the namespace `ready`. Re-claiming then would dispose the live entry
@@ -117,7 +132,7 @@ export function apply(ctx: Context, options: SidebarShellOptions = {}): () => vo
     if (claimed === official) return
     claimed = official
     release?.()
-    release = official ? claimMinimal(ctx) : claimWithFallback(ctx)
+    release = official ? claimMinimal(ctx, views) : claimWithFallback(ctx, views)
   }
   sync()
   const unsubscribe = options.subscribe?.(sync) ?? (() => {})
@@ -132,32 +147,33 @@ export function apply(ctx: Context, options: SidebarShellOptions = {}): () => vo
 /**
  * Claim the full shell, and register the minimal one if claiming throws.
  * @param ctx - the client Context
+ * @param views - the shared view model the frame reads
  * @returns disposer for whichever claim won
  */
-function claimWithFallback(ctx: Context): () => void {
+function claimWithFallback(ctx: Context, views: BrowserViewsModel): () => void {
   try {
-    return claim(ctx)
+    return claim(ctx, views)
   } catch (error) {
     console.error(
       'dev-kit: the sidebar shell could not claim the seat; rendering the official session list instead',
       error,
     )
-    return claimMinimal(ctx)
+    return claimMinimal(ctx, views)
   }
 }
 
 /**
  * Register the minimal shell: the official session list with the chrome a Session needs.
  * @param ctx - the client Context
+ * @param views - the shared view model the frame reads
  * @returns disposer releasing the registration
  */
-function claimMinimal(ctx: Context): () => void {
+function claimMinimal(ctx: Context, views: BrowserViewsModel): () => void {
   const slots = ctx.slots as Partial<Context['slots']> | undefined
   if (typeof slots?.entriesOfSlot !== 'function' || typeof slots.subscribe !== 'function') return () => {}
   const panels = createSnapshot<readonly SidebarPanelMetadata[]>([])
   const panelPins = createPanelPins()
   const entryActions = createSnapshot(false)
-  const views = createBrowserViewsModel()
   const noop = (): void => {}
   const registration = ctx.slots.inject('sidebar', function* () {
     // `sidebar.panellist` is declared by this factory, and other plugins register panel
@@ -213,9 +229,10 @@ function claimMinimal(ctx: Context): () => void {
  * Claim the sidebar shell. It stays visually identical to the official shell until another
  * plugin registers a browser view: the tab strip only appears when `views.tabs` is non-empty.
  * @param ctx - the client Context
+ * @param views - the shared view model the frame reads
  * @returns disposer releasing every registration this claim owns
  */
-function claim(ctx: Context): () => void {
+function claim(ctx: Context, views: BrowserViewsModel): () => void {
   // The platform always provides this surface. A partial stub (unit tests, a host that
   // dropped the shell contract) must not lose the rest of DevKit, so skip the shell
   // instead of throwing half-way through registration.
@@ -224,7 +241,6 @@ function claim(ctx: Context): () => void {
   const panels = createSnapshot<readonly SidebarPanelMetadata[]>([])
   const panelPins = createPanelPins()
   const entryActions = createSnapshot(false)
-  const views = createBrowserViewsModel()
   const syncPanels = (): void => {
     const next = ctx.slots
       .entriesOfSlot('sidebar.panellist')

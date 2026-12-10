@@ -117,7 +117,7 @@ describe('availability and fault fallback', () => {
     model.sync([metadata], [body()])
     model.select(CLASSIFIED_VIEW)
     model.fault(metadata.registration)
-    expect(model.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+    expect(model.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
   })
 })
 
@@ -152,7 +152,7 @@ it('a tab-only assembly fault preserves the healthy body and recovers with fresh
   model.sync([metadata], [existingBody])
   model.select(CLASSIFIED_VIEW)
   model.faultTab(CLASSIFIED_VIEW)
-  expect(model.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+  expect(model.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
   model.sync([metadata], [existingBody])
   expect(model.getSnapshot().tabs).toEqual([])
   model.sync([tab()], [existingBody])

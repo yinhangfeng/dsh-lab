@@ -85,7 +85,13 @@ export function BrowserViewsFrame({
 }: BrowserViewsFrameProps) {
   const [broker] = useState(() => createScrollerBroker(scrollHandoff.useSectionScroller().bindScrollerRef))
   const pending = useRef<number | undefined>(undefined)
-  const active = wide ? views.active : NATIVE_VIEW
+  const strip = wide && views.tabs.length > 0
+  // Hiding the native tab is a display preference only: with no other view able to render,
+  // the official session list keeps the strip's only seat instead of leaving the column empty.
+  const fallbackView = views.tabs.find((tab) => tab.available)
+  const hideNative = strip && views.hideNative && fallbackView !== undefined
+  const requested = wide ? views.active : NATIVE_VIEW
+  const active = hideNative && requested === NATIVE_VIEW && fallbackView !== undefined ? fallbackView.id : requested
   const reclassify = useSyncExternalStore(subscribeReclassify, reclassifyRequest, () => undefined)
   const categoriesAvailable = views.tabs.some((tab) => tab.id === CLASSIFIED_VIEW && tab.available)
   /** The one request this frame already routed; a request it cannot answer stays inert. */
@@ -170,7 +176,9 @@ export function BrowserViewsFrame({
       selectView(id)
     }, 0)
   }
-  const tabs = [{ id: NATIVE_VIEW, label: t('views.native'), available: true, generation: 0 }, ...views.tabs]
+  const tabs = hideNative
+    ? views.tabs
+    : [{ id: NATIVE_VIEW, label: t('views.native'), available: true, generation: 0 }, ...views.tabs]
   return (
     <div
       className={css.frame}
@@ -191,7 +199,7 @@ export function BrowserViewsFrame({
       }}
       onDragEndCapture={clearDrag}
     >
-      {wide && views.tabs.length > 0 && (
+      {strip && (
         <div className={css.tabs} role="tablist" data-view-strip="" aria-label={t('views.label')}>
           {tabs.map(({ id, label, available, generation }, index) => (
             <button
@@ -251,8 +259,8 @@ export function BrowserViewsFrame({
         key="native"
         id="native-sidebar-pane-native"
         data-native-sidebar-pane="native"
-        role={wide && views.tabs.length > 0 ? 'tabpanel' : undefined}
-        aria-labelledby={wide && views.tabs.length > 0 ? 'native-sidebar-tab-native' : undefined}
+        role={strip && !hideNative ? 'tabpanel' : undefined}
+        aria-labelledby={strip && !hideNative ? 'native-sidebar-tab-native' : undefined}
         hidden={active !== NATIVE_VIEW}
         {...(active !== NATIVE_VIEW ? { inert: '' } : {})}
         className={css.pane}

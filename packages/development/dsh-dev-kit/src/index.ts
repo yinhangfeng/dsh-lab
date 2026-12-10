@@ -132,6 +132,12 @@ export interface Config {
    * DevKit's shell misbehaves; it does not depend on that shell's code working.
    */
   officialSidebar?: boolean
+  /**
+   * Hide the native Sessions tab from DevKit's view strip, leaving only the registered views.
+   * Display only: the official session list stays mounted and is shown again whenever no other
+   * view can render.
+   */
+  hideSessionTab?: boolean
   /** Classified view, owned task sets and assignment data. Off unregisters and drains them. */
   sessionOrganization?: boolean
   /** Show root-scope secondary row metadata; off keeps the native single-line density. */
@@ -199,6 +205,9 @@ export const Config = z.object({
   sidebarWidthMemory: z.boolean().default(false).volatile(),
   // Off by default: DevKit's shell is the product; the minimal one is the escape hatch.
   officialSidebar: z.boolean().default(false).volatile(),
+  // Browser-only: the strip is drawn by the client half, so the Host keeps the leaf readable
+  // for the settings form and for the plugin's own snapshot only.
+  hideSessionTab: z.boolean().default(false).volatile(),
 })
 
 /**
@@ -224,7 +233,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     table.push({
       kind: 'global',
       name: '__DSH_DEV_KIT__',
-      value: { officialSidebar: liveValue(config.officialSidebar, false) },
+      value: {
+        officialSidebar: liveValue(config.officialSidebar, false),
+        hideSessionTab: liveValue(config.hideSessionTab, false),
+      },
     })
   })
   // Every module reads its own live switch: the settings form commits volatile leaves

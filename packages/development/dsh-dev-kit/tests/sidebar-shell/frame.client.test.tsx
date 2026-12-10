@@ -334,7 +334,7 @@ describe('stable BrowserViewsFrame (outlet doubles, not official Browser UI evid
     act(() => {
       f.crashIcon()
     })
-    expect(f.model.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+    expect(f.model.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
     expect(screen.getByLabelText('Native search')).toBe(search)
     expect(search.closest('[data-native-sidebar-pane]')?.hasAttribute('hidden')).toBe(false)
     act(() => {
@@ -494,5 +494,46 @@ describe('stable BrowserViewsFrame (outlet doubles, not official Browser UI evid
       false,
     )
     expect(f.mounted).toHaveBeenCalledOnce()
+  })
+})
+
+describe('native Sessions tab hidden by the settings switch', () => {
+  it('leaves the tab out, opens the first view that can render and keeps the official list mounted', () => {
+    const f = fixture()
+    render(<f.Harness />)
+    act(() => {
+      f.show()
+      f.model.setHideNative(true)
+    })
+    expect(screen.queryByRole('tab', { name: 'Sessions' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Classified' }).getAttribute('aria-selected')).toBe('true')
+    // Display only: the official browser keeps its pane, hidden and out of the tablist.
+    const pane = screen.getByLabelText('Native search').closest('[data-native-sidebar-pane]')
+    expect(pane?.hasAttribute('hidden')).toBe(true)
+    expect(pane?.hasAttribute('inert')).toBe(true)
+    expect(pane?.getAttribute('role')).toBeNull()
+    expect(f.mounted).toHaveBeenCalledOnce()
+    expect(f.unmounted).not.toHaveBeenCalled()
+  })
+  it('keeps the Sessions tab when no other view can render, and drops it once one can', () => {
+    const f = fixture()
+    render(<f.Harness />)
+    act(() => {
+      // A registered tab without a live body cannot render, so the column keeps its list.
+      f.model.sync([f.metadata], [])
+      f.model.setHideNative(true)
+    })
+    expect(screen.getByRole('tab', { name: 'Sessions' })).toBeTruthy()
+    expect(screen.getByLabelText('Native search').closest('[data-native-sidebar-pane]')?.hasAttribute('hidden')).toBe(
+      false,
+    )
+    act(() => {
+      f.show()
+    })
+    expect(screen.queryByRole('tab', { name: 'Sessions' })).toBeNull()
+    act(() => {
+      f.model.setHideNative(false)
+    })
+    expect(screen.getByRole('tab', { name: 'Sessions' })).toBeTruthy()
   })
 })

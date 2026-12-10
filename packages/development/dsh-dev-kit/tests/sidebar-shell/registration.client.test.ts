@@ -215,7 +215,7 @@ describe('registration/injection regression (Cordis/registry doubles)', () => {
     expect(() => {
       f.sync('sidebar.workspaces.view.tab')
     }).not.toThrow()
-    expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+    expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
     f.dispose()
   })
   it.each([{ invalid: true }, () => ({ invalid: true }), () => 42, () => null])(
@@ -232,7 +232,7 @@ describe('registration/injection regression (Cordis/registry doubles)', () => {
       expect(() => {
         f.sync('sidebar.workspaces.view.tab')
       }).not.toThrow()
-      expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+      expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
       // Fault only the invalid tab; a fresh metadata registration can reuse the healthy body.
       f.entries.set('sidebar.workspaces.view.tab', [{ options: { id: CLASSIFIED_VIEW, label: 'Recovered' } }])
       f.sync('sidebar.workspaces.view.tab')
@@ -247,7 +247,7 @@ describe('registration/injection regression (Cordis/registry doubles)', () => {
     expect(() => {
       f.sync('sidebar.workspaces.view.tab')
     }).not.toThrow()
-    expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, tabs: [] })
+    expect(f.props.hooks.views.getSnapshot()).toEqual({ active: NATIVE_VIEW, hideNative: false, tabs: [] })
     f.dispose()
   })
   it('invalidating an active body key returns native without poisoning valid tab metadata', () => {
@@ -375,6 +375,32 @@ describe('sidebar claim churn', () => {
     })
     expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar', 'shell.leading'])
     for (let round = 0; round < 3; round++) for (const listener of listeners) listener()
+    expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar', 'shell.leading'])
+    expect(f.released).toEqual([])
+    f.dispose()
+  })
+})
+describe('native Sessions tab switch', () => {
+  it('reaches the shared view model on the first claim and on every later settings notification', () => {
+    const listeners = new Set<() => void>()
+    let hidden = false
+    const f = fixture({
+      options: {
+        hideNativeView: () => hidden,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      },
+    })
+    const views = f.props.hooks.views
+    expect(views.getSnapshot().hideNative).toBe(false)
+    hidden = true
+    for (const listener of listeners) listener()
+    expect(views.getSnapshot().hideNative).toBe(true)
+    // Display only: the switch never swaps the claim or disposes the live entry.
     expect(f.registrations.map(({ name }) => name)).toEqual(['sidebar', 'shell.leading'])
     expect(f.released).toEqual([])
     f.dispose()
