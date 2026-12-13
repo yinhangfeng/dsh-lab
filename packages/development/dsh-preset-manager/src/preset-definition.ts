@@ -7,6 +7,8 @@ import {
   OPS_INTEGRATION_PACKAGE,
   parseComponent,
   plainObject,
+  componentPackageNames,
+  type Component,
 } from './toolsets.js'
 import type { CompiledPresetDefinition, LeafEntry, SafeComponent, Toolset } from './toolsets.js'
 import type { JsonObject } from './types.js'
@@ -261,10 +263,13 @@ export function parseCompiledDefinition(value: unknown): CompiledPresetDefinitio
         config: { preset: id, profile: 'ptc', files: true, replaceOfficial: opsConfig.replaceOfficial === true },
       }
     }
-    const component = Object.entries(COMPONENT_PACKAGES).find(
-      ([key, packageName]) =>
-        row.name === packageName || (key === 'terminal' && row.name === '@deepseek-ai/dsh-tool-pwsh'),
-    )?.[0]
+    // A compiled row may name the component by its current package or by a pre-`0.3.0` alias,
+    // so presets imported against the older Host stay readable.
+    const component = (Object.keys(COMPONENT_PACKAGES) as Component[]).find(
+      (key) =>
+        componentPackageNames(key).includes(String(row.name)) ||
+        (key === 'terminal' && row.name === '@deepseek-ai/dsh-tool-pwsh'),
+    )
     if (!component || rowId !== `preset-${component}`) throw new Error('Unsupported compiled module')
     const validated = parseComponent({ id: rowId, component, config, enabled: row.disabled !== true })
     return {

@@ -26,6 +26,24 @@ export const COMPONENT_PACKAGES = {
   'ptc-executor': '@deepseek-ai/dsh-tool-registry-ptc',
 } as const
 export type Component = keyof typeof COMPONENT_PACKAGES
+/**
+ * Package names a compiled preset may carry for one component besides the current one.
+ *
+ * `0.3.0` replaced `dsh-tool-office` with `dsh-office-kit` and `dsh-tool-executor-ptc` with
+ * `dsh-tool-registry-ptc`. Presets compiled against the older Host keep the older names, and
+ * refusing them would invalidate every preset a user already imported — so a compiled row is
+ * read by either name while new compilations emit the current one.
+ */
+export const LEGACY_COMPONENT_PACKAGES: Partial<Record<Component, readonly string[]>> = {
+  office: ['@deepseek-ai/dsh-tool-office'],
+  'ptc-executor': ['@deepseek-ai/dsh-tool-executor-ptc'],
+}
+
+/** Every package name a compiled row may carry for `component`, current name first. */
+export function componentPackageNames(component: Component): readonly string[] {
+  return [COMPONENT_PACKAGES[component], ...(LEGACY_COMPONENT_PACKAGES[component] ?? [])]
+}
+
 export interface SafeComponent {
   id: string
   component: Component
