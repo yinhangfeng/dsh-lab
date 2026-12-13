@@ -176,6 +176,8 @@ export interface SessionRowProps {
     target: ContextMenuTarget
     label: string
     className: string
+    /** `row` is the Host's list-row geometry; omitting it renders an unstyled native button. */
+    size: 'row'
   }) => React.ReactNode
   /** An archived row cannot be opened; the view says so instead of opening nothing. */
   readonly onArchivedBlocked?: (() => void) | undefined
@@ -448,7 +450,7 @@ export function SessionRow({
             </Tooltip>
           )}
           <span className={css.menuTrigger} onClickCapture={() => rememberMenu(target)}>
-            {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton })}
+            {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton, size: 'row' })}
           </span>
           {/* Native order: the menu trigger leads the strip, then archive, then pin. */}
           {onToggleArchive !== undefined && (

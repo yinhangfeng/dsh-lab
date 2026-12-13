@@ -1823,9 +1823,10 @@ function OrganizationList({
         t={t}
         getTriggerProps={(target, handlers) => useContextMenu().getTriggerProps(target, handlers)}
         renderMenuTrigger={({ target, label }) =>
-          // Newer Hosts replace the trigger's `className` with a `size` token; forward only
-          // the facts every Host line shares and let the row's own CSS own the geometry.
-          renderFactorySlot('contextMenu.button', { target, label })
+          // `0.3.0` replaced the trigger's `className` with a `size` token, and omitting it
+          // renders an unstyled native button — a grey `buttonface` box. `row` is the list-row
+          // geometry this strip already uses.
+          renderFactorySlot('contextMenu.button', { target, label, size: 'row' })
         }
         rememberMenu={rememberMenu}
         onOpen={() => {
@@ -2203,7 +2204,7 @@ function OrganizationList({
                                   useContextMenu().getTriggerProps(target, handlers)
                                 }
                                 renderMenuTrigger={({ target, label }) =>
-                                  renderFactorySlot('contextMenu.button', { target, label })
+                                  renderFactorySlot('contextMenu.button', { target, label, size: 'row' })
                                 }
                                 rememberMenu={rememberMenu}
                                 onOpen={() => {

@@ -169,6 +169,34 @@
 .menuTrigger {
   display: contents;
 }
+/* The Host owns the menu trigger's markup, and `0.3.0` chooses its styling from a `size` token
+   instead of accepting our `className`; omitting that token renders a bare `<button>`, which the
+   browser paints with a grey `buttonface` fill. Normalize whatever it renders to this row's
+   compact action footprint so the strip stays uniform. */
+.menuTrigger button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-tertiary);
+}
+.menuTrigger button > svg {
+  width: 14px;
+  height: 14px;
+}
+@media (hover: hover) {
+  .menuTrigger button:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
 .iconButton {
   flex: none;
   display: inline-flex;

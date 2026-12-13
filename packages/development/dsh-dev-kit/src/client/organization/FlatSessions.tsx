@@ -257,7 +257,7 @@ export function FlatSessions(props: FlatSessionsProps) {
                 name={name}
                 t={t}
                 getTriggerProps={(target, handlers) => props.useContextMenu().getTriggerProps(target, handlers)}
-                renderMenuTrigger={(owner) => props.renderFactorySlot('contextMenu.button', owner)}
+                renderMenuTrigger={(owner) => props.renderFactorySlot('contextMenu.button', { ...owner, size: 'row' })}
                 rememberMenu={props.rememberMenu}
                 onOpen={() => {
                   if (!enabled) return
