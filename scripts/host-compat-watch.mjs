@@ -20,8 +20,16 @@ const { satisfies, valid, validRange, rcompare, compare, lte } = require('semver
 
 /** Default registry for the published `@deepseek-ai/dsh` releases. */
 export const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
-/** Channels whose releases the automation adapts to without being asked. */
-export const AUTO_CHANNELS = ['latest', 'next']
+/**
+ * Channels whose releases the automation adapts to without being asked.
+ *
+ * Only `next`. The Client half of every bundle is built against one module-table shape, and
+ * `latest` still points at a release whose Client packages publish no `/client` subpath — a
+ * bundle built for `next` cannot load there at all. Adapting to `latest` automatically would
+ * therefore produce builds that install and then render nothing. `latest` still appears in the
+ * report as context (see RECENT_LIMIT); moving the baseline onto it stays a manual decision.
+ */
+export const AUTO_CHANNELS = ['next']
 /** Channels that only produce a report; an alpha experiment never moves the baseline. */
 export const REPORT_CHANNELS = ['alpha']
 /** How many recent `latest`-line releases the report lists as context. */
@@ -194,7 +202,12 @@ export function analyze({
     const version = channels[tag]
     if (version === undefined) continue
     const blocking = baseline.packages.filter((pkg) => !evaluate(pkg, version).admitted).map((pkg) => pkg.name)
-    if (blocking.length || baseline.workspace.baseline !== version) {
+    // A report is only worth raising for a release *newer* than the baseline. Anything at or
+    // behind it is already answered by the baseline: an older alpha is not news, and a bundle
+    // that does not admit an older release is describing the decision that was already made.
+    const current = baseline.workspace.baseline
+    const ahead = current === undefined || !valid(current) || compare(version, current) > 0
+    if (ahead && (blocking.length || current !== version)) {
       reports.push({ channel: tag, version, packages: blocking })
     }
   }

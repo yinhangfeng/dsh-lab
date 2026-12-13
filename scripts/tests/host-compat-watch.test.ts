@@ -130,7 +130,11 @@ describe('decision policy', () => {
   })
 
   it('adapts when any package range excludes the auto channel release', () => {
-    const report = analyze({ baseline, tags: { latest: '0.2.3-alpha.2', next: '0.2.2-rc.5' } })
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.3-alpha.2', next: '0.2.2-rc.5' },
+      autoChannels: ['latest', 'next'],
+    })
     expect(report.action).toBe('adapt')
     expect(report.reasons).toEqual([
       { kind: 'range', version: '0.2.3-alpha.2', packages: ['@vuact/exact-kit'] },
@@ -157,21 +161,30 @@ describe('decision policy', () => {
     const report = analyze({ baseline, tags: { latest: 'not-a-version', next: '0.2.2-rc.5' } })
     expect(report.channels).toEqual({ next: '0.2.2-rc.5' })
     expect(report.action).toBe('none')
-    expect(AUTO_CHANNELS).toEqual(['latest', 'next'])
+    expect(AUTO_CHANNELS).toEqual(['next'])
     expect(REPORT_CHANNELS).toEqual(['alpha'])
   })
 })
 
 describe('release channel mapping', () => {
   it('mirrors each auto channel independently when both point at one version', () => {
-    const report = analyze({ baseline, tags: { latest: '0.2.2-rc.5', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.2' } })
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.2-rc.5', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.2' },
+      autoChannels: ['latest', 'next'],
+    })
     expect(report.triggers).toEqual([{ version: '0.2.2-rc.5', channels: ['latest', 'next'] }])
   })
 
   it('keeps the older channel when next is ahead of latest', () => {
     // The regression this guards: taking only the newest target silently dropped
     // the `latest` release whenever `next` had moved further ahead.
-    const report = analyze({ baseline, tags: { latest: '0.2.3', next: '0.2.4-next.0' }, supported: ['0.2.3'] })
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.3', next: '0.2.4-next.0' },
+      supported: ['0.2.3'],
+      autoChannels: ['latest', 'next'],
+    })
     expect(report.triggers).toEqual([
       { version: '0.2.4-next.0', channels: ['next'] },
       { version: '0.2.3', channels: ['latest'] },
