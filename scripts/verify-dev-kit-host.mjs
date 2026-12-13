@@ -57,7 +57,12 @@ export function validateCandidateManifest(manifest, hostManifest, selectedPeers)
   if (manifest?.name !== PACKAGE) throw new Error(`Expected candidate ${PACKAGE}`)
   if (!semver.valid(manifest.version)) throw new Error('Candidate must declare a semantic version')
   const range = manifest.engines?.dsh
+  // `*` and `x` parse as valid ranges and, with `includePrerelease`, match any Host. The release
+  // gate refuses them, so this one must too — otherwise "a range must still admit the Host" is
+  // trivially satisfiable here while failing there.
+  const wildcard = typeof range === 'string' && /^[\s*x]$|^\*+$/u.test(range.trim())
   if (
+    wildcard ||
     typeof range !== 'string' ||
     !range.trim() ||
     !semver.validRange(range) ||
@@ -225,7 +230,6 @@ async function hostChild(directory, installDirectory, root) {
     home: join(root, 'home'),
   })
   const ctx = new Context()
-  let handle
   let registryDetach
   let sessionDetach
   try {
@@ -315,8 +319,15 @@ async function hostChild(directory, installDirectory, root) {
       const data = await ctx.sessionData.create(SessionId(id), meta)
       const created = ctx.sessions.prepare(data, { mode: 'create' })
       await data.flush()
-      ctx.sessions.enter(created)
-      ctx.sessions.announce(created)
+      const detach = ctx.sessions.enter(created)
+      try {
+        ctx.sessions.announce(created)
+      } catch (error) {
+        detach()
+        throw error
+      }
+      // The fixture keeps one published Session; remember its paired detach for cleanup.
+      sessionDetach ??= detach
       return created
     }
     // `session-store` already arrived through `load()` above; only the data service is new.
@@ -436,12 +447,11 @@ async function hostChild(directory, installDirectory, root) {
     await ctx.workingDirectory.set({ session: child, ctx, inject() {} }, repoA)
     await ctx.workingDirectory.set({ session: unrelated, ctx, inject() {} }, repoB)
     session.append('subagent/catalog', {
-      version: host.manifest.version === '0.2.2-rc.5' ? 3 : 0,
+      version: 0,
       childId: child.id,
       childCreatedAt: child.header.createdAt,
       mode: 'continuable',
       label: 'Fixture child',
-      ...(host.manifest.version === '0.2.2-rc.5' ? { name: 'fixture-child' } : {}),
     })
     await ctx.sessions.flush(session)
     await ctx.devKit.prepare(session.id, { enrichNew: true, refreshGit: true })
@@ -460,9 +470,7 @@ async function hostChild(directory, installDirectory, root) {
       [repoA],
     )
     assert.equal(family.agents[1].coverage.status, 'complete')
-    console.log(
-      `PASS: committed subagent/catalog v${host.manifest.version === '0.2.2-rc.5' ? 3 : 0} ownership includes child cwd facts and excludes unrelated fork`,
-    )
+    console.log(`PASS: committed subagent/catalog v0 ownership includes child cwd facts and excludes unrelated fork`)
     assert.equal((await request(snapshotPath, ownerToken, 'HEAD')).status, 200)
     assert.equal((await request(ROUTES[0] + '?sessionId=missing')).status, 404)
     assert.equal((await request(ROUTES[0] + '?sessionId=a&sessionId=b')).status, 400)
@@ -475,7 +483,8 @@ async function hostChild(directory, installDirectory, root) {
       // and every principal it can currently mint is the owner. An admitted non-owner peer
       // is therefore served, which is what this asserts.
       assert.equal((await request(routePath, null)).status, 401, `Anonymous request rejected: ${path}`)
-      assert.notEqual((await request(routePath, nonownerToken)).status, 401, `Admitted request served: ${path}`)
+      // Positive assertion: `notEqual(401)` would also pass on a 500 or 503 regression.
+      assert.equal((await request(routePath, nonownerToken)).status, 200, `Admitted request served: ${path}`)
     }
     for (const [path, file] of [
       [ROUTES[1], 'lib/terminal-client.js'],
@@ -537,11 +546,7 @@ async function hostChild(directory, installDirectory, root) {
       try {
         sessionDetach?.()
       } finally {
-        try {
-          if (handle) await handle.close()
-        } finally {
-          await ctx.fiber.dispose()
-        }
+        await ctx.fiber.dispose()
       }
     }
   }

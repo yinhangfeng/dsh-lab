@@ -4,6 +4,7 @@ import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import {
   createOrganizationInput,
   foldOrganizationInput,
+  isNonOrdinaryOrigin,
   reduceOrganizationInput,
   truncateOrganizationText,
   validOrganizationInput,
@@ -219,6 +220,17 @@ describe('bounded organization input projection', () => {
     expect(own.ownHumanWatermark).toBe(11)
     expect(own.origin).toBe('subagent')
     expect(validOrganizationInput(own)).toBe(true)
+  })
+
+  it('treats a rewind child as an ordinary Session, because the Host lists it as one', () => {
+    // A rewind child is what a user gets by retracting a message and continuing. The Host says it
+    // is "listed and used like an ordinary Session", so organization must not skip it.
+    expect(isNonOrdinaryOrigin('rewind')).toBe(false)
+    expect(isNonOrdinaryOrigin('subagent')).toBe(true)
+    expect(isNonOrdinaryOrigin('side')).toBe(true)
+    expect(isNonOrdinaryOrigin(undefined)).toBe(false)
+    const state = createOrganizationInput({ isSeeded: true, origin: 'rewind' }, 0)
+    expect(state.origin).toBeNull()
   })
 
   it('copies exact logged route, preset and provider/user title ownership without guessing routes', () => {

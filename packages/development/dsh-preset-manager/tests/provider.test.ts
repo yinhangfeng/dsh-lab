@@ -5,11 +5,12 @@ import * as AgentPlugin from '@deepseek-ai/dsh-agent'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import * as PromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import * as ToolsPlugin from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/src/native-registry.ts'
+import { PersistedSessionDataService } from '@deepseek-ai/dsh-session-data-persisted'
 import * as SkillPlugin from '@deepseek-ai/dsh-skill'
 import * as ProjectionPlugin from '@deepseek-ai/dsh-session-projection'
 import * as PresetPlugin from '@deepseek-ai/dsh-agent-preset-registry'
 import * as DirectoryPlugin from '@deepseek-ai/dsh-working-directory'
-import * as NativePlugin from '@deepseek-ai/dsh-tool-executor-native'
 import * as SkillTool from '@deepseek-ai/dsh-tool-skill'
 import * as FileSystem from '@deepseek-ai/dsh-fs-local'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -52,6 +53,8 @@ async function nativeFixture(existing?: Awaited<ReturnType<typeof cacheFixture>>
   await mkdir(join(cwd, '.git'), { recursive: true })
   ctx.baseUrl = pathToFileURL(join(f.root, 'configuration.json')).href
   await ctx.plugin(Loader)
+  // `0.3.0` made the projection registry depend on `sessionData`.
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(ProjectionPlugin.default)
   await ctx.plugin(AgentPlugin.default)
   await ctx.plugin(PromptPlugin.default)
@@ -60,7 +63,10 @@ async function nativeFixture(existing?: Awaited<ReturnType<typeof cacheFixture>>
   await ctx.plugin(DirectoryPlugin.default, { defaultDirectory: cwd })
   await ctx.plugin(SkillPlugin.default)
   await ctx.plugin(PresetPlugin.default, { default: 'standard' })
-  await ctx.plugin(NativePlugin)
+  // `0.3.0` removed `ctx.tools.setExecutor`; a root registry is the replacement seam. The class
+  // is only reachable from the package's TypeScript source, so its `ToolDefinition` is a second
+  // instance of the type the compiled service declares — cast at this one boundary.
+  ctx.tools.setRoot(new NativeToolRegistry('dev-kit-test') as unknown as Parameters<typeof ctx.tools.setRoot>[0])
   let service: PresetSourceService | undefined
   await ctx.plugin({
     apply(owner: Context) {
@@ -187,27 +193,7 @@ type DocsStatus = {
   }
 }
 
-/**
- * `dsh-tool-executor-native` registers through `ctx.tools.setExecutor`, which this Host
- * line's tools service no longer exposes; the package also lags one patch behind the rest
- * of the runtime (`0.2.3-alpha.2` while every other DSH package is `0.2.3-alpha.3`).
- * Probing the real service keeps this file honest in both directions: it skips with a
- * stated reason now, and re-enables itself the moment a compatible release ships.
- */
-const executorAvailable = await (async (): Promise<boolean> => {
-  const probe = new Context()
-  try {
-    await probe.plugin(ToolsPlugin.default)
-    const tools = (probe as unknown as { tools?: { setExecutor?: unknown } }).tools
-    return typeof tools?.setExecutor === 'function'
-  } catch {
-    return false
-  } finally {
-    await probe.fiber.dispose()
-  }
-})()
-
-describe.skipIf(!executorAvailable)('caller-only session docs status', () => {
+describe('caller-only session docs status', () => {
   it('isolates caller paths and uses the registered Host workspace rather than current Agent cwd', async () => {
     const { f, ctx, cwd, agentFixture } = await nativeFixture()
     const first = await agentFixture('development'),
@@ -301,7 +287,7 @@ describe.skipIf(!executorAvailable)('caller-only session docs status', () => {
   })
 })
 
-describe.skipIf(!executorAvailable)('native preset skill registry/executor/projection', () => {
+describe('native preset skill registry/executor/projection', () => {
   it('advertises independent preset subsets, [] has no fallback, default ranks preserve same-name project overrides', async () => {
     const fixture = await nativeFixture()
     const { f, ctx, cwd, service, agentFixture } = fixture

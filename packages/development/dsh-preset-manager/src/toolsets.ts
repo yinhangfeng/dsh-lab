@@ -2,7 +2,7 @@ import type { JsonObject, JsonValue } from './types.js'
 import { STANDARD_ROWS } from './standard-rows.js'
 
 /** Qualified against the installed DSH 0.2.2-rc.1 standard and ptc patches. */
-export const TOOLSET_BASELINE = '0.2.2-rc.1'
+export const TOOLSET_BASELINE = '0.3.0-rc.1'
 export type Toolset = 'standard' | 'ptc'
 export const COMPONENT_PACKAGES = {
   'agent-instructions': '@deepseek-ai/dsh-agent-instructions',
@@ -20,10 +20,10 @@ export const COMPONENT_PACKAGES = {
   todo: '@deepseek-ai/dsh-tool-todo',
   web: '@deepseek-ai/dsh-tool-web',
   present: '@deepseek-ai/dsh-tool-present',
-  office: '@deepseek-ai/dsh-tool-office',
+  office: '@deepseek-ai/dsh-office-kit',
   'plugin-tools': '@deepseek-ai/dsh-plugin-manager/tools',
   'plugin-market-tools': '@deepseek-ai/dsh-plugin-market/tools',
-  'ptc-executor': '@deepseek-ai/dsh-tool-executor-ptc',
+  'ptc-executor': '@deepseek-ai/dsh-tool-registry-ptc',
 } as const
 export type Component = keyof typeof COMPONENT_PACKAGES
 export interface SafeComponent {

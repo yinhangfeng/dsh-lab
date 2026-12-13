@@ -389,7 +389,7 @@ describe('manual repository import and independent local presets', () => {
     f.catalog([{ ...dev, toolset: 'ptc' }])
     view = await f.manager.sync()
     expect(view.candidates[0]?.status).toBe('needs-confirmation')
-    expect(f.registry.definitions.get(id)?.plugins.some((plugin) => plugin.name.endsWith('tool-executor-ptc'))).toBe(
+    expect(f.registry.definitions.get(id)?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(
       false,
     )
     view = await f.manager.setRepositorySelection({ expectedRevision: view.revision, ids: ['dev'], confirmed: true })
@@ -403,7 +403,7 @@ describe('manual repository import and independent local presets', () => {
       confirmed: true,
     })
     expect(view.candidates[0]?.status).toBe('ready')
-    expect(f.registry.definitions.get(id)?.plugins.some((plugin) => plugin.name.endsWith('tool-executor-ptc'))).toBe(
+    expect(f.registry.definitions.get(id)?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(
       true,
     )
   })
@@ -424,10 +424,10 @@ describe('manual repository import and independent local presets', () => {
     const twin = `${base}-ptc`
     expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: true, opsPtc: false })
     expect(f.registry.definitions.get(twin)?.name).toBe('Development（PTC）')
-    expect(f.registry.definitions.get(twin)?.plugins.some((plugin) => plugin.name.endsWith('tool-executor-ptc'))).toBe(
+    expect(f.registry.definitions.get(twin)?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(
       true,
     )
-    expect(f.registry.definitions.get(base)?.plugins.some((plugin) => plugin.name.endsWith('tool-executor-ptc'))).toBe(
+    expect(f.registry.definitions.get(base)?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(
       false,
     )
 
@@ -470,7 +470,7 @@ describe('manual repository import and independent local presets', () => {
     expect(definition?.name).toBe('Development（OPS PTC）')
     const row = definition?.plugins.find((plugin) => plugin.name === 'dsh-ops/integration')
     expect(row?.config).toEqual({ preset: ops, profile: 'ptc', files: true, replaceOfficial: true })
-    expect(definition?.plugins.some((plugin) => plugin.name.endsWith('tool-executor-ptc'))).toBe(true)
+    expect(definition?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(true)
     // The plain PTC twin stays a separate registration without the OPS row.
     expect(f.registry.definitions.get(`${base}-ptc`)).toBeUndefined()
 

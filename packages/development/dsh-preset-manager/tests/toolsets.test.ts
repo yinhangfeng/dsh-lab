@@ -4,7 +4,7 @@ import { capabilityExpanded, compileTools, flattenRows, parseComponent, TOOLSET_
 describe('controlled toolsets', () => {
   it('mirrors the DSH standard preset and never embeds code', () => {
     const tools = compileTools('standard', [], 'linux')
-    expect(TOOLSET_BASELINE).toBe('0.2.2-rc.1')
+    expect(TOOLSET_BASELINE).toBe('0.3.0-rc.1')
     expect(tools.some((tool) => tool.name === '@deepseek-ai/dsh-tool-bash')).toBe(true)
     // The baseline is the standard preset: plan mode, compaction, delegation, schedule and office.
     const leaves = flattenRows(tools)
@@ -14,14 +14,14 @@ describe('controlled toolsets', () => {
       '@deepseek-ai/dsh-compaction-basic',
       '@deepseek-ai/dsh-tool-subagent',
       '@deepseek-ai/dsh-tool-workflow',
-      '@deepseek-ai/dsh-tool-office',
+      '@deepseek-ai/dsh-office-kit',
     ])
       expect(leaves.some((row) => row.name === name && !row.disabled)).toBe(true)
     // No sandbox or code-execution escape hatches ride along with it.
     expect(leaves.some((tool) => /sandbox|code-runner/.test(tool.name))).toBe(false)
     expect(JSON.stringify(tools)).not.toMatch(/__jsExpr|!!js/)
     expect(compileTools('standard', [], 'win32').some((tool) => tool.name === '@deepseek-ai/dsh-tool-pwsh')).toBe(true)
-    expect(compileTools('ptc', []).some((tool) => tool.name.endsWith('tool-executor-ptc'))).toBe(true)
+    expect(compileTools('ptc', []).some((tool) => tool.name.endsWith('tool-registry-ptc'))).toBe(true)
   })
   it('bounds only known basic component configs', () => {
     expect(parseComponent({ id: 'files', component: 'filesystem', config: { applyPatch: true } })).toEqual({

@@ -25,9 +25,27 @@ export interface RequestAdmission {
   admit(request: IncomingMessage): { readonly peer: unknown } | { readonly rejection: 401 | 403 | 503 }
 }
 
-/** `admit` refuses by carrying `rejection`; nothing else counts as a refusal. */
+/**
+ * Whether the Host admitted the request.
+ *
+ * Positive evidence only: an admitted verdict carries the peer it admitted. A refusal carries
+ * `rejection`. Anything else — `undefined` from a void-returning future Host, a renamed field, a
+ * thrown-and-swallowed error — is *not* admission, so an unrecognized shape fails closed.
+ */
 function admitted(verdict: unknown): boolean {
-  return !(verdict !== null && typeof verdict === 'object' && 'rejection' in verdict)
+  return verdict !== null && typeof verdict === 'object' && 'peer' in verdict
+}
+
+/**
+ * Carry the Host's own refusal status through.
+ *
+ * The Host distinguishes 401 (not authenticated), 403 (untrusted origin) and 503 (authenticator
+ * unavailable); flattening them all to 401 would make an unavailable service indistinguishable
+ * from a signed-out caller. Anything unrecognized becomes 401 — the safe default.
+ */
+function refusalOf(verdict: object): { readonly rejection: 401 | 403 | 503 } {
+  const rejection = (verdict as { rejection?: unknown }).rejection
+  return { rejection: rejection === 403 || rejection === 503 ? rejection : 401 }
 }
 
 const ADMITTED = Object.freeze({ peer: Object.freeze({ principal: Object.freeze({ kind: 'owner' }) }) })
@@ -45,30 +63,36 @@ export function admissionFor(ctx: Context): RequestAdmission {
   const cached = byContext.get(ctx)
   if (cached !== undefined) return cached
 
-  let throughProvider: ((request: IncomingMessage) => boolean) | undefined
-  // Newer Hosts only allow the call from a fiber that declared this dependency. A minimal
+  let throughProvider: ((request: IncomingMessage) => unknown) | undefined
+  // A real Host only allows the call from a fiber that declared this dependency. A minimal
   // Context (some tests) has no `inject`, and then the direct call below is the only path.
   const inject = (ctx as unknown as { inject?: (deps: string[], fn: (scope: Context) => void) => void }).inject
   inject?.call(ctx, ['connection.authentication'], (providerCtx) => {
     const connection = (providerCtx as unknown as { connection?: { admit?: (request: unknown) => unknown } }).connection
     const call = connection?.admit
     if (typeof call !== 'function') return
-    throughProvider = (request) => admitted(call.call(connection, request))
+    throughProvider = (request) => call.call(connection, request)
   })
 
   const admission: RequestAdmission = {
     admit(request: IncomingMessage) {
-      if (throughProvider !== undefined) return throughProvider(request) ? ADMITTED : { rejection: 401 }
-      // A substituted service (the verifier) or a minimal Context has no nested dependency.
+      // Both paths share one try/catch: a substituted service (the verifier), a minimal Context,
+      // and an injected provider all fail the same way — refusal, never an open door.
+      let verdict: unknown
       try {
-        const connection = (ctx as unknown as { connection?: { admit?: (request: unknown) => unknown } }).connection
-        const call = connection?.admit
-        if (typeof call !== 'function') return UNAVAILABLE
-        return admitted(call.call(connection, request)) ? ADMITTED : { rejection: 401 }
+        if (throughProvider !== undefined) verdict = throughProvider(request)
+        else {
+          const connection = (ctx as unknown as { connection?: { admit?: (request: unknown) => unknown } }).connection
+          const call = connection?.admit
+          if (typeof call !== 'function') return UNAVAILABLE
+          verdict = call.call(connection, request)
+        }
       } catch {
-        // No way to verify is a refusal, never an open door.
         return UNAVAILABLE
       }
+      // A verdict the Host did not shape as we expect is a refusal, not an admission.
+      if (verdict === undefined || verdict === null) return UNAVAILABLE
+      return admitted(verdict) ? ADMITTED : refusalOf(verdict)
     },
   }
   byContext.set(ctx, admission)

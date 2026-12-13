@@ -100,8 +100,15 @@ source, so the specifier it carries decides which Host lines it can build on.
 
 `alphaClientSpecifiers()` in the generator applies that rewrite to the vendored output, which
 keeps `--check` authoritative — the copy is regenerated from the script rather than edited in
-place. It lists only packages whose root is a stub on the target line. **Moving the repo back
-to an rc line means removing that rewrite**, or the copy stops resolving.
+place. It lists only packages whose root is a stub on the target line.
+
+The rewrite follows **the package shape, not the release channel**: `0.3.0-rc.1` is an rc
+release and its root is still the stub, so the rewrite is required there too. Before removing
+it, check the target package rather than the version string:
+
+```bash
+node -e "console.log(Object.keys(require('@deepseek-ai/dsh-client-ui-primitives/package.json').exports))"
+```
 
 ## Vendored version vs installed version
 

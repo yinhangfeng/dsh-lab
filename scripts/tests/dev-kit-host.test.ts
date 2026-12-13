@@ -99,7 +99,7 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
   it('refuses a package masquerading as the selected Host', () => {
     expect(() => validateHostManifest({ name: 'fake-dsh', version: versions[0] })).toThrow('exact')
   })
-  it.each(['0.2.2-rc.5', '^0.2.2', 'not-semver', ''])(
+  it.each(['0.2.2-rc.5', '>=0.3.0', '^0.3.0', '*', 'not-semver', ''])(
     'rejects engines.dsh that excludes the selected Host: %s',
     (range) => {
       const f = fixture()

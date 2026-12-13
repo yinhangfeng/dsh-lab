@@ -31,7 +31,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## dsh-better-sidebar explorer
 
 The Agent tree and directory-picker surfaces adapt the explorer from
-`dsh-better-sidebar` 0.32.1. Its vendored source is under
+`dsh-better-sidebar` 0.33.0. Its vendored source is under
 [src/client/tree/upstream](<src/client/tree/upstream/>); local adapters and patches
 are maintained by DevKit. The upstream copyright and permission notice follows.
 
@@ -63,7 +63,7 @@ Controlled adaptations in [SidebarRoot](<src/client/sidebar-shell/SidebarRoot.ts
 
 Sync procedure and the list of intentional deltas: [docs/sidebar-shell-sync.md](docs/sidebar-shell-sync.md).
 
-Upstream: [DeepSeek Harness, packages/client/ui-sidebar at 0.3.0-rc.1](<https://github.com/deepseek-ai/deepseek-harness/tree/9c2670d3bce5275e0d1610272958121af87787bb/packages/client/ui-sidebar>). The source baseline is the actual 0.3.0-rc.1 installed package, not a newer checkout. Type-only original slot contracts are referenced through the original package's public client export; no original implementation component is imported.
+Upstream: [DeepSeek Harness, packages/client/ui-sidebar at 0.3.0-rc.1](<https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-sidebar>). The source baseline is the actual 0.3.0-rc.1 installed package, not a newer checkout. Type-only original slot contracts are referenced through the original package's public client export; no original implementation component is imported.
 
 Adaptations: independent locale namespace; no `process.env` build metadata in browser code; package-owned bare snapshot model instead of the non-baseline client-store value import; fixed BrowserViewsFrame with public extension seats and active-only scroller broker; original shell declarations and controls remain. Styles retain the native shell geometry, theme roles, platform treatment and reduced-motion rules, with comments and unused version-badge rules removed. **WorkspaceBrowser, SessionNodeItem, picker, search and workspace controllers are not vendored.**
 
