@@ -93,9 +93,9 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **GWM** — the `gwm` shim and its PATH entry are removed, and the status route and
   skill provider are unregistered, so the integration leaves the skill catalog.
 - **RPX** — the authenticated discovery route unregisters and the tree immediately hides
-  RPX badges, dialogs and refresh controls. Pending browser reads are cancelled and any
-  embedded rpx frame is destroyed. rpx itself, its services and any page already open in
-  another tab are not stopped or modified.
+  RPX badges and dialogs, and the panel's refresh stops re-reading registrations. Pending
+  browser reads are cancelled and any embedded rpx frame is destroyed. rpx itself, its
+  services and any page already open in another tab are not stopped or modified.
 - **Phone side-panel gestures** — the swipe listener is removed (not just ignored) and
   both options below grey out. Nothing else changes: the frame's own top-corner openers,
   the drawer and the side card keep working exactly as before.
@@ -192,7 +192,9 @@ its main content is `AgentTreeView`, initially filtered to directories this task
 The upper-right **Open in the sidebar** action docks that same view. Both seats use
 one workspace-rooted `TreePanel`, not separate checkout cards or a recent-list forest.
 Its global search, refresh, original name/type/folders-first sorting, upload controls
-and folder creation remain available. Directory rows are compact single lines with
+and folder creation remain available; with RPX enabled that one refresh button also
+re-reads the RPX registrations decorating the rows, so the toolbar never carries two
+refresh icons. Directory rows are compact single lines with
 `@branch`, Git state, a `cwd` pill on the directory the Session's own shell stands in and
 compact agent-ownership chips (the existing Agent-marker switch hides the chips) immediately
 after the name; the original context menu retains file operations, external editors,

@@ -412,3 +412,32 @@ it('routes a failed owned open-with pin write to an explicit notice rather than 
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('lockFailed'))
   expect(updatePluginSettings).toHaveBeenCalledOnce()
 })
+
+it('routes the panel refresh into the RPX re-read instead of injecting a second refresh icon', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({ ok: true, status: 200, headers: new Headers(), json: async () => snapshot() }),
+  )
+  const retry = vi.fn()
+  const enabled = render(
+    <AgentTreeBody
+      {...fixture({
+        checkouts: [],
+        rpxView: { state: 'ready', reason: undefined, panelUrl: null, byPath: new Map() },
+        onRetryRpx: retry,
+      })}
+    />,
+  )
+  await waitFor(() => expect(typeof capture.props.onRefresh).toBe('function'))
+  // One control, two readers: the toolbar keeps the filter toggle only, and the
+  // RPX re-read rides the panel's own refresh button.
+  expect(screen.queryByRole('button', { name: /RpxRefresh/u })).toBeNull()
+  act(() => {
+    capture.props.onRefresh()
+  })
+  expect(retry).toHaveBeenCalledOnce()
+  enabled.unmount()
+  // Disabled RPX has nothing to re-read, so the panel's refresh stays its own.
+  render(<AgentTreeBody {...fixture({ rpxOptions: { enabled: false } })} />)
+  await waitFor(() => expect(capture.props.onRefresh).toBeUndefined())
+})

@@ -9,12 +9,7 @@
 import * as React from 'react'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'
-import {
-  Button,
-  IconClockOutlineRegular,
-  IconRefreshOutlineRegular,
-  Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconClockOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { VscSparkleCompact } from 'react-icons/vsc'
 import { IconButton } from './upstream/client/ui/index.ts'
 import { setTreeFilterEnabled, useTreeFilterEnabled } from './filter-pref.ts'
@@ -571,6 +566,10 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
         }
       : {}),
     ...(filter ? { filter } : {}),
+    // One refresh button, two readers: the panel's own refresh also re-reads the
+    // RPX registrations that decorate these rows, so the toolbar carries no second
+    // refresh icon. Disabled RPX has nothing to re-read, so it adds no hook.
+    ...(rpx.state === 'disabled' ? {} : { onRefresh: refreshRpx }),
     toolbarExtra: h(
       React.Fragment,
       null,
@@ -578,14 +577,6 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
       checkouts.length > 0 ? directoryNotice : null,
       props.directoryPicker && data.status === 'ready' && checkouts.length === 0
         ? h('span', { className: css.pickerHint, role: 'status' }, t('agentTreeFilterEmpty'))
-        : null,
-      rpx.state !== 'disabled' && props.directoryPicker === undefined
-        ? h(IconButton, {
-            icon: h(IconRefreshOutlineRegular, { size: 14 }),
-            label: t('agentTreeRpxRefresh'),
-            title: t('agentTreeRpxRefresh'),
-            onClick: refreshRpx,
-          })
         : null,
       rpx.reason === 'request-failed' && props.directoryPicker === undefined
         ? h('span', { role: 'status', className: css.rpxMuted }, t('agentTreeRpxReadFailed'))

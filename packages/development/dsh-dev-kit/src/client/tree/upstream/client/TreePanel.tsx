@@ -111,6 +111,8 @@ export function TreePanel(props: {
   filter?: (path: string, isDir: boolean) => boolean
   /** Extra control rendered inside the search row, before the built-in icons. */
   toolbarExtra?: ReactNode
+  /** Runs with the built-in refresh, so the caller re-reads its own data too. */
+  onRefresh?: () => void
   /** Extra node after a directory row's name (branch, status, …). */
   rowMeta?: (path: string, isDir: boolean, chainPaths?: readonly string[]) => ReactNode
   // dsh-lab:end panel-filter-prop
@@ -125,6 +127,9 @@ export function TreePanel(props: {
     rowMeta, // dsh-lab:panel-rowmeta-destructure
   } = props
   const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice
+  // dsh-lab:begin refresh-hook
+  const { onRefresh } = props
+  // dsh-lab:end refresh-hook
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<{ matches: string[]; dirs: string[]; truncated: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -297,7 +302,7 @@ export function TreePanel(props: {
         <IconButton
           label={t('refresh')}
           icon={<IconRefreshOutlineRegular size={14} />}
-          onClick={() => { setRefreshTick(tick => tick + 1) }}
+          onClick={() => { setRefreshTick(tick => tick + 1); onRefresh?.() }} // dsh-lab:refresh-hook
         />
         {/* Row order: the two keys are one choice (check mark), the
             folders-first switch is independent — the same two-group menu the

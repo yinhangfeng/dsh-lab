@@ -808,6 +808,34 @@ import { validPath } from '../../../directory-validation.ts'`,
   navigation?: import('../../../tree-action-navigation.ts').TreeActionNavigation
   service?: BetterSidebarService`,
   })),
+  // One refresh control, two readers: the panel's own refresh button also asks the
+  // caller to re-read what it decorates (the Agent tree's RPX markers), instead of
+  // the caller injecting a second, identically shaped refresh icon beside it.
+  {
+    id: 'panel-refresh-prop',
+    entry: 'client/TreePanel.tsx',
+    find: `  /** Extra control rendered inside the search row, before the built-in icons. */
+  toolbarExtra?: ReactNode`,
+    replace: `  /** Extra control rendered inside the search row, before the built-in icons. */
+  toolbarExtra?: ReactNode
+  /** Runs with the built-in refresh, so the caller re-reads its own data too. */
+  onRefresh?: () => void`,
+  },
+  {
+    id: 'panel-refresh-destructure',
+    entry: 'client/TreePanel.tsx',
+    find: `  const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice`,
+    replace: `  const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice
+  // dsh-lab:begin refresh-hook
+  const { onRefresh } = props
+  // dsh-lab:end refresh-hook`,
+  },
+  {
+    id: 'panel-refresh-hook',
+    entry: 'client/TreePanel.tsx',
+    find: `          onClick={() => { setRefreshTick(tick => tick + 1) }}`,
+    replace: `          onClick={() => { setRefreshTick(tick => tick + 1); onRefresh?.() }} // dsh-lab:refresh-hook`,
+  },
 ]
 
 /**
