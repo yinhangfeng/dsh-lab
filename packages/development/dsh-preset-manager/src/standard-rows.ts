@@ -77,7 +77,7 @@ export const STANDARD_ROWS: readonly PluginEntry[] = [
   { id: 'preset-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
   { id: 'preset-web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },
   { id: 'preset-present', name: '@deepseek-ai/dsh-tool-present' },
-  { id: 'preset-office', name: '@deepseek-ai/dsh-office-kit' },
+  { id: 'preset-office', name: '@deepseek-ai/dsh-tool-document' },
   { id: 'preset-plugin-tools', name: '@deepseek-ai/dsh-plugin-manager/tools' },
   { id: 'preset-plugin-market-tools', name: '@deepseek-ai/dsh-plugin-market/tools', disabled: true },
 ]

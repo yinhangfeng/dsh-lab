@@ -279,6 +279,33 @@ describe('persistent atomic preset state', () => {
       repository,
     )
   })
+  it('rewrites rows compiled under an older package vocabulary to the current one', () => {
+    const current = publishedVersion(id, spec)
+    const compiled = structuredClone(current.compiledDefinition)
+    if (!compiled) throw new Error('Missing compiled fixture')
+    for (const name of ['@deepseek-ai/dsh-tool-office', '@deepseek-ai/dsh-office-kit']) {
+      const stored = {
+        ...current,
+        compiledDefinition: parseCompiledDefinition({
+          ...compiled,
+          plugins: compiled.plugins.map((row) => (row.id === 'preset-office' ? { ...row, name } : row)),
+        }),
+      }
+      const migrated = validatePresetState({
+        ...emptyPresetState(),
+        versions: [{ ...stored, compiledHash: compiledDefinitionHash(stored.compiledDefinition) }],
+      })
+      const saved = migrated.versions[0]
+      if (!saved?.compiledDefinition || !saved.compiledHash) throw new Error('Missing migrated rows')
+      // The preset keeps its own rows; only the module name follows the current vocabulary, and
+      // the recomputed hash still verifies so the rewritten version stays loadable.
+      expect(leaf(saved.compiledDefinition.plugins, 'preset-office')?.name).toBe('@deepseek-ai/dsh-tool-document')
+      expect(saved.compiledHash).toBe(compiledDefinitionHash(saved.compiledDefinition))
+      expect(leaf(saved.compiledDefinition.plugins, 'preset-terminal')?.name).toBe(
+        leaf(compiled.plugins, 'preset-terminal')?.name,
+      )
+    }
+  })
   it('round-trips bound extra skills and rejects unsafe names', () => {
     const state = validatePresetState({
       ...emptyPresetState(),

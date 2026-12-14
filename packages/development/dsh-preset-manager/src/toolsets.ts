@@ -20,7 +20,7 @@ export const COMPONENT_PACKAGES = {
   todo: '@deepseek-ai/dsh-tool-todo',
   web: '@deepseek-ai/dsh-tool-web',
   present: '@deepseek-ai/dsh-tool-present',
-  office: '@deepseek-ai/dsh-office-kit',
+  office: '@deepseek-ai/dsh-tool-document',
   'plugin-tools': '@deepseek-ai/dsh-plugin-manager/tools',
   'plugin-market-tools': '@deepseek-ai/dsh-plugin-market/tools',
   'ptc-executor': '@deepseek-ai/dsh-tool-registry-ptc',
@@ -29,13 +29,18 @@ export type Component = keyof typeof COMPONENT_PACKAGES
 /**
  * Package names a compiled preset may carry for one component besides the current one.
  *
- * `0.3.0` replaced `dsh-tool-office` with `dsh-office-kit` and `dsh-tool-executor-ptc` with
+ * `0.3.0` renamed the Office tools to `dsh-tool-document` and the PTC executor to
  * `dsh-tool-registry-ptc`. Presets compiled against the older Host keep the older names, and
  * refusing them would invalidate every preset a user already imported — so a compiled row is
  * read by either name while new compilations emit the current one.
+ *
+ * `dsh-office-kit` is here because one release compiled `preset-office` to it. That package is
+ * the Host's own `officeKit` provider, mounted by every profile composition, so a preset that
+ * mounts it again fails with `service "officeKit" has been registered`. It stays readable only so
+ * the stored row can be rewritten to the current consumer row instead of becoming unreadable.
  */
 export const LEGACY_COMPONENT_PACKAGES: Partial<Record<Component, readonly string[]>> = {
-  office: ['@deepseek-ai/dsh-tool-office'],
+  office: ['@deepseek-ai/dsh-tool-office', '@deepseek-ai/dsh-office-kit'],
   'ptc-executor': ['@deepseek-ai/dsh-tool-executor-ptc'],
 }
 

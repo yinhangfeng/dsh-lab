@@ -14,9 +14,13 @@ describe('controlled toolsets', () => {
       '@deepseek-ai/dsh-compaction-basic',
       '@deepseek-ai/dsh-tool-subagent',
       '@deepseek-ai/dsh-tool-workflow',
-      '@deepseek-ai/dsh-office-kit',
+      '@deepseek-ai/dsh-tool-document',
     ])
       expect(leaves.some((row) => row.name === name && !row.disabled)).toBe(true)
+    // The Office row is the consumer the Host's own standard preset mounts. `dsh-office-kit` is
+    // the provider every profile composition already registers, so a preset that mounts it a
+    // second time fails with `service "officeKit" has been registered`.
+    expect(leaves.some((row) => row.name === '@deepseek-ai/dsh-office-kit')).toBe(false)
     // No sandbox or code-execution escape hatches ride along with it.
     expect(leaves.some((tool) => /sandbox|code-runner/.test(tool.name))).toBe(false)
     expect(JSON.stringify(tools)).not.toMatch(/__jsExpr|!!js/)

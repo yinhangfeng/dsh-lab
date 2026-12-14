@@ -16,8 +16,15 @@ import {
   text,
 } from './preset-definition.js'
 import type { PresetProvenance, PresetSpec, ToolsetVariants } from './preset-definition.js'
-import { exactKeys, leafConfig, plainObject, TOOLSET_BASELINE } from './toolsets.js'
-import type { CompiledPresetDefinition } from './toolsets.js'
+import {
+  COMPONENT_PACKAGES,
+  componentPackageNames,
+  exactKeys,
+  leafConfig,
+  plainObject,
+  TOOLSET_BASELINE,
+} from './toolsets.js'
+import type { CompiledPresetDefinition, Component, LeafEntry } from './toolsets.js'
 
 export interface LocalPreset {
   id: string
@@ -341,7 +348,7 @@ export function validatePresetState(value: unknown): PresetState {
     throw new Error('Duplicate preset state identity')
   if (selectedRepositoryIds.some((id) => !imports.some((item) => item.runtimeId === id)))
     throw new Error('Selection missing import identity')
-  return {
+  return migrateComponentRows({
     schemaVersion: 2,
     revision: object.revision,
     selectedRepositoryIds,
@@ -349,6 +356,44 @@ export function validatePresetState(value: unknown): PresetState {
     lastGood,
     localPresets,
     versions,
+  })
+}
+
+/**
+ * Re-emit stored rows under the package the current Host ships for that component.
+ *
+ * A version keeps the config it was compiled with; only the module name follows the vocabulary,
+ * and only for a row that names a predecessor of the current package. Without this an imported
+ * preset keeps a row the Host can no longer mount — `dsh-tool-office` has no `0.3.0` release, and
+ * `dsh-office-kit` is the profile's own provider, so mounting it from a preset collides with the
+ * service the Host already registered.
+ * @param state - the validated state whose compiled rows may predate the current vocabulary
+ * @returns the same state with those rows rewritten and their hashes recomputed
+ */
+function migrateComponentRows(state: PresetState): PresetState {
+  const upgrade = (version: PublishedVersion): PublishedVersion => {
+    const compiled = version.compiledDefinition
+    if (!compiled) return version
+    let changed = false
+    const rename = (row: LeafEntry): LeafEntry => {
+      const component = row.id.startsWith('preset-') ? row.id.slice('preset-'.length) : ''
+      if (!Object.hasOwn(COMPONENT_PACKAGES, component)) return row
+      const current = COMPONENT_PACKAGES[component as Component]
+      if (row.name === current || !componentPackageNames(component as Component).includes(row.name)) return row
+      changed = true
+      return { ...row, name: current }
+    }
+    const plugins = compiled.plugins.map((row) =>
+      'group' in row ? { ...row, config: row.config.map(rename) } : rename(row),
+    )
+    if (!changed) return version
+    const next: CompiledPresetDefinition = { ...compiled, plugins }
+    return { ...version, compiledDefinition: next, compiledHash: compiledDefinitionHash(next) }
+  }
+  return {
+    ...state,
+    lastGood: Object.fromEntries(Object.entries(state.lastGood).map(([key, value]) => [key, upgrade(value)])),
+    versions: state.versions.map(upgrade),
   }
 }
 
