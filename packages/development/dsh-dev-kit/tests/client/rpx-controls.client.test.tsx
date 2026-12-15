@@ -53,6 +53,7 @@ import * as controlsApi from '../../src/client/tree/rpx-controls.tsx'
 import { RpxBadge, RpxPanel, rpxScopeKey, useRpxAppearance, useRpxView } from '../../src/client/tree/rpx-controls.tsx'
 import { AgentTreeBody } from '../../src/client/tree/agent-tree.tsx'
 import { indexRpxSummary, type RpxDirectoryView, type RpxView } from '../../src/client/tree/rpx-summary.ts'
+import { requestRpxShortcut, selectRpxProject } from '../../src/client/tree/rpx-target.ts'
 
 const UID = 'a'.repeat(32)
 const directory: RpxDirectoryView = {
@@ -276,7 +277,7 @@ it('shows no chevron when a single directory has nothing to switch to', async ()
 it('switches between every project of the session and destroys the previous frame', async () => {
   const second = { ...directory, path: '/workspace/other', configPath: '/workspace/other/rpx.config.ts' }
   serveSummary([directory, second])
-  const view = await renderPanel()
+  const view = await renderPanel({ sessionId: 'project-switcher' })
   const first = frame()
   expect(new URL(first.src).searchParams.get('path')).toBe(directory.configPath)
   const selector = screen.getByRole('button', { name: 'agentTreeRpxConfigSelect' })
@@ -286,6 +287,50 @@ it('switches between every project of the session and destroys the previous fram
   expect(first.isConnected).toBe(false)
   view.unmount()
   expect(document.querySelector('iframe')).toBeNull()
+})
+
+it('revalidates the summary to open a newly configured target in an already visible panel', async () => {
+  const sessionId = 'mounted-shortcut'
+  const newProject = { ...directory, path: '/workspace/new', configPath: '/workspace/new/rpx.config.ts' }
+  const fetch = serveSummary()
+  await renderPanel({ sessionId })
+  const previous = frame()
+  const fresh = Promise.withResolvers<{ ok: boolean; json: () => Promise<unknown> }>()
+  fetch.mockReturnValueOnce(fresh.promise)
+  act(() => requestRpxShortcut(sessionId, newProject.configPath))
+  expect(previous.isConnected).toBe(false)
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  await act(async () => fresh.resolve({ ok: true, json: async () => summary([directory, newProject]) }))
+  expect(new URL(frame().src).searchParams.get('path')).toBe(newProject.configPath)
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('does not substitute another project when the shortcut target disappears before panel load', async () => {
+  const sessionId = 'missing-shortcut-target'
+  requestRpxShortcut(sessionId, '/workspace/missing/rpx.config.ts')
+  serveSummary()
+  render(<RpxPanel sessionId={sessionId} t={t} />)
+  const selector = await screen.findByRole('button', { name: 'agentTreeRpxConfigSelect' })
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  expect(screen.getByRole('status').textContent).toBe('agentTreeRpxConfigPathUnavailable')
+  fireEvent.click(selector)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'app' }))
+  await waitFor(() => expect(new URL(frame().src).searchParams.get('path')).toBe(directory.configPath))
+})
+
+it('falls back on ordinary opens, including after a strict shortcut visit has ended', async () => {
+  const sessionId = 'ordinary-fallback'
+  const missing = '/workspace/missing/rpx.config.ts'
+  selectRpxProject(sessionId, missing)
+  serveSummary()
+  const view = await renderPanel({ sessionId })
+  expect(new URL(frame().src).searchParams.get('path')).toBe(directory.configPath)
+  act(() => requestRpxShortcut(sessionId, missing))
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('agentTreeRpxConfigPathUnavailable'))
+  expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
+  view.unmount()
+  await renderPanel({ sessionId })
+  expect(new URL(frame().src).searchParams.get('path')).toBe(directory.configPath)
 })
 
 it('destroys the frame when RPX is disabled, the management URL is unsafe or no config path is verified', async () => {

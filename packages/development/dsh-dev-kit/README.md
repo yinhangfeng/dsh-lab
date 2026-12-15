@@ -262,6 +262,17 @@ root never claims a repository, so the strip shows nothing rather than a bucket.
 nothing until both its snapshot and its pin have arrived, so the leading row never changes after
 first paint.
 
+Right-click the composer strip (or focus it and press `Shift+F10`) for shortcuts on the
+checkout it displays. The regular click still opens Task directories. The shortcuts reuse
+Terminal and code-server, and copy the absolute path, workspace-relative path or branch name
+when available. `RPX services` reads the Session's RPX summary on selection, without opening
+or warming the directory tree. The RPX sidebar re-reads the summary on this shortcut even
+when already open. That visit requires the exact requested project: if it disappeared, the
+panel reports it rather than loading a different project. Ordinary RPX opens still fall back
+to the first available project if the saved one is gone. The shortcut needs the RPX sidebar tab
+and respects both feature switches. Changing Session or displayed directory closes the menu
+and cancels pending work without replacing the trigger. File mutations remain in the tree.
+
 The pin is user state, not derived activity: it is stored per Session in the `dev_kit_directory_lock`
 KV record and served by the owner-only `/dev-kit/api/directory-lock` route (GET reads, POST sets or
 clears). It never changes because an Agent moved. Saved pins and the composer leading rule

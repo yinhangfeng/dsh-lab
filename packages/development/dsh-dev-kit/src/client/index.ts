@@ -48,6 +48,7 @@ import {
 } from './directory-model.ts'
 import { currentDirectorySummary, fitAgentMarkers, gitIndicators, gitStatusTitle } from './markers.ts'
 import { DirectoryStrip } from './directory-strip.tsx'
+import { createDirectoryStripActions } from './directory-strip-actions.ts'
 import { createRepositoryIndexStore } from './repositories-store.ts'
 import { createRepositoryReferencesStore } from './repository-references-store.ts'
 import { referenceInsertionText } from './repository-model.ts'
@@ -156,6 +157,7 @@ export function createClientPlugin() {
     'layout',
     'configForms',
     'uiWorkspace',
+    'uiSession',
     'sessions',
     'contextMenus',
     'sidebarRight',
@@ -205,12 +207,13 @@ export function createClientPlugin() {
     const layout = ctx.get?.('layout') ?? ctx.layout
     const mounted = sidebar?.mounted as TreeNavigationCapabilities['mounted']
     const workspace = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
+    const reveal = () => {
+      if (sidebar?.isExpanded?.() === false) sidebar.toggleExpanded()
+    }
     const treeNavigation = createTreeNavigation({
       registry: () => betterSidebarOf(ctx) as ReturnType<TreeNavigationCapabilities['registry']>,
       ...(mounted ? { mounted } : {}),
-      reveal: () => {
-        if (sidebar?.isExpanded?.() === false) sidebar.toggleExpanded()
-      },
+      reveal,
       afterRender: (callback: () => void) => {
         let frame = window.requestAnimationFrame(() => {
           frame = window.requestAnimationFrame(callback)
@@ -236,6 +239,24 @@ export function createClientPlugin() {
       repositoryPanelState = createRepositoryPanelState(),
       repositoryIndexStore = createRepositoryIndexStore(),
       repositoryReferencesStore = createRepositoryReferencesStore()
+    let rpxSidebar: unknown
+    const stripActions = createDirectoryStripActions(
+      launchers,
+      {
+        sidebar: () => rpxSidebar,
+        prepare: treeNavigation.prepare,
+        notify: (message) => ctx.contextMenus?.notify(message),
+        closeHostMenu: () => ctx.contextMenus?.close(),
+        onHostMenuOpen: (close) => {
+          const active = ctx.contextMenus?.active
+          return active?.subscribe(() => {
+            if (active.getSnapshot()) close()
+          })
+        },
+        mainSession: () => ctx.get?.('uiSession')?.adapter.current.getSnapshot().key,
+      },
+      t,
+    )
     const commandLibrary = createCommandLibrary(
       () => hostUrl('dev-kit/api/commands'),
       (...args: Parameters<typeof window.fetch>) => window.fetch(...args),
@@ -321,12 +342,10 @@ export function createClientPlugin() {
         'dev-kit: agent file tree preload',
       )
     })
-    // The tree's row actions need the launchers, which only this bundle holds.
-    // `betterSidebar` is a declared dependency, not a one-shot read: on a Host where
-    // its service arrives after this plugin, an undeclared read left the actions
-    // silently unregistered for the life of the page.
+    // Both menu seats share this optional registry. A Host can add or withdraw it live.
     ctx.inject(['locale', 'betterSidebar'], (scope) => {
       scope.effect(() => {
+        rpxSidebar = betterSidebarOf(scope)
         let release: (() => void) | undefined
         const sync = (): void => {
           const snapshot = form?.getSnapshot()
@@ -360,6 +379,7 @@ export function createClientPlugin() {
         sync()
         const unsubscribe = form?.subscribe?.(sync)
         return () => {
+          rpxSidebar = undefined
           unsubscribe?.()
           release?.()
         }
@@ -437,6 +457,7 @@ export function createClientPlugin() {
                   store: lease.store,
                   lockStore: lockLease.store,
                   surfaceState,
+                  actions: stripActions,
                   t,
                   sessionId: props.sessionId,
                   visible: ownerVisible(props),
@@ -454,15 +475,20 @@ export function createClientPlugin() {
           const blank = props.useSession((session) => session.blank)
           if (blank) return null
           return narrow
-            ? h(DirectoryStrip, {
-                store: lease.store,
-                lockStore: lockLease.store,
-                surfaceState,
-                t,
-                sessionId: props.sessionId,
-                visible: ownerVisible(props),
+            ? h(MenuLocation, {
                 form,
-                layout: 'row',
+                location: 'composer',
+                children: h(DirectoryStrip, {
+                  store: lease.store,
+                  lockStore: lockLease.store,
+                  surfaceState,
+                  actions: stripActions,
+                  t,
+                  sessionId: props.sessionId,
+                  visible: ownerVisible(props),
+                  form,
+                  layout: 'row',
+                }),
               })
             : null
         },

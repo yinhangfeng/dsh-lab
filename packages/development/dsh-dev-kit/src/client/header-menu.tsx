@@ -170,37 +170,12 @@ export function folderCapability(better: unknown): better is BetterSidebar {
   )
 }
 
-/**
- * Put the terminal and code-server actions in the file tree's row menu.
- *
- * They belong in the menu — they act on a directory — and the launchers live in
- * this bundle, so the registration happens here: a second launcher built inside
- * the tree's own bundle would re-register the same locale namespace and throw.
- * Only the new-browser-tab leaf stays synchronous for its `window.open` gesture;
- * sidebar actions preserve their actual result after instance-owned preparation.
- */
-export function registerTreeFileActions(
-  ctx: Context,
-  launchers: LauncherState,
-  t: Translate,
-  /** The branch of the checkout containing a directory, for the copy action. */
-  branchOf?: (sessionId: string, path: string) => string | null | undefined,
-): (() => void) | undefined {
-  const better = ctx.get?.('betterSidebar') as
-    | {
-        registerFileAction?(descriptor: {
-          id: string
-          label: string | (() => string)
-          icon?: unknown
-          order?: number
-          dirs?: boolean
-          run: (row: TreeActionRow) => unknown
-        }): () => void
-      }
-    | undefined
-  if (!better || typeof better.registerFileAction !== 'function') return undefined
-  const dirOf = (row: { path: string; isDir: boolean }): string =>
-    row.isDir ? row.path : row.path.replace(/[\\/][^\\/]*$/, '')
+function dirOf(row: { path: string; isDir: boolean }): string {
+  return row.isDir ? row.path : row.path.replace(/[\\/][^\\/]*$/, '')
+}
+
+/** Both directory menus launch through the same capabilities and failure handling. */
+export function createDirectoryLaunchActions(launchers: LauncherState, t: Translate) {
   const fail = (_row: TreeActionRow, reason: string | undefined): never => {
     throw new Error(actionMessage(reason, t))
   }
@@ -258,6 +233,55 @@ export function registerTreeFileActions(
     if (typeof ready === 'boolean') return ready ? launch() : fail(row, 'cancelled')
     return ready.then((ok) => (ok ? launch() : fail(row, 'cancelled')))
   }
+  return { terminal, openCodeServer }
+}
+
+/** Open (or refocus) the existing per-Session RPX tab. */
+export function rpxTabCapability(better: unknown): better is Pick<BetterSidebar, 'openTab'> {
+  return (
+    record(better) &&
+    typeof better.getTab === 'function' &&
+    typeof better.openTab === 'function' &&
+    !!better.getTab(RPX_TAB_ID) &&
+    (typeof better.isTabEnabled !== 'function' || better.isTabEnabled(RPX_TAB_ID) !== false)
+  )
+}
+
+export function openRpxTab(better: unknown, sessionId: string, configPath: string | null): boolean {
+  try {
+    if (!rpxTabCapability(better)) return false
+    better.openTab({ type: RPX_TAB_ID, path: configPath ?? '', id: RPX_TAB_ID, meta: { dir: true } }, { sessionId })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Register tree row actions in the bundle that owns the shared launchers. */
+export function registerTreeFileActions(
+  ctx: Context,
+  launchers: LauncherState,
+  t: Translate,
+  /** The branch of the checkout containing a directory, for the copy action. */
+  branchOf?: (sessionId: string, path: string) => string | null | undefined,
+): (() => void) | undefined {
+  const better = ctx.get?.('betterSidebar') as
+    | {
+        registerFileAction?(descriptor: {
+          id: string
+          label: string | (() => string)
+          icon?: unknown
+          order?: number
+          dirs?: boolean
+          run: (row: TreeActionRow) => unknown
+        }): () => void
+      }
+    | undefined
+  if (!better || typeof better.registerFileAction !== 'function') return undefined
+  const { terminal, openCodeServer } = createDirectoryLaunchActions(launchers, t)
+  const fail = (_row: TreeActionRow, reason: string | undefined): never => {
+    throw new Error(actionMessage(reason, t))
+  }
   const copyBranch = async (row: TreeActionRow): Promise<void> => {
     if (row.sessionId === undefined) return fail(row, 'cancelled')
     const branch = branchOf?.(row.sessionId, dirOf(row))
@@ -279,18 +303,11 @@ export function registerTreeFileActions(
   const openRpx = (row: TreeActionRow) => {
     const sessionId = row.sessionId
     if (sessionId === undefined) return fail(row, 'cancelled')
-    const tabs = better as unknown as BetterSidebar
-    if (!tabs.getTab?.(RPX_TAB_ID) || tabs.isTabEnabled?.(RPX_TAB_ID) === false) return fail(row, 'sidebar-unavailable')
-    const directory = dirOf(row)
-    const entry = rpxDirectoryOf(sessionId, directory)
+    const entry = rpxDirectoryOf(sessionId, dirOf(row))
     if (entry === undefined) return fail(row, 'rpx-missing')
     const configPath = rpxConfigPath(entry)
+    if (!openRpxTab(better, sessionId, configPath)) return fail(row, 'sidebar-unavailable')
     if (configPath !== null) selectRpxProject(sessionId, configPath)
-    try {
-      tabs.openTab({ type: RPX_TAB_ID, path: configPath ?? '', id: RPX_TAB_ID, meta: { dir: true } }, { sessionId })
-    } catch {
-      return fail(row, 'sidebar-unavailable')
-    }
   }
   const releases = [
     better.registerFileAction({

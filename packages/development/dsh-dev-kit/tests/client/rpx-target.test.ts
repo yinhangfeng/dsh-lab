@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   rpxDirectoryOf,
   rpxHasDirectory,
   rpxSelectedProject,
   rememberRpxDirectories,
+  requestRpxShortcut,
   selectRpxProject,
 } from '../../src/client/tree/rpx-target.ts'
 import type { RpxDirectoryView } from '../../src/client/tree/rpx-summary.ts'
@@ -46,5 +47,32 @@ describe('rpx-target', () => {
     selectRpxProject('session', configPath)
     expect(rpxSelectedProject('session')).toBe(configPath)
     expect(rpxSelectedProject('another')).toBeUndefined()
+  })
+
+  it('notifies a mounted panel when the independent composer chunk selects a project', async () => {
+    const session = 'two-chunks'
+    vi.resetModules()
+    const panel = await import('../../src/client/tree/rpx-target.ts')
+    expect(panel.selectRpxProject).not.toBe(selectRpxProject)
+    const changed = vi.fn()
+    const unsubscribe = panel.subscribeRpxProject(changed)
+    try {
+      const configPath = '/workspace/app/rpx.config.ts'
+      requestRpxShortcut(session, configPath)
+      const first = panel.rpxPendingShortcut(session)!
+      expect(first.configPath).toBe(configPath)
+      expect(panel.rpxSelectedProject(session)).toBe(configPath)
+      requestRpxShortcut(session, configPath)
+      const latest = panel.rpxPendingShortcut(session)!
+      expect(latest).not.toBe(first)
+      panel.consumeRpxShortcut(session, first)
+      expect(panel.rpxPendingShortcut(session)).toBe(latest)
+      panel.consumeRpxShortcut(session, latest)
+      expect(panel.rpxPendingShortcut(session)).toBeUndefined()
+      expect(panel.rpxSelectedProject(session)).toBe(configPath)
+      expect(changed).toHaveBeenCalledTimes(3)
+    } finally {
+      unsubscribe()
+    }
   })
 })

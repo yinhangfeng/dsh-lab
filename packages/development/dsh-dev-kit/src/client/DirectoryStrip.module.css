@@ -24,6 +24,10 @@
 .stripRow .stripButton.stripButton {
   height: 24px;
 }
+.menuAnchor.menuAnchor {
+  /* The empty portal anchor must not take up space even while the menu is closed. */
+  position: fixed;
+}
 .stripButton.stripButton {
   display: inline-flex;
   align-items: center;

@@ -10,7 +10,15 @@ import {
   type RpxView,
   type RpxViewOptions,
 } from './rpx-summary.ts'
-import { rememberRpxDirectories, rpxSelectedProject, selectRpxProject, subscribeRpxProject } from './rpx-target.ts'
+import {
+  consumeRpxShortcut,
+  rememberRpxDirectories,
+  rpxPendingShortcut,
+  rpxSelectedProject,
+  selectRpxProject,
+  subscribeRpxProject,
+  type RpxShortcutRequest,
+} from './rpx-target.ts'
 import css from './agent-tree.module.css'
 
 /** RPX 品牌字标：三字母转轮廓，缩放时不依赖系统字体；favicon 复用同一字形。 */
@@ -50,10 +58,16 @@ export function rpxScopeKey(sessionId: string, options?: RpxViewOptions): string
 const RPX_READ_RETRIES = 2
 const RPX_READ_RETRY_MS = 1500
 
-export function useRpxView(sessionId: string, visible: boolean, options?: RpxViewOptions, attempt = 0): RpxView {
+export function useRpxView(
+  sessionId: string,
+  visible: boolean,
+  options?: RpxViewOptions,
+  attempt = 0,
+  shortcut?: RpxShortcutRequest,
+): RpxView {
   const enabled = options?.enabled !== false
   const scopeKey = rpxScopeKey(sessionId, options)
-  const scope = React.useMemo(() => ({ scopeKey }), [scopeKey, visible, enabled, attempt])
+  const scope = React.useMemo(() => ({ scopeKey }), [scopeKey, visible, enabled, attempt, shortcut])
   const [result, setResult] = React.useState<{ scope: typeof scope; view: RpxView }>()
   React.useEffect(() => {
     if (!visible || !enabled) return
@@ -287,13 +301,30 @@ export function RpxPanel(props: {
   // embedded page remounts, so the panel never shows two competing refresh buttons.
   const [attempt, setAttempt] = React.useState(0)
   const refresh = props.onRetry ?? (() => setAttempt((value) => value + 1))
-  const view = useRpxView(sessionId, visible, props.options, attempt)
   const appearance = useRpxAppearance(props.ctx)
   const stored = React.useSyncExternalStore(
     subscribeRpxProject,
     () => rpxSelectedProject(sessionId),
     () => undefined,
   )
+  const pendingShortcut = React.useSyncExternalStore(
+    subscribeRpxProject,
+    () => rpxPendingShortcut(sessionId),
+    () => undefined,
+  )
+  const [held, setHeld] = React.useState<{ sessionId: string; request: RpxShortcutRequest }>()
+  const shortcut = visible
+    ? (pendingShortcut ??
+      (held?.sessionId === sessionId && held.request.configPath === stored ? held.request : undefined))
+    : undefined
+  React.useLayoutEffect(() => {
+    if (!visible) setHeld(undefined)
+    else if (pendingShortcut) {
+      setHeld({ sessionId, request: pendingShortcut })
+      consumeRpxShortcut(sessionId, pendingShortcut)
+    } else if (held && (held.sessionId !== sessionId || held.request.configPath !== stored)) setHeld(undefined)
+  }, [visible, sessionId, pendingShortcut, held, stored])
+  const view = useRpxView(sessionId, visible, props.options, attempt, shortcut)
   const configs = React.useMemo(
     () =>
       [...view.byPath.values()].flatMap((directory) => {
@@ -304,27 +335,33 @@ export function RpxPanel(props: {
   )
   const optionsKey = JSON.stringify(configs.map(([path]) => path))
   const [menuOpen, setMenuOpen] = React.useState(false)
-  const selected =
-    stored !== undefined && configs.some(([path]) => path === stored) ? stored : (configs[0]?.[0] ?? null)
+  const selected = shortcut?.configPath ?? configs.find(([path]) => path === stored)?.[0] ?? configs[0]?.[0] ?? null
+  const current = configs.find(([path]) => path === selected)?.[1]
   const panelUrl = safeRpxUrl(view.panelUrl)
+  // A requested project that disappeared between discovery and panel load is not a
+  // reason to load a different project's controls. Leave its selector available.
   const src =
-    view.state === 'disabled' || !visible ? null : configUrl(panelUrl, selected, appearance.theme, appearance.locale)
+    view.state !== 'ready' || !visible || !current
+      ? null
+      : configUrl(panelUrl, selected, appearance.theme, appearance.locale)
   const empty =
     view.state === 'disabled'
       ? 'agentTreeRpxDisabled'
-      : panelUrl === null
-        ? 'agentTreeRpxPanelUnavailable'
+      : view.reason === 'loading'
+        ? 'agentTreeRpxLoading'
         : view.state === 'unavailable'
           ? 'agentTreeRpxReadFailed'
-          : 'agentTreeRpxConfigPathUnavailable'
-  const current = configs.find(([path]) => path === selected)?.[1].path ?? ''
+          : panelUrl === null
+            ? 'agentTreeRpxPanelUnavailable'
+            : 'agentTreeRpxConfigPathUnavailable'
+  const currentLabel = current ? projectLabel(current.path) : t('agentTreeRpxConfigSelect')
   return h(
     'div',
     { className: css.rpxPanel, 'data-dev-kit': 'rpx-panel' },
     h(
       'div',
       { className: css.rpxPanelHeader },
-      src !== null && configs.length > 1
+      visible && view.state === 'ready' && panelUrl !== null && configs.length > 0 && (!current || configs.length > 1)
         ? h(Menu, {
             key: optionsKey,
             open: menuOpen,
@@ -344,7 +381,7 @@ export function RpxPanel(props: {
                 'aria-expanded': menuOpen,
                 onClick: () => setMenuOpen((value) => !value),
               },
-              h('span', { className: css.rpxSelectLabel, title: current }, projectLabel(current)),
+              h('span', { className: css.rpxSelectLabel, title: current?.path }, currentLabel),
               h(IconChevronDownOutlineRegular, {
                 size: 14,
                 className: menuOpen ? `${css.rpxSelectChevron} ${css.rpxSelectChevronOpen}` : css.rpxSelectChevron,
@@ -352,12 +389,13 @@ export function RpxPanel(props: {
             ),
             items: configs.map(([path, directory]) => ({ id: path, label: projectLabel(directory.path) })),
             onSelect: (path: string) => {
+              setHeld(undefined)
               selectRpxProject(sessionId, path)
               setMenuOpen(false)
             },
             onClose: () => setMenuOpen(false),
           })
-        : h('span', { className: css.rpxPanelProject, title: current }, projectLabel(current)),
+        : h('span', { className: css.rpxPanelProject, title: current?.path }, currentLabel),
       h(
         'span',
         { className: css.rpxPanelActions },

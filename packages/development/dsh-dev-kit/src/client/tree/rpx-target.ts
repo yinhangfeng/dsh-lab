@@ -8,9 +8,27 @@
 
 import type { RpxDirectoryView } from './rpx-summary.ts'
 
+export interface RpxShortcutRequest {
+  readonly configPath: string
+}
+
 const STORAGE_PREFIX = 'dev-kit.rpx.project.'
-const listeners = new Set<() => void>()
-const selected = new Map<string, string>()
+// The composer and the already-mounted RPX tab run in separate client chunks.
+// Keep live notification and selection together, not just the persisted path.
+const projectScope = globalThis as typeof globalThis & {
+  __devKitRpxProjects?: {
+    listeners: Set<() => void>
+    selected: Map<string, string>
+    shortcuts?: Map<string, RpxShortcutRequest>
+  }
+}
+const projects = (projectScope.__devKitRpxProjects ??= { listeners: new Set(), selected: new Map() })
+const { listeners, selected } = projects
+const shortcuts = (projects.shortcuts ??= new Map())
+
+function publishSelection(): void {
+  for (const listener of listeners) listener()
+}
 
 function storageKey(sessionId: string): string {
   return `${STORAGE_PREFIX}${sessionId}`
@@ -37,11 +55,33 @@ export function rpxSelectedProject(sessionId: string): string | undefined {
   return selected.get(sessionId) ?? readStored(sessionId)
 }
 
-/** 选定项目并通知已挂载的 tab。 */
-export function selectRpxProject(sessionId: string, configPath: string): void {
+function saveSelection(sessionId: string, configPath: string): void {
   selected.set(sessionId, configPath)
   writeStored(sessionId, configPath)
-  for (const listener of listeners) listener()
+  publishSelection()
+}
+
+/** 选定项目并通知已挂载的 tab。 */
+export function selectRpxProject(sessionId: string, configPath: string): void {
+  shortcuts.delete(sessionId)
+  saveSelection(sessionId, configPath)
+}
+
+/** A fresh identity forces a new read even when opening the same path again. */
+export function requestRpxShortcut(sessionId: string, configPath: string): void {
+  shortcuts.set(sessionId, { configPath })
+  saveSelection(sessionId, configPath)
+}
+
+export function rpxPendingShortcut(sessionId: string): RpxShortcutRequest | undefined {
+  return shortcuts.get(sessionId)
+}
+
+/** Strict selection belongs to the panel consuming this request, not to future ordinary opens. */
+export function consumeRpxShortcut(sessionId: string, request: RpxShortcutRequest): void {
+  if (shortcuts.get(sessionId) !== request) return
+  shortcuts.delete(sessionId)
+  publishSelection()
 }
 
 /**
