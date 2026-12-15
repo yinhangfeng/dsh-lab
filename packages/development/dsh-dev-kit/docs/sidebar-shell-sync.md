@@ -11,8 +11,8 @@ That copy does not update itself. **A DSH upgrade is a manual sync.**
 | Field | Value |
 | --- | --- |
 | Upstream package | `@deepseek-ai/dsh-client-ui-sidebar` |
-| Baseline version | `0.3.0-rc.1` |
-| Upstream source | <https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-sidebar> |
+| Baseline version | `0.3.0-rc.2` |
+| Upstream source | [`@deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.2`](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-sidebar/v/0.3.0-rc.2); the vendored upstream files are byte-identical to the [rc.1 source](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-sidebar). |
 | Local copy | `src/client/sidebar-shell/` |
 | Declared requirement | `engines.dsh` and the `@deepseek-ai/*` peer range in `package.json` |
 | Licence | MIT, attribution in `THIRD-PARTY-NOTICES.md` |

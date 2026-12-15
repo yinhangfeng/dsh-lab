@@ -13,7 +13,7 @@ const { parseArguments, validateHostManifest, validateCandidateManifest } = (awa
   validateHostManifest(manifest: unknown): string
   validateCandidateManifest(manifest: unknown, host: unknown, peers: Record<string, unknown>): void
 }
-const versions = ['0.3.0-rc.1']
+const versions = ['0.3.0-rc.1', '0.3.0-rc.2']
 const union = versions.join(' || ')
 const peerNames = [
   '@deepseek-ai/cordis',
@@ -90,7 +90,7 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
     expect(validateHostManifest(f.host)).toBe(version)
     expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).not.toThrow()
   })
-  it.each(['0.3.0-rc.2', '0.3.0-alpha.1', '0.3.0', '^0.3.0-rc.1', 'v0.3.0-rc.1', undefined])(
+  it.each(['0.3.0-rc.3', '0.3.0-alpha.1', '0.3.0', '^0.3.0-rc.1', 'v0.3.0-rc.1', undefined])(
     'rejects unqualified/nonexact Host %s',
     (version) => {
       expect(() => validateHostManifest({ name: '@deepseek-ai/dsh', version })).toThrow('exact')

@@ -11,7 +11,7 @@ const SELF = fileURLToPath(import.meta.url)
 const PACKAGE = '@vuact/dsh-dev-kit'
 // Host releases a built tarball may be qualified against. Alpha joins the list only after the
 // packages declare it; the check stays exact — no range, no exemption.
-const HOST_VERSIONS = ['0.3.0-rc.1']
+const HOST_VERSIONS = ['0.3.0-rc.1', '0.3.0-rc.2']
 const REQUIRED_PEERS = [
   '@deepseek-ai/cordis',
   ...[
