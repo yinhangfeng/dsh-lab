@@ -1,7 +1,10 @@
 import * as React from 'react'
-import { Button, IconChevronDownOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'
+import { DirectorySwitcher } from '../directory-switcher.tsx'
+import { pathKey } from '../directory-model.ts'
+import type { AgentTreeView } from './index.ts'
 import {
   readRpxSummary,
   rpxConfigPath,
@@ -280,13 +283,7 @@ function RpxFrame(props: { src: string; t: Translate }) {
   )
 }
 
-/** A worktree name is the readable handle; the full path stays in the tooltip/title. */
-function projectLabel(path: string): string {
-  const parts = path.split('/').filter(Boolean)
-  return parts[parts.length - 1] ?? path
-}
-
-/** Right-sidebar panel: project switcher plus one RPX-owned configuration frame. */
+/** Right-sidebar panel: the shared directory switcher plus one RPX-owned configuration frame. */
 export function RpxPanel(props: {
   sessionId: string
   ctx?: unknown
@@ -294,6 +291,9 @@ export function RpxPanel(props: {
   options?: RpxViewOptions
   visible?: boolean
   onRetry?: () => void
+  /** The explorer the shared picker mounts; absent when that module is switched off. */
+  TreeView?: typeof AgentTreeView | undefined
+  treeContext?: unknown
 }) {
   const { t, sessionId } = props
   const visible = props.visible !== false
@@ -333,13 +333,11 @@ export function RpxPanel(props: {
       }),
     [view.byPath],
   )
-  const optionsKey = JSON.stringify(configs.map(([path]) => path))
-  const [menuOpen, setMenuOpen] = React.useState(false)
   const selected = shortcut?.configPath ?? configs.find(([path]) => path === stored)?.[0] ?? configs[0]?.[0] ?? null
   const current = configs.find(([path]) => path === selected)?.[1]
   const panelUrl = safeRpxUrl(view.panelUrl)
   // A requested project that disappeared between discovery and panel load is not a
-  // reason to load a different project's controls. Leave its selector available.
+  // reason to load a different project's controls. Leave its switcher available.
   const src =
     view.state !== 'ready' || !visible || !current
       ? null
@@ -354,51 +352,42 @@ export function RpxPanel(props: {
           : panelUrl === null
             ? 'agentTreeRpxPanelUnavailable'
             : 'agentTreeRpxConfigPathUnavailable'
-  const currentLabel = current ? projectLabel(current.path) : t('agentTreeRpxConfigSelect')
+  // Nothing to switch to until discovery reports at least one configured directory.
+  const switchable = visible && view.state === 'ready' && panelUrl !== null && configs.length > 0
+  const configPathFor = (path: string): string | undefined =>
+    configs.find(([, directory]) => pathKey(directory.path) === pathKey(path))?.[0]
   return h(
     'div',
     { className: css.rpxPanel, 'data-dev-kit': 'rpx-panel' },
-    h(
-      'div',
-      { className: css.rpxPanelHeader },
-      visible && view.state === 'ready' && panelUrl !== null && configs.length > 0 && (!current || configs.length > 1)
-        ? h(Menu, {
-            key: optionsKey,
-            open: menuOpen,
-            portal: true,
-            compact: true,
-            autoFocus: true,
-            selectedId: selected!,
-            className: css.rpxSelector,
-            anchor: h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                className: css.rpxSelectButton,
-                'aria-label': t('agentTreeRpxConfigSelect'),
-                'aria-haspopup': 'menu',
-                'aria-expanded': menuOpen,
-                onClick: () => setMenuOpen((value) => !value),
-              },
-              h('span', { className: css.rpxSelectLabel, title: current?.path }, currentLabel),
-              h(IconChevronDownOutlineRegular, {
-                size: 14,
-                className: menuOpen ? `${css.rpxSelectChevron} ${css.rpxSelectChevronOpen}` : css.rpxSelectChevron,
-              }),
-            ),
-            items: configs.map(([path, directory]) => ({ id: path, label: projectLabel(directory.path) })),
-            onSelect: (path: string) => {
-              setHeld(undefined)
-              selectRpxProject(sessionId, path)
-              setMenuOpen(false)
-            },
-            onClose: () => setMenuOpen(false),
-          })
-        : h('span', { className: css.rpxPanelProject, title: current?.path }, currentLabel),
-      h(
-        'span',
-        { className: css.rpxPanelActions },
+    h(DirectorySwitcher, {
+      sessionId,
+      value: current?.path ?? null,
+      labels: {
+        title: t('agentTreeRpxSwitch'),
+        close: t('close'),
+        selected: t('agentTreeRpxSelected'),
+        choose: t('agentTreeRpxChoose'),
+        cancel: t('agentTreeRpxCancel'),
+        confirm: t('agentTreeRpxSwitch'),
+        unavailable: t('agentTreeRpxTreeUnavailable'),
+      },
+      TreeView: props.TreeView,
+      treeContext: props.treeContext ?? props.ctx,
+      treeTranslate: t,
+      rpxOptions: props.options,
+      disabled: !switchable,
+      // Only a directory with a verified rpx.config.ts can host this page.
+      accept: (path: string) => (configPathFor(path) === undefined ? t('agentTreeRpxNotConfigured') : null),
+      onSwitch: (path: string) => {
+        const configPath = configPathFor(path)
+        if (configPath === undefined) return t('agentTreeRpxNotConfigured')
+        setHeld(undefined)
+        selectRpxProject(sessionId, configPath)
+        return null
+      },
+      actions: h(
+        React.Fragment,
+        null,
         view.state === 'disabled'
           ? null
           : h(
@@ -433,7 +422,7 @@ export function RpxPanel(props: {
               t('agentTreeRpxPanel'),
             ),
       ),
-    ),
+    }),
     src === null
       ? h('p', { className: css.rpxMuted, role: 'status' }, t(empty))
       : h(RpxFrame, { key: `${src}#${attempt}`, src, t }),

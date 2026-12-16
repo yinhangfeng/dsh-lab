@@ -63,12 +63,8 @@ export function AgentTreeView(props: {
   // A fresh Modal starts filtered, independently of the tab's per-Session preference.
   const [recentOnly, setRecentOnly] = React.useState(true)
   const [rpxAttempt, setRpxAttempt] = React.useState(0)
-  const rpx = useRpxView(
-    props.scope.sessionId,
-    props.visible && prefs.status === 'ready' && props.directoryPicker === undefined,
-    props.rpxOptions,
-    rpxAttempt,
-  )
+  // Pickers mark RPX directories too, so the reader is not gated on regular mode.
+  const rpx = useRpxView(props.scope.sessionId, props.visible && prefs.status === 'ready', props.rpxOptions, rpxAttempt)
   return h(AgentTreeBody, {
     ...props,
     key: props.scope.sessionId,
@@ -187,6 +183,9 @@ export function createLauncher(scope: Context, host?: { renderData?: (props: Age
         ctx: tabProps.ctx,
         t,
         visible: tabProps.visible !== false && tabProps.tab?.visible !== false,
+        // The same explorer the task tree mounts, so both tabs pick directories one way.
+        TreeView: AgentTreeView,
+        treeContext: tabProps.ctx,
       })
     },
   })

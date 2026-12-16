@@ -8,8 +8,6 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { CodeServerFrameProps } from './CodeServerFrame.tsx'
 import { CodeServerPanel } from './CodeServerPanel.tsx'
 import { CodeServerView, releaseCodeServerFrames } from './CodeServerView.tsx'
-import { useCodeServerDirectories } from './code-server-directories.ts'
-import { treeSnapshotData } from './tree/snapshot.ts'
 import type { AgentTreeView } from './tree/index.ts'
 import type { Translate } from './locale.ts'
 import type { ViewConfig } from './settings.tsx'
@@ -181,16 +179,10 @@ export function createLauncher(ctx: Context, host?: { tree?: CodeServerTreeHost 
       frame.current && isValidFolderPath(frame.defaultRoot) ? frame.defaultRoot : undefined,
     )
     const [selectedRoot, setSelectedRoot] = React.useState<string>()
-    const [pickerOpen, setPickerOpen] = React.useState(false)
     const live = frame.current && !frame.disposed && !frame.tab.signal.aborted
-    const showing = live && frame.tab.visible
     React.useEffect(() => {
       if (live && workspace === undefined && isValidFolderPath(frame.defaultRoot)) setWorkspace(frame.defaultRoot)
-      if (!showing) setPickerOpen(false)
-      const cancel = () => setPickerOpen(false)
-      frame.tab.signal.addEventListener('abort', cancel, { once: true })
-      return () => frame.tab.signal.removeEventListener('abort', cancel)
-    }, [live, showing, workspace, frame.defaultRoot, frame.tab.signal])
+    }, [live, workspace, frame.defaultRoot])
     const params = frame.tab.navigation.params
     const valid = frame.tab.kind === KIND && (params === undefined || validNavigation(params))
     const root = selectedRoot ?? (validNavigation(params) ? params.root : workspace)
@@ -199,18 +191,7 @@ export function createLauncher(ctx: Context, host?: { tree?: CodeServerTreeHost 
       host?.tree?.getSnapshot ?? noTree,
       noTree,
     )
-    const directories = useCodeServerDirectories(sessionId, pickerOpen && showing && valid && TreeView !== undefined)
     const view = forms?.get<ViewConfig>('dev-kit').getSnapshot().value
-    const treeData = treeSnapshotData(
-      sessionId,
-      directories.snapshot,
-      directories.status === 'idle' ? 'loading' : directories.status,
-      {
-        workspaceOnly: view?.workspaceOnly !== false,
-        gitStatus: view?.gitStatus !== false,
-        agentMarkers: view?.agentMarkers !== false,
-      },
-    )
     return (
       <CodeServerPanel
         frame={{ ...frame, defaultRoot: workspace, selectedRoot }}
@@ -218,14 +199,14 @@ export function createLauncher(ctx: Context, host?: { tree?: CodeServerTreeHost 
         sessionId={sessionId}
         TreeView={TreeView}
         treeContext={ctx}
-        treeData={treeData}
         treeTranslate={host?.tree?.t ?? ((key) => key)}
-        open={pickerOpen}
         t={translate}
-        onOpenChange={(open) => {
-          if (!open || (showing && valid && current(sessionId))) setPickerOpen(open)
+        viewOptions={{
+          workspaceOnly: view?.workspaceOnly !== false,
+          gitStatus: view?.gitStatus !== false,
+          agentMarkers: view?.agentMarkers !== false,
         }}
-        onRetry={directories.retry}
+        rpxOptions={view?.rpx}
         onSwitch={(path) => {
           if (!current(sessionId) || frame.tab.signal.aborted || !frame.tab.visible || !valid) return fail('cancelled')
           try {

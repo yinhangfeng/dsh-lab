@@ -177,65 +177,6 @@
   min-width: 0;
   overflow: hidden;
 }
-.rpxPanelHeader {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-  padding: 4px 8px 6px;
-}
-/* The project name yields space first: the controls keep one right-aligned row. */
-.rpxPanelProject,
-.rpxPanelHeader > .rpxSelector {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.rpxPanelProject {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--dsw-alias-text-tertiary);
-}
-.rpxPanelActions {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  white-space: nowrap;
-}
-
-.rpxSelector {
-  flex: 0 0 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-.rpxSelectButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  min-width: 0;
-  text-align: left;
-}
-.rpxSelectLabel {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Same chevron the Host's own pickers use, so a menu trigger reads the same everywhere. */
-.rpxSelectChevron {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
-  transition: transform 0.12s;
-}
-.rpxSelectChevronOpen {
-  transform: rotate(180deg);
-}
-
 .rpxFrameContainer {
   position: relative;
   flex: 1 1 auto;

@@ -149,11 +149,9 @@ it('passes a shared RPX summary to the single tree body rather than rebuilding t
   expect(fetch).toHaveBeenCalledOnce()
 })
 
-it('skips RPX discovery in picker mode but still reads when switched to a regular view', async () => {
+it('reads RPX discovery in picker mode too, so the picker can mark matching directories', async () => {
   const fetch = vi.mocked(globalThis.fetch)
-  const view = render(<AgentTreeView {...props} directoryPicker={{ onSelect: vi.fn() }} />)
-  expect(fetch).not.toHaveBeenCalled()
-  view.rerender(<AgentTreeView {...props} />)
+  render(<AgentTreeView {...props} directoryPicker={{ onSelect: vi.fn() }} />)
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
   expect(new URL(String(fetch.mock.calls[0]![0])).pathname).toBe('/dev-kit/api/rpx')
 })

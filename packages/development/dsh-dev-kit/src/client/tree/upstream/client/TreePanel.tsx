@@ -330,6 +330,7 @@ export function TreePanel(props: {
             ...(sort.dirsFirst ? ['sort-folders-first'] : []),
           ]}
           align="end"
+          portal // dsh-lab:sort-menu-portal
           compact
           anchor={(
             <IconButton

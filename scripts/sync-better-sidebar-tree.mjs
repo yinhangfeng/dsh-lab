@@ -836,6 +836,17 @@ import { validPath } from '../../../directory-validation.ts'`,
     find: `          onClick={() => { setRefreshTick(tick => tick + 1) }}`,
     replace: `          onClick={() => { setRefreshTick(tick => tick + 1); onRefresh?.() }} // dsh-lab:refresh-hook`,
   },
+  // The picker opens this menu inside a scrolling Modal; without a portal the
+  // surface is clipped and painted under the tree rows.
+  {
+    id: 'panel-sort-menu-portal',
+    entry: 'client/TreePanel.tsx',
+    find: `          align="end"
+          compact`,
+    replace: `          align="end"
+          portal // dsh-lab:sort-menu-portal
+          compact`,
+  },
 ]
 
 /**

@@ -113,17 +113,38 @@ it('passes exclude, expansion, icons and file/reference callbacks through, and u
   const updater = capture.update.mock.calls[0]![2]
   expect(updater({ openWith: { pinned: ['vscode'] }, preserved: 1 }).openWith.pinned).not.toContain('vscode')
 })
-it('starts no own RPX discovery in picker mode even without an externally supplied summary', async () => {
+it('starts own RPX discovery in picker mode so its badges can mark matching directories', async () => {
   const fetch = vi
     .fn()
     .mockResolvedValue({ ok: true, json: async () => ({ schemaVersion: 1, state: 'ready', directories: [] }) })
   vi.stubGlobal('fetch', fetch)
   const base = fixture({ checkouts: [], filterOverride: false })
-  const view = render(<AgentTreeBody {...base} directoryPicker={{ onSelect: vi.fn() }} />)
-  expect(fetch).not.toHaveBeenCalled()
-  view.rerender(<AgentTreeBody {...base} />)
+  render(<AgentTreeBody {...base} directoryPicker={{ onSelect: vi.fn() }} />)
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
   expect(new URL(String(fetch.mock.calls[0]![0])).pathname).toBe('/dev-kit/api/rpx')
+})
+
+it('selects a directory when its RPX badge is clicked in picker mode', () => {
+  const directory = {
+    path: '/workspace/group',
+    hasConfig: true,
+    configPath: '/workspace/group/rpx.config.ts',
+    checkoutRoot: null,
+    services: [{ uid: 'a'.repeat(32), id: 'web', to: null, url: 'https://preview.localhost' }],
+  }
+  const onSelect = vi.fn()
+  render(
+    <AgentTreeBody
+      {...fixture({
+        checkouts: [],
+        rpxView: { state: 'ready', reason: undefined, panelUrl: null, byPath: new Map([[directory.path, directory]]) },
+        directoryPicker: { onSelect },
+      })}
+    />,
+  )
+  render(capture.props.rowMeta(directory.path, true))
+  fireEvent.click(screen.getByRole('button', { name: 'agentTreeRpxBadge' }))
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(directory.path)
 })
 
 it('renders explicit missing-cwd and scopes unavailable reference controls to its own wrapper', () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useCodeServerDirectories } from '../../src/client/code-server-directories.ts'
+import { usePickerDirectories } from '../../src/client/directory-picker.ts'
 import type { ClientSnapshot } from '../../src/client/directory-types.ts'
 import { CLIENT_LIMITS } from '../../src/client/directory-validation.ts'
 import { snapshot as fixture } from '../client/snapshot-fixture.ts'
@@ -40,7 +40,7 @@ describe('lazy code-server directories hook', () => {
     const fetch = mockFetch(),
       pending = Promise.withResolvers<Response>()
     fetch.mockReturnValue(pending.promise)
-    const { result, rerender } = renderHook(({ enabled }) => useCodeServerDirectories('seat', enabled), {
+    const { result, rerender } = renderHook(({ enabled }) => usePickerDirectories('seat', enabled), {
       initialProps: { enabled: false },
     })
     expect(result.current.status).toBe('idle')
@@ -64,7 +64,7 @@ describe('lazy code-server directories hook', () => {
     const fetch = mockFetch(),
       refresh = Promise.withResolvers<Response>()
     fetch.mockResolvedValueOnce(response()).mockReturnValueOnce(refresh.promise).mockResolvedValueOnce(response())
-    const { result, rerender } = renderHook(({ enabled }) => useCodeServerDirectories('seat', enabled), {
+    const { result, rerender } = renderHook(({ enabled }) => usePickerDirectories('seat', enabled), {
       initialProps: { enabled: false },
     })
     expect(result.current).toMatchObject({ status: 'idle', snapshot: undefined })
@@ -101,7 +101,7 @@ describe('lazy code-server directories hook', () => {
       old = Promise.withResolvers<Response>(),
       next = Promise.withResolvers<Response>()
     fetch.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise)
-    const { result, rerender } = renderHook(({ enabled }) => useCodeServerDirectories('seat', enabled), {
+    const { result, rerender } = renderHook(({ enabled }) => usePickerDirectories('seat', enabled), {
       initialProps: { enabled: true },
     })
     const oldSignal = fetch.mock.calls[0]![1]!.signal
@@ -121,7 +121,7 @@ describe('lazy code-server directories hook', () => {
       next = Promise.withResolvers<Response>(),
       text = vi.fn(async () => JSON.stringify(snapshot('seat', 'late')))
     fetch.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise)
-    const { result, rerender } = renderHook(({ sessionId }) => useCodeServerDirectories(sessionId, true), {
+    const { result, rerender } = renderHook(({ sessionId }) => usePickerDirectories(sessionId, true), {
       initialProps: { sessionId: 'seat' },
     })
     const signal = fetch.mock.calls[0]![1]!.signal
@@ -140,7 +140,7 @@ describe('lazy code-server directories hook', () => {
       old = Promise.withResolvers<Response>(),
       next = Promise.withResolvers<Response>()
     fetch.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise)
-    const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+    const { result } = renderHook(() => usePickerDirectories('seat', true))
     const signal = fetch.mock.calls[0]![1]!.signal
     act(() => result.current.retry())
     expect(signal?.aborted).toBe(true)
@@ -160,7 +160,7 @@ describe('lazy code-server directories hook', () => {
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce({ ok: true, status: 200, body: null, text } as unknown as Response)
       .mockResolvedValueOnce(response(snapshot('next', 'next-ready')))
-    const { result, rerender } = renderHook(({ sessionId }) => useCodeServerDirectories(sessionId, true), {
+    const { result, rerender } = renderHook(({ sessionId }) => usePickerDirectories(sessionId, true), {
       initialProps: { sessionId: 'seat' },
     })
     await waitFor(() => expect(result.current.status).toBe('ready'))
@@ -182,7 +182,7 @@ describe('lazy code-server directories hook', () => {
   it('clears retained data when the Session changes while disabled', async () => {
     const fetch = mockFetch()
     fetch.mockResolvedValueOnce(response()).mockResolvedValueOnce(response(snapshot('next')))
-    const { result, rerender } = renderHook(({ sessionId, enabled }) => useCodeServerDirectories(sessionId, enabled), {
+    const { result, rerender } = renderHook(({ sessionId, enabled }) => usePickerDirectories(sessionId, enabled), {
       initialProps: { sessionId: 'seat', enabled: true },
     })
     await waitFor(() => expect(result.current.status).toBe('ready'))
@@ -198,7 +198,7 @@ describe('lazy code-server directories hook', () => {
     const fetch = mockFetch(),
       pending = Promise.withResolvers<Response>()
     fetch.mockReturnValue(pending.promise)
-    const { result, unmount } = renderHook(() => useCodeServerDirectories('seat', true))
+    const { result, unmount } = renderHook(() => usePickerDirectories('seat', true))
     const retry = result.current.retry,
       signal = fetch.mock.calls[0]![1]!.signal
     unmount()
@@ -217,7 +217,7 @@ describe('lazy code-server directories hook', () => {
       fetch
         .mockResolvedValueOnce(new Response(null, { status, headers: { 'X-DevKit-State': 'initializing' } }))
         .mockResolvedValueOnce(response())
-      const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+      const { result } = renderHook(() => usePickerDirectories('seat', true))
       await waitFor(() => expect(result.current.status).toBe('unavailable'))
       expect(result.current.snapshot).toBeUndefined()
       act(() => result.current.retry())
@@ -234,7 +234,7 @@ describe('lazy code-server directories hook', () => {
       .mockRejectedValueOnce(new TypeError('network'))
       .mockResolvedValueOnce(new Response(null, { status: 500 }))
       .mockResolvedValueOnce(response(snapshot('seat', 'recovered')))
-    const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+    const { result } = renderHook(() => usePickerDirectories('seat', true))
     await waitFor(() => expect(result.current.status).toBe('ready'))
     const first = result.current.snapshot
     act(() => result.current.retry())
@@ -256,7 +256,7 @@ describe('lazy code-server directories hook', () => {
     const fetch = mockFetch(),
       sessionId = 'seat + /?&中文'
     fetch.mockResolvedValue(response(snapshot(sessionId)))
-    const { result } = renderHook(() => useCodeServerDirectories(sessionId, true))
+    const { result } = renderHook(() => usePickerDirectories(sessionId, true))
     await waitFor(() => expect(result.current.status).toBe('ready'))
     const [input, init] = fetch.mock.calls[0]!,
       url = new URL(String(input))
@@ -278,7 +278,7 @@ describe('lazy code-server directories hook', () => {
     base.href = 'https://foreign.invalid/prefix/'
     document.head.append(base)
     const fetch = mockFetch()
-    const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+    const { result } = renderHook(() => usePickerDirectories('seat', true))
     await waitFor(() => expect(result.current.status).toBe('failed'))
     expect(fetch).not.toHaveBeenCalled()
     expect(result.current.snapshot).toBeUndefined()
@@ -293,7 +293,7 @@ describe('lazy code-server directories hook', () => {
   ])('rejects an invalid or foreign Session snapshot: %j', async (value) => {
     const fetch = mockFetch()
     fetch.mockResolvedValue(response(value))
-    const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+    const { result } = renderHook(() => usePickerDirectories('seat', true))
     await waitFor(() => expect(result.current.status).toBe('failed'))
     expect(result.current.snapshot).toBeUndefined()
   })
@@ -315,7 +315,7 @@ describe('lazy code-server directories hook', () => {
                   text: async () => 'x'.repeat(CLIENT_LIMITS.bytes / 2 + 1),
                 } as unknown as Response)
       fetch.mockResolvedValue(malformed)
-      const { result } = renderHook(() => useCodeServerDirectories('seat', true))
+      const { result } = renderHook(() => usePickerDirectories('seat', true))
       await waitFor(() => expect(result.current.status).toBe('failed'))
       expect(result.current.snapshot).toBeUndefined()
     },

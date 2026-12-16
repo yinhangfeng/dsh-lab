@@ -3,20 +3,20 @@ import { hostUrl, readSnapshotBody } from './directory-store.ts'
 import type { ClientSnapshot } from './directory-types.ts'
 import { validSnapshot } from './directory-validation.ts'
 
-export interface CodeServerDirectoriesState {
+export interface PickerDirectoriesState {
   status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed'
   snapshot: ClientSnapshot | undefined
 }
 
-interface SessionState extends CodeServerDirectoriesState {
+interface SessionState extends PickerDirectoriesState {
   sessionId: string
 }
 
 /** A picker-owned, one-shot detail read. It never leases the shared polling/Git store. */
-export function useCodeServerDirectories(
+export function usePickerDirectories(
   sessionId: string,
   enabled: boolean,
-): CodeServerDirectoriesState & { retry: () => void } {
+): PickerDirectoriesState & { retry: () => void } {
   const [state, setState] = React.useState<SessionState>({ sessionId, status: 'idle', snapshot: undefined }),
     [retryVersion, setRetryVersion] = React.useState(0),
     generation = React.useRef(0),

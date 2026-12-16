@@ -456,12 +456,17 @@ that opens the same URL. DevKit cannot read inside a cross-origin frame, so it d
 pretend to detect a TLS or network failure there; that link is the recovery path, and the
 management console link sits beside it.
 
-**Project switching** happens inside the tab: a standard `Menu` lists every RPX directory
-of the current Session, so one tab renders one frame at a time and switching projects
-destroys the previous one. The badge click seeds the selection, each Session remembers its
-last project, and a project that disappears falls back to the first available one.
-Switching across Sessions is deliberately not offered — the Host admits directories per
-Session, and one tab must not widen that boundary.
+**Project switching** happens inside the tab through the same directory switcher the
+code-server tab uses: the tab header shows the current project's absolute path and opens the
+shared workspace tree Modal, so one tab renders one frame at a time and switching projects
+destroys the previous one. That tree marks RPX directories with the same badge as the task tree.
+Only a directory with a verified `rpx.config.ts` can be confirmed;
+any other row is refused with a message instead of loading a different project. The badge
+click seeds the selection, each Session remembers its last project, and a project that
+disappears falls back to the first available one. Switching across Sessions is deliberately
+not offered — the Host admits directories per Session, and one tab must not widen that
+boundary. The tree starts at the Session workspace, so an RPX directory registered outside it
+stays visible as the current project but cannot be re-selected from the dialog.
 
 **Discovery stays read-only.** The Host reads the configured rpx state directory, checks
 config existence, and reports registered services plus the verified config candidate.
@@ -1465,7 +1470,8 @@ editor tab, while **New browser tab** stays external.
 
 The editor's compact **Switch directory** bar shows the active absolute path and opens a Modal
 containing the existing **AgentTreeView / better-sidebar TreePanel**, not a flat directory menu or
-a second tree implementation. Each fresh dialog starts with **task directories only** enabled;
+a second tree implementation. The RPX tab's project switcher is this same component and dialog;
+it only accepts directories that carry a verified `rpx.config.ts`. Each fresh dialog starts with **task directories only** enabled;
 turning that filter off browses all workspace directories. The picker uses a visible **Task
 directories / All directories** toggle, not an icon-only control hidden beside the search field.
 Search occupies its own row; filter, refresh and sort remain reachable below it on narrow screens.
@@ -1479,9 +1485,11 @@ uploads, file management, references, external editors and launcher actions are 
 The existing exclude preferences and search/refresh/sort controls remain. The shared tree module
 must be enabled/loaded; otherwise the dialog reports unavailable instead of loading another copy
 or ignoring its DevKit switch. Only an open dialog reads the owner-authenticated cached directory
-snapshot, with no extra Git demand or polling. The picker hides RPX controls and does not request
-an RPX summary. Its tree's filesystem reads/watch exist only while visible; hiding/closing,
-Session changes and unload abort/fence work and discard the dialog.
+snapshot, with no extra Git demand or polling. The picker also reads the Session's RPX summary
+once while visible and shows the same RPX badge as the task tree on directories that have an RPX
+config or registered service; clicking a badge selects that directory. Its tree's filesystem
+reads/watch exist only while visible; hiding/closing, Session changes and unload abort/fence work
+and discard the dialog.
 
 Selecting a row does not reload the editor. The Modal's **Switch directory** footer confirms the
 selected path and reloads the iframe **in the current tab**. Cancel or confirming the same normalized directory leaves the editor untouched. Errors and

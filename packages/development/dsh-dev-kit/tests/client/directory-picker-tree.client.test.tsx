@@ -193,24 +193,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
-it('never reads or retries RPX while the real directory picker is visible', async () => {
-  const fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 })
+it('reads RPX once while the real directory picker is visible and marks matching directories', async () => {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      schemaVersion: 1,
+      state: 'ready',
+      panelUrl: null,
+      directories: [
+        { path: '/workspace/group', configPath: '/workspace/group/rpx.config.ts', hasConfig: true, services: [] },
+      ],
+    }),
+  })
   vi.stubGlobal('fetch', fetch)
-  const view = render(<Harness />)
+  render(<Harness />)
   await screen.findByText('b')
-  fireEvent.click(row('/workspace/group/a/b'))
-  await screen.findByText('leafdir')
-  view.rerender(<Harness visible={false} />)
-  view.rerender(<Harness />)
-  vi.useFakeTimers()
-  try {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000)
-    })
-    expect(fetch).not.toHaveBeenCalled()
-  } finally {
-    vi.useRealTimers()
-  }
+  await waitFor(() =>
+    expect(document.querySelector('[data-dev-kit="agent-tree-rpx"]')?.getAttribute('data-rpx-directory')).toBe(
+      '/workspace/group',
+    ),
+  )
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(new URL(String(fetch.mock.calls[0]![0])).pathname).toBe('/dev-kit/api/rpx')
+  // In picker mode the badge selects its directory; there is no tab to open.
+  fireEvent.click(document.querySelector('[data-dev-kit="agent-tree-rpx"]') as HTMLElement)
+  expect(select).toHaveBeenLastCalledWith('/workspace/group')
 })
 
 it('disables picker compaction so every directory layer is selectable, keeps click/Enter/Space toggling and highlights root/controlled selection', async () => {

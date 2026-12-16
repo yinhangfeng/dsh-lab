@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const captured = vi.hoisted(() => ({ modal: {} as Record<string, any>, chain: ['/workspace/app'] }))
@@ -15,6 +15,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
             <button aria-label={props.closeLabel} onClick={props.onClose} />
           </div>
           <div>{props.children}</div>
+          <div>{props.footer}</div>
         </div>
       </div>
     )
@@ -38,6 +39,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconClockOutlineRegular: () => <svg />,
   IconRefreshOutlineRegular: () => <svg />,
   IconChevronDownOutlineRegular: (props: Record<string, any>) => <svg className={props.className} />,
+  IconFolderOpenOutlineRegular: () => <svg />,
 }))
 vi.mock('../../src/client/tree/upstream/client/TreePanel.tsx', () => ({
   TreePanel: (props: Record<string, any>) => <div>{props.rowMeta(captured.chain[0], true, captured.chain)}</div>,
@@ -52,6 +54,9 @@ vi.mock('../../src/client/tree/filter-pref.ts', () => ({
 import * as controlsApi from '../../src/client/tree/rpx-controls.tsx'
 import { RpxBadge, RpxPanel, rpxScopeKey, useRpxAppearance, useRpxView } from '../../src/client/tree/rpx-controls.tsx'
 import { AgentTreeBody } from '../../src/client/tree/agent-tree.tsx'
+import type { AgentTreeView } from '../../src/client/tree/index.ts'
+import type { ClientSnapshot } from '../../src/client/directory-types.ts'
+import { snapshot as fixture } from './snapshot-fixture.ts'
 import { indexRpxSummary, type RpxDirectoryView, type RpxView } from '../../src/client/tree/rpx-summary.ts'
 import { requestRpxShortcut, selectRpxProject } from '../../src/client/tree/rpx-target.ts'
 
@@ -73,19 +78,56 @@ const summary = (directories: RpxDirectoryView[] = [directory]) => ({
   directories,
 })
 const dialogProps = { directory, state: 'ready' as const, panelUrl, t, onClose: vi.fn() }
-/** The panel reads its own summary; stub fetch so each case can choose the directories. */
+function directorySnapshot(sessionId: string): ClientSnapshot {
+  const value = fixture('one') as unknown as ClientSnapshot
+  value.sessionId = sessionId
+  value.agents[0]!.sessionId = sessionId
+  return value
+}
+/**
+ * The panel reads its own summary and the shared picker reads directories; one
+ * stub answers both routes so a case can choose the RPX directories it sees.
+ */
 function serveSummary(directories: RpxDirectoryView[] = [directory], overrides: Record<string, unknown> = {}) {
-  const fetch = vi.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({ ...summary(directories), ...overrides }),
+  const fetch = vi.fn((input: RequestInfo | URL): Promise<unknown> => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/dev-kit/api/directories'))
+      return Promise.resolve(
+        new Response(JSON.stringify(directorySnapshot(url.searchParams.get('sessionId') ?? 'one'))),
+      )
+    return Promise.resolve({ ok: true, json: async () => ({ ...summary(directories), ...overrides }) })
   })
   vi.stubGlobal('fetch', fetch)
   return fetch
 }
+let pickerProps: React.ComponentProps<typeof AgentTreeView> | undefined
+/** A contract fake for the picker's tree; the real tree stack has its own DOM suite. */
+function PickerTree(props: React.ComponentProps<typeof AgentTreeView>) {
+  pickerProps = props
+  return (
+    <div>
+      {props.data.status === 'ready' ? (
+        <>
+          <button onClick={() => props.directoryPicker?.onSelect('/workspace/app')}>pick app</button>
+          <button onClick={() => props.directoryPicker?.onSelect('/workspace/other')}>pick other</button>
+          <button onClick={() => props.directoryPicker?.onSelect('/workspace/plain')}>pick plain</button>
+        </>
+      ) : (
+        <div role="status">tree {props.data.status}</div>
+      )}
+      <span data-testid="picked-path">{props.directoryPicker?.selectedPath}</span>
+    </div>
+  )
+}
 async function renderPanel(props: Record<string, unknown> = {}) {
-  const view = render(<RpxPanel sessionId="one" t={t} {...props} />)
+  const view = render(<RpxPanel sessionId="one" t={t} TreeView={PickerTree} {...props} />)
   await waitFor(() => expect(screen.queryByTitle('agentTreeRpxFrameTitle')).not.toBeNull())
   return view
+}
+const switchTrigger = (path = '/workspace/app') => screen.getByRole('button', { name: `agentTreeRpxSwitch: ${path}` })
+async function openSwitcher(path = '/workspace/app') {
+  fireEvent.click(switchTrigger(path))
+  await waitFor(() => expect(pickerProps?.data.status).toBe('ready'))
 }
 const prefs = { explorerExclude: [], pluginSettings: {} }
 const sidebarStore = { getSnapshot: () => ({ prefs }), subscribe: () => () => {} }
@@ -199,11 +241,9 @@ it('renders a real iframe with correct path encoding, actual management origin a
   expect(document.querySelectorAll('iframe')).toHaveLength(1)
   expect(document.querySelector('ul')).toBeNull()
   expect(document.querySelector('[data-rpx-action]')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'agentTreeRpxConfigSelect' })).toBeNull()
-  // A single directory shows its path as plain header text, never as a control or link.
-  const label = screen.getByText('分支#片段')
-  expect(label.tagName).toBe('SPAN')
-  expect(label.getAttribute('title')).toBe(special.path)
+  // The shared trigger shows the whole path, never a shortened basename or a second list.
+  const trigger = screen.getByRole('button', { name: `agentTreeRpxSwitch: ${path}` })
+  expect(trigger.querySelector('span')?.textContent).toBe(path)
 })
 
 it('keeps the subdued console link and the new-window link in the panel header, without a dialog', async () => {
@@ -223,12 +263,16 @@ it('keeps the subdued console link and the new-window link in the panel header, 
 it('keeps refresh, new-window and console on one right-aligned action row', async () => {
   serveSummary()
   await renderPanel()
-  const actions = document.querySelector('[class*="rpxPanelActions"]') as HTMLElement
-  expect(actions).not.toBeNull()
-  const labels = [...actions.querySelectorAll('button,a')].map((node) => node.textContent)
-  expect(labels).toEqual(['agentTreeRpxRefresh', 'agentTreeRpxOpenWindow', 'agentTreeRpxPanel'])
-  // The header holds exactly these two children: the project label and the actions.
-  expect(actions.parentElement?.children).toHaveLength(2)
+  const row = document.querySelector('[data-dev-kit="directory-switcher"]') as HTMLElement
+  const toolbar = row.querySelector('[role="toolbar"]') as HTMLElement
+  // The row holds exactly two children: the shared directory trigger and these actions.
+  expect(toolbar.children).toHaveLength(2)
+  const actions = toolbar.children[1] as HTMLElement
+  expect([...actions.querySelectorAll('button,a')].map((node) => node.textContent)).toEqual([
+    'agentTreeRpxRefresh',
+    'agentTreeRpxOpenWindow',
+    'agentTreeRpxPanel',
+  ])
 })
 
 it('re-reads the summary and remounts the page on refresh', async () => {
@@ -254,24 +298,15 @@ it('only treats onLoad as presentation, never as TLS/HTTP success', async () => 
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
-it('marks the project switcher with the Host chevron and rotates it while the menu is open', async () => {
-  const second = { ...directory, path: '/workspace/other', configPath: '/workspace/other/rpx.config.ts' }
-  serveSummary([directory, second])
-  await renderPanel()
-  const selector = screen.getByRole('button', { name: 'agentTreeRpxConfigSelect' })
-  const chevron = selector.querySelector('svg')
-  expect(chevron).not.toBeNull()
-  expect(chevron?.getAttribute('class')).toContain('rpxSelectChevron')
-  expect(chevron?.getAttribute('class')).not.toContain('rpxSelectChevronOpen')
-  fireEvent.click(selector)
-  await waitFor(() => expect(selector.querySelector('svg')?.getAttribute('class')).toContain('rpxSelectChevronOpen'))
-})
-
-it('shows no chevron when a single directory has nothing to switch to', async () => {
+it('shows the current project path on the shared switcher, even for a single project', async () => {
   serveSummary()
   await renderPanel()
-  expect(screen.queryByRole('button', { name: 'agentTreeRpxConfigSelect' })).toBeNull()
-  expect(document.querySelector('[class*="rpxSelectChevron"]')).toBeNull()
+  const trigger = switchTrigger()
+  expect(trigger.textContent).toBe('/workspace/app')
+  await openSwitcher()
+  expect(screen.getByRole('dialog', { name: 'agentTreeRpxSwitch' })).toBeDefined()
+  // The picker reads the Session's workspace tree, not a second RPX-specific list.
+  expect(pickerProps?.scope).toEqual({ sessionId: 'one', cwd: '/workspace' })
 })
 
 it('switches between every project of the session and destroys the previous frame', async () => {
@@ -280,13 +315,25 @@ it('switches between every project of the session and destroys the previous fram
   const view = await renderPanel({ sessionId: 'project-switcher' })
   const first = frame()
   expect(new URL(first.src).searchParams.get('path')).toBe(directory.configPath)
-  const selector = screen.getByRole('button', { name: 'agentTreeRpxConfigSelect' })
-  fireEvent.click(selector)
-  fireEvent.click(screen.getByRole('menuitem', { name: 'other' }))
+  await openSwitcher()
+  fireEvent.click(screen.getByRole('button', { name: 'pick other' }))
+  fireEvent.click(screen.getByRole('button', { name: 'agentTreeRpxSwitch' }))
   await waitFor(() => expect(new URL(frame().src).searchParams.get('path')).toBe(second.configPath))
   expect(first.isConnected).toBe(false)
   view.unmount()
   expect(document.querySelector('iframe')).toBeNull()
+})
+
+it('refuses a directory without rpx.config.ts instead of loading another project', async () => {
+  serveSummary()
+  await renderPanel()
+  const before = frame().src
+  await openSwitcher()
+  fireEvent.click(screen.getByRole('button', { name: 'pick plain' }))
+  expect(screen.getByRole('alert').textContent).toBe('agentTreeRpxNotConfigured')
+  expect(screen.getByTestId('picked-path').textContent).toBe('')
+  expect((screen.getByRole('button', { name: 'agentTreeRpxSwitch' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(frame().src).toBe(before)
 })
 
 it('revalidates the summary to open a newly configured target in an already visible panel', async () => {
@@ -309,12 +356,17 @@ it('does not substitute another project when the shortcut target disappears befo
   const sessionId = 'missing-shortcut-target'
   requestRpxShortcut(sessionId, '/workspace/missing/rpx.config.ts')
   serveSummary()
-  render(<RpxPanel sessionId={sessionId} t={t} />)
-  const selector = await screen.findByRole('button', { name: 'agentTreeRpxConfigSelect' })
+  render(<RpxPanel sessionId={sessionId} t={t} TreeView={PickerTree} />)
+  // The requested project is gone, so the trigger keeps its neutral label instead of
+  // naming a directory the page never loaded.
+  const trigger = await screen.findByRole('button', { name: 'agentTreeRpxSwitch' })
   expect(screen.queryByTitle('agentTreeRpxFrameTitle')).toBeNull()
   expect(screen.getByRole('status').textContent).toBe('agentTreeRpxConfigPathUnavailable')
-  fireEvent.click(selector)
-  fireEvent.click(screen.getByRole('menuitem', { name: 'app' }))
+  fireEvent.click(trigger)
+  await waitFor(() => expect(pickerProps?.data.status).toBe('ready'))
+  fireEvent.click(screen.getByRole('button', { name: 'pick app' }))
+  const dialog = screen.getByRole('dialog', { name: 'agentTreeRpxSwitch' })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'agentTreeRpxSwitch' }))
   await waitFor(() => expect(new URL(frame().src).searchParams.get('path')).toBe(directory.configPath))
 })
 

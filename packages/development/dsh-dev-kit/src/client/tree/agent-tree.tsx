@@ -310,12 +310,7 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
       : read
   const checkouts = data.checkouts
   const [rpxAttempt, setRpxAttempt] = React.useState(0)
-  const ownRpx = useRpxView(
-    scope.sessionId,
-    visible && props.rpxView === undefined && props.directoryPicker === undefined,
-    props.rpxOptions,
-    rpxAttempt,
-  )
+  const ownRpx = useRpxView(scope.sessionId, visible && props.rpxView === undefined, props.rpxOptions, rpxAttempt)
   const scopeKey = rpxScopeKey(scope.sessionId, props.rpxOptions)
   const suppliedRpx = props.rpxView
   const rpx =
@@ -389,10 +384,10 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
       const recent = chainPaths.find(
         (link) => pathKey(link) === pathKey(data.recentPath) && pathKey(link) !== undefined,
       )
-      // The directory picker chooses a path: RPX markers there would be noise and a
-      // badge click has no tab to open, so they stay out of picker mode entirely.
+      // Pickers mark RPX directories too; a badge click selects that directory there
+      // because the Modal has no sidebar tab to open.
       const rpxEntries =
-        rpx.state === 'disabled' || props.directoryPicker !== undefined
+        rpx.state === 'disabled'
           ? []
           : [...new Set(chainPaths)].flatMap((link) => {
               const entry = rpx.byPath.get(link)
@@ -408,7 +403,10 @@ export function AgentTreeBody(props: AgentTreeBodyProps): React.ReactElement {
               directory: rpxEntry,
               directories: rpxEntries,
               t,
-              onOpen: () => props.onOpenRpxTab?.(scope.sessionId, rpxEntries),
+              onOpen: () =>
+                props.directoryPicker
+                  ? props.directoryPicker.onSelect(path)
+                  : props.onOpenRpxTab?.(scope.sessionId, rpxEntries),
             })
           : null,
         // Metadata stays inline after the name; a bounded branch truncates with
