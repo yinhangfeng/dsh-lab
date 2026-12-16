@@ -134,6 +134,7 @@ function harness(
   const owned = controller(initial)
   const open = vi.fn(),
     view = vi.fn(),
+    engage = vi.fn(),
     acknowledge = vi.fn(async () => true),
     reportWaiting = vi.fn()
   const archive = vi.fn(async (_id: string): Promise<'archived' | 'busy' | 'failed'> => 'archived')
@@ -154,6 +155,7 @@ function harness(
     states: { acknowledge },
     onOpenSession: open,
     onViewSession: view,
+    onEngageSession: engage,
     onReportWaiting: reportWaiting,
     onArchiveSession: archive,
     onStopAndArchiveSession: stopAndArchive,
@@ -210,6 +212,7 @@ function harness(
     props,
     open,
     view,
+    engage,
     acknowledge,
     reportWaiting,
     archive,
@@ -909,7 +912,10 @@ describe('flat attention rows and shared row mechanics', () => {
     fireEvent.keyDown(ownedRow, { key: 'Enter' })
     fireEvent.keyDown(ownedRow, { key: ' ' })
     expect(h.open.mock.calls).toEqual([['a'], ['a']])
-    expect(h.view.mock.calls).toEqual([['a'], ['a']])
+    // Every open claims the Session (the controller is what decides a repeat claim needs no
+    // request), and the reminder settles once, so the second open has nothing left to write.
+    expect(h.engage.mock.calls).toEqual([['a'], ['a']])
+    expect(h.view.mock.calls).toEqual([['a']])
     fireEvent.keyDown(ownedRow, { key: 'Enter', altKey: true })
     fireEvent.keyDown(ownedRow, { key: 'ArrowRight', altKey: true })
     expect(h.open).toHaveBeenCalledTimes(2)
@@ -921,7 +927,17 @@ describe('flat attention rows and shared row mechanics', () => {
         rows={new Map([['a', row('a', { selected: true })]])}
       />,
     )
+    // The row the main view holds is marked as current, and it keeps its reminder: holding
+    // a Session is not reading it, so only the Host's own record can drop the solid dot.
     expect(getRow('a').getAttribute('aria-selected')).toBe('true')
+    expect(getRow('a').getAttribute('aria-label')).toContain('Completed, not viewed')
+    view.rerender(
+      <FlatSessions
+        {...h.props}
+        taskStates={new Map([['a', 'unacknowledged']])}
+        rows={new Map([['a', row('a', { selected: true })]])}
+      />,
+    )
     expect(getRow('a').getAttribute('aria-label')).toContain('Needs confirmation')
   })
 

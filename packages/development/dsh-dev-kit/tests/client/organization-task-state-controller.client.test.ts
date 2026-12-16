@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createTaskStateController,
+  ENGAGEMENT_IDLE_MS,
   type TaskStateController,
 } from '../../src/client/organization/task-state-controller.ts'
+import { ENGAGED_HEADER } from '../../src/session-organization/task-state-types.ts'
 
 const controllers: TaskStateController[] = []
 afterEach(() => {
@@ -35,6 +37,10 @@ function setup(fetcher: typeof fetch, document = new VisibilityDocument()) {
 }
 async function flush() {
   for (let i = 0; i < 30; i++) await Promise.resolve()
+}
+function headersOf(fetcher: ReturnType<typeof vi.fn<typeof fetch>>, call: number): Record<string, string> {
+  const init = fetcher.mock.calls[call]?.[1] as RequestInit | undefined
+  return (init?.headers ?? {}) as Record<string, string>
 }
 
 describe('shared Session completion state controller', () => {
@@ -201,6 +207,46 @@ describe('shared Session completion state controller', () => {
     await flush()
     expect(await controller.acknowledge('a')).toBe(false)
     expect(controller.getSnapshot().states.get('a')).toBe('unacknowledged')
+  })
+
+  it('renews the engagement claim on every poll and drops it when told to', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response())
+    const controller = setup(fetcher)
+    controller.retain()
+    await flush()
+    // Nothing is claimed until the reader acts, and an idle tab never sends an empty
+    // claim that would cancel another tab's.
+    expect(headersOf(fetcher, 0)).not.toHaveProperty(ENGAGED_HEADER)
+    expect(await controller.engage('a')).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    // The claim rides on the ordinary poll, so a browser that stops polling also stops
+    // renewing it instead of leaving a stale "someone is reading" behind.
+    expect(headersOf(fetcher, fetcher.mock.calls.length - 1)[ENGAGED_HEADER]).toBe('a')
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({ action: 'engage', sessionId: 'a' })
+    expect(await controller.engage(null)).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(headersOf(fetcher, fetcher.mock.calls.length - 1)).not.toHaveProperty(ENGAGED_HEADER)
+  })
+
+  it('stops renewing a claim nobody has acted on for a long time', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response())
+    const controller = setup(fetcher)
+    controller.retain()
+    await flush()
+    expect(await controller.engage('a')).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(headersOf(fetcher, fetcher.mock.calls.length - 1)[ENGAGED_HEADER]).toBe('a')
+    // A page left in front of an empty chair keeps polling but is no longer evidence of a
+    // reader, so the claim ages out instead of renewing forever.
+    vi.setSystemTime(Date.now() + ENGAGEMENT_IDLE_MS + 1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(headersOf(fetcher, fetcher.mock.calls.length - 1)).not.toHaveProperty(ENGAGED_HEADER)
+    // Acting again renews it, and that is a change the Host needs to hear only once.
+    expect(await controller.engage('a')).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(headersOf(fetcher, fetcher.mock.calls.length - 1)[ENGAGED_HEADER]).toBe('a')
   })
 
   it('does not restart a read when a view POST settles after the last lease was released', async () => {

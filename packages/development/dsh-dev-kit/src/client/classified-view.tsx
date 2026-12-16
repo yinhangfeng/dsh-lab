@@ -419,6 +419,9 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               onViewSession: (sessionId: string) => {
                 void states.view(sessionId)
               },
+              onEngageSession: (sessionId: string | null) => {
+                void states.engage(sessionId)
+              },
               // A Session title is the one Session write this view performs. It takes the
               // same binding the official title double-click uses, so a rename made here
               // and one made in the native list are indistinguishable to the Host.

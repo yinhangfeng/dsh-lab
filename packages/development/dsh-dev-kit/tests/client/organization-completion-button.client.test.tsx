@@ -102,6 +102,7 @@ function taskStates(
     refresh: vi.fn(),
     acknowledge,
     view: vi.fn().mockResolvedValue(true),
+    engage: vi.fn().mockResolvedValue(true),
     reportWaiting: vi.fn().mockResolvedValue(true),
     dispose: vi.fn(),
   }

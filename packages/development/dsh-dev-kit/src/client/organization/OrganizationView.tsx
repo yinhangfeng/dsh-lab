@@ -33,6 +33,7 @@ import { PresetPicker, type PresetPickerLabels } from './PresetPicker.tsx'
 import type { OrganizationPresetsController } from './presets-controller.ts'
 import { entryFields } from './entry-template.ts'
 import { organizationRequestId } from './controller.ts'
+import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
 import { browserStorage } from '../sidebar-default.ts'
 import {
   readAttentionSort,
@@ -987,6 +988,8 @@ type ListProps = OrganizationBodyProps & {
   onReportWaiting: (sessionId: string, waiting: boolean) => void
   /** Tell the Host this Session was opened (`unviewed` → `unacknowledged`). */
   onViewSession: (sessionId: string) => void
+  /** Claim, or drop, the engagement the Host reads when a turn ends. */
+  onEngageSession: (sessionId: string | null) => void
   /** Absent when the Host cannot rename, which leaves every row title inert. */
   onRenameSession?: ((sessionId: string, title: string) => Promise<void>) | undefined
   /** The row's own archive and pin buttons; absent when the Workspace service is unavailable. */
@@ -1037,6 +1040,7 @@ function OrganizationList({
   blankIds,
   onReportWaiting,
   onViewSession,
+  onEngageSession,
   onRenameSession,
   onArchiveSession,
   onStopAndArchiveSession,
@@ -1768,30 +1772,23 @@ function OrganizationList({
     }
   }, [rows, taskStates, onReportWaiting, enabled])
   // Do not add another state resolver here: the comparator must see exactly this marker.
-  const markerOf = (row: Row): SessionTaskState => {
-    const state = taskStateOf(row, taskStates)
-    // A Session this view is showing needs no reminder. The Host keeps its durable record as
-    // `unviewed` until someone opens it, and every browser shares that record, so the reminder
-    // is dropped here for the one row that is already on screen: it is the only place that
-    // knows which Session the main view holds. `unacknowledged` is the same attention bucket
-    // and the same order tier, so nothing but the marker changes.
-    return state === 'unviewed' && (row.summary.retainedBy?.mainView ?? 0) > 0 ? 'unacknowledged' : state
-  }
+  // The marker is the Host's record as-is. It used to be softened to `unacknowledged` for
+  // the row the main view was showing, which read "already seen" for a turn that finished
+  // while the reader was in another application; whether that turn was seen is now decided
+  // by the Host from the browser's engagement claim, so there is nothing to soften here.
   /**
-   * The Session the main view is showing, as this list sees it. Leaving it is what settles the
-   * reminder: the marker above is a display fact, and the durable record has to follow so the
-   * row does not turn solid green the moment the reader switches away.
+   * The Session the main view is showing, as this list sees it. Leaving it settles the
+   * reminder, and acting in it while it is in front claims the engagement the Host reads
+   * when a turn ends; see `useSessionEngagement`.
    */
-  const watched = rows.find((row) => (row.summary.retainedBy?.mainView ?? 0) > 0)?.summary.id
-  const watchedSession = React.useRef<string | undefined>(watched)
-  React.useEffect(() => {
-    const previous = watchedSession.current
-    watchedSession.current = watched
-    // Hidden siblings observe the same catalog but never settle the active one's state.
-    if (!enabled) return
-    // Opening only moves `unviewed` to `unacknowledged`; every other state is left alone.
-    if (previous !== undefined && previous !== watched) onViewSession(previous)
-  }, [watched, onViewSession, enabled])
+  const watched = watchedSessionOf(rows)
+  const { engage } = useSessionEngagement({
+    enabled,
+    watched,
+    states: taskStates,
+    onViewSession,
+    onEngageSession,
+  })
   // One timer per Workspace section, not one per row: a title that has not arrived within this
   // window is no longer "loading" and falls back to the localized untitled label.
   React.useEffect(() => {
@@ -1810,7 +1807,7 @@ function OrganizationList({
         summary={row.summary}
         status={row.status}
         pendingKind={row.pendingKind}
-        marker={markerOf(row)}
+        marker={taskStateOf(row, taskStates)}
         runningSubagents={row.runningSubagents}
         pinned={row.pinned}
         archived={row.archived}
@@ -1830,7 +1827,10 @@ function OrganizationList({
         }
         rememberMenu={rememberMenu}
         onOpen={() => {
-          onViewSession(row.summary.id)
+          // Opening a row is the reader's own act, so it claims the Session: the Host
+          // then treats a turn that ends here as seen, and the converge below settles any
+          // reminder already on it.
+          engage(row.summary.id)
           onOpenSession(row.summary.id)
         }}
         onKeyMove={(direction) => keyboardMove(row, direction)}
@@ -1890,7 +1890,7 @@ function OrganizationList({
       CATEGORY_PREVIEW_ROWS,
       requiredPreview(members, (row) => {
         if (row.pinned) return true
-        const state = markerOf(row)
+        const state = taskStateOf(row, taskStates)
         return state === 'running' || state === 'waiting' || state === 'unviewed'
       }),
     )
@@ -2189,7 +2189,7 @@ function OrganizationList({
                                 summary={row.summary}
                                 status={row.status}
                                 pendingKind={row.pendingKind}
-                                marker={markerOf(row)}
+                                marker={taskStateOf(row, taskStates)}
                                 runningSubagents={row.runningSubagents}
                                 pinned={row.pinned}
                                 archived={row.archived}
@@ -2208,7 +2208,7 @@ function OrganizationList({
                                 }
                                 rememberMenu={rememberMenu}
                                 onOpen={() => {
-                                  onViewSession(row.summary.id)
+                                  engage(row.summary.id)
                                   onOpenSession(row.summary.id)
                                 }}
                                 {...(onRenameSession

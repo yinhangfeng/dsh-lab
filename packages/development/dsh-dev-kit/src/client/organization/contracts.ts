@@ -108,6 +108,11 @@ export interface OrganizationViewInjected {
   /** Tells the Host a Session was opened (`unviewed` → `unacknowledged`). */
   readonly onViewSession: (sessionId: string) => void
   /**
+   * Claims, or drops, the engagement the Host reads when a turn ends: the Session the reader
+   * is actually in front of, as opposed to the one a view merely holds.
+   */
+  readonly onEngageSession: (sessionId: string | null) => void
+  /**
    * Renames one Session through the Host's Session controller, the same hop the official
    * title double-click uses. Absent when the client Session runtime is unavailable, which
    * leaves the row's title inert instead of opening a dialog that cannot write.

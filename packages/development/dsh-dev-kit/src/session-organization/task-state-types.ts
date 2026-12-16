@@ -19,3 +19,8 @@ export interface SessionTaskStateDTO {
 export interface SessionTaskStateListResponse {
   readonly states: readonly SessionTaskStateDTO[]
 }
+/**
+ * Header that carries the browser's engagement claim on the ordinary poll. Shared by the
+ * route that reads it and the client that sends it, so the wire name has one home.
+ */
+export const ENGAGED_HEADER = 'x-dev-kit-engaged'

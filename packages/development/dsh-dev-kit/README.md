@@ -47,7 +47,7 @@ the others:
 | 常用模型 | `modelFavorites` (true) | `modelFavoritesCount` (8; dropdown 3/5/8) |
 | Phone side-panel gestures | `mobileNav` (true) | `mobileDrawerWidth` (true), `mobileSideCardClose` (true) |
 | Turn navigation | `questionJump` (true) | `turnRail` (true) |
-| Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; opening changes `unviewed` to `unacknowledged`, explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
+| Session task state | owned by the same switch | Host-owned `running`/`waiting`/`unviewed`/`unacknowledged`/`idle`; a turn that ends while its Session is engaged becomes `unacknowledged`, otherwise it stays `unviewed` until the reader acts in it or leaves it, and explicit confirmation clears either finished state. Route `GET|POST /dev-kit/api/session-organization/states` |
 | Session organization | `sessionOrganization` (false) | `sessionOrganizationDetails` (false), `sessionOrganizationAutomatic` (false), `sessionOrganizationAllowCreate` (false), `sessionOrganizationModel` (target Session's main route); category and Workspace entry prompts and presets ride this switch with no extra one, and so do the Session menu's move and reclassify entries; the read-only preset roster is `GET /dev-kit/api/session-organization/presets`; uses the bundled sidebar shell |
 | GWM | `gwm.enabled` (true) | `gwm.source`, `gwm.globalExecutable` |
 | RPX (read-only) | `rpx.enabled` (true) | `rpx.stateDirectory` (empty uses `~/.stacks/rpx`) |
@@ -1135,24 +1135,46 @@ archived Sessions out of all three numbers, and asking to show them adds them to
 header always describes what the list can show and folds exactly when its total reads zero. The
 search box stays out of it — typing narrows the rows, not the scope.
 
-### The open Session needs no reminder
+### A finished turn is seen only if someone was there to see it
 
-The Host keeps a finished, unopened Session as `unviewed` until someone opens it, and every browser
-shares that one record. The list therefore drops the reminder for the single row the main view is
-already showing: it renders as `unacknowledged` (hollow ring) instead of `unviewed` (solid). Only
-the marker changes — both states share one attention count and one order tier, so counts, sorting
-and filtering are untouched; the open row also stops raising its category's preview, which is the
-point (the reader is looking at it).
+The Host keeps a finished Session as `unviewed` until a reader is shown it, and every browser
+shares that one record. Which Session that is cannot be answered by asking a view what it holds: a
+main view keeps holding its Session while the page sits in a background tab, while the window is
+behind another application, and while nobody is at the desk. Treating "the main view holds it" as
+"the reader saw it" therefore dropped the reminder for exactly the case it exists for — a turn that
+finished while the reader was working somewhere else.
 
-Leaving that Session settles the durable record: the list reports the Session it just left as
-viewed, so the row does not turn solid green the moment the reader switches away. Opening only
-moves `unviewed` to `unacknowledged`; every other state is left alone, so the write is a no-op for
-a Session that is running, waiting or already acknowledged.
+So the list reports *engagement* instead, and the Host decides once, at the moment the turn ends:
 
-This is a display fact per browser, not a Host focus protocol: several tabs connected to one Host
-each judge their own main view and cannot overwrite each other. The trade-off is that a completion
-seen this way is remembered only through the explicit `view` write on leaving, not through a Host
-focus channel.
+- The browser claims a Session only from input a person produces inside that Session's own
+  conversation — a pointer move, a press, a key, a wheel or touch scroll, or opening the row. Focus
+  alone is not enough: an element keeps focus while the window is blurred, and a programmatic
+  autofocus would clear the marker on its own. Input in the header, the right panel, a terminal or a
+  dialog is a different surface and claims nothing, which is why the claim follows the official
+  conversation wrapper rather than "anything the sidebar does not own".
+- The claim lapses when the page hides, the window loses focus, or the page unloads (that write is
+  sent with `keepalive` so the browser does not cancel it), and the Host also stops honouring it
+  after 30 seconds without a renewal. Renewal rides on the existing five-second poll, so a browser
+  that stops polling stops counting instead of leaving a stale "someone is reading" behind; only a
+  positive claim is sent, so an idle tab cannot cancel another tab's. Renewal also stops after ten
+  minutes without a fresh act, because a page left in front of an empty chair is not evidence of a
+  reader either.
+- A turn that ends while its Session is claimed becomes `unacknowledged` (hollow ring): the result
+  was on screen while the reader was there. A turn that ends while nothing is claimed stays
+  `unviewed` (solid dot), and it is still solid when the reader comes back.
+- Becoming visible again claims nothing. Coming back to the tab changes no state; the reader's next
+  act does — acting in the Session, or leaving it, settles the reminder through the same `view`
+  write, and pressing ✓ clears it to `idle`. The settle is decided once, at that act: re-deciding it
+  on every poll would let a claim that outlived a sleeping laptop settle a turn that ended while
+  nobody was there.
+
+Only the marker differs between the two finished states: they share one attention count and one
+order tier, so counts, sorting and filtering are untouched. A `unviewed` row raises its category's
+preview, which is what makes a turn that finished off screen visible at all.
+
+The claim is a Host fact rather than a per-browser display rule, so two tabs cannot disagree about
+whether a completion was seen. The cost is a single claim slot: the most recent browser to claim a
+Session owns it, and a turn ending in another tab's Session is reported conservatively as unseen.
 
 ### Fold state is remembered
 

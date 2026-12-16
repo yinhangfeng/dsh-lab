@@ -8,6 +8,7 @@ import type { OrganizationSort } from './sort-preference.ts'
 import { organizationAssignments, sessionTitleOf } from './model.ts'
 import { rememberedSessionTitle } from './title-memory.ts'
 import { attentionOrder, STATE_PRIORITY, taskStateOf, type OrganizationRow } from './row-state.ts'
+import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
 import { SessionRow } from './SessionRow.tsx'
 import css from './organization.module.css'
 
@@ -186,17 +187,16 @@ export function FlatSessions(props: FlatSessionsProps) {
     }
     for (const id of reported.current.keys()) if (!rows.has(id)) reported.current.delete(id)
   }, [rows, taskStates, enabled, props.onReportWaiting])
-  const watched = [...rows.values()].find((row) => (row.summary.retainedBy?.mainView ?? 0) > 0)?.summary.id
-  const watchedSession = React.useRef(watched)
-  React.useEffect(() => {
-    if (!enabled) {
-      watchedSession.current = watched
-      return
-    }
-    const previous = watchedSession.current
-    watchedSession.current = watched
-    if (previous !== undefined && previous !== watched) props.onViewSession(previous)
-  }, [watched, enabled, props.onViewSession])
+  const watched = watchedSessionOf(rows.values())
+  // Leaving settles the reminder; acting in the Session while it is in front is what claims
+  // the engagement the Host reads when a turn ends.
+  const { engage } = useSessionEngagement({
+    enabled,
+    watched,
+    states: taskStates,
+    onViewSession: props.onViewSession,
+    onEngageSession: props.onEngageSession,
+  })
 
   const respond = (action: Promise<unknown> | undefined, failed: 'archiveFailed' | 'pinFailed') => {
     const generation = epoch.current
@@ -242,9 +242,7 @@ export function FlatSessions(props: FlatSessionsProps) {
                 summary={row.summary}
                 status={row.status}
                 pendingKind={row.pendingKind}
-                marker={
-                  marker === 'unviewed' && (row.summary.retainedBy?.mainView ?? 0) > 0 ? 'unacknowledged' : marker
-                }
+                marker={marker}
                 runningSubagents={row.runningSubagents}
                 pinned={row.pinned}
                 archived={row.archived}
@@ -265,7 +263,7 @@ export function FlatSessions(props: FlatSessionsProps) {
                     setNotice(t('archivedNotOpenable'))
                     return
                   }
-                  props.onViewSession(id)
+                  engage(id)
                   props.onOpenSession(id)
                 }}
                 onArchivedBlocked={() => setNotice(t('archivedNotOpenable'))}

@@ -3,6 +3,12 @@
  * unviewed, finished and viewed but unacknowledged, or idle. Opening a Session
  * moves `unviewed` to `unacknowledged`; only the explicit acknowledgement clears
  * the outstanding marker, so opening no longer silently drops it.
+ *
+ * Whether a turn that ends counts as already seen is decided once, at that moment,
+ * from the browser's engagement claim: the Session is engaged when the reader has
+ * acted in it while the page was in front (a click, a key, a scroll, a pointer
+ * move). A browser that was hidden, blurred or closed claims nothing, so the turn
+ * stays `unviewed` and the reminder is still there when the reader comes back.
  */
 import { randomUUID } from 'node:crypto'
 import type { KvUnit, KvUnitDescriptor } from '@deepseek-ai/dsh-storage'
@@ -31,6 +37,12 @@ export const ORGANIZATION_STATE_LIMITS = Object.freeze({
   recordBytes: 512,
   /** An idle marker older than this is dropped at load; every other state always survives. */
   idleRetentionMs: 30 * 24 * 60 * 60 * 1000,
+  /**
+   * How long an engagement claim survives without a refresh. The browser renews it on
+   * every visible poll, so only a browser that stopped reporting (closed, crashed, hidden)
+   * ages out — and it ages out into "nobody was reading", which keeps the reminder.
+   */
+  engagementTtlMs: 30_000,
 })
 export class SessionTaskStateError extends Error {
   constructor(readonly code: 'invalid-request' | 'capacity' | 'unavailable' | 'cancelled') {
@@ -57,8 +69,13 @@ function validRecord(value: unknown): value is SessionTaskStateRecord {
 /** Serialized single-writer store: one queue owns every read-modify-write. */
 export class SessionTaskStateStore {
   private readonly records = new Map<string, SessionTaskStateRecord>()
-  /** The Session the browser is showing; a turn that ends here is already "viewed". */
-  private focused: string | null = null
+  /**
+   * The Session a reader is currently engaged with: the main view holds it *and* the human
+   * has acted in it while the page was in front. A turn that ends here is already seen.
+   */
+  private engaged: string | null = null
+  /** When that claim was last renewed; an unrenewed claim stops counting. */
+  private engagedAt = 0
   private queue: Promise<void> = Promise.resolve()
   private ready = false
   private closed = false
@@ -117,11 +134,17 @@ export class SessionTaskStateStore {
     return this.set(sessionId, () => state, isCurrent)
   }
   /**
-   * A turn finished. The user was looking at this Session, so it counts as seen
-   * and only the explicit acknowledgement is missing; otherwise it is unviewed.
+   * A turn finished. If the reader was engaged with this Session at that moment the result
+   * was on screen while they were there, so only the explicit acknowledgement is missing;
+   * otherwise it stays `unviewed` and waits for them.
    */
   turnEnded(sessionId: string, isCurrent: () => boolean = () => true): Promise<void> {
-    return this.set(sessionId, () => (this.focused === sessionId ? 'unacknowledged' : 'unviewed'), isCurrent)
+    // Read the claim here, not inside the queued write: the queue may be busy behind an
+    // earlier operation, and a claim that arrives while this write waits belongs to a reader
+    // who was not there when the turn ended. Deciding late would record a real reminder as
+    // already seen — the one direction this state must never fail in.
+    const seen = this.engagedNow() === sessionId
+    return this.set(sessionId, () => (seen ? 'unacknowledged' : 'unviewed'), isCurrent)
   }
   /** Opening a Session: `unviewed` becomes `unacknowledged`. Any other state is untouched. */
   view(sessionId: string, isCurrent: () => boolean = () => true): Promise<void> {
@@ -131,25 +154,27 @@ export class SessionTaskStateStore {
       isCurrent,
     )
   }
-  /** The Session the browser currently shows; an unviewed Session opened here is viewed. */
-  focus(sessionId: string | null, isCurrent: () => boolean = () => true): Promise<void> {
-    return this.enqueue(async () => {
-      this.current(isCurrent)
-      if (sessionId !== null && !validOrganizationId(sessionId)) throw new SessionTaskStateError('invalid-request')
-      this.focused = sessionId
-      const previous = sessionId === null ? undefined : this.records.get(sessionId)
-      if (previous?.state !== 'unviewed') return
-      await this.write(
-        {
-          sessionId: sessionId as string,
-          state: 'unacknowledged',
-          updatedAt: this.time(),
-          schemaVersion: 1,
-          revision: randomUUID(),
-        },
-        isCurrent,
-      )
-    })
+  /**
+   * The browser's engagement claim: which Session the reader is in front of, or none.
+   *
+   * This only records the claim; it never changes a Session's state. Turning a reminder
+   * into "seen" is the reader's own act (leaving the Session, acting in it), and doing it
+   * here would clear the marker the moment the page came back to the foreground — before
+   * anyone had a chance to see it.
+   */
+  engage(sessionId: string | null, isCurrent: () => boolean = () => true): Promise<void> {
+    if (this.closed) return Promise.reject(new SessionTaskStateError('unavailable'))
+    if (!isCurrent()) return Promise.reject(new SessionTaskStateError('cancelled'))
+    if (sessionId !== null && !validOrganizationId(sessionId))
+      return Promise.reject(new SessionTaskStateError('invalid-request'))
+    this.engaged = sessionId
+    this.engagedAt = this.time()
+    return Promise.resolve()
+  }
+  /** The Session a reader is engaged with right now; an unrenewed claim has lapsed. */
+  private engagedNow(): string | null {
+    if (this.engaged === null) return null
+    return this.time() - this.engagedAt <= ORGANIZATION_STATE_LIMITS.engagementTtlMs ? this.engaged : null
   }
   /** Live observation from the browser: blocked on approval/input, or unblocked again. */
   live(sessionId: string, waiting: boolean, isCurrent: () => boolean = () => true): Promise<void> {

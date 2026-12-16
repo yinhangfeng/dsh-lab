@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { SessionTaskStateStore, ORGANIZATION_STATE_LIMITS } from '../../src/session-organization/task-state.js'
 import { ORGANIZATION_STATE_ROUTE } from '../../src/session-organization/task-state.js'
 import { sessionOrganizationStateRoute } from '../../src/session-organization/state-routes.js'
+import { ENGAGED_HEADER } from '../../src/session-organization/task-state-types.js'
 
 /** In-memory KvUnit double: one table, durable between reopenings. */
 function unit(initial: Record<string, unknown> = {}) {
@@ -39,13 +40,55 @@ describe('Host-owned Session task state', () => {
     expect(store.list()[0]?.state).toBe('idle')
     await store.close()
   })
-  it('treats a turn that ends while focused as already viewed', async () => {
+  it('treats a turn that ends while the reader is engaged as already viewed', async () => {
     const store = new SessionTaskStateStore(unit() as never)
     await store.load()
-    await store.focus(OTHER)
+    // Someone else is engaged: this Session's turn finished off screen, so it keeps the
+    // reminder instead of being silently counted as seen.
+    await store.engage(OTHER)
     await store.turnEnded(SESSION)
     expect(store.list()[0]?.state).toBe('unviewed')
-    await store.focus(SESSION)
+    await store.engage(SESSION)
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unacknowledged')
+    await store.close()
+  })
+  it('never settles a reminder just by claiming engagement', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    // Coming back to the page is not reading it. Only acting in the Session is, and that
+    // arrives as its own `view`; the claim itself must leave the marker alone.
+    await store.engage(SESSION)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.engage(null)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.close()
+  })
+  it('judges the claim at the turn boundary, not when the write happens to drain', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    // The claim arrives a moment after the turn ended: that reader was not there when it
+    // ended, so the reminder must survive. Reading the claim from inside the queued write
+    // would let the late claim flip it to "seen".
+    const ended = store.turnEnded(SESSION)
+    void store.engage(SESSION)
+    await ended
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.close()
+  })
+  it('stops honouring an engagement claim the browser never renewed', async () => {
+    let now = 1000
+    const store = new SessionTaskStateStore(unit() as never, { now: () => now })
+    await store.load()
+    await store.engage(SESSION)
+    // The tab was closed or crashed: nothing renews the claim, so a turn that ends after
+    // the window leaves the reminder instead of assuming someone was reading.
+    now += ORGANIZATION_STATE_LIMITS.engagementTtlMs + 1
+    await store.turnEnded(SESSION)
+    expect(store.list()[0]?.state).toBe('unviewed')
+    await store.engage(SESSION)
     await store.turnEnded(SESSION)
     expect(store.list()[0]?.state).toBe('unacknowledged')
     await store.close()
@@ -212,7 +255,7 @@ async function call(
     list: () => unknown
     acknowledge: (id: string) => Promise<unknown>
     view: (id: string) => Promise<unknown>
-    focus: (id: string | null) => Promise<unknown>
+    engage: (id: string | null) => Promise<unknown>
     live: (id: string, waiting: boolean) => Promise<unknown>
   },
   options: {
@@ -222,13 +265,14 @@ async function call(
     readonly principal?: string
     readonly rejection?: 401
     readonly contentType?: string
+    readonly headers?: Record<string, string>
   } = {},
 ) {
   const request = Readable.from(options.payload === undefined ? [] : [Buffer.from(JSON.stringify(options.payload))])
   Object.assign(request, {
     method: options.method ?? 'GET',
     url: options.url ?? ORGANIZATION_STATE_ROUTE,
-    headers: { 'content-type': options.contentType ?? 'application/json' },
+    headers: { 'content-type': options.contentType ?? 'application/json', ...options.headers },
   })
   const out = response()
   const connection = {
@@ -252,7 +296,7 @@ describe('Session task state route', () => {
         return { sessionId: id, state: 'idle', updatedAt: 2 }
       },
       view: async () => undefined,
-      focus: async () => undefined,
+      engage: async () => undefined,
       live: async () => undefined,
     }
     const listed = await call(states)
@@ -266,8 +310,8 @@ describe('Session task state route', () => {
     // Opening, focusing and the live approval signal are their own commands.
     const viewed = await call(states, { method: 'POST', payload: { action: 'view', sessionId: SESSION } })
     expect(viewed.status).toBe(200)
-    const focused = await call(states, { method: 'POST', payload: { action: 'focus', sessionId: null } })
-    expect(focused.status).toBe(200)
+    const engaged = await call(states, { method: 'POST', payload: { action: 'engage', sessionId: null } })
+    expect(engaged.status).toBe(200)
     const waiting = await call(states, {
       method: 'POST',
       payload: { action: 'live', sessionId: SESSION, waiting: true },
@@ -276,12 +320,30 @@ describe('Session task state route', () => {
     expect((await call(states, { method: 'POST', payload: { action: 'live', sessionId: SESSION } })).status).toBe(400)
   })
 
+  it('renews the engagement claim from the poll, and only from a positive claim', async () => {
+    const engaged: (string | null)[] = []
+    const states = {
+      list: () => [],
+      acknowledge: async () => ({}),
+      view: async () => undefined,
+      engage: async (id: string | null) => {
+        engaged.push(id)
+      },
+      live: async () => undefined,
+    }
+    // The claim rides on the ordinary poll: a visible tab renews it without a request of
+    // its own, and a tab with nothing to say stays silent rather than clearing the claim.
+    await call(states, { headers: { [ENGAGED_HEADER]: SESSION } })
+    await call(states, { headers: { [ENGAGED_HEADER]: '' } })
+    await call(states)
+    expect(engaged).toEqual([SESSION, null])
+  })
   it('fails closed for unknown paths, bad bodies and query parameters', async () => {
     const states = {
       list: () => [],
       acknowledge: async () => ({}),
       view: async () => undefined,
-      focus: async () => undefined,
+      engage: async () => undefined,
       live: async () => undefined,
     }
     const statuses = {

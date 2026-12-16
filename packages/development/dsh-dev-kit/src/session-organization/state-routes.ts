@@ -6,10 +6,11 @@ import {
   type SessionTaskStateDTO,
   type SessionTaskStateStore,
 } from './task-state.js'
+import { ENGAGED_HEADER } from './task-state-types.js'
 import { ORGANIZATION_LIMITS, validOrganizationId } from './types.js'
 
 export interface OrganizationStateRouteDependencies {
-  readonly states: Pick<SessionTaskStateStore, 'list' | 'acknowledge' | 'view' | 'focus' | 'live'>
+  readonly states: Pick<SessionTaskStateStore, 'list' | 'acknowledge' | 'view' | 'engage' | 'live'>
 }
 export interface OrganizationStateRoute {
   (request: IncomingMessage, response: ServerResponse): Promise<void>
@@ -61,16 +62,16 @@ async function body(request: IncomingMessage, signal: AbortSignal): Promise<unkn
 const INTENT_KEYS = ['action', 'sessionId'] as const
 type Intent =
   | { readonly action: 'ack' | 'view' | 'live'; readonly sessionId: string; readonly waiting?: boolean }
-  | { readonly action: 'focus'; readonly sessionId: string | null }
+  | { readonly action: 'engage'; readonly sessionId: string | null }
 function intent(value: unknown): Intent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BodyError('invalid-request', 400)
   const record = value as Record<string, unknown>
   const action = record.action
-  if (action === 'focus') {
+  if (action === 'engage') {
     if (Object.keys(record).length !== INTENT_KEYS.length) throw new BodyError('invalid-request', 400)
     if (record.sessionId !== null && (typeof record.sessionId !== 'string' || !validOrganizationId(record.sessionId)))
       throw new BodyError('invalid-request', 400)
-    return { action: 'focus', sessionId: record.sessionId as string | null }
+    return { action: 'engage', sessionId: record.sessionId as string | null }
   }
   if (action === 'live') {
     if (Object.keys(record).length !== INTENT_KEYS.length + 1) throw new BodyError('invalid-request', 400)
@@ -126,6 +127,10 @@ export function sessionOrganizationStateRoute(
       if (url.pathname !== ORGANIZATION_STATE_ROUTE) throw new SessionTaskStateError('invalid-request')
       if (request.method === 'GET') {
         if ([...url.searchParams.keys()].length > 0) throw new SessionTaskStateError('invalid-request')
+        // Renew the caller's claim before reading, so the list it gets back already reflects
+        // the engagement this poll just proved.
+        const claim = request.headers[ENGAGED_HEADER]
+        if (typeof claim === 'string') await dependencies.states.engage(claim === '' ? null : claim, () => !closed)
         json(response, 200, { states: dependencies.states.list() satisfies readonly SessionTaskStateDTO[] })
         return
       }
@@ -141,8 +146,8 @@ export function sessionOrganizationStateRoute(
         json(response, 200, { ok: true })
         return
       }
-      if (command.action === 'focus') {
-        await dependencies.states.focus(command.sessionId, current)
+      if (command.action === 'engage') {
+        await dependencies.states.engage(command.sessionId, current)
         json(response, 200, { ok: true })
         return
       }

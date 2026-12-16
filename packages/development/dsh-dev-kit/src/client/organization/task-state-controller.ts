@@ -3,7 +3,11 @@
  * this controller only mirrors it and forwards an explicit acknowledgement, so a
  * reload, another tab or a reopened Session shows the same marker.
  */
-import type { SessionTaskState, SessionTaskStateListResponse } from '../../session-organization/task-state-types.ts'
+import {
+  ENGAGED_HEADER,
+  type SessionTaskState,
+  type SessionTaskStateListResponse,
+} from '../../session-organization/task-state-types.ts'
 
 /** The base route has no trailing slash, so a relative URL would replace its last segment. */
 export const organizationStateUrl = (base: URL | string): string => {
@@ -24,12 +28,23 @@ export interface TaskStateController {
   readonly acknowledge: (sessionId: string) => Promise<boolean>
   /** Opening a Session: `unviewed` becomes `unacknowledged` on the Host. */
   readonly view: (sessionId: string) => Promise<boolean>
+  /**
+   * Claims (or drops) the engagement the Host reads when a turn ends. Renewed by every
+   * visible poll, so a closed or hidden page stops counting without having to say so.
+   */
+  readonly engage: (sessionId: string | null) => Promise<boolean>
   /** Report a live approval/input block for one Session. */
   readonly reportWaiting: (sessionId: string, waiting: boolean) => Promise<boolean>
   readonly dispose: () => void
 }
 const EMPTY: TaskStateSnapshot = Object.freeze({ status: 'idle', states: new Map<string, SessionTaskState>() })
 const POLL_MS = 5_000
+/**
+ * How long a claim keeps being renewed without a fresh act. Polling alone is not evidence
+ * that anyone is at the desk, so a page left in front of an empty chair stops claiming after
+ * this — and a turn that ends then is reported unseen, which is the honest answer.
+ */
+export const ENGAGEMENT_IDLE_MS = 10 * 60 * 1000
 /** Includes body parsing: a suspended mobile request must not own the poll forever. */
 const REQUEST_TIMEOUT_MS = 10_000
 
@@ -41,8 +56,14 @@ export function createTaskStateController(options: {
   let snapshot = EMPTY
   let disposed = false
   let users = 0
+  /** The engagement claim this browser currently makes; renewed on every visible poll. */
+  let engaged: string | null = null
+  /** When the reader last acted in that Session; an old act stops counting as presence. */
+  let engagedAt = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let request: { readonly controller: AbortController; readonly deadline: ReturnType<typeof setTimeout> } | undefined
+  const claimHeader = (): Record<string, string> =>
+    engaged !== null && Date.now() - engagedAt <= ENGAGEMENT_IDLE_MS ? { [ENGAGED_HEADER]: engaged } : {}
   const stopTimer = (): void => {
     clearTimeout(timer)
     timer = undefined
@@ -95,7 +116,8 @@ export function createTaskStateController(options: {
       const response = await options.fetch(options.url(), {
         credentials: 'same-origin',
         signal: controller.signal,
-        headers: { Accept: 'application/json' },
+        // Only a positive claim is sent: an idle tab must not cancel another tab's claim.
+        headers: { Accept: 'application/json', ...claimHeader() },
       })
       if (!valid()) return
       if (!response.ok) {
@@ -141,6 +163,9 @@ export function createTaskStateController(options: {
       const response = await options.fetch(options.url(), {
         method: 'POST',
         credentials: 'same-origin',
+        // A claim dropped from `pagehide` is the one write that has to survive the page
+        // going away; without `keepalive` the browser routinely cancels it.
+        keepalive: true,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       })
@@ -190,9 +215,19 @@ export function createTaskStateController(options: {
     refresh: () => void load(),
     acknowledge: (sessionId) => post({ action: 'ack', sessionId }, 'idle'),
     view: (sessionId) => post({ action: 'view', sessionId }),
+    engage: (sessionId) => {
+      // Remembered first, so a poll that lands mid-flight already carries the new claim.
+      // Every act refreshes the claim's age; only a change of Session is worth a request.
+      const changed = engaged !== sessionId
+      engaged = sessionId
+      engagedAt = Date.now()
+      return changed ? post({ action: 'engage', sessionId }) : Promise.resolve(true)
+    },
     reportWaiting: (sessionId, waiting) => post({ action: 'live', sessionId, waiting }),
     dispose: () => {
       disposed = true
+      engaged = null
+      engagedAt = 0
       if (users > 0) options.document?.removeEventListener('visibilitychange', visibility)
       users = 0
       stopTimer()

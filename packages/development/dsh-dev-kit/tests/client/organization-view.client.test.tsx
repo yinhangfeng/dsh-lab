@@ -302,7 +302,8 @@ function harness(
   // Host-owned task markers: an in-memory mirror with a recorded acknowledgement.
   const tasks = new Map<string, 'running' | 'waiting' | 'unviewed' | 'unacknowledged' | 'idle'>()
   const reportWaiting = vi.fn()
-  const viewSession = vi.fn()
+  const viewSession = vi.fn(),
+    engageSession = vi.fn()
   const taskListeners = new Set<() => void>()
   // useSyncExternalStore requires a cached snapshot identity per state.
   let taskSnapshot = { status: 'ready' as const, states: new Map(tasks) }
@@ -392,6 +393,7 @@ function harness(
     onReorderWorkspace: vi.fn(async () => true),
     onReportWaiting: reportWaiting,
     onViewSession: viewSession,
+    onEngageSession: engageSession,
     onRenameSession: rename,
     onSearchSessions: searchContent,
     onArchiveSession: archiveSession,
@@ -478,6 +480,7 @@ function harness(
     publishTasks,
     reportWaiting,
     viewSession,
+    engageSession,
     acknowledge,
     details: (next: boolean) => {
       details = next
@@ -2261,17 +2264,61 @@ describe('owned classified source adapter UI', () => {
     )
   })
 
-  it('drops the reminder for the Session the main view is already showing', async () => {
+  it('keeps the reminder on the Session the main view holds until the reader acts', async () => {
     const h = harness()
     // No live turn: the Host marker is the only source here.
     h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
     h.tasks.set('a', 'unviewed')
     h.publishTasks()
-    // `a` is the Session on screen, so its completion needs no reminder.
+    // A view holding `a` says nothing about whether a person saw it: the turn may have
+    // finished while the reader was in another application, and that is exactly the case
+    // the reminder exists for.
     ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
     mount(h.props)
-    expect(screen.getByRole('treeitem', { name: /^Title a, Needs confirmation$/ })).toBeTruthy()
-    expect(screen.queryByRole('treeitem', { name: /^Title a, Completed, not viewed$/ })).toBeNull()
+    expect(screen.getByRole('treeitem', { name: /^Title a, Completed, not viewed$/ })).toBeTruthy()
+    expect(h.engageSession).not.toHaveBeenCalled()
+    expect(h.props.onViewSession).not.toHaveBeenCalled()
+  })
+  it('claims the Session when the reader acts in it, which settles the reminder', async () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
+    h.tasks.set('a', 'unviewed')
+    h.publishTasks()
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    // Reading the conversation is a pointer, a key or a wheel inside it — evidence the
+    // browser can only get from a person, unlike the page becoming visible again.
+    fireEvent.pointerDown(document.body)
+    await flush()
+    expect(h.engageSession).toHaveBeenCalledWith('a')
+    expect(h.props.onViewSession).toHaveBeenCalledWith('a')
+  })
+  it('watches the page once, in the list that is actually showing the Session', async () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
+    // Two Workspace sections mount; only `ws` holds the Session on screen.
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    const added = vi.spyOn(document, 'addEventListener')
+    mount(h.props)
+    // One listener for the whole page: a section that is not showing a Session must not put
+    // its own pointer handler on every move.
+    expect(added.mock.calls.filter(([type]) => type === 'pointermove')).toHaveLength(1)
+    added.mockRestore()
+  })
+  it('drops its claim when the list goes away', async () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) => select(new Map())) as never
+    h.tasks.set('a', 'unviewed')
+    h.publishTasks()
+    ;(h.sessions.byId.a as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    const view = mount(h.props)
+    fireEvent.pointerDown(document.body)
+    await flush()
+    expect(h.engageSession).toHaveBeenLastCalledWith('a')
+    // A collapsed sidebar or an unmounted list is nowhere a reader can be, so the claim it
+    // made has to go with it instead of sitting on the Host until it ages out.
+    view.unmount()
+    expect(h.engageSession).toHaveBeenLastCalledWith(null)
   })
   it('settles the reminder when the reader leaves the Session it was for', async () => {
     const h = harness()
@@ -2941,7 +2988,10 @@ describe('workspace → category → Session hierarchy', () => {
     })
     fireEvent.keyDown(row, { key: 'Enter' })
     expect(h.open).toHaveBeenCalledExactlyOnceWith('orphan')
-    expect(h.viewSession).toHaveBeenCalledWith('orphan')
+    // Opening claims the Session so a turn that ends here counts as seen. This one has no
+    // reminder to settle, so there is no `view` write.
+    expect(h.engageSession).toHaveBeenCalledWith('orphan')
+    expect(h.viewSession).not.toHaveBeenCalled()
   })
 
   it('keeps root Sessions browsable in the synthetic bucket when no workspace exists', () => {
