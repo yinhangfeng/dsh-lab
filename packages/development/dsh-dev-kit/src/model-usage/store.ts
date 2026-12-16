@@ -88,6 +88,30 @@ export class ModelUsageStore {
     this.writes.mark(RECORD)
   }
 
+  /**
+   * Clear one pair's counters and remembered effort.
+   *
+   * Idempotent: an absent pair is already removed, so nothing is written. The
+   * explicit action waits for its write instead of the usual debounce, so a
+   * restart right after cannot resurrect the entry.
+   */
+  async remove(provider: string, model: string): Promise<void> {
+    if (!this.loaded) return
+    const key = usageKey(provider, model)
+    const removed = this.entries.get(key)
+    if (removed === undefined) return
+    this.entries.delete(key)
+    this.writes.mark(RECORD)
+    try {
+      await this.writes.flush(RECORD)
+    } catch (error) {
+      // The persisted record still has the pair; keep memory showing what the caller
+      // was told was not removed. A newer request for it wins over the old snapshot.
+      if (!this.entries.has(key)) this.entries.set(key, removed)
+      throw error
+    }
+  }
+
   /** Favorites in display order, bounded by the configured count. */
   top(count: number): ModelUsageEntry[] {
     return topModels([...this.entries.values()], count)

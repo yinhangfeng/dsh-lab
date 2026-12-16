@@ -1,11 +1,16 @@
 /** 常用模型 rows: the component and the slot registration that fills the model menu. */
-import { createElement as h, useEffect, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { IconCheckOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  Button,
+  IconCheckOutlineRegular,
+  IconCloseOutlineRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { useMenuConfig, type ViewConfig } from './settings.tsx'
@@ -34,7 +39,19 @@ export interface FavoriteRowInjected {
     model: string
     reasoningEffort?: string
   }) => Promise<RemoteResult<void> | undefined>
-  t: (key: 'favoritesTitle' | 'favoritesSelectFailed' | 'favoritesSessionInUse') => string
+  t: (
+    key:
+      | 'favoritesTitle'
+      | 'favoritesSelectFailed'
+      | 'favoritesSessionInUse'
+      | 'favoritesRemoveLabel'
+      | 'favoritesRemoveConfirmAria'
+      | 'favoritesRemoveConfirm'
+      | 'favoritesRemoveCancel'
+      | 'favoritesRemoveAction'
+      | 'favoritesRemoving'
+      | 'favoritesRemoveFailed',
+  ) => string
 }
 
 export type FavoriteRowProps = PropsRuntime<'conversation.input.model.options'> & FavoriteRowInjected
@@ -52,17 +69,68 @@ export function ModelFavoriteRow(props: FavoriteRowProps) {
   const directory = useSyncExternalStore(props.subscribeDirectory, props.readDirectory)
   const config = useMenuConfig(props.form)
   const enabled = config.value?.modelFavorites !== false
+  const [confirming, setConfirming] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const removeRef = useRef<HTMLButtonElement>(null)
+  const selectRef = useRef<HTMLButtonElement>(null)
+  const focusAfter = useRef<'remove' | 'select' | undefined>(undefined)
   // The menu mounts these rows when it opens, so opening it is the refresh trigger.
   useEffect(() => {
     if (enabled) void props.store.refresh()
   }, [enabled, props.store])
-  // The switch only hides the rows; the Host also stops counting and serving them.
-  if (!enabled) return null
   const visible = visibleFavorites(directory, favorites)
   const favorite = visible[props.index]
-  if (favorite === undefined) return null
+  const favoriteKey = favorite === undefined ? '' : `${favorite.provider}\0${favorite.model}`
+  const favoriteKeyRef = useRef(favoriteKey)
+  favoriteKeyRef.current = favoriteKey
+  // A slot is reused for the next rank after a removal or a refresh: never carry
+  // another model's confirmation into it.
+  useEffect(() => {
+    setConfirming(false)
+    setRemoving(false)
+    setFailed(false)
+  }, [favoriteKey])
+  useEffect(() => {
+    if (confirming) {
+      cancelRef.current?.focus()
+      return
+    }
+    const target = focusAfter.current
+    focusAfter.current = undefined
+    if (target === 'remove') removeRef.current?.focus()
+    else if (target === 'select') selectRef.current?.focus()
+  }, [confirming])
+  // The switch only hides the rows; the Host also stops counting and serving them.
+  if (!enabled || favorite === undefined) return null
   const name = favoriteModelName(directory, favorite)
   const selected = favoriteSelected(directory, favorite)
+  const startRemoval = () => {
+    setFailed(false)
+    setConfirming(true)
+  }
+  const cancelRemoval = () => {
+    if (removing) return
+    focusAfter.current = 'remove'
+    setConfirming(false)
+  }
+  const confirmRemoval = async () => {
+    if (removing) return
+    const attempted = favoriteKey
+    setRemoving(true)
+    setFailed(false)
+    const removed = await props.store.remove(favorite.provider, favorite.model)
+    // A refresh may have moved another model into this slot while the request ran.
+    if (favoriteKeyRef.current !== attempted) return
+    setRemoving(false)
+    if (removed) {
+      focusAfter.current = 'select'
+      setConfirming(false)
+    } else {
+      setFailed(true)
+    }
+  }
   return (
     <>
       {props.index === 0 && (
@@ -70,32 +138,83 @@ export function ModelFavoriteRow(props: FavoriteRowProps) {
           {props.t('favoritesTitle')}
         </div>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        className={css.row}
-        disabled={props.locked}
-        title={favorite.provider}
-        onClick={() => {
-          void (async () => {
-            const result = await props.select(favoriteSelection(directory, favorite))
-            if (result === undefined) return
-            if (result.ok) {
-              props.dismiss()
-              return
-            }
-            // The Host's own reason is the only useful part of a rejected switch.
-            const message =
-              result.error.code === 'session/writer-held'
-                ? props.t('favoritesSessionInUse')
-                : `${props.t('favoritesSelectFailed')} ${result.error.message}`
-            props.reportFailure(message)
-          })()
-        }}
-      >
-        <span className={css.name}>{name}</span>
-        {selected && <IconCheckOutlineRegular className={css.check} size={14} />}
-      </button>
+      {confirming ? (
+        <div className={css.confirm} role="group" aria-label={props.t('favoritesRemoveConfirmAria')}>
+          <span className={css.confirmName}>{name}</span>
+          <span className={css.confirmHint}>{props.t('favoritesRemoveConfirm')}</span>
+          <div className={css.confirmActions}>
+            <Button
+              ref={cancelRef}
+              variant="ghost"
+              size="sm"
+              className={css.confirmButton}
+              role="menuitem"
+              disabled={removing}
+              onClick={cancelRemoval}
+            >
+              {props.t('favoritesRemoveCancel')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.confirmButton}
+              role="menuitem"
+              disabled={removing}
+              onClick={() => void confirmRemoval()}
+            >
+              {props.t(removing ? 'favoritesRemoving' : 'favoritesRemoveAction')}
+            </Button>
+          </div>
+          {failed && (
+            <span className={css.error} role="alert">
+              {props.t('favoritesRemoveFailed')}
+            </span>
+          )}
+        </div>
+      ) : (
+        <div className={css.item}>
+          <button
+            ref={selectRef}
+            type="button"
+            role="menuitem"
+            className={css.row}
+            disabled={props.locked}
+            title={favorite.provider}
+            onClick={() => {
+              void (async () => {
+                const result = await props.select(favoriteSelection(directory, favorite))
+                if (result === undefined) return
+                if (result.ok) {
+                  props.dismiss()
+                  return
+                }
+                // The Host's own reason is the only useful part of a rejected switch.
+                const message =
+                  result.error.code === 'session/writer-held'
+                    ? props.t('favoritesSessionInUse')
+                    : `${props.t('favoritesSelectFailed')} ${result.error.message}`
+                props.reportFailure(message)
+              })()
+            }}
+          >
+            <span className={css.name}>{name}</span>
+            {selected && <IconCheckOutlineRegular className={css.check} size={14} />}
+          </button>
+          <Tooltip label={props.t('favoritesRemoveLabel')} side="left" portal delayMs={300}>
+            <Button
+              ref={removeRef}
+              variant="ghost"
+              size="sm"
+              className={css.remove}
+              role="menuitem"
+              aria-label={props.t('favoritesRemoveLabel')}
+              icon={<IconCloseOutlineRegular size={14} />}
+              disabled={props.locked}
+              onClick={startRemoval}
+            />
+          </Tooltip>
+        </div>
+      )}
     </>
   )
 }

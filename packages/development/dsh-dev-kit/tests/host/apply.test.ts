@@ -584,16 +584,19 @@ describe('常用模型 module', () => {
     await activate(ctx, { modelFavorites: { get: () => enabled } as never })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(routes).toContain('/dev-kit/api/model-usage')
+    expect(routes).toContain('/dev-kit/api/model-usage/remove')
 
     enabled = false
     ctx.emit('loader/volatile-update', [['modelFavorites']])
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(routes).not.toContain('/dev-kit/api/model-usage')
+    expect(routes).not.toContain('/dev-kit/api/model-usage/remove')
 
     enabled = true
     ctx.emit('loader/volatile-update', [['modelFavorites']])
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(routes).toContain('/dev-kit/api/model-usage')
+    expect(routes).toContain('/dev-kit/api/model-usage/remove')
   })
 
   it('keeps the route mounted when only the shown count changes', async () => {
@@ -612,6 +615,7 @@ describe('常用模型 module', () => {
     await activate(ctx, { modelFavorites: { get: () => false } as never })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(routes).not.toContain('/dev-kit/api/model-usage')
+    expect(routes).not.toContain('/dev-kit/api/model-usage/remove')
   })
 })
 

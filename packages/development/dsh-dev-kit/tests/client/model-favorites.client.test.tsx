@@ -7,9 +7,21 @@ import { ModelFavoriteRow, type FavoriteRowProps } from '../../src/client/model-
 import type { ModelFavorite } from '../../src/client/model-favorites-model.ts'
 import { createFavoritesStore } from '../../src/client/model-favorites-store.ts'
 
+if (!('ResizeObserver' in globalThis)) {
+  class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  Object.defineProperty(globalThis, 'ResizeObserver', { value: ResizeObserverStub, configurable: true })
+}
+
 afterEach(cleanup)
 
 const favorite: ModelFavorite = { provider: 'acme', model: 'flash', uses: 7 }
+
+const modelMenuItem = () => screen.getAllByRole('menuitem')[0] as HTMLButtonElement
+const removeMenuItem = () => screen.getByRole('menuitem', { name: 'favoritesRemoveLabel' }) as HTMLButtonElement
 
 const state = (patch: Partial<ModelDirectoryState> = {}): ModelDirectoryState => ({
   current: null,
@@ -62,7 +74,7 @@ describe('model favorite row', () => {
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
     expect(screen.getByText('favoritesTitle')).not.toBeNull()
-    expect(screen.getByRole('menuitem').textContent).toContain('Model-A · acme-cn')
+    expect(modelMenuItem().textContent).toContain('Model-A · acme-cn')
   })
 
   it('hides a favorite this Host no longer serves', async () => {
@@ -85,7 +97,7 @@ describe('model favorite row', () => {
     const { props, dismiss, select } = row()
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
-    fireEvent.click(screen.getByRole('menuitem'))
+    fireEvent.click(modelMenuItem())
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1))
     expect(select).toHaveBeenCalledWith({ provider: 'acme', model: 'flash' })
   })
@@ -121,7 +133,7 @@ describe('model favorite row', () => {
     ]
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
-    fireEvent.click(screen.getByRole('menuitem'))
+    fireEvent.click(modelMenuItem())
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1))
     expect(select).toHaveBeenCalledWith({ provider: 'acme', model: 'flash', reasoningEffort: 'low' })
   })
@@ -132,7 +144,7 @@ describe('model favorite row', () => {
     })
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
-    fireEvent.click(screen.getByRole('menuitem'))
+    fireEvent.click(modelMenuItem())
     await waitFor(() => expect(reportFailure).toHaveBeenCalledWith('favoritesSessionInUse'))
     expect(dismiss).not.toHaveBeenCalled()
   })
@@ -146,7 +158,7 @@ describe('model favorite row', () => {
     })
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
-    fireEvent.click(screen.getByRole('menuitem'))
+    fireEvent.click(modelMenuItem())
     await waitFor(() => expect(reportFailure).toHaveBeenCalledWith('favoritesSelectFailed no route'))
     expect(dismiss).not.toHaveBeenCalled()
   })
@@ -156,7 +168,8 @@ describe('model favorite row', () => {
     ;(directory as { current: unknown }).current = { provider: 'acme', model: 'flash' }
     await props.store.refresh()
     render(<ModelFavoriteRow {...props} />)
-    expect((screen.getByRole('menuitem') as HTMLButtonElement).disabled).toBe(true)
+    expect(modelMenuItem().disabled).toBe(true)
+    expect(removeMenuItem().disabled).toBe(true)
   })
 
   it('hides every row when the module switch is off', async () => {
@@ -166,5 +179,79 @@ describe('model favorite row', () => {
     await props.store.refresh()
     const { container } = render(<ModelFavoriteRow {...props} />)
     expect(container.innerHTML).toBe('')
+  })
+
+  it('asks before clearing a favorite and leaves the ranking alone on cancel', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: { method?: string }) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ favorites: [favorite], count: 8 }),
+    }))
+    const { props, select } = row({ store: createFavoritesStore(() => '/x', fetchImpl as never) })
+    await props.store.refresh()
+    render(<ModelFavoriteRow {...props} />)
+    fireEvent.click(removeMenuItem())
+    expect(screen.getByText('favoritesRemoveConfirm')).not.toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'favoritesRemoveCancel' })).not.toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'favoritesRemoveAction' })).not.toBeNull()
+    expect(fetchImpl.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    expect(select).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'favoritesRemoveCancel' }))
+    expect(screen.queryByText('favoritesRemoveConfirm')).toBeNull()
+    expect(modelMenuItem().textContent).toContain('Model-A · acme-cn')
+    expect(fetchImpl.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+
+  it('clears the model on confirm and shows the next favorite in the same slot', async () => {
+    const second: ModelFavorite = { provider: 'acme', model: 'pro', uses: 2 }
+    const fetchImpl = vi.fn(async (url: string, init?: { method?: string }) =>
+      init?.method === 'POST'
+        ? { ok: true, status: 200, json: async () => ({ favorites: [second], count: 8 }) }
+        : { ok: true, status: 200, json: async () => ({ favorites: [favorite, second], count: 8 }) },
+    )
+    const directory = state({
+      groups: [
+        {
+          id: 'acme',
+          name: 'acme-cn',
+          models: [
+            { id: 'flash', name: 'Model-A · acme-cn' },
+            { id: 'pro', name: 'DeepSeek-V4.1-Pro · acme-cn' },
+          ],
+        },
+      ],
+    })
+    const store = createFavoritesStore(() => '/dev-kit/api/model-usage', fetchImpl as never)
+    const { props } = row({ store, readDirectory: () => directory, subscribeDirectory: () => () => {} })
+    await store.refresh()
+    render(<ModelFavoriteRow {...props} />)
+    fireEvent.click(removeMenuItem())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'favoritesRemoveAction' }))
+    await waitFor(() => expect(modelMenuItem().textContent).toContain('DeepSeek-V4.1-Pro'))
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      '/dev-kit/api/model-usage/remove',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ provider: 'acme', model: 'flash' }),
+      }),
+    )
+    expect(store.getSnapshot().entries).toEqual([second])
+  })
+
+  it('keeps the confirmation open and reports a failed removal', async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: { method?: string }) =>
+      init?.method === 'POST'
+        ? { ok: false, status: 503, json: async () => ({ error: 'unavailable' }) }
+        : { ok: true, status: 200, json: async () => ({ favorites: [favorite], count: 8 }) },
+    )
+    const { props, reportFailure } = row({ store: createFavoritesStore(() => '/x', fetchImpl as never) })
+    await props.store.refresh()
+    render(<ModelFavoriteRow {...props} />)
+    fireEvent.click(removeMenuItem())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'favoritesRemoveAction' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('favoritesRemoveFailed'))
+    expect(screen.getByRole('menuitem', { name: 'favoritesRemoveAction' })).not.toBeNull()
+    expect(reportFailure).not.toHaveBeenCalled()
   })
 })

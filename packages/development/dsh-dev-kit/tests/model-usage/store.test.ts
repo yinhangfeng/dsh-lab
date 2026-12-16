@@ -113,4 +113,54 @@ describe('model usage store', () => {
     expect(u.putRecord).toHaveBeenCalledTimes(1)
     expect(u.close).toHaveBeenCalledTimes(1)
   })
+
+  it('clears one pair and persists the removal immediately', async () => {
+    const u = unit(),
+      store = new ModelUsageStore(u as never, () => 10)
+    await store.load()
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    store.record('other', 'sol')
+    await store.flush()
+    u.putRecord.mockClear()
+
+    await store.remove('acme', 'flash')
+    expect(store.top(5)).toEqual([{ provider: 'other', model: 'sol', uses: 1, lastUsedAt: 10 }])
+    // The explicit action waits for its write instead of the coalescer's debounce.
+    expect(u.putRecord).toHaveBeenCalledTimes(1)
+
+    const reloaded = new ModelUsageStore(unit(u.records.get('counters')) as never)
+    await reloaded.load()
+    expect(reloaded.top(5)).toEqual([{ provider: 'other', model: 'sol', uses: 1, lastUsedAt: 10 }])
+  })
+
+  it('treats removing an absent pair as a no-op', async () => {
+    const u = unit(),
+      store = new ModelUsageStore(u as never)
+    await store.load()
+    await store.remove('acme', 'flash')
+    expect(u.putRecord).not.toHaveBeenCalled()
+  })
+
+  it('restores the pair when its removal cannot be persisted', async () => {
+    const u = unit(),
+      store = new ModelUsageStore(u as never, () => 10)
+    await store.load()
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    await store.flush()
+    u.putRecord.mockRejectedValueOnce(new Error('disk full'))
+    await expect(store.remove('acme', 'flash')).rejects.toThrow('disk full')
+    expect(store.top(5)).toEqual([
+      { provider: 'acme', model: 'flash', uses: 1, lastUsedAt: 10, reasoningEffort: 'high' },
+    ])
+  })
+
+  it('starts the count over when a removed pair is used again', async () => {
+    const store = new ModelUsageStore(unit() as never, () => 10)
+    await store.load()
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    store.record('acme', 'flash', { reasoningEffort: 'high' })
+    await store.remove('acme', 'flash')
+    store.record('acme', 'flash')
+    expect(store.top(1)).toEqual([{ provider: 'acme', model: 'flash', uses: 1, lastUsedAt: 10 }])
+  })
 })

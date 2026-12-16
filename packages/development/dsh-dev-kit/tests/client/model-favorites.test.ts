@@ -251,4 +251,76 @@ describe('model favorites store', () => {
     await store.refresh()
     expect(listener).not.toHaveBeenCalled()
   })
+
+  it('posts one pair to the remove route and publishes the returned ranking', async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: { method?: string }) =>
+      init?.method === 'POST'
+        ? response({ favorites: [favorite({ model: 'pro', uses: 1 })], count: 5 })
+        : response({ favorites: [favorite()], count: 5 }),
+    )
+    const store = createFavoritesStore(() => '/dev-kit/api/model-usage', fetchImpl as never)
+    await store.refresh()
+    await expect(store.remove('acme', 'flash')).resolves.toBe(true)
+    expect(fetchImpl).toHaveBeenLastCalledWith('/dev-kit/api/model-usage/remove', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'acme', model: 'flash' }),
+    })
+    expect(store.getSnapshot()).toEqual({
+      status: 'ready',
+      entries: [favorite({ model: 'pro', uses: 1 })],
+      count: 5,
+    })
+  })
+
+  it('keeps the current ranking and reports failure when removal is refused or unreadable', async () => {
+    const refused = createFavoritesStore(() => '/x', (async (url: string, init?: { method?: string }) =>
+      init?.method === 'POST'
+        ? response({ error: 'unavailable' }, 503)
+        : response({ favorites: [favorite()], count: 5 })) as never)
+    await refused.refresh()
+    await expect(refused.remove('acme', 'flash')).resolves.toBe(false)
+    expect(refused.getSnapshot()).toEqual({ status: 'ready', entries: [favorite()], count: 5 })
+
+    const unreadable = createFavoritesStore(() => '/x', (async (url: string, init?: { method?: string }) =>
+      init?.method === 'POST'
+        ? response({ favorites: 'nope' })
+        : response({ favorites: [favorite()], count: 5 })) as never)
+    await unreadable.refresh()
+    await expect(unreadable.remove('acme', 'flash')).resolves.toBe(false)
+    expect(unreadable.getSnapshot().entries).toEqual([favorite()])
+
+    const offline = createFavoritesStore(() => '/x', (async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'POST') throw new Error('offline')
+      return response({ favorites: [favorite()], count: 5 })
+    }) as never)
+    await offline.refresh()
+    await expect(offline.remove('acme', 'flash')).resolves.toBe(false)
+  })
+
+  it('lets a pending refresh finish before removing so its older ranking cannot land last', async () => {
+    let releaseRefresh: (value: unknown) => void = () => {}
+    const gate = new Promise((resolve) => {
+      releaseRefresh = resolve
+    })
+    let calls = 0
+    const fetchImpl = vi.fn(async (url: string, init?: { method?: string }) => {
+      calls += 1
+      if (init?.method === 'POST') return response({ favorites: [], count: 5 })
+      if (calls === 1) {
+        await gate
+        return response({ favorites: [favorite()], count: 5 })
+      }
+      return response({ favorites: [], count: 5 })
+    })
+    const store = createFavoritesStore(() => '/x', fetchImpl as never)
+    const refreshing = store.refresh()
+    const removing = store.remove('acme', 'flash')
+    releaseRefresh(undefined)
+    await Promise.all([refreshing, removing])
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST'])
+    expect(store.getSnapshot()).toEqual({ status: 'ready', entries: [], count: 5 })
+  })
 })

@@ -82,8 +82,11 @@ no subprocess, no storage open and, for the separately loaded bundles, no script
 - **Session documents / Outline** — the tab type is unregistered, the tab leaves the
   guide, and neither bundle is loaded. The document routes are unregistered too.
 - **常用模型** — the model menu's quick picks disappear, the Host stops counting
-  model calls, and the owner-only usage route is unregistered. The saved counters stay
-  in storage, so re-enabling continues the same ranking instead of starting over.
+  model calls, and the owner-only usage routes are unregistered. The saved counters stay
+  in storage, so re-enabling continues the same ranking instead of starting over. Each
+  pick also carries a row-level remove button that clears that pair's counters (and the
+  remembered reasoning effort) after a confirmation; the model stays in the full list and
+  reappears in the ranking once it is used again.
 - **Session organization** — both Needs attention and Classified tabs/bodies and the classified
   secondary-row/toolbar seats are unregistered,
   declaration waits and UI polling stop, and the owned data route withdraws before its KV drains.

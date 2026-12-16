@@ -88,8 +88,8 @@ describe('常用模型 slot registration', () => {
         } as never,
       ),
     )
-    await waitFor(() => expect(screen.getByRole('menuitem').textContent).toContain('Model-A'))
-    fireEvent.click(screen.getByRole('menuitem'))
+    await waitFor(() => expect(screen.getAllByRole('menuitem')[0]!.textContent).toContain('Model-A'))
+    fireEvent.click(screen.getAllByRole('menuitem')[0]!)
     await waitFor(() => expect(select).toHaveBeenCalledWith({ provider: 'acme', model: 'flash' }))
     expect(dismiss).toHaveBeenCalled()
   })

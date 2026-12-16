@@ -1,5 +1,7 @@
 /** 常用模型：Host 统计的模型使用次数，模型菜单据此列出最常用的几个。 */
 export const MODEL_USAGE_ROUTE = '/dev-kit/api/model-usage'
+/** Owner-only explicit removal: clears one pair's counters and remembered effort. */
+export const MODEL_USAGE_REMOVE_ROUTE = '/dev-kit/api/model-usage/remove'
 
 /** The menu's row budget. The default and the wire budget both derive from it. */
 const FAVORITE_BUDGET = 8
@@ -47,18 +49,20 @@ export interface ModelUsageResponse {
   count: number
 }
 
-const boundedId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= MODEL_USAGE_LIMITS.id && !value.includes('\0')
+/** A provider or model id as this module accepts it in storage and in requests. */
+export function validUsageId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MODEL_USAGE_LIMITS.id && !value.includes('\0')
+}
 
 /** Validate one usage entry from the persisted record. */
 export function validUsageEntry(candidate: unknown): candidate is ModelUsageEntry {
   if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) return false
   const value = candidate as Record<string, unknown>
-  if (!boundedId(value.provider) || !boundedId(value.model)) return false
+  if (!validUsageId(value.provider) || !validUsageId(value.model)) return false
   if (!Number.isSafeInteger(value.uses) || (value.uses as number) < 0) return false
   if (typeof value.lastUsedAt !== 'number' || !Number.isFinite(value.lastUsedAt) || value.lastUsedAt < 0) return false
   // Optional so a record written before efforts were remembered still loads.
-  if (value.reasoningEffort !== undefined && !boundedId(value.reasoningEffort)) return false
+  if (value.reasoningEffort !== undefined && !validUsageId(value.reasoningEffort)) return false
   return true
 }
 

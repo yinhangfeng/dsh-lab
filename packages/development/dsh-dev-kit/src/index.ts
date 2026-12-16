@@ -773,9 +773,11 @@ export { GWM_ROUTE, GWM_SCHEMA_VERSION, type GwmStatus } from './gwm/types.js'
 export { registerModelUsage, type ModelUsageOptions } from './model-usage/index.js'
 export {
   MODEL_USAGE_LIMITS,
+  MODEL_USAGE_REMOVE_ROUTE,
   MODEL_USAGE_ROUTE,
   rankUsage,
   topModels,
+  validUsageId,
   type ModelUsageEntry,
   type ModelUsageResponse,
   type ModelUsageSnapshot,

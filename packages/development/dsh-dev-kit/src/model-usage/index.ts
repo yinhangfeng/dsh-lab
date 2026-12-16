@@ -1,9 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { admissionFor } from '../admission.js'
-import { modelUsageRoute } from './routes.js'
+import { modelUsageRemoveRoute, modelUsageRoute } from './routes.js'
 import { ModelUsageStore } from './store.js'
 import { trackModelUsage } from './tracker.js'
-import { MODEL_USAGE_ROUTE } from './types.js'
+import { MODEL_USAGE_REMOVE_ROUTE, MODEL_USAGE_ROUTE } from './types.js'
 
 export interface ModelUsageOptions {
   /** Storage backend name from the Host config. */
@@ -34,14 +34,21 @@ export async function registerModelUsage(ctx: Context, options: ModelUsageOption
   )
   await store.load()
   const stopTracking = trackModelUsage(ctx, store)
+  const connection = admissionFor(ctx)
   const release = ctx.webServer.register({
     kind: 'exact',
     path: MODEL_USAGE_ROUTE,
-    handler: modelUsageRoute(admissionFor(ctx), store, options.favoriteCount),
+    handler: modelUsageRoute(connection, store, options.favoriteCount),
+  })
+  const releaseRemove = ctx.webServer.register({
+    kind: 'exact',
+    path: MODEL_USAGE_REMOVE_ROUTE,
+    handler: modelUsageRemoveRoute(connection, store, options.favoriteCount),
   })
   return () => {
     stopTracking()
     release()
+    releaseRemove()
     void store.close()
   }
 }

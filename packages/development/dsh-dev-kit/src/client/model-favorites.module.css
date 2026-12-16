@@ -12,13 +12,23 @@
   text-overflow: ellipsis;
 }
 
-.row {
+.item {
   box-sizing: border-box;
   display: flex;
   align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 100%;
+}
+
+.row {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
   gap: 6px;
   width: auto;
-  min-width: 100%;
+  min-width: 0;
   height: 34px;
   padding: 0 8px;
   border: none;
@@ -59,4 +69,59 @@
 .check {
   flex: 0 0 auto;
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* The remove affordance stays visible: touch has no hover to reveal it. */
+.item .remove {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.confirm {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.confirmName {
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.confirmHint {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.confirmActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.confirm .confirmButton {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
 }

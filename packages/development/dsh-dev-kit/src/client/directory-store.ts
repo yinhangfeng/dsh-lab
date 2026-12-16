@@ -236,6 +236,7 @@ export const ROUTES = new Set([
   'dev-kit/api/maintenance/restart/cancel',
   'dev-kit/api/gwm',
   'dev-kit/api/model-usage',
+  'dev-kit/api/model-usage/remove',
 ])
 
 export function hostUrl(

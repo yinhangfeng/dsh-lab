@@ -8,6 +8,8 @@ export interface FavoritesStore {
   getSnapshot: () => FavoritesSnapshot
   subscribe: (listener: () => void) => () => void
   refresh: () => Promise<void>
+  /** Clear one pair's counters; true when the Host returned the updated ranking. */
+  remove: (provider: string, model: string) => Promise<boolean>
   dispose: () => void
 }
 
@@ -60,6 +62,27 @@ export function createFavoritesStore(routeUrl: () => string, fetchImpl: typeof w
     })()
     return inflight
   }
+  const remove = async (provider: string, model: string): Promise<boolean> => {
+    // Let a pending read finish first: its older ranking must not land after the removal.
+    if (inflight) await inflight
+    try {
+      const response = await fetchImpl(`${routeUrl()}/remove`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ provider, model }),
+      })
+      if (!response.ok) return false
+      const payload = readFavorites(await response.json().catch(() => undefined))
+      if (payload === undefined) return false
+      publish({ status: 'ready', entries: payload.entries, count: payload.count })
+      return true
+    } catch {
+      // A failed explicit action keeps the ranking the reader already sees.
+      return false
+    }
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
@@ -67,6 +90,7 @@ export function createFavoritesStore(routeUrl: () => string, fetchImpl: typeof w
       return () => listeners.delete(listener)
     },
     refresh,
+    remove,
     dispose: () => listeners.clear(),
   }
 }
