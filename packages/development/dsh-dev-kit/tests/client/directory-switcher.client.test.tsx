@@ -53,6 +53,7 @@ function setup({
   tree = true,
   actions,
   rpxOptions,
+  viewOptions,
 }: {
   value?: string | null
   accept?: (path: string) => string | null
@@ -61,6 +62,7 @@ function setup({
   tree?: boolean
   actions?: React.ReactNode
   rpxOptions?: { enabled?: boolean; stateDirectory?: string }
+  viewOptions?: { workspaceOnly?: boolean; gitStatus?: boolean; agentMarkers?: boolean }
 } = {}) {
   const switched = vi.fn()
   const switchTo = onSwitch ?? ((path: string) => (switched(path), null))
@@ -98,6 +100,7 @@ function setup({
         disabled={props.disabled ?? disabled}
         accept={accept}
         rpxOptions={rpxOptions}
+        viewOptions={viewOptions}
         onSwitch={switchTo}
       />
     )
@@ -245,4 +248,34 @@ it('passes RPX options to the tree so the picker can mark RPX directories', asyn
   openPicker()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Select b' })).toBeDefined())
   expect(f.getTreeProps().rpxOptions).toEqual({ enabled: true, stateDirectory: '/state' })
+})
+
+it('passes the DevKit display settings into the picker snapshot', async () => {
+  const fetch = vi.fn((input: RequestInfo | URL) => {
+    const sessionId = new URL(String(input)).searchParams.get('sessionId') ?? 'seat'
+    const value = snapshot(sessionId)
+    value.agents[0]!.directories.push({
+      id: 'outside',
+      repo: 'outside',
+      branch: 'main',
+      kind: 'primary',
+      path: '/elsewhere/outside',
+      presence: 'present',
+      lastTime: 100,
+    })
+    return Promise.resolve(new Response(JSON.stringify(value)))
+  })
+  vi.stubGlobal('fetch', fetch)
+  const hidden = setup({ viewOptions: { workspaceOnly: true } })
+  const shown = setup({ viewOptions: { workspaceOnly: false } })
+  const first = render(<hidden.Fixture />)
+  openPicker()
+  await waitFor(() => expect(hidden.getTreeProps().data.status).toBe('ready'))
+  expect(hidden.getTreeProps().data.checkouts.map((row) => row.path)).not.toContain('/elsewhere/outside')
+  first.unmount()
+  cleanup()
+  render(<shown.Fixture />)
+  openPicker()
+  await waitFor(() => expect(shown.getTreeProps().data.status).toBe('ready'))
+  expect(shown.getTreeProps().data.checkouts.map((row) => row.path)).toContain('/elsewhere/outside')
 })

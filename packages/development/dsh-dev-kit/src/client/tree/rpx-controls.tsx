@@ -1,7 +1,9 @@
 import * as React from 'react'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'
+import type { ViewConfig } from '../settings.tsx'
 import { DirectorySwitcher } from '../directory-switcher.tsx'
 import { pathKey } from '../directory-model.ts'
 import type { AgentTreeView } from './index.ts'
@@ -283,6 +285,15 @@ function RpxFrame(props: { src: string; t: Translate }) {
   )
 }
 
+/** The DevKit settings this tab reads: RPX discovery options and the picker's row decorations. */
+function usePanelConfig(form: ConfigForm<ViewConfig> | undefined): ViewConfig | undefined {
+  const snapshot = React.useSyncExternalStore(
+    React.useCallback((listener) => form?.subscribe(listener) ?? (() => undefined), [form]),
+    React.useCallback(() => form?.getSnapshot(), [form]),
+  )
+  return snapshot?.value
+}
+
 /** Right-sidebar panel: the shared directory switcher plus one RPX-owned configuration frame. */
 export function RpxPanel(props: {
   sessionId: string
@@ -291,12 +302,21 @@ export function RpxPanel(props: {
   options?: RpxViewOptions
   visible?: boolean
   onRetry?: () => void
+  /** The DevKit config form, so this tab honors the same switches as the task tree. */
+  config?: ConfigForm<ViewConfig> | undefined
   /** The explorer the shared picker mounts; absent when that module is switched off. */
   TreeView?: typeof AgentTreeView | undefined
   treeContext?: unknown
 }) {
   const { t, sessionId } = props
   const visible = props.visible !== false
+  const panelConfig = usePanelConfig(props.config)
+  const options = props.options ?? panelConfig?.rpx
+  const viewOptions = {
+    workspaceOnly: panelConfig?.workspaceOnly !== false,
+    gitStatus: panelConfig?.gitStatus !== false,
+    agentMarkers: panelConfig?.agentMarkers !== false,
+  }
   // One refresh control owns both halves: the directory summary re-reads and the
   // embedded page remounts, so the panel never shows two competing refresh buttons.
   const [attempt, setAttempt] = React.useState(0)
@@ -324,10 +344,12 @@ export function RpxPanel(props: {
       consumeRpxShortcut(sessionId, pendingShortcut)
     } else if (held && (held.sessionId !== sessionId || held.request.configPath !== stored)) setHeld(undefined)
   }, [visible, sessionId, pendingShortcut, held, stored])
-  const view = useRpxView(sessionId, visible, props.options, attempt, shortcut)
+  const view = useRpxView(sessionId, visible, options, attempt, shortcut)
   const configs = React.useMemo(
     () =>
       [...view.byPath.values()].flatMap((directory) => {
+        // A registry-only directory is openable only while it still has services to show.
+        if (!directory.hasConfig && directory.services.length === 0) return []
         const path = rpxConfigPath(directory)
         return path === null ? [] : [[path, directory] as const]
       }),
@@ -374,9 +396,11 @@ export function RpxPanel(props: {
       TreeView: props.TreeView,
       treeContext: props.treeContext ?? props.ctx,
       treeTranslate: t,
-      rpxOptions: props.options,
+      rpxOptions: options,
+      viewOptions,
       disabled: !switchable,
-      // Only a directory with a verified rpx.config.ts can host this page.
+      // The Host reports a verified config candidate for both real config files and
+      // registry-only directories, so those are the directories this page can host.
       accept: (path: string) => (configPathFor(path) === undefined ? t('agentTreeRpxNotConfigured') : null),
       onSwitch: (path: string) => {
         const configPath = configPathFor(path)

@@ -338,6 +338,7 @@ export function createClientPlugin() {
         () =>
           gateRegistrar(scope, 'agentTree', (config) => config?.agentFileTree !== false, form, {
             renderData: (props: AgentTreeDataProps) => h(AgentTreeDataSeat, { ...props, store: lease.store, form }),
+            config: form,
           }),
         'dev-kit: agent file tree preload',
       )

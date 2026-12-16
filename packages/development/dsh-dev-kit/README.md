@@ -460,8 +460,10 @@ management console link sits beside it.
 code-server tab uses: the tab header shows the current project's absolute path and opens the
 shared workspace tree Modal, so one tab renders one frame at a time and switching projects
 destroys the previous one. That tree marks RPX directories with the same badge as the task tree.
-Only a directory with a verified `rpx.config.ts` can be confirmed;
-any other row is refused with a message instead of loading a different project. The badge
+Only a directory the Host reports with a verified RPX config candidate can be confirmed
+(a real `rpx.config.ts`, or a registry-only directory with registered services whose missing
+file still opens RPX's registry-only view); any other row is refused with a message instead
+of loading a different project. The badge
 click seeds the selection, each Session remembers its last project, and a project that
 disappears falls back to the first available one. Switching across Sessions is deliberately
 not offered — the Host admits directories per Session, and one tab must not widen that

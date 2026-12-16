@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodeServerPanel } from '../../src/client/CodeServerPanel.tsx'
 import { COPY, KIND } from '../../src/client/code-server-model.ts'
@@ -172,6 +172,25 @@ describe('code-server directory switcher', () => {
     // No switcher at all for a stale Session: the frame owns the whole tab.
     expect(screen.queryByRole('button', { name: /^Switch directory/, hidden: true })).toBeNull()
     expect(screen.getByRole('alert').textContent).toBe(COPY.en['stale-session'])
+  })
+
+  it('closes an open dialog when the tab is parked or aborted, without applying a selection', async () => {
+    serveDirectories()
+    const f = setup()
+    const view = render(<f.Fixture />)
+    const original = iframe()
+    openPicker()
+    await pickNext()
+    view.rerender(<f.Fixture visible={false} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(iframe()).toBe(original)
+    view.rerender(<f.Fixture />)
+    openPicker()
+    await pickNext()
+    act(() => f.abort.abort())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByTitle('code-server')).toBeNull()
+    expect(f.switched).not.toHaveBeenCalled()
   })
 
   it('reports the unavailable tree instead of confirming', async () => {

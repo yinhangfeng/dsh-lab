@@ -2,6 +2,8 @@
 import * as React from 'react'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { ViewConfig } from '../../src/client/settings.tsx'
 
 const captured = vi.hoisted(() => ({ modal: {} as Record<string, any>, chain: ['/workspace/app'] }))
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
@@ -111,6 +113,10 @@ function PickerTree(props: React.ComponentProps<typeof AgentTreeView>) {
           <button onClick={() => props.directoryPicker?.onSelect('/workspace/app')}>pick app</button>
           <button onClick={() => props.directoryPicker?.onSelect('/workspace/other')}>pick other</button>
           <button onClick={() => props.directoryPicker?.onSelect('/workspace/plain')}>pick plain</button>
+          <button onClick={() => props.directoryPicker?.onSelect('/workspace/registry-only')}>
+            pick registry-only
+          </button>
+          <button onClick={() => props.directoryPicker?.onSelect('/workspace/empty')}>pick empty</button>
         </>
       ) : (
         <div role="status">tree {props.data.status}</div>
@@ -138,6 +144,24 @@ const treeProps = {
   sidebarStore,
   openFile: vi.fn(),
   directoryData: { sessionId: 'one', status: 'ready' as const, workspaceRoot: '/workspace', checkouts: [] },
+}
+
+function configForm(value: ViewConfig): ConfigForm<ViewConfig> {
+  const snapshot: ConfigFormSnapshot<ViewConfig> = {
+    status: 'ready',
+    value,
+    writable: true,
+    base: {},
+    user: {},
+    revision: 1,
+  }
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    mutate: vi.fn(async () => true),
+    set: vi.fn(async () => true),
+    unset: vi.fn(async () => true),
+  }
 }
 
 function publicAppearance() {
@@ -334,6 +358,66 @@ it('refuses a directory without rpx.config.ts instead of loading another project
   expect(screen.getByTestId('picked-path').textContent).toBe('')
   expect((screen.getByRole('button', { name: 'agentTreeRpxSwitch' }) as HTMLButtonElement).disabled).toBe(true)
   expect(frame().src).toBe(before)
+})
+
+it('passes the DevKit RPX settings to the shared picker and honors rpx.enabled', async () => {
+  serveSummary()
+  const value = {
+    workspaceOnly: false,
+    gitStatus: false,
+    agentMarkers: false,
+    rpx: { enabled: true, stateDirectory: '/state' },
+  }
+  const config = configForm({
+    workspaceOnly: false,
+    gitStatus: false,
+    agentMarkers: false,
+    rpx: { enabled: true, stateDirectory: '/state' },
+  })
+  await renderPanel({ config })
+  await openSwitcher()
+  expect(pickerProps?.rpxOptions).toEqual({ enabled: true, stateDirectory: '/state' })
+})
+
+it('disables the panel when the DevKit config form turns RPX off', async () => {
+  serveSummary()
+  const config = configForm({ rpx: { enabled: false } })
+  render(<RpxPanel sessionId="one" t={t} TreeView={PickerTree} config={config} />)
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('agentTreeRpxDisabled'))
+})
+
+it('accepts a registry-only directory the Host reports with a config candidate', async () => {
+  const registryOnly = {
+    ...directory,
+    path: '/workspace/registry-only',
+    configPath: '/workspace/registry-only/rpx.config.ts',
+    hasConfig: false,
+    services: [{ uid: 'b'.repeat(32), id: 'legacy', to: null, url: null, kind: 'static' as const }],
+  }
+  serveSummary([directory, registryOnly])
+  await renderPanel()
+  await openSwitcher()
+  fireEvent.click(screen.getByRole('button', { name: 'pick registry-only' }))
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'agentTreeRpxSwitch' }))
+  await waitFor(() => expect(new URL(frame().src).searchParams.get('path')).toBe(registryOnly.configPath))
+})
+
+it('refuses a directory with neither an RPX config nor a registered service', async () => {
+  const empty = {
+    ...directory,
+    path: '/workspace/empty',
+    configPath: '/workspace/empty/rpx.config.ts',
+    hasConfig: false,
+    services: [],
+  }
+  serveSummary([directory, empty])
+  await renderPanel()
+  await openSwitcher()
+  fireEvent.click(screen.getByRole('button', { name: 'pick empty' }))
+  expect(screen.getByRole('alert').textContent).toBe('agentTreeRpxNotConfigured')
+  expect(screen.getByTestId('picked-path').textContent).toBe('')
+  expect((screen.getByRole('button', { name: 'agentTreeRpxSwitch' }) as HTMLButtonElement).disabled).toBe(true)
 })
 
 it('revalidates the summary to open a newly configured target in an already visible panel', async () => {

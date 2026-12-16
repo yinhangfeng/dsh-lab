@@ -2,8 +2,10 @@
 import * as React from 'react'
 import { Button, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { element as h } from '../element.ts'
 import type { Translate } from '../locale.ts'
+import type { ViewConfig } from '../settings.tsx'
 import { AgentTreeBody } from './agent-tree.tsx'
 import { RpxGlyph, RpxPanel, useRpxView } from './rpx-controls.tsx'
 import { selectRpxProject } from './rpx-target.ts'
@@ -91,7 +93,14 @@ export function AgentTreeView(props: {
   })
 }
 
-export function createLauncher(scope: Context, host?: { renderData?: (props: AgentTreeDataProps) => React.ReactNode }) {
+export function createLauncher(
+  scope: Context,
+  host?: {
+    renderData?: (props: AgentTreeDataProps) => React.ReactNode
+    /** DevKit config form: lets the RPX tab honor the same switches as the task tree. */
+    config?: ConfigForm<ViewConfig> | undefined
+  },
+) {
   const context = scope as unknown as {
     get?: (name: string) => unknown
     locale?: { bind(namespace: string): Translate }
@@ -183,6 +192,7 @@ export function createLauncher(scope: Context, host?: { renderData?: (props: Age
         ctx: tabProps.ctx,
         t,
         visible: tabProps.visible !== false && tabProps.tab?.visible !== false,
+        config: host?.config,
         // The same explorer the task tree mounts, so both tabs pick directories one way.
         TreeView: AgentTreeView,
         treeContext: tabProps.ctx,

@@ -42,6 +42,16 @@ export function CodeServerPanel({
   rpxOptions,
 }: CodeServerPanelProps) {
   const translate = (key: LocaleKey): string => (t ? t(key) : failureMessage(key, frame.language))
+  // An aborted tab has no frame to keep: re-render so the picker unmounts with it
+  // instead of leaving a dialog over a stale Session.
+  const [, setSignalTick] = React.useState(0)
+  React.useEffect(() => {
+    const signal = frame.tab.signal
+    if (signal.aborted) return
+    const onAbort = () => setSignalTick((value) => value + 1)
+    signal.addEventListener('abort', onAbort, { once: true })
+    return () => signal.removeEventListener('abort', onAbort)
+  }, [frame.tab.signal])
   const params = frame.tab.navigation.params
   const eligible =
     frame.current &&

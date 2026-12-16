@@ -110,7 +110,7 @@ export const text = {
     agentTreeRpxCancel: 'Cancel',
     agentTreeRpxTreeUnavailable:
       'The directory tree is unavailable. Check that the task directory tree is enabled in DevKit settings.',
-    agentTreeRpxNotConfigured: 'This directory has no rpx.config.ts, so RPX cannot open there.',
+    agentTreeRpxNotConfigured: 'This directory has no RPX config or registered service, so RPX cannot open there.',
     agentTreeRpxRefresh: 'Refresh',
     agentTreeRpxLoading: 'Reading RPX registrations…',
     agentTreeRpxReadFailed: 'RPX registration information is unavailable. Refresh to retry.',
@@ -629,7 +629,7 @@ export const text = {
     agentTreeRpxChoose: '请在目录树中选择目录。',
     agentTreeRpxCancel: '取消',
     agentTreeRpxTreeUnavailable: '目录树暂不可用，请确认 DevKit 设置中的任务目录树已启用。',
-    agentTreeRpxNotConfigured: '该目录没有 rpx.config.ts，RPX 无法在这里打开。',
+    agentTreeRpxNotConfigured: '该目录没有 RPX 配置或登记服务，无法在这里打开。',
     agentTreeRpxRefresh: '刷新',
     agentTreeRpxLoading: '正在读取 RPX 登记信息…',
     agentTreeRpxReadFailed: 'RPX 登记信息暂不可用，请刷新重试。',
