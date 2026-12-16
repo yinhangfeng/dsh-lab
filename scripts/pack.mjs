@@ -2,7 +2,10 @@ import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { verifyPacked } from './verify-packed.mjs'
-const destination = resolve('artifacts')
+// A Host-compatibility run packs the same package version twice across two DSH versions, so it
+// points this at a per-target directory instead of overwriting the tarball another instance has
+// installed. The release pipeline leaves it unset and reads `artifacts/` as before.
+const destination = resolve(process.env.DSH_PACK_DESTINATION ?? 'artifacts')
 await mkdir(destination, { recursive: true })
 for (const domain of await readdir('packages', { withFileTypes: true })) {
   if (!domain.isDirectory()) continue

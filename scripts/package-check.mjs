@@ -4,6 +4,8 @@ import { builtinModules } from 'node:module'
 import { load } from 'js-yaml'
 import semver from 'semver'
 
+import { HOST_VERSIONS } from './host-compat-supported.mjs'
+
 export function validateDependencyName(name) {
   if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name))
     throw new Error('Invalid dependency package name')
@@ -23,7 +25,7 @@ export function validateSelectedPackage(name, range, selected) {
 }
 
 /** Host releases this repository currently qualifies; a package admits these unless its rules narrow the set to its own evidence. */
-const QUALIFIED_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2']
+const QUALIFIED_HOSTS = HOST_VERSIONS
 /**
  * cordis releases the bundles were qualified against. The platform line the Host ships
  * moved from `4.1` to `4.2.0`, so the peer must be a range admitting all of them rather

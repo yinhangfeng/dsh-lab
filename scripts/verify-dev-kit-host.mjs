@@ -4,14 +4,14 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import semver from 'semver'
+// Host releases a built tarball may be qualified against. The list lives in `host-compat.json`;
+// the check stays exact — no range, no exemption.
+import { HOST_VERSIONS } from './host-compat-supported.mjs'
 import { validateDependencyName, validateSelectedPackage } from './package-check.mjs'
 import { runChecked, unpackCandidate } from './packed-support.mjs'
 
 const SELF = fileURLToPath(import.meta.url)
 const PACKAGE = '@vuact/dsh-dev-kit'
-// Host releases a built tarball may be qualified against. Alpha joins the list only after the
-// packages declare it; the check stays exact — no range, no exemption.
-const HOST_VERSIONS = ['0.3.0-rc.1', '0.3.0-rc.2']
 const REQUIRED_PEERS = [
   '@deepseek-ai/cordis',
   ...[

@@ -243,6 +243,39 @@ describe('supported set', () => {
     expect(report.reasons).toEqual([{ kind: 'range', version: '0.2.2-rc.4', packages: ['@vuact/exact-kit'] }])
   })
 
+  it('reports pending instead of adapting when the target branch already exists', () => {
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.3-alpha.2', next: '0.2.3-alpha.2' },
+      branches: ['main', 'chore/host-0.2.3-alpha.2'],
+    })
+    expect(report.action).toBe('pending')
+    expect(report.inFlight).toEqual([{ version: '0.2.3-alpha.2', branch: 'chore/host-0.2.3-alpha.2' }])
+    expect(EXIT[report.action]).toBe(12)
+  })
+
+  it('does not treat an already merged branch as in flight', () => {
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.3-alpha.2', next: '0.2.3-alpha.2' },
+      branches: ['chore/host-0.2.3-alpha.2'],
+      mergedBranches: ['chore/host-0.2.3-alpha.2'],
+    })
+    expect(report.action).toBe('adapt')
+    expect(report.inFlight).toEqual([])
+    expect(report.mergedBranches).toEqual(['chore/host-0.2.3-alpha.2'])
+  })
+
+  it('still adapts when only an unrelated branch exists', () => {
+    const report = analyze({
+      baseline,
+      tags: { latest: '0.2.3-alpha.2', next: '0.2.3-alpha.2' },
+      branches: ['main', 'chore/host-0.2.2-rc.4'],
+    })
+    expect(report.action).toBe('adapt')
+    expect(report.inFlight).toEqual([])
+  })
+
   it('reads the committed record and treats a missing file as empty', async () => {
     const root = fixture()
     expect(await readSupported(root)).toEqual([])

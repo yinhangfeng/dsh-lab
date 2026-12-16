@@ -10,6 +10,7 @@
  * auto-channel target: it only grows, so qualifying a new Host can never drop an
  * older one. Recent releases are reported for context but do not gate anything.
  */
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -37,8 +38,74 @@ export const RECENT_LIMIT = 3
 /** Committed record of the DSH versions this repository claims to support. */
 export const SUPPORTED_FILE = 'host-compat.json'
 /** Process exit codes; a scheduler branches on these instead of parsing text. */
-export const EXIT = { none: 0, adapt: 10, report: 11, error: 2 }
+export const EXIT = { none: 0, adapt: 10, report: 11, pending: 12, error: 2 }
 const FETCH_TIMEOUT_MS = 30_000
+
+/** Prefix every adaptation branch shares, so a leftover one can be told apart from `main`. */
+export const HOST_BRANCH_PREFIX = 'chore/host-'
+
+/** Branch a target version adapts on, so an existing one means work is already in flight. */
+export function branchForTarget(version) {
+  return `${HOST_BRANCH_PREFIX}${version}`
+}
+
+/**
+ * Which of the given branches are already contained in `origin/main`.
+ *
+ * A branch that has been merged is finished work whose branch was never deleted, not
+ * work in flight; treating it as in flight would park the detector on a version that
+ * needs adapting.
+ * @param {string} root - repository root.
+ * @param {string[]} branches - branch names to test.
+ * @returns {string[]} The branches already merged.
+ */
+export function readMergedBranches(root, branches) {
+  const merged = []
+  for (const branch of branches) {
+    // Only adaptation branches matter; probing every ref would run git per branch.
+    if (!branch.startsWith(HOST_BRANCH_PREFIX)) continue
+    // A branch that only exists as a remote-tracking ref is reachable as `origin/<name>`.
+    for (const ref of [branch, `origin/${branch}`]) {
+      try {
+        execFileSync('git', ['merge-base', '--is-ancestor', ref, 'origin/main'], {
+          cwd: root,
+          stdio: 'ignore',
+        })
+        merged.push(branch)
+        break
+      } catch {
+        // Not merged, or not resolvable under this name; try the next form.
+      }
+    }
+  }
+  return merged
+}
+
+/**
+ * List local and origin branch names. A repository without Git history yields none, which
+ * keeps the decision free of an in-flight verdict rather than guessing one.
+ * @param {string} root - repository root.
+ * @returns {string[]} Short branch names.
+ */
+export function readBranches(root) {
+  try {
+    const out = execFileSync(
+      'git',
+      ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    )
+    return out
+      .split('\n')
+      .map((line) => line.trim().replace(/^origin\//u, ''))
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
 
 /** Whether a dependency name belongs to the DSH runtime surface. */
 export function isDshDependency(name) {
@@ -167,6 +234,8 @@ export function analyze({
   recent = [],
   autoChannels = AUTO_CHANNELS,
   reportChannels = REPORT_CHANNELS,
+  branches = [],
+  mergedBranches = [],
 }) {
   const channels = {}
   for (const [tag, version] of Object.entries(tags ?? {})) {
@@ -211,7 +280,19 @@ export function analyze({
       reports.push({ channel: tag, version, packages: blocking })
     }
   }
-  const action = reasons.length ? 'adapt' : reports.length ? 'report' : 'none'
+  // A target whose adaptation branch already exists is in flight: the merge request is open or
+  // an earlier run stopped mid-way. Either way this run must not cut a second branch, and the
+  // scheduler should report rather than adapt.
+  const blockingVersions = new Set(reasons.map((reason) => reason.version))
+  // A merged branch is finished work whose ref was left behind, so it is not in flight:
+  // counting it would park a target that genuinely still needs adapting.
+  const openHostBranches = [...new Set(branches.filter((name) => name.startsWith(HOST_BRANCH_PREFIX)))].filter(
+    (name) => !mergedBranches.includes(name),
+  )
+  const inFlight = targets
+    .filter((version) => blockingVersions.has(version) && openHostBranches.includes(branchForTarget(version)))
+    .map((version) => ({ version, branch: branchForTarget(version) }))
+  const action = reasons.length ? (inFlight.length ? 'pending' : 'adapt') : reports.length ? 'report' : 'none'
   return {
     action,
     channels,
@@ -223,6 +304,9 @@ export function analyze({
     recent,
     required,
     baseline: baseline.workspace,
+    inFlight,
+    openHostBranches,
+    mergedBranches: mergedBranches.filter((name) => name.startsWith(HOST_BRANCH_PREFIX)),
     packages: rows,
     reasons,
     reports,
@@ -275,6 +359,19 @@ export function formatReport(report, { registry = DEFAULT_REGISTRY } = {}) {
     if (reason.kind === 'range')
       lines.push(`decision: adapt ${reason.version} — excluded by ${reason.packages.join(', ')}`)
     else lines.push(`decision: adapt ${reason.version} — compile baseline is ${reason.current ?? '(unknown)'}`)
+  }
+  for (const item of report.inFlight ?? []) {
+    lines.push(
+      `decision: pending ${item.version} — ${item.branch} already exists; report it, do not cut another branch`,
+    )
+  }
+  const inFlightBranches = new Set((report.inFlight ?? []).map((item) => item.branch))
+  for (const branch of report.openHostBranches ?? []) {
+    if (inFlightBranches.has(branch)) continue
+    lines.push(`note: ${branch} is unmerged and unrelated to the target; adapt serially after it lands`)
+  }
+  for (const branch of report.mergedBranches ?? []) {
+    lines.push(`note: ${branch} is already merged and can be deleted`)
   }
   for (const item of report.reports) {
     lines.push(`report-only: ${item.channel}=${item.version} (baseline ${report.baseline.baseline ?? '(unknown)'})`)
@@ -349,7 +446,17 @@ export async function main(argv = process.argv.slice(2)) {
       recent = latestWindow(packument, recentLimit)
     }
   }
-  const report = analyze({ baseline, tags, supported, recent, autoChannels, reportChannels })
+  const branches = listFlag(argv, '--branches', readBranches(root))
+  const report = analyze({
+    baseline,
+    tags,
+    supported,
+    recent,
+    autoChannels,
+    reportChannels,
+    branches,
+    mergedBranches: listFlag(argv, '--merged-branches', readMergedBranches(root, branches)),
+  })
   if (argv.includes('--json')) console.log(JSON.stringify({ ...report, registry }, null, 2))
   else console.log(formatReport(report, { registry }))
   process.exitCode = EXIT[report.action]
