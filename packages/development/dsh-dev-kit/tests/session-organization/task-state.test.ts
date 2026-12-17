@@ -23,6 +23,8 @@ function unit(initial: Record<string, unknown> = {}) {
 }
 const SESSION = '11111111-1111-4111-8111-111111111111'
 const OTHER = '22222222-2222-4222-8222-222222222222'
+/** The virtual id shape dsh-zen-remote mints for a remote Session (`zr~<serverId>~<id>`). */
+const REMOTE = `zr~6831d5e8~session-${SESSION}`
 
 describe('Host-owned Session task state', () => {
   it('moves unviewed to unacknowledged on open, and only an explicit acknowledgement clears it', async () => {
@@ -229,6 +231,19 @@ describe('Host-owned Session task state', () => {
     await store.close()
     await expect(store.observe(SESSION, 'running')).rejects.toMatchObject({ code: 'unavailable' })
   })
+
+  it('accepts a remote Session virtual id while still refusing unsafe ids', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    await store.observe(REMOTE, 'running')
+    expect(store.list().find((record) => record.sessionId === REMOTE)?.state).toBe('running')
+    await store.engage(REMOTE)
+    await store.turnEnded(REMOTE)
+    expect(store.list().find((record) => record.sessionId === REMOTE)?.state).toBe('unacknowledged')
+    await expect(store.observe('../unsafe', 'running')).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(store.observe('with space', 'running')).rejects.toMatchObject({ code: 'invalid-request' })
+    await store.close()
+  })
 })
 
 function response() {
@@ -365,5 +380,30 @@ describe('Session task state route', () => {
         })
       ).status,
     ).toBe(415)
+  })
+
+  it('renews a remote Session claim on the poll and accepts its task-state commands', async () => {
+    const store = new SessionTaskStateStore(unit() as never)
+    await store.load()
+    // A tab viewing a remote (dsh-zen-remote) Session sends its virtual id on the poll.
+    // Rejecting it would fail every state read for as long as that tab stays claimed.
+    const polled = await call(store, { headers: { [ENGAGED_HEADER]: REMOTE } })
+    expect(polled.status).toBe(200)
+    expect(polled.payload).toEqual({ states: [] })
+    await store.turnEnded(REMOTE)
+    expect(store.list().find((record) => record.sessionId === REMOTE)?.state).toBe('unacknowledged')
+    const live = await call(store, {
+      method: 'POST',
+      payload: { action: 'live', sessionId: REMOTE, waiting: true },
+    })
+    expect(live.status).toBe(200)
+    expect((await call(store, { method: 'POST', payload: { action: 'view', sessionId: REMOTE } })).status).toBe(200)
+    const acknowledged = await call(store, {
+      method: 'POST',
+      payload: { action: 'ack', sessionId: REMOTE },
+    })
+    expect(acknowledged.status).toBe(200)
+    expect(acknowledged.payload).toMatchObject({ state: { sessionId: REMOTE, state: 'idle' } })
+    await store.close()
   })
 })

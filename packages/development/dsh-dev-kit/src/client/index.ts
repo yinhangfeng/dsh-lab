@@ -23,6 +23,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createSummaryStore } from './summary-store.ts'
 import { CLIENT_LIMITS, validPath, validSnapshot, validSummary, validTracking, record } from './directory-validation.ts'
 import { NS, text } from './locale.ts'
+import { sessionStatusObservable, sessionStatusSourceOf } from './session-status.ts'
 import * as sidebarShell from './sidebar-shell/index.ts'
 import { gwmStatusView } from './gwm-status.ts'
 import {
@@ -728,6 +729,8 @@ export function createClientPlugin() {
       pickPreviousQuestion,
       readJumpSeat,
       jumpToPreviousQuestion,
+      sessionStatusSourceOf,
+      sessionStatusObservable,
     },
     __components: { HeaderDirectoryMenu, QuickCommandButton, QuickCommandPanel, DirectoryStrip, QuestionJumpSeat },
     __quick: {

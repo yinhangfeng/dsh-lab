@@ -204,8 +204,14 @@ export interface OrganizationClientController {
   readonly dispose: () => void
 }
 
+/**
+ * Opaque organization id. `~` is admitted because a remote Session's virtual id
+ * (`zr~<serverId>~<sessionId>`, minted by dsh-zen-remote) is a legitimate Session
+ * key for the task-state routes; ids are storage keys, never path segments, and
+ * are never split on this character.
+ */
 export function validOrganizationId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9_.:@-]{1,256}$/.test(value)
+  return typeof value === 'string' && /^[A-Za-z0-9_.:@~-]{1,256}$/.test(value)
 }
 export function normalizedTaskSetName(value: string): string {
   return value.normalize('NFKC').trim().replace(/\s+/gu, ' ')

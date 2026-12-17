@@ -37,13 +37,31 @@ const EMPTY: SessionStatusSnapshot = new Map()
 
 /** Read the live status observable; absent only when the Host exposes no such service. */
 export function sessionStatusSourceOf(ctx: unknown): HostObservable<SessionStatusSnapshot> | undefined {
-  // `uiSession` is declared in this bundle's `dsh.client.inject`, so the service is present.
-  // The read stays guarded anyway: cordis resolves services through a proxy that throws for a
-  // property it did not inject, and this source is optional — a Host without it must yield
-  // "no source", never take the client store down.
+  // On DSH 0.3.0-rc.x the status service is the dotted Cordis sub-service
+  // `uiSession.sessionStatus`. Reading it off `ctx.uiSession` throws
+  // "cannot get property ... without inject" unless the plugin injects that exact
+  // dotted name, so resolve it through `ctx.get()` first: that reaches the same
+  // service without adding a dependency on a Host that does not provide it.
+  // Older Hosts exposed it as an own property on `uiSession`, kept as a fallback.
+  const holder = ctx as {
+    get?: (name: string) => unknown
+    uiSession?: { sessionStatus?: HostObservable<SessionStatusSnapshot> }
+  }
   try {
-    const service = (ctx as { uiSession?: { sessionStatus?: HostObservable<SessionStatusSnapshot> } }).uiSession
-    return service?.sessionStatus
+    const direct = holder.get?.('uiSession.sessionStatus')
+    if (
+      typeof direct === 'object' &&
+      direct !== null &&
+      typeof (direct as HostObservable<SessionStatusSnapshot>).getSnapshot === 'function' &&
+      typeof (direct as HostObservable<SessionStatusSnapshot>).subscribe === 'function'
+    )
+      return direct as HostObservable<SessionStatusSnapshot>
+  } catch {
+    // A context without `ctx.get` or a Host without the dotted service falls back below.
+  }
+  try {
+    const service = holder.uiSession?.sessionStatus
+    return typeof service?.getSnapshot === 'function' && typeof service?.subscribe === 'function' ? service : undefined
   } catch {
     return undefined
   }
