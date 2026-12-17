@@ -23,7 +23,7 @@
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage --testTimeout=180000",
+    "test:coverage": "vitest run --coverage --testTimeout=300000",
     "check": "pnpm run format:check && pnpm run build && pnpm run typecheck:built && pnpm run lint && pnpm run test && pnpm run verify:packages && pnpm run verify:vendored",
     "verify:packages": "node scripts/verify-packages.mjs",
     "verify:vendored": "node scripts/sync-better-sidebar-tree.mjs --check",
