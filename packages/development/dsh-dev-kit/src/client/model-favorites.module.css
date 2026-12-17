@@ -1,8 +1,25 @@
 /* 常用模型 rows reuse the shipped menu cell's metrics so the column reads as part
    of the model menu, not as a second control bolted onto it. */
 
+/* Own scroll region: absorb the card's max-height overflow so the shipped root cells never shrink. */
+.list {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 1000 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.list:empty {
+  display: none;
+}
+
 .title {
   box-sizing: border-box;
+  flex: none;
   padding: 6px 8px 2px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
@@ -15,10 +32,23 @@
 .item {
   box-sizing: border-box;
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
   width: 100%;
   min-width: 100%;
+  height: 34px;
+  border-radius: var(--dsw-radius-md);
+}
+
+@media (hover: hover) {
+  .item:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.item:focus-within {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .row {
@@ -43,14 +73,7 @@
 }
 
 .row:focus-visible {
-  background: var(--dsw-alias-interactive-bg-hover);
   outline: none;
-}
-
-@media (hover: hover) {
-  .row:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
 }
 
 .row:disabled {
@@ -71,7 +94,7 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* The remove affordance stays visible: touch has no hover to reveal it. */
+/* Hover-capable pointers reveal the remove action with the row; touch keeps it visible. */
 .item .remove {
   flex: 0 0 auto;
   width: 28px;
@@ -79,11 +102,26 @@
   padding: 0;
   justify-content: center;
   color: var(--dsw-alias-label-tertiary);
+  transition: opacity 120ms ease;
+}
+
+@media (hover: hover) {
+  .item .remove {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .item:hover .remove,
+  .item:focus-within .remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .confirm {
   box-sizing: border-box;
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 4px;
   width: 100%;

@@ -1747,10 +1747,12 @@ during the separately user-authorized HTTPS restart.
 
 The model menu (`/model` popup and the composer's model seat) opens on its root pane, where
 these rows sit directly under 模型 and 推理等级: the models this Host uses most, one click
-away, in the same menu that owns search, provider groups and reasoning effort. Clicking a
-row applies that provider/model pair through the picker's own selection path, so the
-composer, the popup and the Session projection all follow as if the model had been picked
-from the catalog.
+away, in the same menu that owns search, provider groups and reasoning effort. The ranking
+is one scrollable block, so a full list never squeezes the fixed root cells above it.
+Clicking a row applies that provider/model pair through the picker's own selection path, so
+the composer, the popup and the Session projection all follow as if the model had been
+picked from the catalog. A row's remove button shares the row's hover/focus highlight and
+appears only on hover or focus with a hover-capable pointer; touch keeps it visible.
 
 The ranking is **Host state**, not page state: every browser pointed at the same Host sees
 the same list, and a browser never learns another profile's counters. One source feeds it:

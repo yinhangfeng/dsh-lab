@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { registerModelFavorites } from '../../src/client/model-favorites.tsx'
-import { FAVORITE_ROWS } from '../../src/client/model-favorites-model.ts'
 import { createFavoritesStore } from '../../src/client/model-favorites-store.ts'
 
 afterEach(cleanup)
@@ -59,18 +58,13 @@ function mount(options: { directory?: boolean } = {}) {
 }
 
 describe('常用模型 slot registration', () => {
-  it('waits for the slot and the directory service, then fills one row per rank', () => {
+  it('waits for the slot and the directory service, then fills one scrollable block', () => {
     const { registrations, scopes } = mount()
     expect(scopes).toEqual([['slots', 'modelDirectories']])
-    expect(registrations).toHaveLength(FAVORITE_ROWS)
-    expect(registrations.map((item) => item.descriptor.id)).toEqual(
-      Array.from({ length: FAVORITE_ROWS }, (_, index) => `dev-kit:favorites:${index}`),
-    )
+    expect(registrations).toHaveLength(1)
+    expect(registrations.map((item) => item.descriptor.id)).toEqual(['dev-kit:favorites'])
     expect(registrations.every((item) => item.descriptor.name === 'conversation.input.model.options')).toBe(true)
-    // Rank order is the display order.
-    expect(registrations.map((item) => item.descriptor.order)).toEqual(
-      Array.from({ length: FAVORITE_ROWS }, (_, index) => 20 + index),
-    )
+    expect(registrations.map((item) => item.descriptor.order)).toEqual([20])
   })
 
   it('renders the ranking through the registered component and applies the selection', async () => {
@@ -108,7 +102,8 @@ describe('常用模型 slot registration', () => {
         } as never,
       ),
     )
-    // The ranking arrives, but with no catalog and no directory the row stays hidden.
-    await waitFor(() => expect(container.innerHTML).toBe(''))
+    // The ranking arrives, but with no catalog and no directory the rows stay hidden.
+    await waitFor(() => expect(container.querySelector('[role="menuitem"]')).toBeNull())
+    expect(container.textContent).toBe('')
   })
 })

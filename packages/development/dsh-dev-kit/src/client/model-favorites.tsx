@@ -26,7 +26,6 @@ import css from './model-favorites.module.css'
 
 /** Data and callbacks the rows receive from the registration layer. */
 export interface FavoriteRowInjected {
-  index: number
   store: FavoritesStore
   /** The DevKit settings form, so the module switch hides these rows without a reload. */
   form: ConfigForm<ViewConfig> | undefined
@@ -54,7 +53,26 @@ export interface FavoriteRowInjected {
   ) => string
 }
 
-export type FavoriteRowProps = PropsRuntime<'conversation.input.model.options'> & FavoriteRowInjected
+export type FavoriteRowsProps = PropsRuntime<'conversation.input.model.options'> & FavoriteRowInjected
+
+export type FavoriteRowProps = FavoriteRowsProps & { index: number }
+
+/**
+ * The ranking as one scrollable block under the fixed root cells.
+ *
+ * The menu card caps its height and is a flex column; keeping every rank as a direct
+ * child lets a full ranking shrink the shipped 模型/推理等级 cells. One child that
+ * scrolls its own rows leaves those cells at their 34px height.
+ */
+export function ModelFavorites(props: FavoriteRowsProps) {
+  return (
+    <div className={css.list}>
+      {Array.from({ length: FAVORITE_ROWS }, (_, index) => (
+        <ModelFavoriteRow key={index} {...props} index={index} />
+      ))}
+    </div>
+  )
+}
 
 /**
  * One favorite as a menu row.
@@ -248,27 +266,24 @@ export function registerModelFavorites(ctx: Context, mount: ModelFavoritesMount)
       }
     }
     scope.slots.inject('conversation.input.model.options', function* () {
-      for (let index = 0; index < FAVORITE_ROWS; index += 1) {
-        yield scope.slots.register(
-          {
-            name: 'conversation.input.model.options',
-            id: `dev-kit:favorites:${index}`,
-            order: 20 + index,
-            label: () => mount.t('favoritesTitle'),
-          },
-          (props: PropsRuntime<'conversation.input.model.options'>) =>
-            h(ModelFavoriteRow, {
-              ...props,
-              index,
-              store: mount.store,
-              form: mount.form,
-              t: mount.t,
-              readDirectory: () => directory(props.sessionId)?.store.getSnapshot() ?? EMPTY_STATE,
-              subscribeDirectory: (listener) => directory(props.sessionId)?.store.subscribe(listener) ?? (() => {}),
-              select: (selection) => directory(props.sessionId)?.select(selection) ?? Promise.resolve(undefined),
-            }),
-        )
-      }
+      yield scope.slots.register(
+        {
+          name: 'conversation.input.model.options',
+          id: 'dev-kit:favorites',
+          order: 20,
+          label: () => mount.t('favoritesTitle'),
+        },
+        (props: PropsRuntime<'conversation.input.model.options'>) =>
+          h(ModelFavorites, {
+            ...props,
+            store: mount.store,
+            form: mount.form,
+            t: mount.t,
+            readDirectory: () => directory(props.sessionId)?.store.getSnapshot() ?? EMPTY_STATE,
+            subscribeDirectory: (listener) => directory(props.sessionId)?.store.subscribe(listener) ?? (() => {}),
+            select: (selection) => directory(props.sessionId)?.select(selection) ?? Promise.resolve(undefined),
+          }),
+      )
     })
   })
 }
