@@ -2211,17 +2211,17 @@ grant a second automatic restart that day.
 
 ## Qualification and release
 
-DSH compatibility is pinned to `0.3.0-rc.1` only, with service peers resolved from the selected
-Host rather than installed as a second copy. The package declares the version it was actually
-exercised on instead of advertising a range nobody ran; the release gate's `hosts` entry for this
-package encodes the same limit.
+DSH compatibility is the exact-version union declared in `engines.dsh` and the package's DSH
+peers, covering every release listed in `host-compat.json`; service peers are resolved from the
+selected Host rather than installed as a second copy. The package declares only releases it was
+actually exercised on.
 
 The Client half decides that limit, not the server half. Host releases before `0.3.0` publish no
 `/client` subpath on their Client packages, and the browser module table resolves specifiers
 exactly, so this package's browser bundle cannot load there — the Host serves, the UI is simply
 absent. Rather than ship a plugin that installs cleanly and then vanishes, `engines.dsh` names the
-one line it runs on; a Host on an older release refuses it at startup with the usual
-incompatibility message. Catalog v3 children are included as proven subagents; their names are not
+supported `0.3.0` releases it runs on; a Host on another release refuses it at startup with the
+usual incompatibility message. Catalog v3 children are included as proven subagents; their names are not
 used to guess teammate roles. Directory and asset routes unload with the owning fiber.
 Run `pnpm check`, `pnpm test:coverage`, pack and a fresh packed import before publishing.
 A published tarball carries the minified browser bundles and **no source maps** (`pnpm run

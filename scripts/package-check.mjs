@@ -28,10 +28,10 @@ export function validateSelectedPackage(name, range, selected) {
 const QUALIFIED_HOSTS = HOST_VERSIONS
 /**
  * cordis releases the bundles were qualified against. The platform line the Host ships
- * moved from `4.1` to `4.2.0`, so the peer must be a range admitting all of them rather
+ * moved from `4.1` to `4.2.1`, so the peer must be a range admitting all of them rather
  * than the single `~4.1.0` it used to be pinned to.
  */
-const QUALIFIED_CORDIS = ['4.1.0', '4.2.0-alpha.2', '4.2.0']
+const QUALIFIED_CORDIS = ['4.1.0', '4.2.0-alpha.2', '4.2.0', '4.2.1']
 
 /**
  * Whether a declared compatibility range admits every qualified Host.

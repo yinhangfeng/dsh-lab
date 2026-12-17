@@ -1,4 +1,4 @@
 {
   "$comment": "DSH Host versions this repository claims to support. `pnpm host:compat` requires every publishable package to admit each entry plus the current release target. The list may shrink: the Client half decides it, because Host releases before 0.3.0 publish no `/client` subpath on their Client packages and this repository's browser bundles cannot load there. 0.2.2-rc.5 was removed for that reason, not because it stopped being tested.",
-  "supported": ["0.3.0-rc.1", "0.3.0-rc.2"]
+  "supported": ["0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
 }
