@@ -8,6 +8,7 @@
 
 import type { LaunchTopology } from './topology.js'
 import type { RestartMethodName } from './config.js'
+import { DESKTOP_RELAUNCH_DELAY_MS, desktopRelaunchArgv, type DesktopRelaunchParams } from './desktop-relaunch.js'
 
 export type RestartAction =
   /** Ask a systemd unit to restart through a helper that escapes this unit's cgroup. */
@@ -16,6 +17,8 @@ export type RestartAction =
   | { method: 'execve'; argv: readonly string[] }
   /** Exit non-zero so the detected supervisor restarts the Host. */
   | { method: 'exit'; code: number; reason: string }
+  /** Relaunch the macOS Desktop app that owns this Host; the helper replaces the whole app. */
+  | { method: 'relaunch-app'; app: string; argv: readonly string[] }
   /** Do nothing and say why; never a silent no-op. */
   | { method: 'refuse'; reason: string }
 
@@ -29,6 +32,8 @@ export interface RestartPlanInput {
   execPath: string
   /** `process.argv`, including the runtime and the script path. */
   argv: readonly string[]
+  /** Optional helper log file inside the maintenance directory. */
+  logFile?: string
 }
 
 /** Build the supervisor-restart argv that keeps the helper outside this cgroup. */
@@ -62,6 +67,21 @@ function execveArgv(input: RestartPlanInput): string[] {
   return [input.execPath, ...input.argv.slice(1)]
 }
 
+function desktopRelaunchAction(
+  input: RestartPlanInput,
+  topology: Extract<LaunchTopology, { kind: 'desktop-app' }>,
+): RestartAction {
+  const params: DesktopRelaunchParams = {
+    parentPid: topology.parentPid,
+    hostPid: input.pid,
+    parentExecutable: topology.parent,
+    appBundle: topology.appBundle,
+    delayMs: DESKTOP_RELAUNCH_DELAY_MS,
+    ...(input.logFile === undefined ? {} : { logFile: input.logFile }),
+  }
+  return { method: 'relaunch-app', app: topology.appBundle, argv: desktopRelaunchArgv(input.execPath, params) }
+}
+
 /**
  * Decide how to restart, or refuse.
  * @param input - topology, policy switches and the current process identity.
@@ -83,8 +103,17 @@ export function planRestart(input: RestartPlanInput): RestartAction {
       argv: systemdRestartArgv(unit, scope, input.restartDelaySeconds, input.pid),
     }
   }
-  if (input.method === 'execve') return { method: 'execve', argv: execveArgv(input) }
-  if (input.method === 'exit') return { method: 'exit', code: 1, reason: 'explicit-exit' }
+  if (input.method === 'execve') {
+    // In-place replacement would drop the Desktop parent's private IPC handshake: the new
+    // Host image waits for a startup credential the shell only delivers once.
+    if (input.topology.kind === 'desktop-app') return { method: 'refuse', reason: 'desktop-app-in-place-unsupported' }
+    return { method: 'execve', argv: execveArgv(input) }
+  }
+  if (input.method === 'exit') {
+    // The Desktop shell reports an exited Host as a fatal crash; it does not respawn it.
+    if (input.topology.kind === 'desktop-app') return { method: 'refuse', reason: 'desktop-app-no-supervisor-respawn' }
+    return { method: 'exit', code: 1, reason: 'explicit-exit' }
+  }
 
   const topology = input.topology
   switch (topology.kind) {
@@ -100,6 +129,8 @@ export function planRestart(input: RestartPlanInput): RestartAction {
     case 'interactive':
     case 'unsupervised':
       return { method: 'execve', argv: execveArgv(input) }
+    case 'desktop-app':
+      return desktopRelaunchAction(input, topology)
     case 'unknown-supervisor':
       return input.allowUnknownSupervisor
         ? { method: 'execve', argv: execveArgv(input) }
@@ -116,6 +147,8 @@ export function describeAction(action: RestartAction): string {
       return 'execve self-replacement'
     case 'exit':
       return `exit ${action.code} for ${action.reason}`
+    case 'relaunch-app':
+      return `relaunch desktop app ${action.app.slice(action.app.lastIndexOf('/') + 1)}`
     case 'refuse':
       return `refuse (${action.reason})`
   }

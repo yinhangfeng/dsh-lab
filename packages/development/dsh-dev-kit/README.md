@@ -2181,6 +2181,7 @@ where it is safe:
 | systemd `.service` in `/proc/self/cgroup` | `systemd-run [--user] --scope --collect systemctl restart <unit>` |
 | kubernetes / docker / supervisord / pm2 | exit `1` so the detected supervisor restarts the Host |
 | interactive shell, tmux, or no supervisor | `process.execve` self-replacement (same PID, same cgroup) |
+| packaged macOS Desktop app | relaunch the owning `.app` bundle through a detached helper (`relaunch-app`) |
 | unknown supervisor | refuse unless `allowUnknownSupervisor` |
 | PID 1 | always refuse |
 
@@ -2191,6 +2192,29 @@ does not leak the listening socket, but it cannot terminate Host-owned child pro
 servers and similar): they survive the image swap, which is the second reason `auto` prefers a
 detected supervisor. Unknown supervisors, a missing write-ahead record and an unavailable
 `execve` all refuse loudly instead of pretending to restart.
+
+The packaged macOS Desktop app owns its Host differently: Electron main spawns the Host in
+Node mode with the same executable, authenticates it over a private IPC channel, and reports an
+exited Host as a fatal crash instead of respawning it. `process.execve` is therefore not a
+restart there — the replacement image would wait forever for a startup credential the shell
+only delivers once. DevKit recognises this topology from the Electron runtime, the
+`ELECTRON_RUN_AS_NODE=1` marker, a parent pid above 1, and the parent executable path read with
+`ps` (macOS has no procfs) matching this process's own executable under
+`Contents/MacOS` inside an `.app` bundle.
+
+For that topology `auto` plans `relaunch-app` instead of `execve`: after the same write-ahead
+plan and Session flush it starts a detached helper with this Host's runtime in Node mode, then
+lets the Host shut down through its normal parent-disconnect path. The helper first verifies
+that the parent pid still runs the planned executable, sends it `SIGTERM` (escalating to
+`SIGKILL` only after a bounded wait), waits for the Host to exit, and finally asks LaunchServices
+to open the same bundle again with `open -a`. It never signals a pid whose executable does not
+match, never relaunches when the parent was already gone, and never inherits the Host's private
+`NODE_CHANNEL_FD`; its steps are appended to `$DSH_HOME/maintenance/desktop-relaunch.log`.
+This restarts the whole Desktop app, so the window closes and reopens. Only packaged macOS
+bundles are recognised; other desktop platforms and unpackaged Electron launches remain
+`unknown-supervisor`. On a Desktop Host an explicit `method: execve` refuses with
+`desktop-app-in-place-unsupported` and `method: exit` with `desktop-app-no-supervisor-respawn`;
+`allowUnknownSupervisor` does not override either, because the shell is already identified.
 
 Before acting, the intent is written to `$DSH_HOME/maintenance/plans/<id>.json`; the next process
 reconciles it into `journal/<id>.json` with a loopback verification, so a crash mid-restart cannot

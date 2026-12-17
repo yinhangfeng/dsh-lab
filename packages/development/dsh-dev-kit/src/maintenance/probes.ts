@@ -6,7 +6,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, readlink } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { classifyTopology, type LaunchTopology } from './topology.js'
 
@@ -19,13 +19,60 @@ export async function readCgroup(pid = process.pid): Promise<string> {
   }
 }
 
-/** `/proc/<ppid>/comm`, trimmed; empty when unreadable. */
-export async function readParentComm(ppid = process.ppid): Promise<string> {
+/** Capture one short, read-only command's stdout; empty when it fails or times out. */
+function capture(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let settled = false
+    let output = ''
+    const finish = (value: string): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const child = spawn(command, [...args], { stdio: ['ignore', 'pipe', 'ignore'] })
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      if (output.length < 4096) output += chunk
+    })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish('')
+    }, timeoutMs)
+    child.on('error', () => finish(''))
+    child.on('close', () => finish(output.trim()))
+  })
+}
+
+async function readProcComm(ppid: number): Promise<string> {
   try {
     return (await readFile(`/proc/${ppid}/comm`, 'utf8')).trim()
   } catch {
     return ''
   }
+}
+
+/**
+ * Resolve the parent's name and, where the OS exposes it, its executable path.
+ *
+ * Linux keeps both under `/proc`; macOS has no procfs, so the parent executable comes from
+ * `ps`. That path is what proves a Desktop Host is a child of its own Electron main process.
+ */
+async function readParent(ppid: number): Promise<{ comm: string; executable: string }> {
+  if (process.platform === 'darwin') {
+    const comm = await capture('/bin/ps', ['-p', String(ppid), '-o', 'comm='], 2_000)
+    return { comm, executable: comm }
+  }
+  if (process.platform === 'linux') {
+    const [comm, executable] = await Promise.all([readProcComm(ppid), readlink(`/proc/${ppid}/exe`).catch(() => '')])
+    return { comm, executable }
+  }
+  return { comm: '', executable: '' }
+}
+
+/** Parent process name (Linux `comm`, macOS executable path); empty when unreadable. */
+export async function readParentComm(ppid = process.ppid): Promise<string> {
+  return (await readParent(ppid)).comm
 }
 
 async function containerMarker(): Promise<boolean> {
@@ -38,9 +85,24 @@ async function containerMarker(): Promise<boolean> {
 }
 
 /** Gather the facts the classifier needs from this process. */
-export async function gatherTopology(env: NodeJS.ProcessEnv = process.env, pid = process.pid): Promise<LaunchTopology> {
-  const [cgroup, parentComm, containerized] = await Promise.all([readCgroup(pid), readParentComm(), containerMarker()])
-  return classifyTopology({ cgroup, env, parentComm, pid, containerized })
+export async function gatherTopology(
+  env: NodeJS.ProcessEnv = process.env,
+  pid = process.pid,
+  ppid = process.ppid,
+): Promise<LaunchTopology> {
+  const [cgroup, parent, containerized] = await Promise.all([readCgroup(pid), readParent(ppid), containerMarker()])
+  return classifyTopology({
+    cgroup,
+    env,
+    parentComm: parent.comm,
+    parentExecutable: parent.executable,
+    parentPid: ppid,
+    pid,
+    containerized,
+    platform: process.platform,
+    execPath: process.execPath,
+    electron: process.versions.electron !== undefined,
+  })
 }
 
 function run(command: string, args: readonly string[], timeoutMs: number): Promise<number | undefined> {
@@ -128,7 +190,12 @@ export function spawnDetached(argv: readonly string[], onError?: (error: Error) 
   const [command, ...args] = argv
   if (command === undefined) return false
   try {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+    // A detached helper must not inherit this Host's private IPC channel: Node would try to
+    // attach to the Desktop parent's channel on an unrelated descriptor.
+    const env = { ...process.env }
+    delete env.NODE_CHANNEL_FD
+    delete env.NODE_CHANNEL_SERIALIZATION_MODE
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', env })
     child.on('error', (error: Error) => onError?.(error))
     child.unref()
     return true

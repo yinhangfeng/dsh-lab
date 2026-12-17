@@ -4,6 +4,7 @@ import {
   cgroupUnit,
   classifyTopology,
   describeTopology,
+  macosAppBundle,
   type TopologyInput,
 } from '../../src/maintenance/topology.js'
 
@@ -35,6 +36,19 @@ describe('cgroupIsScope', () => {
   it('detects scope leaves', () => {
     expect(cgroupIsScope('0::/user.slice/session-1.scope')).toBe(true)
     expect(cgroupIsScope('0::/user.slice/dsh.service')).toBe(false)
+  })
+})
+
+describe('macosAppBundle', () => {
+  it('extracts the bundle that owns a Contents/MacOS executable', () => {
+    expect(macosAppBundle('/Applications/Acme.app/Contents/MacOS/Acme')).toBe('/Applications/Acme.app')
+    expect(macosAppBundle('/Users/u/Apps/My Tool.app/Contents/MacOS/My Tool')).toBe('/Users/u/Apps/My Tool.app')
+  })
+
+  it('does not invent a bundle for a bare executable', () => {
+    expect(macosAppBundle('/usr/bin/node')).toBeUndefined()
+    expect(macosAppBundle('.app/Contents/MacOS/Acme')).toBeUndefined()
+    expect(macosAppBundle('')).toBeUndefined()
   })
 })
 
@@ -109,6 +123,71 @@ describe('classifyTopology', () => {
       parent: 'unknown',
     })
   })
+
+  it('recognizes a packaged macOS Desktop Host owned by its Electron main process', () => {
+    const executable = '/Applications/Acme.app/Contents/MacOS/Acme'
+    expect(
+      classifyTopology(
+        input({
+          cgroup: '',
+          env: { ELECTRON_RUN_AS_NODE: '1' },
+          parentComm: executable,
+          parentExecutable: executable,
+          parentPid: 321,
+          platform: 'darwin',
+          execPath: executable,
+          electron: true,
+        }),
+      ),
+    ).toEqual({
+      kind: 'desktop-app',
+      parent: executable,
+      parentPid: 321,
+      appBundle: '/Applications/Acme.app',
+    })
+  })
+
+  it('does not mistake other Electron Node-mode children or plain Node for the Desktop Host', () => {
+    const executable = '/Applications/Acme.app/Contents/MacOS/Acme'
+    const desktop = input({
+      cgroup: '',
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+      parentComm: executable,
+      parentExecutable: executable,
+      parentPid: 321,
+      platform: 'darwin',
+      execPath: executable,
+      electron: true,
+    })
+    // Desktop CLI invoked from a terminal: the parent is the shell, not the app executable.
+    expect(classifyTopology({ ...desktop, parentComm: 'zsh', parentExecutable: '/bin/zsh' })).toEqual({
+      kind: 'interactive',
+      parent: 'zsh',
+    })
+    // Plain Node with the same parent executable path is not an Electron runtime.
+    expect(classifyTopology({ ...desktop, electron: false })).toEqual({
+      kind: 'unknown-supervisor',
+      parent: executable,
+    })
+    // The marker is set by the Desktop shell; without it the parent stays unknown.
+    expect(classifyTopology({ ...desktop, env: {} })).toEqual({
+      kind: 'unknown-supervisor',
+      parent: executable,
+    })
+    // Only macOS packaged bundles have a relaunch target.
+    expect(classifyTopology({ ...desktop, platform: 'linux' })).toEqual({
+      kind: 'unknown-supervisor',
+      parent: executable,
+    })
+    expect(
+      classifyTopology({
+        ...desktop,
+        parentComm: '/opt/acme/acme',
+        parentExecutable: '/opt/acme/acme',
+        execPath: '/opt/acme/acme',
+      }),
+    ).toEqual({ kind: 'unknown-supervisor', parent: '/opt/acme/acme' })
+  })
 })
 
 describe('describeTopology', () => {
@@ -118,6 +197,14 @@ describe('describeTopology', () => {
     )
     expect(describeTopology({ kind: 'orchestrator', supervisor: 'docker' })).toBe('orchestrator docker')
     expect(describeTopology({ kind: 'interactive', parent: 'bash' })).toBe('interactive shell bash')
+    expect(
+      describeTopology({
+        kind: 'desktop-app',
+        parent: '/Applications/Acme.app/Contents/MacOS/Acme',
+        parentPid: 321,
+        appBundle: '/Applications/Acme.app',
+      }),
+    ).toBe('desktop app Acme.app')
     expect(describeTopology({ kind: 'unknown-supervisor', parent: 'x' })).toBe('unknown supervisor x')
     expect(describeTopology({ kind: 'unsupervised', parent: 'init' })).toBe('unsupervised (parent init)')
   })

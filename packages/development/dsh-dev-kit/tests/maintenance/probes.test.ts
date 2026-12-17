@@ -1,6 +1,9 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
-import { probeListening, spawnDetached } from '../../src/maintenance/probes.js'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { probeListening, readParentComm, spawnDetached } from '../../src/maintenance/probes.js'
 
 const servers: Server[] = []
 afterEach(async () => {
@@ -56,6 +59,15 @@ describe('probeListening', () => {
   })
 })
 
+describe('readParentComm', () => {
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+    'reads the parent from the platform source instead of assuming procfs exists',
+    async () => {
+      await expect(readParentComm(process.ppid)).resolves.not.toBe('')
+    },
+  )
+})
+
 /**
  * A detached restart helper that cannot be started must not take the Host down.
  *
@@ -97,5 +109,28 @@ describe('detached restart helper', () => {
     expect(started).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(errors).toHaveLength(0)
+  })
+
+  it('does not leak the Host private IPC channel into a detached helper', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-detached-env-'))
+    const out = join(dir, 'env.json')
+    const previousFd = process.env.NODE_CHANNEL_FD
+    const previousMode = process.env.NODE_CHANNEL_SERIALIZATION_MODE
+    process.env.NODE_CHANNEL_FD = '3'
+    process.env.NODE_CHANNEL_SERIALIZATION_MODE = 'json'
+    try {
+      const script =
+        'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ fd: process.env.NODE_CHANNEL_FD ?? null, mode: process.env.NODE_CHANNEL_SERIALIZATION_MODE ?? null }))'
+      expect(spawnDetached([process.execPath, '-e', script, out])).toBe(true)
+      await vi.waitFor(async () => {
+        expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({ fd: null, mode: null })
+      })
+    } finally {
+      if (previousFd === undefined) delete process.env.NODE_CHANNEL_FD
+      else process.env.NODE_CHANNEL_FD = previousFd
+      if (previousMode === undefined) delete process.env.NODE_CHANNEL_SERIALIZATION_MODE
+      else process.env.NODE_CHANNEL_SERIALIZATION_MODE = previousMode
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })

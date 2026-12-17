@@ -17,6 +17,8 @@ export type LaunchTopology =
   | { kind: 'orchestrator'; supervisor: OrchestratorName }
   /** Started from an interactive shell, tmux or screen: nobody restarts us but us. */
   | { kind: 'interactive'; parent: string }
+  /** macOS desktop app: Electron main owns this Host as its Node-mode child. */
+  | { kind: 'desktop-app'; parent: string; parentPid: number; appBundle: string }
   /** A parent process exists but its restart semantics are unknown. */
   | { kind: 'unknown-supervisor'; parent: string }
   /** No supervisor at all (orphaned, reparented, or a bare container init). */
@@ -33,6 +35,16 @@ export interface TopologyInput {
   containerized: boolean
   /** Resolved by the caller that can ask a service manager; defaults to `user`. */
   systemdScope?: 'user' | 'system'
+  /** `process.platform` of this Host. */
+  platform?: string
+  /** `process.execPath` of this Host. */
+  execPath?: string
+  /** Whether this process runs in Electron's Node mode (`process.versions.electron`). */
+  electron?: boolean
+  /** Absolute parent executable path when the OS exposes it. */
+  parentExecutable?: string
+  /** Parent pid, recorded on a desktop topology for the relaunch helper. */
+  parentPid?: number
 }
 
 const SHELL_PARENTS = new Set([
@@ -82,6 +94,14 @@ export function cgroupIsScope(cgroup: string): boolean {
   return false
 }
 
+/** Extract the macOS `.app` bundle that owns an executable under `Contents/MacOS`. */
+export function macosAppBundle(executable: string): string | undefined {
+  const marker = '.app/Contents/MacOS/'
+  const index = executable.indexOf(marker)
+  if (index <= 0) return undefined
+  return executable.slice(0, index + '.app'.length)
+}
+
 /**
  * Classify who owns this process.
  * @param input - gathered OS facts; no I/O happens here.
@@ -99,6 +119,24 @@ export function classifyTopology(input: TopologyInput): LaunchTopology {
   if (unit !== undefined) return { kind: 'systemd-unit', unit, scope: input.systemdScope ?? 'user' }
 
   const parent = input.parentComm === '' ? 'unknown' : input.parentComm
+  // A packaged macOS Desktop Host is spawned by the Electron main process with the same
+  // executable. The shell owns the child, authenticates it over IPC and does not respawn an
+  // exited Host, so it is neither an interactive parent nor an unknown supervisor.
+  if (
+    input.platform === 'darwin' &&
+    input.electron === true &&
+    env.ELECTRON_RUN_AS_NODE === '1' &&
+    input.execPath !== undefined &&
+    input.execPath !== '' &&
+    input.parentExecutable === input.execPath &&
+    typeof input.parentPid === 'number' &&
+    input.parentPid > 1
+  ) {
+    const appBundle = macosAppBundle(input.parentExecutable)
+    if (appBundle !== undefined) {
+      return { kind: 'desktop-app', parent: input.parentExecutable, parentPid: input.parentPid, appBundle }
+    }
+  }
   if (SHELL_PARENTS.has(parent)) return { kind: 'interactive', parent }
   if (INIT_PARENTS.has(parent)) return { kind: 'unsupervised', parent }
   return { kind: 'unknown-supervisor', parent }
@@ -113,6 +151,8 @@ export function describeTopology(topology: LaunchTopology): string {
       return `orchestrator ${topology.supervisor}`
     case 'interactive':
       return `interactive shell ${topology.parent}`
+    case 'desktop-app':
+      return `desktop app ${topology.appBundle.slice(topology.appBundle.lastIndexOf('/') + 1)}`
     case 'unknown-supervisor':
       return `unknown supervisor ${topology.parent}`
     case 'unsupervised':

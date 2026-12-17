@@ -58,6 +58,7 @@ export {
   cgroupUnit,
   cgroupIsScope,
   describeTopology,
+  macosAppBundle,
   type LaunchTopology,
   type TopologyInput,
 } from './topology.js'

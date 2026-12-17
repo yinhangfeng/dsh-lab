@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { DESKTOP_RELAUNCH_DELAY_MS, DESKTOP_RELAUNCH_SCRIPT } from '../../src/maintenance/desktop-relaunch.js'
 import { describeAction, planRestart, systemdRestartArgv, type RestartPlanInput } from '../../src/maintenance/ladder.js'
 import type { LaunchTopology } from '../../src/maintenance/topology.js'
 
 const SYSTEMD: LaunchTopology = { kind: 'systemd-unit', unit: 'dsh.service', scope: 'user' }
+const DESKTOP: LaunchTopology = {
+  kind: 'desktop-app',
+  parent: '/Applications/Acme.app/Contents/MacOS/Acme',
+  parentPid: 777,
+  appBundle: '/Applications/Acme.app',
+}
 
 function input(overrides: Partial<RestartPlanInput> = {}): RestartPlanInput {
   return {
@@ -120,6 +127,44 @@ describe('planRestart', () => {
     expect(planRestart(input({ topology }))).toEqual({ method: 'refuse', reason: 'unknown-supervisor:acme' })
     expect(planRestart(input({ topology, allowUnknownSupervisor: true })).method).toBe('execve')
   })
+
+  it('relaunches the owning macOS Desktop app instead of replacing the Host image', () => {
+    const action = planRestart(input({ topology: DESKTOP, logFile: '/home/u/.dsh/maintenance/desktop-relaunch.log' }))
+    expect(action).toEqual({
+      method: 'relaunch-app',
+      app: '/Applications/Acme.app',
+      argv: [
+        '/usr/bin/node',
+        '-e',
+        DESKTOP_RELAUNCH_SCRIPT,
+        JSON.stringify({
+          parentPid: 777,
+          hostPid: 4242,
+          parentExecutable: '/Applications/Acme.app/Contents/MacOS/Acme',
+          appBundle: '/Applications/Acme.app',
+          delayMs: DESKTOP_RELAUNCH_DELAY_MS,
+          logFile: '/home/u/.dsh/maintenance/desktop-relaunch.log',
+        }),
+      ],
+    })
+    // The allowUnknownSupervisor escape hatch only governs unknown parents, not the known shell.
+    expect(planRestart(input({ topology: DESKTOP, allowUnknownSupervisor: true })).method).toBe('relaunch-app')
+  })
+
+  it('refuses Desktop-incompatible explicit methods instead of hanging or crashing the app', () => {
+    expect(planRestart(input({ topology: DESKTOP, method: 'execve' }))).toEqual({
+      method: 'refuse',
+      reason: 'desktop-app-in-place-unsupported',
+    })
+    expect(planRestart(input({ topology: DESKTOP, method: 'exit' }))).toEqual({
+      method: 'refuse',
+      reason: 'desktop-app-no-supervisor-respawn',
+    })
+    expect(planRestart(input({ topology: DESKTOP, method: 'systemd' }))).toEqual({
+      method: 'refuse',
+      reason: 'not-a-systemd-unit',
+    })
+  })
 })
 
 describe('describeAction', () => {
@@ -129,6 +174,9 @@ describe('describeAction', () => {
     )
     expect(describeAction({ method: 'execve', argv: [] })).toBe('execve self-replacement')
     expect(describeAction({ method: 'exit', code: 1, reason: 'supervisor-pm2' })).toBe('exit 1 for supervisor-pm2')
+    expect(describeAction({ method: 'relaunch-app', app: '/Applications/Acme.app', argv: [] })).toBe(
+      'relaunch desktop app Acme.app',
+    )
     expect(describeAction({ method: 'refuse', reason: 'pid-one' })).toBe('refuse (pid-one)')
   })
 })

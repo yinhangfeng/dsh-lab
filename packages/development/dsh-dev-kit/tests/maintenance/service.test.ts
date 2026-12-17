@@ -4,11 +4,18 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IdleRestartConfig } from '../../src/maintenance/config.js'
+import { DESKTOP_RELAUNCH_DELAY_MS, DESKTOP_RELAUNCH_SCRIPT } from '../../src/maintenance/desktop-relaunch.js'
 import { IdleRestartService, type MaintenanceRuntime } from '../../src/maintenance/service.js'
 import type { LaunchTopology } from '../../src/maintenance/topology.js'
 import { MaintenanceJournal } from '../../src/maintenance/journal.js'
 
 const INSIDE_WINDOW = Date.parse('2026-11-21T03:00:00+08:00')
+const DESKTOP_TOPOLOGY: LaunchTopology = {
+  kind: 'desktop-app',
+  parent: '/Applications/Acme.app/Contents/MacOS/Acme',
+  parentPid: 777,
+  appBundle: '/Applications/Acme.app',
+}
 
 const contexts: Context[] = []
 const directories: string[] = []
@@ -287,6 +294,86 @@ describe('IdleRestartService', () => {
     const subject = service(context(), fake, await directory())
     await subject.check()
     expect(fake.exits).toEqual([1])
+  })
+
+  it('relaunches the owning macOS Desktop app through a detached helper after flushing sessions', async () => {
+    const dir = await directory()
+    const fake = runtime({ topology: async () => DESKTOP_TOPOLOGY })
+    const subject = service(context(), fake, dir)
+    await expect(subject.check()).resolves.toEqual({ action: 'restart', reason: 'idle-window' })
+    await vi.waitFor(() => expect(fake.spawned).toHaveLength(1))
+    expect(fake.flushes).toBe(1)
+    expect(fake.execves).toEqual([])
+    expect(fake.exits).toEqual([])
+    const argv = fake.spawned[0]!
+    expect(argv.slice(0, 3)).toEqual(['/usr/bin/node', '-e', DESKTOP_RELAUNCH_SCRIPT])
+    expect(JSON.parse(argv[3]!)).toEqual({
+      parentPid: 777,
+      hostPid: 4242,
+      parentExecutable: '/Applications/Acme.app/Contents/MacOS/Acme',
+      appBundle: '/Applications/Acme.app',
+      delayMs: DESKTOP_RELAUNCH_DELAY_MS,
+      logFile: join(dir, 'desktop-relaunch.log'),
+    })
+    const status = await subject.status()
+    expect(status.topology).toBe('desktop app Acme.app')
+    expect(status.wouldRestartVia).toBe('relaunch desktop app Acme.app')
+    await expect(new MaintenanceJournal(dir).readPendingPlan()).resolves.toMatchObject({
+      kind: 'idle-restart',
+      status: 'planned',
+      decision: {
+        topology: 'desktop app Acme.app',
+        action: 'relaunch desktop app Acme.app',
+        trigger: 'window',
+      },
+    })
+  })
+
+  it('abandons a Desktop relaunch when the detached helper cannot be started', async () => {
+    const fake = runtime({ topology: async () => DESKTOP_TOPOLOGY, spawn: () => false })
+    const subject = service(context(), fake, await directory())
+    await subject.check()
+    await vi.waitFor(async () => {
+      expect((await subject.status()).lastRestart?.status).toBe('abandoned')
+    })
+    expect(fake.flushes).toBe(1)
+    expect(fake.execves).toEqual([])
+    expect(fake.exits).toEqual([])
+    expect((await subject.status()).state.pendingPlanId).toBeNull()
+  })
+
+  it('keeps a committed Desktop relaunch pending across the graceful disposal that takes it down', async () => {
+    const dir = await directory()
+    const fake = runtime({ topology: async () => DESKTOP_TOPOLOGY })
+    const subject = service(context(), fake, dir)
+    await subject.check()
+    await vi.waitFor(() => expect(fake.spawned).toHaveLength(1))
+    await expectDecision(dir, 'restart idle-window')
+    // The Desktop parent exits, so this Host runs its normal plugin teardown before exiting.
+    subject.dispose()
+    const status = await subject.status()
+    expect(status.lastRestart?.status).toBe('planned')
+    expect(status.state.pendingPlanId).not.toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(await decisions(dir)).not.toContain('abandoned disposed')
+    // The next Host boot reconciles the still-pending plan into a completed restart.
+    const next = service(context(), runtime({ topology: async () => DESKTOP_TOPOLOGY }), dir)
+    await next.start()
+    const nextStatus = await next.status()
+    expect(nextStatus.state.pendingPlanId).toBeNull()
+    expect(nextStatus.lastRestart?.status).toBe('completed')
+    next.dispose()
+  })
+
+  it('accepts an explicit Desktop restart through the relaunch action', async () => {
+    const fake = runtime({ topology: async () => DESKTOP_TOPOLOGY })
+    const subject = service(context(), fake, await directory())
+    await expect(subject.requestRestart({ force: true, wait: false })).resolves.toMatchObject({
+      ok: true,
+      kind: 'restart',
+      action: 'relaunch desktop app Acme.app',
+    })
+    await vi.waitFor(() => expect(fake.spawned).toHaveLength(1))
   })
 
   it('postpones when an Agent cannot be claimed', async () => {

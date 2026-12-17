@@ -9,6 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { join } from 'node:path'
 import type { RestartMethodName, IdleRestartConfig } from './config.js'
 import { describeTopology, type LaunchTopology } from './topology.js'
 import { describeAction, planRestart, type RestartAction } from './ladder.js'
@@ -213,7 +214,9 @@ export class IdleRestartService {
   private timer: ReturnType<typeof setInterval> | undefined
   private lastRestart: { planId: string; startedAt: string; status: string } | undefined
   /** Committed restart awaiting an effect; released on failure, never on success. */
-  private pendingRestart: { planId: string; release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
+  private pendingRestart:
+    | { planId: string; release: () => void; timer: ReturnType<typeof setTimeout>; graceful: boolean }
+    | undefined
   /** Manual restart waiting for running work to finish; cleared when it fires or is cancelled. */
   private pendingWait: PendingWait | undefined
   private stopped = false
@@ -306,7 +309,12 @@ export class IdleRestartService {
     this.stop()
     // Instance state goes; the process-wide carry stays, so a reload finds the wait again.
     this.clearWait()
-    if (this.pendingRestart !== undefined) this.abandon(this.pendingRestart.planId, 'disposed')
+    if (this.pendingRestart !== undefined) {
+      // A Desktop relaunch ends this process through its normal graceful shutdown. That
+      // disposal is the restart taking effect, not a reason to withdraw the committed plan.
+      if (this.pendingRestart.graceful) this.clearWatchdog()
+      else this.abandon(this.pendingRestart.planId, 'disposed')
+    }
   }
 
   /**
@@ -437,6 +445,7 @@ export class IdleRestartService {
       pid: identity.pid,
       execPath: identity.execPath,
       argv: identity.argv,
+      logFile: join(this.directory, 'desktop-relaunch.log'),
     })
     this.lastAction = action
     return { action, topology, identity }
@@ -557,7 +566,7 @@ export class IdleRestartService {
       claims.release()
       return
     }
-    this.commitRestartState(plan.plan_id, now, window.occurrenceId, claims.release)
+    this.commitRestartState(plan.plan_id, now, window.occurrenceId, claims.release, action.method === 'relaunch-app')
     this.perform(action, identity, plan.plan_id)
   }
 
@@ -621,7 +630,7 @@ export class IdleRestartService {
       this.journalWait('superseded', 'by-immediate-restart')
     }
 
-    this.commitRestartState(plan.plan_id, now, null, () => {})
+    this.commitRestartState(plan.plan_id, now, null, () => {}, action.method === 'relaunch-app')
     // Let the HTTP response leave before the process is replaced or stopped.
     setTimeout(() => {
       this.perform(action, identity, plan.plan_id)
@@ -850,7 +859,7 @@ export class IdleRestartService {
     }
     this.clearWait()
     this.forgetWait()
-    this.commitRestartState(plan.plan_id, now, null, claims.release)
+    this.commitRestartState(plan.plan_id, now, null, claims.release, action.method === 'relaunch-app')
     this.perform(action, identity, plan.plan_id)
   }
 
@@ -928,19 +937,20 @@ export class IdleRestartService {
     now: number,
     occurrenceId: string | null = null,
     release: () => void = () => {},
+    graceful = false,
   ): void {
     this.state = { ...this.state, pendingPlanId: planId, lastRestartAt: now, lastOccurrenceId: occurrenceId }
     this.lastRestartDayKey = localClock(new Date(now), this.config.timing.timeZone).dayKey
     this.lastRestart = { planId, startedAt: new Date(now).toISOString(), status: 'planned' }
-    this.armWatchdog(planId, release)
+    this.armWatchdog(planId, release, graceful)
   }
 
   /** The process is expected to be replaced; if it survives, undo the commitment. */
-  private armWatchdog(planId: string, release: () => void): void {
+  private armWatchdog(planId: string, release: () => void, graceful: boolean): void {
     this.clearWatchdog()
     const timer = setTimeout(() => this.abandon(planId, 'restart-did-not-take-effect'), RESTART_WATCHDOG_MS)
     timer.unref?.()
-    this.pendingRestart = { planId, release, timer }
+    this.pendingRestart = { planId, release, timer, graceful }
   }
 
   private clearWatchdog(): void {
@@ -995,6 +1005,17 @@ export class IdleRestartService {
         if (action.method === 'exit') {
           this.ctx.logger.info(`Dev Kit idle restart: ${describeAction(action)}`)
           this.runtime.exit(action.code)
+          return
+        }
+        if (action.method === 'relaunch-app') {
+          // The helper owns the app-level shutdown and relaunch; this Host stays alive until
+          // its Desktop parent exits and the IPC disconnect triggers the normal Host teardown.
+          if (this.runtime.spawn(action.argv) === false) {
+            this.ctx.logger.warn('Dev Kit idle restart refused: the desktop relaunch helper could not be started')
+            this.abandon(planId, 'restart-helper-unavailable')
+            return
+          }
+          this.ctx.logger.info(`Dev Kit idle restart: ${describeAction(action)}`)
           return
         }
         if (!this.runtime.execve(identity.execPath, action.argv, identity.env)) {
