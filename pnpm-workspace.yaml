@@ -19,7 +19,7 @@ allowBuilds:
   pnpm: false
   '@deepseek-ai/dsh-subprocess-local': false
 minimumReleaseAgeExclude:
-  # 按包名放行，跟随 dev-kit 的 >=0.0.36 范围；不为每个补丁版本单独登记。
+  # 按包名放行，跟随 dev-kit 的 * 范围；不为每个补丁版本单独登记。
   - '@vuact/gwm'
 
 # 开发基线：把 DSH 家族固定到当前适配目标，避免 peer 区间把旧版本解析回依赖树。
