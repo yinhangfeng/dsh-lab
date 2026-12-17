@@ -69,10 +69,15 @@ export function hostGitWorld(
           text = outcome.exitCode === 0 && out && !out.lossy ? out.text.trimEnd() : undefined
         } catch (error) {
           failure = error
+          handle.terminate()
         }
-        handle.terminate()
-        if (!(await handle.waitForExit(AbortSignal.timeout(2_000))))
+        // A settled outcome already owns an empty process range, so a normal exit only
+        // waits for it to be observed. Terminating again would spawn a synchronous
+        // `systemctl --user kill` on the shared Host event loop for every Git call.
+        if (!(await handle.waitForExit(AbortSignal.timeout(2_000)))) {
+          handle.terminate()
           throw new Error('Git range exit could not be confirmed')
+        }
         if (failure) throw failure
         return text
       },
@@ -462,9 +467,17 @@ export class GitResolver {
     try {
       const inside = await this.world.git(probe, ['rev-parse', '--is-inside-work-tree'])
       if (inside !== 'true') return { ...unknown(), resolved: inside === 'false' }
-      const root = await this.world.git(probe, ['rev-parse', '--show-toplevel'])
-      const common = await this.world.git(probe, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-      const gitDir = await this.world.git(probe, ['rev-parse', '--absolute-git-dir'])
+      // One rev-parse invocation answers all four discovery questions. Every extra
+      // invocation is another managed subprocess on the shared Host event loop.
+      const discovery = await this.world.git(probe, [
+        'rev-parse',
+        '--show-toplevel',
+        '--path-format=absolute',
+        '--git-common-dir',
+        '--absolute-git-dir',
+        '--show-superproject-working-tree',
+      ])
+      const [root, common, gitDir, superproject = ''] = discovery?.split('\n') ?? []
       if (!root || !common || !gitDir) return unknown()
       const checkoutPath = await this.world.canonical(root),
         commonPath = await this.world.canonical(common),
@@ -473,7 +486,6 @@ export class GitResolver {
       const fullMarkers = [...new Set([...markers, ...adminMarkers])]
       const fullFingerprint = await this.fingerprint(fullMarkers)
       const branch = await this.world.git(probe, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
-      const superproject = await this.world.git(probe, ['rev-parse', '--show-superproject-working-tree'])
       const presence = await this.presence(checkoutPath)
       // A marker transition while commands are queued cannot certify one consistent identity.
       if (

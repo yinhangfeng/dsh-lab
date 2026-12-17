@@ -1335,9 +1335,11 @@ export class DirectoryActivityService extends Service {
         }
         // Renew ahead of expiry: this pass runs on its own gate, and a cache-driven
         // probe would let the entry lapse before the next pass could replace it.
+        // The threshold stays well below the reader's demand interval (30 s) so a
+        // demand actually renews; a whole third of the TTL leaves margin for jitter.
         if (!this.observing || this.observationEpoch !== epoch) return
         if (info.presence === 'present')
-          await this.checkoutStatus.read(path, info.id, options.renew ? { maxAgeMs: CHECKOUT_STATUS_TTL_MS / 2 } : {})
+          await this.checkoutStatus.read(path, info.id, options.renew ? { maxAgeMs: CHECKOUT_STATUS_TTL_MS / 3 } : {})
       }
       if (!this.closing && this.observing && this.observationEpoch === epoch) {
         this.metadataAt.set(id, this.now())

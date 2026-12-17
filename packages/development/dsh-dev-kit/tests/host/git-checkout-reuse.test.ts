@@ -13,6 +13,7 @@ function fixture() {
   const aliases = new Map<string, string>()
   const git = vi.fn<GitWorld['git']>(async (_cwd, args) => {
     if (args.includes('--is-inside-work-tree') && args.length > 2) return 'true\n/repo\n/repo/.git\n/repo/.git'
+    if (args.includes('--show-toplevel') && args.includes('--git-common-dir')) return '/repo\n/repo/.git\n/repo/.git'
     const flag = args.at(-1)
     if (flag === '--is-inside-work-tree') return 'true'
     if (flag === '--show-toplevel') return '/repo'
@@ -35,11 +36,11 @@ describe('checkout identity reuse across parent directories', () => {
     const resolver = new GitResolver(f.world, 512, 2_000, { now: f.now })
     const first = await resolver.resolve(use('/repo/lib/a.ts'))
     expect(first.checkout?.path).toBe('/repo')
-    expect(f.git).toHaveBeenCalledTimes(6)
+    expect(f.git).toHaveBeenCalledTimes(3)
     const second = await resolver.resolve(use('/repo/foo/deep/b.ts'))
     expect(second).toEqual({ ...first, path: '/repo/foo/deep/b.ts', inputPath: '/repo/foo/deep/b.ts' })
     // One additional root confirmation is shared by all cross-directory reuse.
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
     expect(f.world.version).toHaveBeenCalledWith('/repo/foo/.git')
     expect(f.world.version).toHaveBeenCalledWith('/repo/foo/deep/.git')
   })
@@ -51,7 +52,7 @@ describe('checkout identity reuse across parent directories', () => {
       const resolved = await resolver.resolve(use(`/repo/dir-${i}/file.ts`))
       expect(resolved.checkout?.path).toBe('/repo')
     }
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('does not use a prefix collision as a checkout ancestor', async () => {
@@ -59,7 +60,7 @@ describe('checkout identity reuse across parent directories', () => {
     const resolver = new GitResolver(f.world, 512, 2_000, { now: f.now })
     await resolver.resolve(use('/repo/lib/a.ts'))
     await resolver.resolve(use('/repository/foo/b.ts'))
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 
   it('keeps the original expiry instead of renewing it on every reused path', async () => {
@@ -68,10 +69,10 @@ describe('checkout identity reuse across parent directories', () => {
     await resolver.resolve(use('/repo/lib/a.ts'))
     f.advance(1_000)
     await resolver.resolve(use('/repo/foo/b.ts'))
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
     f.advance(1_000)
     await resolver.resolve(use('/repo/bar/c.ts'))
-    expect(f.git).toHaveBeenCalledTimes(13)
+    expect(f.git).toHaveBeenCalledTimes(7)
   })
 
   it('checks HEAD even if the Git directory itself has not changed', async () => {
@@ -80,7 +81,7 @@ describe('checkout identity reuse across parent directories', () => {
     await resolver.resolve(use('/repo/lib/a.ts'))
     f.markers.set('/repo/.git/HEAD', 'feature')
     expect((await resolver.resolve(use('/repo/foo/b.ts'))).checkout?.branch).toBe('feature')
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 
   it('does not reuse across a changed root marker', async () => {
@@ -89,7 +90,7 @@ describe('checkout identity reuse across parent directories', () => {
     await resolver.resolve(use('/repo/lib/a.ts'))
     f.markers.set('/repo/.git', 'replacement')
     await resolver.resolve(use('/repo/foo/b.ts'))
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 
   it('falls back when an intervening .git marker is a directory or gitfile', async () => {
@@ -99,8 +100,8 @@ describe('checkout identity reuse across parent directories', () => {
       await resolver.resolve(use('/repo/lib/a.ts'))
       f.markers.set('/repo/foo/.git', marker)
       await resolver.resolve(use('/repo/foo/deep/b.ts'))
-      expect(f.git).toHaveBeenCalledTimes(12)
-      expect(f.git.mock.calls[6]?.[0]).toBe('/repo/foo/deep')
+      expect(f.git).toHaveBeenCalledTimes(6)
+      expect(f.git.mock.calls[3]?.[0]).toBe('/repo/foo/deep')
     }
   })
 
@@ -115,7 +116,7 @@ describe('checkout identity reuse across parent directories', () => {
       return f.markers.get(path) ?? null
     }
     await resolver.resolve(use('/repo/foo/b.ts'))
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 
   it('keeps file presence independent of the reused checkout', async () => {
@@ -126,7 +127,7 @@ describe('checkout identity reuse across parent directories', () => {
     const resolved = await resolver.resolve(use('/repo/foo/missing.ts'))
     expect(resolved.presence).toBe('removed')
     expect(resolved.checkout?.path).toBe('/repo')
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('requires a version provider and a visible root .git marker for cross-directory reuse', async () => {
@@ -137,7 +138,7 @@ describe('checkout identity reuse across parent directories', () => {
       const resolver = new GitResolver(f.world, 512, 2_000, { now: f.now })
       await resolver.resolve(use('/repo/lib/a.ts'))
       await resolver.resolve(use('/repo/foo/b.ts'))
-      expect(f.git).toHaveBeenCalledTimes(12)
+      expect(f.git).toHaveBeenCalledTimes(6)
     }
   })
 
@@ -148,7 +149,7 @@ describe('checkout identity reuse across parent directories', () => {
     f.git.mockImplementation(async (_cwd, args) => (args.at(-1) === '--is-inside-work-tree' ? 'false' : undefined))
     const resolved = await resolver.resolve(use('/repo/.git/objects/a.ts'))
     expect(resolved.checkout).toBeUndefined()
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('uses canonical paths rather than the spelling of a symlink', async () => {
@@ -160,7 +161,7 @@ describe('checkout identity reuse across parent directories', () => {
     expect(resolved.path).toBe('/repo/foo/b.ts')
     expect(resolved.inputPath).toBe('/link/b.ts')
     expect(resolved.checkout?.path).toBe('/repo')
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('refuses a symlink retargeted while checkout validation is in progress', async () => {
@@ -181,7 +182,7 @@ describe('checkout identity reuse across parent directories', () => {
     // /repo/lib becomes a nested repo, but /repo/foo is still owned by the unchanged root.
     f.markers.set('/repo/lib/.git', 'new-nested-root')
     expect((await resolver.resolve(use('/repo/foo/b.ts'))).checkout?.path).toBe('/repo')
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('falls back at a bare repository even though it has no .git marker', async () => {
@@ -192,7 +193,7 @@ describe('checkout identity reuse across parent directories', () => {
     f.git.mockImplementation(async (_cwd, args) => (args.at(-1) === '--is-inside-work-tree' ? 'false' : undefined))
     const resolved = await resolver.resolve(use('/repo/bare/objects/a.ts'))
     expect(resolved.checkout).toBeUndefined()
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('does not reuse across a checkout boundary deeper than the discovery bound', async () => {
@@ -200,7 +201,7 @@ describe('checkout identity reuse across parent directories', () => {
     const resolver = new GitResolver(f.world, 512, 2_000, { now: f.now })
     await resolver.resolve(use('/repo/lib/a.ts'))
     await resolver.resolve(use('/repo/' + 'dir/'.repeat(70) + 'a.ts'))
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 
   it('bounds marker validation across many expired observations and new sibling directories', async () => {
@@ -238,6 +239,10 @@ describe('checkout identity reuse across parent directories', () => {
       f.markers.set('/admin/worktree/commondir', '/admin/shared')
       f.markers.set('/admin/shared', 'shared')
       f.git.mockImplementation(async (_cwd, args) => {
+        if (args.includes('--is-inside-work-tree') && args.length > 2)
+          return 'true\n/repo\n/admin/shared\n/admin/worktree'
+        if (args.includes('--show-toplevel') && args.includes('--git-common-dir'))
+          return '/repo\n/admin/shared\n/admin/worktree'
         const flag = args.at(-1)
         if (flag === '--is-inside-work-tree') return 'true'
         if (flag === '--show-toplevel') return '/repo'
@@ -250,25 +255,31 @@ describe('checkout identity reuse across parent directories', () => {
       expect((await resolver.resolve(use('/repo/lib/a.ts'))).checkout?.kind).toBe('worktree')
       f.markers.set(`/admin/worktree/${name}`, 'changed')
       await resolver.resolve(use('/repo/foo/b.ts'))
-      expect(f.git).toHaveBeenCalledTimes(12)
+      expect(f.git).toHaveBeenCalledTimes(6)
     }
   })
 
   it('confirms discovery after a config change before the first metadata snapshot', async () => {
     const f = fixture()
-    let root = '/repo'
+    let root = '/repo',
+      changed = false
     f.world.git = vi.fn(async (_cwd, args) => {
       if (args.includes('--is-inside-work-tree') && args.length > 2) return `true\n${root}\n/repo/.git\n/repo/.git`
+      if (args.includes('--show-toplevel') && args.includes('--git-common-dir')) {
+        // Discovery has already read the checkout root. core.worktree changes in-place
+        // before the first metadata snapshot, without touching the directory token.
+        const seen = root
+        if (!changed) {
+          changed = true
+          root = '/changed-root'
+          f.markers.set('/repo/.git/config', 'core.worktree=/changed-root')
+        }
+        return `${seen}\n/repo/.git\n/repo/.git`
+      }
       const flag = args.at(-1)
       if (flag === '--is-inside-work-tree') return 'true'
       if (flag === '--show-toplevel') return root
-      if (flag === '--git-common-dir') {
-        // Discovery has already read toplevel. core.worktree changes in-place before
-        // the new config token is first snapshotted, without touching the directory token.
-        root = '/changed-root'
-        f.markers.set('/repo/.git/config', 'core.worktree=/changed-root')
-        return '/repo/.git'
-      }
+      if (flag === '--git-common-dir') return '/repo/.git'
       if (flag === '--absolute-git-dir') return '/repo/.git'
       if (flag === 'HEAD') return 'main'
       return ''
@@ -286,6 +297,8 @@ describe('checkout identity reuse across parent directories', () => {
     f.world.git = vi.fn(async (cwd, args) => {
       const root = cwd.startsWith('/other') ? '/other' : '/repo'
       if (args.includes('--is-inside-work-tree') && args.length > 2) return `true\n${root}\n${root}/.git\n${root}/.git`
+      if (args.includes('--show-toplevel') && args.includes('--git-common-dir'))
+        return `${root}\n${root}/.git\n${root}/.git`
       const flag = args.at(-1)
       if (flag === '--is-inside-work-tree') return 'true'
       if (flag === '--show-toplevel') return root
@@ -299,7 +312,7 @@ describe('checkout identity reuse across parent directories', () => {
     vi.mocked(f.world.git).mockClear()
     await resolver.resolve(use('/repo/foo/b.ts'))
     // /repo's root observation was evicted: this must perform full discovery, not reuse.
-    expect(f.world.git).toHaveBeenCalledTimes(6)
+    expect(f.world.git).toHaveBeenCalledTimes(3)
   })
 
   it('shares the first root confirmation across concurrent sibling reads', async () => {
@@ -310,7 +323,7 @@ describe('checkout identity reuse across parent directories', () => {
       Array.from({ length: 10 }, (_, index) => resolver.resolve(use(`/repo/sibling-${index}/file.ts`))),
     )
     expect(resolved.every((item) => item.checkout?.path === '/repo')).toBe(true)
-    expect(f.git).toHaveBeenCalledTimes(7)
+    expect(f.git).toHaveBeenCalledTimes(4)
   })
 
   it('respects cacheSize=0', async () => {
@@ -318,6 +331,6 @@ describe('checkout identity reuse across parent directories', () => {
     const disabled = new GitResolver(f.world, 0, 2_000, { now: f.now })
     await disabled.resolve(use('/repo/lib/a.ts'))
     await disabled.resolve(use('/repo/foo/b.ts'))
-    expect(f.git).toHaveBeenCalledTimes(12)
+    expect(f.git).toHaveBeenCalledTimes(6)
   })
 })

@@ -59,6 +59,16 @@ export async function readSnapshotBody(response: DirectoryResponse): Promise<str
  */
 const DETAIL_POLL_INTERVAL_MS = 5_000
 
+/**
+ * How often a visible detail reader may ask the Host to renew checkout Git status.
+ *
+ * A page load only reuses the Host's cached reading instead of starting a probe burst,
+ * and the ambient poll renews at this slower gate rather than on every tick: each probe
+ * spawns a managed subprocess on the shared Host event loop. An explicit refresh (the
+ * menu's refresh action, or a retry) demands a renewal at once.
+ */
+const GIT_DEMAND_INTERVAL_MS = 30_000
+
 /** One immutable snapshot per seat, shared by Files/Git/Terminal. No hidden polling. */
 export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryStore {
   const entries = new Map<string, StoreEntry>()
@@ -91,23 +101,39 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
       stop(victim[1])
       entries.delete(victim[0])
     }
-    entry = { sessionId, value: EMPTY, users: 0, listeners: new Set(), generation: 0, touched: Date.now() }
+    entry = {
+      sessionId,
+      value: EMPTY,
+      users: 0,
+      listeners: new Set(),
+      generation: 0,
+      touched: Date.now(),
+      lastGitDemand: Date.now(),
+    }
     entries.set(sessionId, entry)
     return entry
   }
-  const poll = async (entry: StoreEntry): Promise<void> => {
-    if (!active(entry) || entry.request) return
+  const poll = async (entry: StoreEntry, demandGit = false): Promise<void> => {
+    if (!active(entry) || entry.request) {
+      // An explicit demand that arrives while a poll is in flight is kept for the
+      // next poll instead of being dropped.
+      if (demandGit) entry.lastGitDemand = -Infinity
+      return
+    }
     if (entry.timer !== undefined) clear(entry.timer)
     entry.timer = undefined
     const generation = entry.generation,
       controller = new AbortController()
     entry.request = controller
     const oldValue = entry.value
+    const now = Date.now(),
+      wantsGit = demandGit || now - entry.lastGitDemand >= GIT_DEMAND_INTERVAL_MS
+    if (wantsGit) entry.lastGitDemand = now
     try {
       const url = new URL(options.routeUrl())
       url.searchParams.set('sessionId', entry.sessionId)
       if (entry.value.snapshot) url.searchParams.set('revision', entry.value.snapshot.revision)
-      url.searchParams.set('git', '1')
+      if (wantsGit) url.searchParams.set('git', '1')
       const response = await options.fetch(url.href, {
         method: 'GET',
         credentials: 'same-origin',
@@ -198,7 +224,7 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
     },
     refresh(sessionId) {
       const entry = entries.get(sessionId)
-      if (entry) void poll(entry)
+      if (entry) void poll(entry, true)
     },
     dispose() {
       if (disposed) return

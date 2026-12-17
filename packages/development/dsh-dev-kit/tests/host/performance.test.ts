@@ -99,15 +99,19 @@ async function fixture(events: SourceEvent[] = readEvents('/tmp/dsh-spill-dead/b
         flag = argv.at(-1)
       const text = argv.includes('status')
         ? `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +0 -0\0`
-        : flag === '--is-inside-work-tree'
-          ? 'true'
-          : flag === '--show-toplevel'
-            ? '/repo'
-            : flag === '--git-common-dir' || flag === '--absolute-git-dir'
-              ? '/repo/.git'
-              : flag === 'HEAD'
-                ? 'main'
-                : ''
+        : argv.includes('--is-inside-work-tree') && argv.includes('--show-toplevel')
+          ? 'true\n/repo\n/repo/.git\n/repo/.git'
+          : argv.includes('--show-toplevel') && argv.includes('--git-common-dir')
+            ? '/repo\n/repo/.git\n/repo/.git'
+            : flag === '--is-inside-work-tree'
+              ? 'true'
+              : flag === '--show-toplevel'
+                ? '/repo'
+                : flag === '--git-common-dir' || flag === '--absolute-git-dir'
+                  ? '/repo/.git'
+                  : flag === 'HEAD'
+                    ? 'main'
+                    : ''
       return {
         done: Promise.resolve({ exitCode: missing ? 128 : 0, signal: null }),
         collected: { stdout: { readFrom: () => ({ text: missing ? '' : text, lossy: false }) } },
@@ -215,7 +219,7 @@ describe('cache-only directory reads and raw checkpoint boundaries', () => {
     expect(f.probes).not.toHaveBeenCalled()
   })
   it('refreshes checkout status every pass but re-resolves identity only on its slow gate', async () => {
-    // Identity costs six Git calls against one `git status`, and it only changes when the
+    // Identity costs three Git calls against one `git status`, and it only changes when the
     // checkout is replaced or moved, so a steady-state refresh must not pay for it again.
     // The default fixture resolves a checkout, which is what the identity branch needs.
     const f = await fixture(readEvents('/repo/file'))
@@ -226,7 +230,8 @@ describe('cache-only directory reads and raw checkpoint boundaries', () => {
     await f.service.snapshot('root', { refreshGit: true })
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 10))
     f.probes.mockClear()
-    f.advance(12_000)
+    // A renewal only re-probes once the reading is older than the renew threshold.
+    f.advance(CHECKOUT_STATUS_TTL_MS / 3 + 1_000)
     await f.service.snapshot('root', { refreshGit: true })
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 10))
     const calls = f.probes.mock.calls.map(([argv]) => (argv as string[]).join(' '))

@@ -21,8 +21,13 @@ export interface CheckoutStatusCacheOptions {
  * status probe reads the checkout, and both share one budgeted queue. Budget the
  * cycle as `gate + 2 × paths ÷ probe rate`; the `git-status` tests pin the result
  * against the real path bound so this constant cannot silently drift below it.
+ *
+ * The window is minutes rather than seconds: a visible reader renews status at its
+ * own demand gate (see `GIT_DEMAND_INTERVAL_MS` in the client store), and every probe
+ * spawns a managed subprocess on the shared Host event loop. A shorter window buys
+ * no freshness the badge can show.
  */
-export const CHECKOUT_STATUS_TTL_MS = 20_000
+export const CHECKOUT_STATUS_TTL_MS = 60_000
 
 const statusArgs = [
   'status',

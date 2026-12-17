@@ -87,15 +87,19 @@ async function fixture(writeDelayMs = 1000): Promise<Fixture> {
     spawn: ({ argv }: { argv: string[] }) => {
       const text = argv.includes('status')
         ? `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +0 -0\0`
-        : argv.includes('--is-inside-work-tree')
-          ? 'true'
-          : argv.includes('--show-toplevel')
-            ? '/repo'
-            : argv.includes('--git-common-dir') || argv.includes('--absolute-git-dir')
-              ? '/repo/.git'
-              : argv.includes('HEAD')
-                ? 'main'
-                : ''
+        : argv.includes('--is-inside-work-tree') && argv.includes('--show-toplevel')
+          ? 'true\n/repo\n/repo/.git\n/repo/.git'
+          : argv.includes('--show-toplevel') && argv.includes('--git-common-dir')
+            ? '/repo\n/repo/.git\n/repo/.git'
+            : argv.includes('--is-inside-work-tree')
+              ? 'true'
+              : argv.includes('--show-toplevel')
+                ? '/repo'
+                : argv.includes('--git-common-dir') || argv.includes('--absolute-git-dir')
+                  ? '/repo/.git'
+                  : argv.includes('HEAD')
+                    ? 'main'
+                    : ''
       return {
         done: Promise.resolve({ exitCode: 0, signal: null }),
         collected: { stdout: { readFrom: () => ({ text, lossy: false }) } },

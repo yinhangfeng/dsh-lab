@@ -403,10 +403,13 @@ describe('independent summary store', () => {
         await Promise.resolve()
       })
       expect(store.getSnapshot('seat').status).toBe('loading')
-      expect(fetch.mock.calls[0]![0]).toContain('git=1')
+      // A page load reuses the Host's cached reading instead of demanding a Git probe.
+      expect(new URL(fetch.mock.calls[0]![0]).searchParams.get('git')).toBeNull()
       fetch.mockResolvedValue({ ok: false, status: 503, text: async () => '{}' })
       store.refresh('seat')
       await waitFor(() => expect(store.getSnapshot('seat').status).toBe('unavailable'))
+      // An explicit refresh asks the Host to renew checkout status.
+      expect(new URL(fetch.mock.calls[1]![0]).searchParams.get('git')).toBe('1')
       fetch.mockResolvedValue(reply(snapshot()))
       store.refresh('seat')
       await waitFor(() => expect(store.getSnapshot('seat').status).toBe('ready'))

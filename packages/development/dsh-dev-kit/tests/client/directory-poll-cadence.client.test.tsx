@@ -40,6 +40,30 @@ describe('detail poll cadence', () => {
     }
   })
 
+  it('renews checkout Git status at its slow demand gate instead of on every poll', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn<DirectoryFetch>().mockResolvedValue(reply(snapshot()))
+    const subject = store(fetch)
+    const retained = subject.retain('seat')
+    const demands = () => fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('git'))
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      // A fresh page load only reuses the Host's cached reading.
+      expect(demands()).toEqual([null])
+      await vi.advanceTimersByTimeAsync(25_000)
+      expect(demands().every((value) => value === null)).toBe(true)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(demands().at(-1)).toBe('1')
+      // An explicit refresh demands a renewal at once, without waiting for the gate.
+      subject.refresh('seat')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(demands().at(-1)).toBe('1')
+    } finally {
+      retained.dispose()
+      subject.dispose()
+    }
+  })
+
   it('polls immediately when a second consumer arrives, so the menu opens on current data', async () => {
     vi.useFakeTimers()
     const fetch = vi.fn<DirectoryFetch>().mockResolvedValue(reply(snapshot()))

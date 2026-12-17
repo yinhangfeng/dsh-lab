@@ -96,15 +96,19 @@ async function setup(
       if (argv.includes('status')) statusCalls(cwd)
       const text = argv.includes('status')
         ? `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +${trackingAhead} -0\0${gitDirty ? '? PRIVATE_FILENAME\0' : ''}`
-        : flag === '--is-inside-work-tree'
-          ? 'true'
-          : flag === '--show-toplevel'
-            ? root
-            : flag === '--git-common-dir' || flag === '--absolute-git-dir'
-              ? root + '/.git'
-              : flag === 'HEAD'
-                ? 'main'
-                : ''
+        : argv.includes('--is-inside-work-tree') && argv.includes('--show-toplevel')
+          ? `true\n${root}\n${root}/.git\n${root}/.git`
+          : argv.includes('--show-toplevel') && argv.includes('--git-common-dir')
+            ? `${root}\n${root}/.git\n${root}/.git`
+            : flag === '--is-inside-work-tree'
+              ? 'true'
+              : flag === '--show-toplevel'
+                ? root
+                : flag === '--git-common-dir' || flag === '--absolute-git-dir'
+                  ? root + '/.git'
+                  : flag === 'HEAD'
+                    ? 'main'
+                    : ''
       return {
         done: Promise.resolve({ exitCode: 0, signal: null }),
         collected: { stdout: { readFrom: () => ({ text, lossy: false }) } },

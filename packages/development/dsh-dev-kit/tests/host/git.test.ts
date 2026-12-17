@@ -94,6 +94,10 @@ describe('Git resolver cache and capture fences', () => {
   function mock() {
     let epoch = 'old'
     const git = vi.fn<GitWorld['git']>(async (_cwd, args) => {
+      if (args.includes('--is-inside-work-tree') && args.length > 2)
+        return `true\n/repo\n/admin/${epoch}\n/admin/${epoch}`
+      if (args.includes('--show-toplevel') && args.includes('--git-common-dir'))
+        return `/repo\n/admin/${epoch}\n/admin/${epoch}`
       const flag = args.at(-1)
       return flag === '--is-inside-work-tree'
         ? 'true'
@@ -145,11 +149,11 @@ describe('Git resolver cache and capture fences', () => {
     fake.version = async (p) => (p === '/repo/new/.git' ? (created ? 'new' : null) : original(p))
     const resolver = new GitResolver(fake)
     await resolver.resolve(use('/repo/new'))
-    expect(git).toHaveBeenCalledTimes(6)
+    expect(git).toHaveBeenCalledTimes(3)
     created = true
     await resolver.resolveFresh(use('/repo/new'))
-    expect(git).toHaveBeenCalledTimes(12)
-    expect(git.mock.calls[6]?.[0]).toBe('/repo/new')
+    expect(git).toHaveBeenCalledTimes(6)
+    expect(git.mock.calls[3]?.[0]).toBe('/repo/new')
   })
   it('deduplicates pending identity probes after TTL and LRU pressure', async () => {
     let release!: (value: string) => void
@@ -168,7 +172,7 @@ describe('Git resolver cache and capture fences', () => {
     await Promise.resolve()
     release('true')
     expect((await a).checkout?.id).toBe((await b).checkout?.id)
-    expect(git).toHaveBeenCalledTimes(6)
+    expect(git).toHaveBeenCalledTimes(3)
   })
   it('marker changes invalidate positives and long pending mixed epochs become unknown', async () => {
     const { fake, git, change } = mock()
@@ -223,7 +227,7 @@ describe('Git resolver cache and capture fences', () => {
     const originalVersion = fake.version!
     fake.version = async (p) => (p === '/repo/new/.git' ? 'nested' : originalVersion(p))
     expect((await resolver.captureIdentity(use('/repo/new/deep.ts'))).checkout).toBeUndefined()
-    expect(git).toHaveBeenCalledTimes(6)
+    expect(git).toHaveBeenCalledTimes(3)
   })
   it('does not claim capture-time identity without a version provider', async () => {
     const { fake } = mock()
@@ -250,7 +254,7 @@ describe('read-only Git identity with real repositories', () => {
     }
     paths.push(join(f.b, 'foo', 'not-created.ts'))
     for (const path of paths) expect(await resolver.resolve(use(path))).toEqual(await uncached.resolve(use(path)))
-    expect(queries).toHaveBeenCalledTimes(7)
+    expect(queries).toHaveBeenCalledTimes(4)
   })
 
   it('keeps nested repositories, submodules, worktrees and Git admin paths distinct', async () => {
@@ -323,12 +327,12 @@ describe('read-only Git identity with real repositories', () => {
     const fence = await resolver.captureIdentity(use(missing))
     expect(fence.checkout).toBeDefined()
     expect((await resolver.resolveCaptured(use(missing), fence)).checkout?.id).toBe(fence.checkout?.id)
-    expect(queries).toHaveBeenCalledTimes(6)
+    expect(queries).toHaveBeenCalledTimes(3)
     await mkdir(join(f.b, 'nested'))
     git(join(f.b, 'nested'), ['init', '-b', 'main'])
     expect((await resolver.resolveCaptured(use(missing), fence)).checkout).toBeUndefined()
     expect((await resolver.captureIdentity(use(missing))).checkout).toBeUndefined()
-    expect(queries).toHaveBeenCalledTimes(6)
+    expect(queries).toHaveBeenCalledTimes(3)
   })
   it('observes real worktree cleanliness independently, including staged/untracked/submodule changes', async () => {
     const f = await fixture(),
@@ -522,6 +526,10 @@ describe('read-only Git identity with real repositories', () => {
       stat: async (path) => (path.endsWith('.ts') ? 'file' : 'directory'),
       git: async (_cwd, args) => {
         queries++
+        if (args.includes('--is-inside-work-tree') && args.length > 2)
+          return 'true\n/repo/a\n/repo/a/.git\n/repo/a/.git'
+        if (args.includes('--show-toplevel') && args.includes('--git-common-dir'))
+          return '/repo/a\n/repo/a/.git\n/repo/a/.git'
         const flag = args.at(-1)
         return flag === '--is-inside-work-tree'
           ? 'true'
@@ -556,7 +564,7 @@ describe('read-only Git identity with real repositories', () => {
       })
     const resolver = new GitResolver(fake)
     await materializeHistory(collector.state, resolver)
-    expect(queries).toBe(6)
+    expect(queries).toBe(3)
     collector.acceptReceipt({
       callId: 'new',
       rootCallId: 'new',
@@ -568,7 +576,7 @@ describe('read-only Git identity with real repositories', () => {
       paths: [use('/repo/a/new.ts')],
     })
     await materializeHistory(collector.state, resolver)
-    expect(queries).toBe(6)
+    expect(queries).toBe(3)
   })
   it('retains confirmed checkout identities after worktree removal and reports access failures honestly', async () => {
     const f = await fixture()
