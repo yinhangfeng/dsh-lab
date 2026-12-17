@@ -94,6 +94,10 @@ describe('lazy code-server directories hook', () => {
     expect(fetch).toHaveBeenCalledTimes(3)
     expect(result.current.snapshot).toBe(first)
     expect(new URL(String(fetch.mock.calls[1]![0])).searchParams.has('revision')).toBe(false)
+    // Opening and reopening reuse the cached reading; the explicit retry demands a Git renewal.
+    expect(new URL(String(fetch.mock.calls[0]![0])).searchParams.get('git')).toBeNull()
+    expect(new URL(String(fetch.mock.calls[1]![0])).searchParams.get('git')).toBeNull()
+    expect(new URL(String(fetch.mock.calls[2]![0])).searchParams.get('git')).toBe('1')
   })
 
   it('fences a fetch that ignores close/abort, including after the same menu reopens', async () => {

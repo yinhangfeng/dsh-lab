@@ -71,12 +71,20 @@ export function hostGitWorld(
           failure = error
           handle.terminate()
         }
-        // A settled outcome already owns an empty process range, so a normal exit only
-        // waits for it to be observed. Terminating again would spawn a synchronous
-        // `systemctl --user kill` on the shared Host event loop for every Git call.
-        if (!(await handle.waitForExit(AbortSignal.timeout(2_000)))) {
+        // A normal exit usually leaves an empty process range, so wait for that
+        // observation without terminating: terminating a settled range would spawn a
+        // synchronous `systemctl --user kill` on the shared Host event loop for every
+        // Git call. A range that is still occupied (or unobservable) is terminated and
+        // then given a second bounded wait to confirm it is empty.
+        try {
+          if (!(await handle.waitForExit(AbortSignal.timeout(2_000)))) {
+            handle.terminate()
+            if (!(await handle.waitForExit(AbortSignal.timeout(2_000))))
+              throw new Error('Git range exit could not be confirmed')
+          }
+        } catch (error) {
           handle.terminate()
-          throw new Error('Git range exit could not be confirmed')
+          throw error
         }
         if (failure) throw failure
         return text
@@ -468,7 +476,9 @@ export class GitResolver {
       const inside = await this.world.git(probe, ['rev-parse', '--is-inside-work-tree'])
       if (inside !== 'true') return { ...unknown(), resolved: inside === 'false' }
       // One rev-parse invocation answers all four discovery questions. Every extra
-      // invocation is another managed subprocess on the shared Host event loop.
+      // invocation is another managed subprocess on the shared Host event loop. A
+      // path may legally contain a newline, which would split the combined reply
+      // into more than the expected 3-4 lines; fall back to one call per question.
       const discovery = await this.world.git(probe, [
         'rev-parse',
         '--show-toplevel',
@@ -477,7 +487,17 @@ export class GitResolver {
         '--absolute-git-dir',
         '--show-superproject-working-tree',
       ])
-      const [root, common, gitDir, superproject = ''] = discovery?.split('\n') ?? []
+      const lines = discovery?.split('\n')
+      const fields =
+        lines && (lines.length === 3 || lines.length === 4)
+          ? lines
+          : [
+              await this.world.git(probe, ['rev-parse', '--show-toplevel']),
+              await this.world.git(probe, ['rev-parse', '--path-format=absolute', '--git-common-dir']),
+              await this.world.git(probe, ['rev-parse', '--absolute-git-dir']),
+              await this.world.git(probe, ['rev-parse', '--show-superproject-working-tree']),
+            ]
+      const [root, common, gitDir, superproject = ''] = fields
       if (!root || !common || !gitDir) return unknown()
       const checkoutPath = await this.world.canonical(root),
         commonPath = await this.world.canonical(common),

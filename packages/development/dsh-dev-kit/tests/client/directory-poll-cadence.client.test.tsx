@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { __pure } from '../../src/client/index.ts'
-import type { DirectoryFetch } from '../../src/client/directory-types.ts'
+import type { DirectoryFetch, DirectoryResponse } from '../../src/client/directory-types.ts'
 import { snapshot } from './snapshot-fixture.ts'
 
 const reply = (value: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
@@ -58,6 +58,77 @@ describe('detail poll cadence', () => {
       subject.refresh('seat')
       await vi.advanceTimersByTimeAsync(0)
       expect(demands().at(-1)).toBe('1')
+    } finally {
+      retained.dispose()
+      subject.dispose()
+    }
+  })
+
+  it('runs an explicit Git demand right after an in-flight poll settles', async () => {
+    vi.useFakeTimers()
+    const first = Promise.withResolvers<DirectoryResponse>()
+    const fetch = vi.fn<DirectoryFetch>().mockReturnValueOnce(first.promise).mockResolvedValue(reply(snapshot()))
+    const subject = store(fetch)
+    const retained = subject.retain('seat')
+    try {
+      expect(fetch).toHaveBeenCalledTimes(1)
+      subject.refresh('seat')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      first.resolve(reply(snapshot()))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(new URL(fetch.mock.calls[1]![0]).searchParams.get('git')).toBe('1')
+    } finally {
+      retained.dispose()
+      subject.dispose()
+    }
+  })
+
+  it('keeps a Git demand that was on the wire when the last reader is released', async () => {
+    vi.useFakeTimers()
+    const pending: Array<(response: DirectoryResponse) => void> = []
+    const fetch = vi.fn<DirectoryFetch>(
+      () =>
+        new Promise<DirectoryResponse>((resolve) => {
+          pending.push(resolve)
+        }),
+    )
+    const subject = store(fetch)
+    const first = subject.retain('seat')
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      pending.shift()!(reply(snapshot()))
+      await vi.advanceTimersByTimeAsync(0)
+      subject.refresh('seat')
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(new URL(fetch.mock.calls[1]![0]).searchParams.get('git')).toBe('1')
+      first.dispose()
+      pending.shift()!(reply(snapshot()))
+      await vi.advanceTimersByTimeAsync(0)
+      const second = subject.retain('seat')
+      try {
+        expect(fetch).toHaveBeenCalledTimes(3)
+        expect(new URL(fetch.mock.calls[2]![0]).searchParams.get('git')).toBe('1')
+      } finally {
+        second.dispose()
+      }
+    } finally {
+      subject.dispose()
+    }
+  })
+
+  it('renews a cold cached reading marked unknown at the next scheduled poll', async () => {
+    vi.useFakeTimers()
+    const cold = { ...snapshot(), gitStatus: { '/workspace/a': { state: 'unknown' as const, checkedAt: 0 } } }
+    const fetch = vi.fn<DirectoryFetch>().mockResolvedValue(reply(cold))
+    const subject = store(fetch)
+    const retained = subject.retain('seat')
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(new URL(fetch.mock.calls[0]![0]).searchParams.get('git')).toBeNull()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(new URL(fetch.mock.calls[1]![0]).searchParams.get('git')).toBe('1')
     } finally {
       retained.dispose()
       subject.dispose()

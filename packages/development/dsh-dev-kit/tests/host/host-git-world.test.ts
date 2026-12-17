@@ -3,9 +3,15 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { hostGitWorld } from '../../src/directory-activity/git.js'
 
-function fixture(options: { text?: string; exitCode?: number | null; failure?: Error; exited?: boolean } = {}) {
+function fixture(
+  options: { text?: string; exitCode?: number | null; failure?: Error; waits?: Array<boolean | Error> } = {},
+) {
   const terminate = vi.fn()
-  const waitForExit = vi.fn(async () => options.exited ?? true)
+  const waitForExit = vi.fn(async () => {
+    const next = options.waits?.shift()
+    if (next instanceof Error) throw next
+    return next ?? true
+  })
   const handle = {
     done: options.failure
       ? Promise.reject(options.failure)
@@ -45,11 +51,24 @@ describe('host Git world process lifecycle', () => {
     expect(f.terminate).toHaveBeenCalledTimes(1)
   })
 
-  it('terminates when the process range cannot be confirmed empty', async () => {
-    const f = fixture({ text: 'main', exited: false })
+  it('terminates and waits again when the process range stays occupied', async () => {
+    const f = fixture({ text: 'main\n', waits: [false, true] })
+    expect(await f.world.git('/repo', ['symbolic-ref', 'HEAD'])).toBe('main')
+    expect(f.terminate).toHaveBeenCalledTimes(1)
+    expect(f.waitForExit).toHaveBeenCalledTimes(2)
+  })
+
+  it('throws when the process range is still occupied after termination', async () => {
+    const f = fixture({ text: 'main\n', waits: [false, false] })
     await expect(f.world.git('/repo', ['symbolic-ref', 'HEAD'])).rejects.toThrow(
       'Git range exit could not be confirmed',
     )
+    expect(f.terminate).toHaveBeenCalledTimes(2)
+  })
+
+  it('terminates when the process range cannot be observed', async () => {
+    const f = fixture({ text: 'main\n', waits: [new Error('cannot observe')] })
+    await expect(f.world.git('/repo', ['symbolic-ref', 'HEAD'])).rejects.toThrow('cannot observe')
     expect(f.terminate).toHaveBeenCalledTimes(1)
   })
 })

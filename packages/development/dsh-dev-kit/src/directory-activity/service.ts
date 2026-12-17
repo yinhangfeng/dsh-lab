@@ -38,6 +38,15 @@ import { buildDirectoriesFromCache, coverage, resolutionKey } from './history.js
 import { ActivityStore, type StoredActivity } from './store.js'
 import { WriteCoalescer } from './write-coalescer.js'
 
+/**
+ * How long one visible reader's demand keeps a background probe pass running.
+ *
+ * A client renews at most every 30 s (its demand gate), so a shorter window would
+ * cut a long pass off between demands: with the 4 starts/s budget a 17-path pass
+ * with due identities needs ~17 s. Each new demand extends the window.
+ */
+const GIT_DEMAND_WINDOW_MS = 30_000
+
 /** How many observed checkouts the lightweight summary carries for directory picking. */
 const RECENT_DIRECTORY_LIMIT = 20
 
@@ -1292,14 +1301,17 @@ export class DirectoryActivityService extends Service {
           paths.set(directory.path, { id: directory.id, presence: directory.presence })
       if (cached.snapshot.workspaceRoot && !paths.has(cached.snapshot.workspaceRoot))
         paths.set(cached.snapshot.workspaceRoot, { presence: 'present' })
+      let completed = true
       for (const [path, info] of [...paths].slice(0, 17)) {
         if (
           this.closing ||
           !this.observing ||
           this.observationEpoch !== epoch ||
           this.now() > (this.demands.get(id) ?? Infinity)
-        )
+        ) {
+          completed = false
           break
+        }
         // Capture view references before the stat can yield. Another Session sharing
         // this checkout may publish a newer observation while the read is pending.
         // Capture references only: row lookups remain conditional on a metadata change.
@@ -1335,14 +1347,15 @@ export class DirectoryActivityService extends Service {
         }
         // Renew ahead of expiry: this pass runs on its own gate, and a cache-driven
         // probe would let the entry lapse before the next pass could replace it.
-        // The threshold stays well below the reader's demand interval (30 s) so a
-        // demand actually renews; a whole third of the TTL leaves margin for jitter.
+        // A demand arrives at least the refresh gate apart, so any reading older than
+        // that gate is renewed: an explicit refresh probes as soon as the gate allows.
         if (!this.observing || this.observationEpoch !== epoch) return
         if (info.presence === 'present')
-          await this.checkoutStatus.read(path, info.id, options.renew ? { maxAgeMs: CHECKOUT_STATUS_TTL_MS / 3 } : {})
+          await this.checkoutStatus.read(path, info.id, options.renew ? { maxAgeMs: GIT_REFRESH_GATE_MS } : {})
       }
       if (!this.closing && this.observing && this.observationEpoch === epoch) {
-        this.metadataAt.set(id, this.now())
+        // A truncated pass leaves the gate open so the next demand continues the work.
+        if (completed) this.metadataAt.set(id, this.now())
         cached.invalid = true
         this.publish(id)
       }
@@ -1370,7 +1383,7 @@ export class DirectoryActivityService extends Service {
     if (!cached || cached.invalid || this.now() >= cached.expiresAt) cached = this.publish(id)
     if (this.now() - (this.detailCheckedAt.get(id) ?? -Infinity) >= this.sourceTtlMs) this.ensure(id)
     if (options.refreshGit) {
-      this.demands.set(id, this.now() + 6000)
+      this.demands.set(id, this.now() + GIT_DEMAND_WINDOW_MS)
       if (this.now() - (this.metadataAt.get(id) ?? -Infinity) >= GIT_REFRESH_GATE_MS && !this.metadata.has(id))
         this.background(id, () => this.refreshMetadata(id, { renew: true }))
     }

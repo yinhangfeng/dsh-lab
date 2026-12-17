@@ -22,7 +22,7 @@ export interface CheckoutStatusCacheOptions {
  * cycle as `gate + 2 × paths ÷ probe rate`; the `git-status` tests pin the result
  * against the real path bound so this constant cannot silently drift below it.
  *
- * The window is minutes rather than seconds: a visible reader renews status at its
+ * The window is a minute rather than seconds: a visible reader renews status at its
  * own demand gate (see `GIT_DEMAND_INTERVAL_MS` in the client store), and every probe
  * spawns a managed subprocess on the shared Host event loop. A shorter window buys
  * no freshness the badge can show.

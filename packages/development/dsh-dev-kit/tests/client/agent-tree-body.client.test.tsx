@@ -65,7 +65,9 @@ it('re-reads a snapshot the route reports as still initializing instead of faili
       .filter((url) => url.pathname === '/dev-kit/api/directories')
   // The initializing answer is re-read instead of being treated as a failure.
   await waitFor(() => expect(directories()).toHaveLength(2), { timeout: 4000 })
-  expect(directories()[1]!.searchParams.get('git')).toBe('1')
+  // Activation reuses the Host's cached reading; no Git demand is sent on load.
+  expect(directories()[0]!.searchParams.get('git')).toBeNull()
+  expect(directories()[1]!.searchParams.get('git')).toBeNull()
   // Converged on the ready snapshot: the tab is not left in its failed state.
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
 })

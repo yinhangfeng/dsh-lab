@@ -38,6 +38,8 @@ export function usePickerDirectories(
       try {
         const url = new URL(hostUrl('dev-kit/api/directories'))
         url.searchParams.set('sessionId', sessionId)
+        // Opening reuses the Host's cached reading; an explicit retry demands Git.
+        if (retryVersion > 0) url.searchParams.set('git', '1')
         const response = await window.fetch(url.href, {
           method: 'GET',
           credentials: 'same-origin',

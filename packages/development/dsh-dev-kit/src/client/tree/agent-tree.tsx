@@ -127,10 +127,10 @@ class SnapshotInitializing extends Error {
 }
 
 /** One read of the session's snapshot, reduced to its present checkouts. */
-async function readCheckouts(sessionId: string, signal: AbortSignal): Promise<TreeSnapshotData> {
+async function readCheckouts(sessionId: string, signal: AbortSignal, demandGit: boolean): Promise<TreeSnapshotData> {
   const url = new URL(hostUrl('dev-kit/api/directories'))
   url.searchParams.set('sessionId', sessionId)
-  url.searchParams.set('git', '1')
+  if (demandGit) url.searchParams.set('git', '1')
   const response = await fetch(url.href, {
     credentials: 'same-origin',
     cache: 'no-store',
@@ -172,7 +172,8 @@ function useAgentCheckouts(sessionId: string, visible: boolean, attempt: number)
     // of needing a manual retry. Bounded so a stuck snapshot still surfaces.
     let remaining = INITIALIZING_ATTEMPTS
     const read = (): void => {
-      void readCheckouts(sessionId, controller.signal)
+      // Activation reuses the Host's cached reading; only an explicit retry demands Git.
+      void readCheckouts(sessionId, controller.signal, attempt > 0)
         .then((data) => {
           if (!controller.signal.aborted) setRoots(data)
         })

@@ -155,6 +155,31 @@ describe('Git resolver cache and capture fences', () => {
     expect(git).toHaveBeenCalledTimes(6)
     expect(git.mock.calls[3]?.[0]).toBe('/repo/new')
   })
+  it('falls back to one rev-parse call per question when a path contains a newline', async () => {
+    const root = '/tmp/new\nline'
+    const git = vi.fn<GitWorld['git']>(async (_cwd, args) => {
+      if (args.includes('--show-superproject-working-tree')) {
+        if (args.includes('--git-common-dir')) return `${root}\n${root}/.git\n${root}/.git`
+        return ''
+      }
+      if (args.includes('--is-inside-work-tree')) return 'true'
+      if (args.includes('--show-toplevel')) return root
+      if (args.includes('--git-common-dir')) return `${root}/.git`
+      if (args.includes('--absolute-git-dir')) return `${root}/.git`
+      if (args.includes('HEAD')) return 'main'
+      return ''
+    })
+    const world: GitWorld = {
+      canonical: async (path) => path,
+      stat: async (path) => (path.endsWith('.ts') ? 'file' : 'directory'),
+      git,
+    }
+    const resolver = new GitResolver(world, 512, 2_000, { now: () => 0 })
+    const result = await resolver.resolve(use(`${root}/a.ts`))
+    expect(result.checkout?.path).toBe(root)
+    expect(result.checkout?.branch).toBe('main')
+    expect(git.mock.calls.some(([, args]) => args.length === 2 && args[1] === '--show-toplevel')).toBe(true)
+  })
   it('deduplicates pending identity probes after TTL and LRU pressure', async () => {
     let release!: (value: string) => void
     const { fake, git } = mock()
@@ -279,7 +304,7 @@ describe('read-only Git identity with real repositories', () => {
       const later = join(sibling, 'new.ts')
       await writeFile(later, 'sibling')
       expect(await resolver.resolve(use(later))).toEqual(await uncached.resolve(use(later)))
-      // Distinct existing parent: one root confirmation, not another six-command probe.
+      // Distinct existing parent: one root confirmation, not another three-command probe.
       expect(queries).toHaveBeenCalledTimes(calls + 1)
     }
     const adminFile = join(f.a, '.git', 'config')

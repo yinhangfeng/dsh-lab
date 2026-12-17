@@ -93,8 +93,12 @@ export interface StoreEntry {
   listeners: Set<() => void>
   generation: number
   touched: number
-  /** Last time a poll asked the Host to renew checkout Git status. */
+  /** Last time the Host acknowledged a checkout Git status renewal. */
   lastGitDemand: number
+  /** A Git renewal was demanded but has not run yet. */
+  pendingGitDemand: boolean
+  /** The request currently in flight carries the Git renewal demand. */
+  gitDemandInFlight: boolean
   timer?: ReturnType<typeof setTimeout> | undefined
   request?: AbortController | undefined
 }

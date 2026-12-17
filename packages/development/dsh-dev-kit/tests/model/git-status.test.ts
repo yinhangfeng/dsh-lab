@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { GitWorld } from '../../src/directory-activity/git.js'
 import { CHECKOUT_STATUS_TTL_MS, CheckoutStatusCache } from '../../src/directory-activity/git-status.js'
+import { GIT_DEMAND_INTERVAL_MS } from '../../src/client/directory-store.ts'
 
 const statusArgs = [
   'status',
@@ -177,6 +178,10 @@ describe('CheckoutStatusCache TTL, bounds and checkout epochs', () => {
     }
   })
 
+  it('keeps the readable status window longer than the client demand interval', () => {
+    expect(CHECKOUT_STATUS_TTL_MS).toBeGreaterThan(GIT_DEMAND_INTERVAL_MS)
+  })
+
   it('keeps a readable value past the freshness window instead of blanking', async () => {
     // The reader only peeks; probes are a separate throttled pass. If the TTL were
     // shorter than gate + probe time, `peek` would answer `unknown` for part of every
@@ -184,9 +189,10 @@ describe('CheckoutStatusCache TTL, bounds and checkout epochs', () => {
     const REFRESH_GATE_MS = 5_000
     const PROBE_STARTS_PER_SECOND = 4
     const MAX_PROBED_PATHS = 17
-    // One pass refreshes the resolver identity and reads the status for every path,
-    // and both probe families share the one budgeted queue.
-    const PROBES_PER_PATH = 2
+    // One pass reads the status for every path and re-resolves the identity of each
+    // due path (three Git calls for a full identity probe); both probe families share
+    // the one budgeted queue.
+    const PROBES_PER_PATH = 4
     const worstCaseCycle = REFRESH_GATE_MS + ((MAX_PROBED_PATHS * PROBES_PER_PATH) / PROBE_STARTS_PER_SECOND) * 1_000
     expect(CHECKOUT_STATUS_TTL_MS).toBeGreaterThan(worstCaseCycle)
 

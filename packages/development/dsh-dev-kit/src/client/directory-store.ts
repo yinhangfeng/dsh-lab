@@ -9,6 +9,7 @@ import { createSummaryStore } from './summary-store.ts'
 import { isHostRouteProtocol } from './host-origin.ts'
 import { CLIENT_LIMITS, validSnapshot } from './directory-validation.ts'
 import type {
+  ClientSnapshot,
   DirectoryResponse,
   DirectoryState,
   DirectoryStore,
@@ -51,11 +52,11 @@ export async function readSnapshotBody(response: DirectoryResponse): Promise<str
  * How long the shared detail store waits between background refreshes.
  *
  * The ambient composer strip keeps a detail reader alive for the whole conversation, so
- * this is a background cost that applies whenever a Session is open. A refresh costs one
- * `git status` per visible checkout rather than seven Git calls, because identity is
- * re-resolved on its own slow gate, so a few seconds of latency is affordable without
- * dominating the Host. Opening the shared menu retains the store, which polls immediately,
- * and every reader receives that same result.
+ * this is a background cost that applies whenever a Session is open. A poll normally
+ * only re-reads cached state: checkout status is renewed on its own demand gate and
+ * identity on its slow gate, so a few seconds of latency is affordable without
+ * dominating the Host. Opening the shared menu retains the store, which polls
+ * immediately, and every reader receives that same result.
  */
 const DETAIL_POLL_INTERVAL_MS = 5_000
 
@@ -65,9 +66,15 @@ const DETAIL_POLL_INTERVAL_MS = 5_000
  * A page load only reuses the Host's cached reading instead of starting a probe burst,
  * and the ambient poll renews at this slower gate rather than on every tick: each probe
  * spawns a managed subprocess on the shared Host event loop. An explicit refresh (the
- * menu's refresh action, or a retry) demands a renewal at once.
+ * menu's refresh action, or a retry) demands a renewal at once; a cold Host cache
+ * answers `unknown` and is renewed at the next scheduled poll.
  */
-const GIT_DEMAND_INTERVAL_MS = 30_000
+export const GIT_DEMAND_INTERVAL_MS = 30_000
+
+/** Whether any checkout still lacks a usable Git reading (for example a cold Host cache). */
+function hasUnknownGit(snapshot: ClientSnapshot | undefined): boolean {
+  return snapshot !== undefined && Object.values(snapshot.gitStatus ?? {}).some((status) => status.state === 'unknown')
+}
 
 /** One immutable snapshot per seat, shared by Files/Git/Terminal. No hidden polling. */
 export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryStore {
@@ -87,6 +94,10 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
     entry.generation++
     if (entry.timer !== undefined) clear(entry.timer)
     entry.timer = undefined
+    // A Git demand that was already on the wire survives the abort: the next poll
+    // asks for it again instead of waiting out the slow demand gate.
+    if (entry.gitDemandInFlight) entry.pendingGitDemand = true
+    entry.gitDemandInFlight = false
     entry.request?.abort()
     entry.request = undefined
   }
@@ -109,15 +120,17 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
       generation: 0,
       touched: Date.now(),
       lastGitDemand: Date.now(),
+      pendingGitDemand: false,
+      gitDemandInFlight: false,
     }
     entries.set(sessionId, entry)
     return entry
   }
   const poll = async (entry: StoreEntry, demandGit = false): Promise<void> => {
     if (!active(entry) || entry.request) {
-      // An explicit demand that arrives while a poll is in flight is kept for the
-      // next poll instead of being dropped.
-      if (demandGit) entry.lastGitDemand = -Infinity
+      // An explicit demand that arrives while a poll is in flight (or while the page
+      // is hidden) is kept for the next poll instead of being dropped.
+      if (demandGit) entry.pendingGitDemand = true
       return
     }
     if (entry.timer !== undefined) clear(entry.timer)
@@ -126,9 +139,9 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
       controller = new AbortController()
     entry.request = controller
     const oldValue = entry.value
-    const now = Date.now(),
-      wantsGit = demandGit || now - entry.lastGitDemand >= GIT_DEMAND_INTERVAL_MS
-    if (wantsGit) entry.lastGitDemand = now
+    const wantsGit = demandGit || entry.pendingGitDemand || Date.now() - entry.lastGitDemand >= GIT_DEMAND_INTERVAL_MS
+    entry.pendingGitDemand = false
+    entry.gitDemandInFlight = wantsGit
     try {
       const url = new URL(options.routeUrl())
       url.searchParams.set('sessionId', entry.sessionId)
@@ -143,9 +156,11 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
       if (!active(entry) || generation !== entry.generation) return
       if (response.status === 304) {
         if (!entry.value.snapshot) throw new Error('invalid')
+        if (wantsGit) entry.lastGitDemand = Date.now()
         entry.value = { status: 'ready', snapshot: entry.value.snapshot }
       } else {
         if (!response.ok) {
+          if (wantsGit) entry.lastGitDemand = -Infinity
           if (response.status === 503 && response.headers?.get('X-DevKit-State') === 'initializing')
             throw new Error('loading')
           throw new Error([403, 404, 503].includes(response.status) ? 'unavailable' : 'failed')
@@ -160,15 +175,23 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
           throw new Error('invalid')
         }
         if (!validSnapshot(snapshot, entry.sessionId)) throw new Error('invalid')
+        if (wantsGit) entry.lastGitDemand = Date.now()
         const previous = entry.value.snapshot
         entry.value = {
           status: 'ready',
           snapshot: previous && previous.revision === snapshot.revision ? previous : snapshot,
         }
+        // A cold Host cache answers `unknown` for every checkout. Renew at the next
+        // scheduled poll instead of leaving the badge blank for a whole demand interval.
+        if (!wantsGit && hasUnknownGit(entry.value.snapshot)) entry.lastGitDemand = -Infinity
       }
       if (oldValue.status === entry.value.status && oldValue.snapshot === entry.value.snapshot) entry.value = oldValue
       else emit(entry)
     } catch (error) {
+      if (wantsGit) {
+        if (controller.signal.aborted || generation !== entry.generation) entry.pendingGitDemand = true
+        else entry.lastGitDemand = -Infinity
+      }
       if (active(entry) && generation === entry.generation && !controller.signal.aborted) {
         const status =
           error instanceof Error &&
@@ -181,9 +204,13 @@ export function createDirectoryStore(options: DirectoryStoreOptions): DirectoryS
         }
       }
     } finally {
+      entry.gitDemandInFlight = false
       if (generation === entry.generation) {
         entry.request = undefined
-        if (active(entry)) entry.timer = timer(() => poll(entry), options.interval ?? DETAIL_POLL_INTERVAL_MS)
+        if (active(entry)) {
+          if (entry.pendingGitDemand) void poll(entry)
+          else entry.timer = timer(() => poll(entry), options.interval ?? DETAIL_POLL_INTERVAL_MS)
+        }
       }
     }
   }
