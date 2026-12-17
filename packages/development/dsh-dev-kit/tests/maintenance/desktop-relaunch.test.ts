@@ -93,10 +93,11 @@ describe('Desktop relaunch helper', () => {
       hostExitTimeoutMs: 250,
       settleMs: 10,
       attempts: 2,
+      launchVerifyMs: 0,
     })
     expect(result).toEqual({ code: 0, stderr: '' })
     await Promise.all([waitExit(parent), waitExit(host)])
-    await expect(readFile(opened, 'utf8')).resolves.toBe('-a\n/Applications/Acme Test.app\n')
+    await expect(readFile(opened, 'utf8')).resolves.toBe('-n\n-a\n/Applications/Acme Test.app\n')
     const text = await readFile(log, 'utf8')
     expect(text).toContain(`sent SIGTERM to parent ${String(parent.pid)}`)
     expect(text).toContain(`sent SIGTERM to host ${String(host.pid)}`)
@@ -180,6 +181,88 @@ describe('Desktop relaunch helper', () => {
     expect(text).toContain('relaunch attempt 1 failed: exit 1')
     expect(text).toContain('relaunch attempt 2 failed: exit 1')
     expect(text).toContain('relaunch failed')
+    expect(text).not.toContain('relaunch requested')
+  })
+
+  it('forces a fresh instance and confirms the relaunched main process', async () => {
+    const directory = await tempDirectory()
+    const parent = sleeper()
+    const host = sleeper()
+    const expected = '/Applications/Acme.app/Contents/MacOS/Acme'
+    const opened = join(directory, 'opened-confirm.txt')
+    const launched = join(directory, 'launched.marker')
+    const openScript = join(directory, 'fake-open-confirm.sh')
+    await writeFile(openScript, `#!/bin/sh\nprintf '%s\\n' "$@" > "${opened}"\ntouch "${launched}"\nexit 0\n`, 'utf8')
+    await chmod(openScript, 0o755)
+    const psScript = join(directory, 'fake-ps.sh')
+    await writeFile(
+      psScript,
+      `#!/bin/sh\nif [ "$1" = "-p" ]; then printf '%s\\n' '${expected}'; exit 0; fi\nif [ "$1" = "-axo" ]; then if [ -f '${launched}' ]; then printf '424242 %s\\n' '${expected}'; fi; exit 0; fi\nexit 1\n`,
+      'utf8',
+    )
+    await chmod(psScript, 0o755)
+    const log = join(directory, 'desktop-relaunch.log')
+    const result = await runHelper({
+      parentPid: parent.pid!,
+      hostPid: host.pid!,
+      parentExecutable: expected,
+      appBundle: '/Applications/Acme.app',
+      delayMs: 10,
+      logFile: log,
+      openExecutable: openScript,
+      psExecutable: psScript,
+      parentExitTimeoutMs: 1_500,
+      hostExitTimeoutMs: 250,
+      settleMs: 10,
+      attempts: 2,
+      launchVerifyMs: 1_500,
+      retryDelayMs: 10,
+    })
+    expect(result).toEqual({ code: 0, stderr: '' })
+    await Promise.all([waitExit(parent), waitExit(host)])
+    await expect(readFile(opened, 'utf8')).resolves.toBe('-n\n-a\n/Applications/Acme.app\n')
+    const text = await readFile(log, 'utf8')
+    expect(text).toContain(`sent SIGTERM to parent ${String(parent.pid)}`)
+    expect(text).toContain('relaunch confirmed attempt=1 pid=424242')
+  })
+
+  it('does not claim success when open exits 0 but no fresh app process appears', async () => {
+    const directory = await tempDirectory()
+    const parent = sleeper()
+    const host = sleeper()
+    const expected = '/Applications/Acme.app/Contents/MacOS/Acme'
+    const psScript = join(directory, 'fake-ps.sh')
+    await writeFile(
+      psScript,
+      `#!/bin/sh\nif [ "$1" = "-p" ]; then printf '%s\\n' '${expected}'; exit 0; fi\nif [ "$1" = "-axo" ]; then exit 0; fi\nexit 1\n`,
+      'utf8',
+    )
+    await chmod(psScript, 0o755)
+    const log = join(directory, 'desktop-relaunch.log')
+    const result = await runHelper({
+      parentPid: parent.pid!,
+      hostPid: host.pid!,
+      parentExecutable: expected,
+      appBundle: '/Applications/Acme.app',
+      delayMs: 10,
+      logFile: log,
+      openExecutable: await fakeOpen(directory),
+      psExecutable: psScript,
+      parentExitTimeoutMs: 1_500,
+      hostExitTimeoutMs: 250,
+      settleMs: 10,
+      attempts: 2,
+      launchVerifyMs: 250,
+      retryDelayMs: 10,
+    })
+    expect(result).toEqual({ code: 0, stderr: '' })
+    await Promise.all([waitExit(parent), waitExit(host)])
+    await expect(readFile(join(directory, 'opened-0.txt'), 'utf8')).resolves.toBe('-n\n-a\n/Applications/Acme.app\n')
+    const text = await readFile(log, 'utf8')
+    expect(text).toContain(`relaunch unconfirmed attempt=1: no ${expected} process`)
+    expect(text).toContain(`relaunch unconfirmed attempt=2: no ${expected} process`)
+    expect(text).toContain('relaunch failed')
+    expect(text).not.toContain('relaunch confirmed')
     expect(text).not.toContain('relaunch requested')
   })
 })

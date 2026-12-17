@@ -2207,9 +2207,12 @@ plan and Session flush it starts a detached helper with this Host's runtime in N
 lets the Host shut down through its normal parent-disconnect path. The helper first verifies
 that the parent pid still runs the planned executable, sends it `SIGTERM` (escalating to
 `SIGKILL` only after a bounded wait), waits for the Host to exit, and finally asks LaunchServices
-to open the same bundle again with `open -a`. It never signals a pid whose executable does not
-match, never relaunches when the parent was already gone, and never inherits the Host's private
-`NODE_CHANNEL_FD`; its steps are appended to `$DSH_HOME/maintenance/desktop-relaunch.log`.
+to open the same bundle as a fresh instance with `open -n -a`. Plain `open -a` can return success
+while only activating a dying registration, so the helper then polls `ps` for a new main process
+with the planned executable and retries when none appears; only a confirmed new process is
+logged as a relaunch. It never signals a pid whose executable does not match, never relaunches
+when the parent was already gone, and never inherits the Host's private `NODE_CHANNEL_FD`; its
+steps are appended to `$DSH_HOME/maintenance/desktop-relaunch.log`.
 This restarts the whole Desktop app, so the window closes and reopens. Only packaged macOS
 bundles are recognised; other desktop platforms and unpackaged Electron launches remain
 `unknown-supervisor`. On a Desktop Host an explicit `method: execve` refuses with

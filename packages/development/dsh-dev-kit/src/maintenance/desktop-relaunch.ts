@@ -26,6 +26,9 @@ export interface DesktopRelaunchParams {
   hostExitTimeoutMs?: number
   settleMs?: number
   attempts?: number
+  /** How long to wait for a fresh app process after `open`; 0 skips the check (tests only). */
+  launchVerifyMs?: number
+  retryDelayMs?: number
 }
 
 /**
@@ -44,6 +47,8 @@ const parentExitMs = p.parentExitTimeoutMs || 8000;
 const hostExitMs = p.hostExitTimeoutMs || 12000;
 const settleMs = p.settleMs === undefined ? 300 : p.settleMs;
 const attempts = p.attempts || 5;
+const launchVerifyMs = p.launchVerifyMs === undefined ? 6000 : p.launchVerifyMs;
+const retryDelayMs = p.retryDelayMs === undefined ? 500 : p.retryDelayMs;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function log(line) {
   if (!p.logFile) return;
@@ -61,6 +66,19 @@ function matches(comm, expected) {
   const slash = Math.max(expected.lastIndexOf('/'), expected.lastIndexOf('\\'));
   const base = slash === -1 ? expected : expected.slice(slash + 1);
   return !comm.includes('/') && !comm.includes('\\') && (comm === base || base.startsWith(comm));
+}
+function mainProcesses(executable) {
+  try {
+    const lines = execFileSync(psExe, ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 2000 }).split('\n');
+    const pids = [];
+    for (const line of lines) {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (match && match[2].trim() === executable) pids.push(Number(match[1]));
+    }
+    return pids;
+  } catch (_error) {
+    return [];
+  }
 }
 async function waitGone(pid, ms) {
   const deadline = Date.now() + ms;
@@ -100,14 +118,31 @@ async function signal(pid, sig, why) {
     if (settleMs > 0) await sleep(settleMs);
     let launched = false;
     for (let attempt = 1; attempt <= attempts && !launched; attempt++) {
-      const result = spawnSync(openExe, ['-a', p.appBundle], { stdio: 'ignore', timeout: 15000 });
-      if (!result.error && result.status === 0) {
+      // -n asks LaunchServices for a fresh instance even while it still remembers the
+      // terminated one; plain open -a can return 0 by activating a dying registration.
+      const result = spawnSync(openExe, ['-n', '-a', p.appBundle], { stdio: 'ignore', timeout: 15000 });
+      if (result.error || result.status !== 0) {
+        log('relaunch attempt ' + attempt + ' failed: ' + (result.error ? result.error.message : 'exit ' + result.status));
+      } else if (launchVerifyMs <= 0) {
         launched = true;
         log('relaunch requested attempt=' + attempt);
         break;
+      } else {
+        const deadline = Date.now() + launchVerifyMs;
+        let freshPid;
+        while (Date.now() < deadline && freshPid === undefined) {
+          const pids = mainProcesses(p.parentExecutable);
+          if (pids.length > 0) freshPid = pids[0];
+          else await sleep(150);
+        }
+        if (freshPid !== undefined) {
+          launched = true;
+          log('relaunch confirmed attempt=' + attempt + ' pid=' + freshPid);
+          break;
+        }
+        log('relaunch unconfirmed attempt=' + attempt + ': no ' + p.parentExecutable + ' process');
       }
-      log('relaunch attempt ' + attempt + ' failed: ' + (result.error ? result.error.message : 'exit ' + result.status));
-      if (attempt < attempts) await sleep(500 * attempt);
+      if (attempt < attempts) await sleep(retryDelayMs * attempt);
     }
     if (!launched) log('relaunch failed');
   } catch (error) {
