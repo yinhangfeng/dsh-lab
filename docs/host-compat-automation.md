@@ -1,0 +1,69 @@
+# DSH 新版本兼容巡检与自动发版
+
+仓库：`github.com/yinhangfeng/dsh-lab`
+
+本文是这条自动化的选择、授权和停止条件；命令与门禁以[根指南](<../AGENTS.md>)、[发布契约](<release.md>)、[本地预览实例](<preview-instance.md>)为准。
+
+## 1. 意图
+
+DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-manager`）都要重新确认兼容性。人工做法是「想起来才做」，代价是新 Host 上装不上插件、或在浏览器里发现坏掉。这条自动化把动作固定为：**检测 → 逐包结论 → 针对性修复 → 隔离预览真机验证 → 合入 main 并发布**，在没有新版本时保持零成本。
+
+## 2. 规则
+
+| 项 | 取值 | 说明 |
+| --- | --- | --- |
+| 调度形态 | DSH 内置定时任务（Host Schedule） | 每天投递到新会话，正文在 `.agents/schedules/host-compat.md` |
+| 检查渠道 | `next` 自动适配，`alpha` 仅报告，`latest` 只作参考 | `latest` 线的 Client 包不发布 `/client` 子路径；试验版不为它改基线 |
+| 覆盖范围 | 全部非 private 包 | 当前是 `@vuact/dsh-dev-kit`、`@vuact/dsh-preset-manager` |
+| 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本，只增不减 | 删除旧条目会让老用户装不上；收窄需人工确认 |
+| 发布渠道 | 跟随 DSH dist-tag | 版本号 `0.x.y` / `0.x.y-next.N`；版本提升与发布由发布流程处理 |
+| 失败策略 | fail-closed | 任一门禁不过就停在报告，不放宽区间、不跳过 hook、不加版本豁免 |
+
+检测脚本 `scripts/host-compat-watch.mjs`（`pnpm host:compat`）只读：读仓库基线、`host-compat.json` 与 registry 发布信息，给出 `none`（0）、`adapt`（10）、`report`（11）、`pending`（12）、`error`（2）。
+
+## 3. 组成
+
+| 件 | 位置 | 职责 |
+| --- | --- | --- |
+| 检测 | `pnpm host:compat`（[实现](<../scripts/host-compat-watch.mjs>)） | 判定 `action` 与逐包准入结论；只读，不安装、不构建、不提交 |
+| runbook | `.agents/skills/dsh-lab-host-compat/SKILL.md` | 七步流程与停止条件；定时任务只投递一句指针 |
+| 适配 | `packages/**/package.json` 的 `engines.dsh` / peers、根 `package.json` devDependencies、`host-compat.json` | 逐包确认目标版本与已登记版本 |
+| 本地验证 | `pnpm check`、`pnpm test:coverage`、`pnpm pack`、`pnpm verify:host` | 改动与产物的门禁 |
+| 预览验证 | `scripts/local-test-instance.mjs`、`scripts/e2e-preview.mjs` | 隔离预览实例升级、租约与浏览器 E2E |
+| 定时任务 | Host Schedule | 每日投递到新会话，目标为仓库 checkout |
+
+## 4. 授权与边界
+
+- 定时任务应在新会话中执行；所有适配改动走 MR，**合入 `main` 由真人完成**。
+- 定时任务不直接推 `main`、不手工打 release tag、不修改已发布版本。
+- 任一门禁失败、slot/worktree 不干净、分支已存在或 registry 查询失败时停止并报告；不绕过门禁、不放宽版本区间、不加版本豁免。
+- 预览实例的升级、重启和 E2E 必须按[本地预览实例](<preview-instance.md>)在隔离配置内执行；不要改动日常 profile 或其它实例。
+
+## 5. 定时任务
+
+- 投递正文：`.agents/schedules/host-compat.md`（随仓库版本化），定时任务记录里只保存一句指向该文件的指针。
+- 任务名：`DSH 新版本兼容巡检`。
+- 频率：每天一次（Asia/Shanghai）或按项目安排；记录中的 `status` 决定是否启用。
+- 目标：仓库 checkout（cwd 为 `github/yinhangfeng/dsh-lab`）。
+
+## 6. 失败与回滚
+
+| 场景 | 行为 |
+| --- | --- |
+| registry 不可达 | 检测退出码 2，记录 `NOT RUN`，不当作「无新版本」 |
+| 某包区间排除新版本 | 进入适配：改区间与编译基线，跑根门禁 |
+| 适配后门禁失败 | 停在任务分支，报告失败包与契约依据，不发版 |
+| E2E 有 `NOT RUN` | 退出码 3 一律阻塞；只有每个 NOT RUN 编号都在已知缺口里时才可继续，并在报告里列出 |
+| 预览升级后 Host 起不来或版本不符 | 按预览 helper 的回滚/恢复流程处理并报告 |
+| 发布失败 | 不改 tag、不改版本号重试；报告流水线现场 |
+
+## 7. 验证记录
+
+实测结果归各次巡检的 issue 或提交记录，本文不再复制一份。
+
+## 8. 未覆盖与限制
+
+- 定时任务每天消耗一次会话；没有新版本时也应只花一轮很短的对话。
+- 预览是隔离实例；历史数据与旧链路的覆盖需单独验证并在报告中写明。
+- 第三方插件不在本仓库维护；它们不兼容时自动化停下报告需要谁更新。
+- 首次真实适配尚未发生，本文不声称任何新 Host 版本已通过。

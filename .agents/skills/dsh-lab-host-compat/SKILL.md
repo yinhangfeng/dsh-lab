@@ -1,0 +1,58 @@
+---
+name: "dsh-lab-host-compat"
+description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论 → 针对性修复 → 真机验证 → 合入 main 并发布」的每日巡检与适配时使用；由定时任务唤起，或用户要求检查／推进 Host 版本兼容时使用。普通插件开发、只查状态或发布 readiness 不触发。"
+---
+
+# Host 版本兼容巡检
+
+## 开始条件
+
+定时会话的 cwd 是开源仓 checkout；本流程只动 dsh-lab 仓库。授权范围固定在
+[自动化设计与授权](<../../../docs/host-compat-automation.md#4-授权与边界>)：为适配在固定 slot 里新建适配分支、升级预览运行时并在 lease 内安装与重启、
+把适配改动（含版本提升）推成分支并建 MR。合入 `main` 由真人完成。命令与门禁以[根指南](<../../../AGENTS.md>)
+和[发布契约](<../../../docs/release.md>)为准，本文不复述。
+
+## 有限流程
+
+1. **检测。** 在仓库根运行 `node scripts/host-compat-watch.mjs --json`，读 `action` 与退出码：
+   - `none`（0）：用一行结论结束，不写文件、不建分支。
+   - `report`（11）：把报告版本和逐包结论写到 `artifacts/host-compat/<日期>-<目标版本>.md` 后结束。
+   - `pending`（12）：目标版本的分支已经存在且尚未合入。报告分支名、分支头 commit 与 MR 链接后结束，不建新分支、不动现场。
+   - `adapt`（10）：继续下一步。
+   - 完成条件：`action`、目标版本、被排除的包都已列出。
+
+2. **进工作区。** 用固定 slot `host-compat` 承载工作区，分支每次新建（`chore/host-<目标版本>`）。命令都在仓库根执行：
+   - 先 `git fetch origin`，起点用 `origin/main`，不用可能落后的本地 `main`。
+   - 先拿到 slot：`gwm --cwd . get <repo-ref> --slot host-compat --json`。返回 `ok: true` 就用 `data.path`；报错说明 slot 还不存在，用下一条建。
+   - 首次（slot 还不存在）：`gwm --cwd . get <repo-ref> --slot host-compat --branch chore/host-<目标版本> --from origin/main --json`。
+   - 之后每次：把 `get` 换成 `switch`，其余参数不变。
+   - `<repo-ref>` 使用唯一可解析到 GitHub 仓的引用；短名命中多个仓时先 `gwm search` 消歧。
+   - 停下来报告的三种情况：`WORKTREE_DIRTY`（上一轮现场还在）、`BRANCH_ALREADY_EXISTS`（同名分支已存在）、`BRANCH_ALREADY_CHECKED_OUT`（分支被别的 checkout 占着）。
+   - `BRANCH_ALREADY_EXISTS` 要先分清是哪一种：`git merge-base --is-ancestor chore/host-<目标版本> origin/main` 成功说明上一轮已合入，报告「已合入、等待发版」并删掉该分支后结束；不成功说明 MR 还开着或上一轮跑挂了，报告分支头 commit 与 MR 链接，不动现场。
+   - 还有别的 `chore/host-*` 分支没合入时串行：报告「先合入 <旧版本> 的 MR」后结束，不并发开第二个适配 MR。
+   - 完成条件：`gwm status <repo-ref> --slot host-compat --json` 显示 `branch` 是 `chore/host-<目标版本>`、`dirty` 为 `false`，后续命令都在该 `path` 内执行。
+
+3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
+   - 目标版本还要同步进 `pnpm-workspace.yaml` 的 `@deepseek-ai/dsh-*` overrides。
+   - 需要发布时，版本提升按仓库发布契约放在独立版本提交中；不要在适配提交里顺手改版本号。
+   - 完成条件：`pnpm host:compat` 对 `required` 全部为 yes；每条失败都归到具体包与契约依据；修复只针对目标版本适配。
+
+4. **打包与逐包 Host 证据。** 版本提交之后再打包，产物才带最终发布版本：`DSH_PACK_DESTINATION=artifacts/host-compat/<目标版本> pnpm run pack`。然后对受影响包分别给出结论：dev-kit 用 `pnpm verify:host artifacts/host-compat/<目标版本>/<tarball> <绝对安装目录>`；preset-manager 以 `pnpm pack` 和预览实例安装/浏览器检查为准。
+   - 完成条件：每个包都有 PASS／FAIL／NOT RUN 与理由；安装退出码不算兼容证据。
+
+5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，升级运行时并安装本分支构建的包，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据；退出码 0=全部通过，1=有失败，3=有 NOT RUN；`NOT RUN` 必须写明原因并阻塞本次资格结论）。
+   - 完成条件：实例版本等于目标版本、lease 已释放、E2E 结果逐项记录。
+
+6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
+   - push 分支并用 `create-mr` 建 MR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。合入由真人完成。
+   - 定时会话不自己合入、不自己打 tag；需要 tag 的手工发布走 release 流水线。
+   - 完成条件：MR 已建并说明证据；合入后用 registry 查询确认该版本已上架。
+
+7. **报告。** 写 `artifacts/host-compat/<日期>-<目标版本>.md`：被测源码／产物指纹、逐包结论、每层证据、发布结果、未验证场景与剩余缺口。`artifacts/` 被 gitignore，报告进不了 MR——把结论与证据摘要同时写进 MR 正文。
+
+## 停止条件
+
+- 任一门禁失败，且不能在不放宽版本区间、不跳过 hook、不加版本豁免的前提下修复。
+- 不兼容来自本仓库之外的插件且没有兼容版本可升：停止升级并报告需要谁更新。
+- slot 里有未提交改动、同名分支已存在，或 lease 等待超时。
+- 检测或 registry 查询失败：记录 `NOT RUN` 与恢复条件，不把网络失败当成「无新版本」。

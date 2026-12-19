@@ -9,6 +9,7 @@
 | 新增／修复插件 | [开发流程](development.md)、目标包 README |
 | UI、菜单、组件 | [插件约定](plugin-development.md)，验证选择读[测试指南](testing.md) |
 | Host 版本或支持范围 | [开发流程](development.md)、目标包 manifest 与逐层验证证据 |
+| Host 新版本兼容巡检 | [兼容自动化](host-compat-automation.md)、`.agents/schedules/host-compat.md` |
 | 本地预览实例、插件安装与 E2E | [预览实例](preview-instance.md) |
 | 提交、打包、发布准备 | [测试指南](testing.md)、[发布契约](release.md) |
 | 优化热路径或给出性能结论 | [性能要求](performance.md) |
