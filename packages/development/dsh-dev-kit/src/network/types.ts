@@ -1,6 +1,7 @@
 /** Shared contracts for Dev Kit's peer-node network. Every field here is safe to send over the wire. */
 
 export const NETWORK_STATE_ROUTE = '/dev-kit/api/network'
+export const NETWORK_WORKSPACES_ROUTE = '/dev-kit/api/network/workspaces'
 export const NETWORK_HEALTH_ROUTE = '/dev-kit/api/network/health'
 export const NETWORK_DIRECTORY_ROUTE = '/dev-kit/api/network/directory'
 export const NETWORK_RPC_ROUTE = '/dev-kit/api/network/rpc'
@@ -8,24 +9,15 @@ export const NETWORK_FORK_ROUTE = '/dev-kit/api/network/fork'
 export const NETWORK_SCHEMA_VERSION = 1
 export const DEFAULT_EXEC_PORT = 39871
 
-/** A peer node reachable over plain HTTP within the trusted LAN. */
+/** A peer node reachable over plain HTTP within the trusted LAN. Identity is self-reported by /health. */
 export interface NetworkPeerConfig {
-  id: string
-  name: string
   url: string
-}
-
-/** One explicit local-to-target workspace correspondence. */
-export interface NetworkMapping {
-  node: string
-  local: string
-  remote: string
 }
 
 /** Public configuration row; the Host normalizes it before use. */
 export interface NetworkConfig {
   enabled: boolean
-  /** Stable identity of this DSH node. */
+  /** Stable identity of this DSH node, declared by this node itself. */
   nodeId: string
   displayName: string
   /** Shared LAN secret; empty disables peer-authenticated endpoints. */
@@ -37,7 +29,6 @@ export interface NetworkConfig {
   /** LAN port serving the authenticated execution-host channel on this node. */
   execPort?: number
   peers: NetworkPeerConfig[]
-  mappings: NetworkMapping[]
 }
 
 export const DEFAULT_NETWORK_CONFIG: NetworkConfig = Object.freeze({
@@ -49,7 +40,6 @@ export const DEFAULT_NETWORK_CONFIG: NetworkConfig = Object.freeze({
   hubUrl: '',
   execPort: DEFAULT_EXEC_PORT,
   peers: [],
-  mappings: [],
 })
 
 export type NetworkMode = 'fixed' | 'auto'
@@ -70,11 +60,13 @@ export interface NetworkNodeView {
   url: string | null
   local: boolean
   status: NetworkNodeStatus
-  /** Resolved workspace for this Session, only when a mapping exists. */
+  /** Resolved target workspace path for this Session, only when both nodes share the same workspace sharedId. */
   workspace?: string | null
+  /** Logical shared workspace id when this node has a matching shared workspace for the Session. */
+  sharedId?: string | null
 }
 
-/** Current selection for one Session plus the resolved mapping and available nodes. */
+/** Current selection for one Session plus the resolved shared workspace and available nodes. */
 export interface NetworkSessionView {
   schemaVersion: 1
   enabled: boolean
@@ -83,8 +75,13 @@ export interface NetworkSessionView {
   activeNode: string
   localNode: string
   localCwd: string | null
+  /** DSH Workspace.id owning this Session on the local node, when resolvable. */
+  localWorkspaceId: string | null
+  /** Shared id of the Session's local workspace; null when the workspace is not shared. */
+  sharedId: string | null
   targetCwd: string | null
-  mappingConfigured: boolean
+  /** Whether the selected node resolves the same shared workspace. */
+  workspaceLinked: boolean
   nodes: NetworkNodeView[]
   /** Stable reason codes rendered by the client in its own locale. */
   notes: NetworkNote[]
@@ -99,11 +96,10 @@ export type NetworkNote =
   | 'disabled'
   | 'token-missing'
   | 'peer-invalid'
-  | 'mapping-invalid'
   | 'node-unknown'
   | 'node-offline'
   | 'fixed-node'
-  | 'workspace-mapping-missing'
+  | 'workspace-share-missing'
 
 /** Attribution of one tool call to the node that actually ran it. */
 export interface ToolAttribution {
@@ -115,7 +111,7 @@ export interface ToolAttribution {
   at: number
 }
 
-/** Optional hub directory: the hub itself plus the peers it knows. */
+/** Optional hub directory: the hub itself plus the peer URLs it knows. Identity is still self-reported by each node. */
 export interface NetworkDirectory {
   schemaVersion: 1
   nodeId: string
@@ -124,15 +120,23 @@ export interface NetworkDirectory {
   peers: NetworkPeerConfig[]
 }
 
-/** Result of a peer health probe. */
+/** One workspace this node shares with peers. Path is resolved by the node that owns it. */
+export interface NetworkSharedWorkspace {
+  sharedId: string
+  path: string
+  title?: string
+}
+
+/** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
 export interface NetworkHealth {
   schemaVersion: 1
   ok: true
   nodeId: string
   displayName: string
+  workspaces: NetworkSharedWorkspace[]
 }
 
-/** Owned-peer RPC methods. The catalog and ping are implemented first; later revisions add execution. */
+/** Owned-peer RPC methods. */
 export type NetworkRpcRequest =
   | { method: 'ping' }
   | { method: 'tools.catalog' }
@@ -147,7 +151,8 @@ export interface NetworkRpcResponse {
 
 /**
  * Cross-node fork payload: the source node runs DSH's native `buildForkSeed`, then
- * the target node creates a normal seeded child with that exact seed and inherited cut.
+ * the target node resolves its own local path for the same shared workspace id and
+ * creates a normal seeded child with that exact seed and inherited cut.
  */
 export interface ForkImportPayload {
   schemaVersion: 1
@@ -155,7 +160,7 @@ export interface ForkImportPayload {
   inheritedEventCount: number
   sourceNode: string
   sourceSession: string
-  targetCwd: string
+  sharedId: string
   /** Preset id of the source Session, so the target composes the same tool surface. */
   agentPreset?: string
   /** Raw DSH SessionEvent prefix plus synthetic fork marker/closers. */
@@ -185,4 +190,23 @@ export interface ForkResult {
 export interface NetworkSessionAttribution {
   sessionId: string
   calls: ToolAttribution[]
+}
+
+/** One workspace's node-sharing record. Keyed by DSH's stable Workspace.id. */
+export interface WorkspaceShareRecord {
+  workspaceId: string
+  sharedId: string
+}
+
+/** Owner route response for workspace sharing settings. */
+export interface WorkspaceShareView {
+  workspaceId: string
+  sharedId: string
+  linkedNodes: Array<{ id: string; name: string }>
+}
+
+export interface WorkspaceSharesResponse {
+  schemaVersion: 1
+  networkEnabled: boolean
+  workspaces: WorkspaceShareView[]
 }

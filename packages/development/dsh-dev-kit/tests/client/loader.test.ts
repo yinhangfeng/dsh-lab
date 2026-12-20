@@ -27,6 +27,9 @@ describe('independent header transport and pure launcher preloading', () => {
       expect(url(`dev-kit/assets/${asset}.js`, { baseURI: 'https://host/' }, { origin: 'https://host' })).toBe(
         `https://host/dev-kit/assets/${asset}.js`,
       )
+    expect(url('dev-kit/api/network/fork', { baseURI: 'https://host/' }, { origin: 'https://host' })).toBe(
+      'https://host/dev-kit/api/network/fork',
+    )
     expect(() => url('/dev-kit/api/directories')).toThrow('invalid-route')
     expect(() => url('dev-kit/api/directories', { baseURI: 'https://foreign/' }, { origin: 'https://host' })).toThrow(
       'invalid-origin',

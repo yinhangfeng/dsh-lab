@@ -21,7 +21,6 @@ const config: NetworkConfig = {
   advertiseUrl: '',
   hubUrl: '',
   peers: [],
-  mappings: [],
 }
 
 const admission: RequestAdmission = {
@@ -138,6 +137,7 @@ describe('network routes', () => {
       ok: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
+      workspaces: [],
     })
   })
 

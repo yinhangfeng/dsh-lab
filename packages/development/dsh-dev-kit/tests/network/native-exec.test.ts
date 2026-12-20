@@ -19,8 +19,7 @@ const baseConfig: NetworkConfig = {
   advertiseUrl: '',
   hubUrl: '',
   execPort: 39871,
-  peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-  mappings: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/work/dsh-lab' }],
+  peers: [{ url: 'http://192.168.1.3:3080' }],
 }
 
 const dummyStore = {
@@ -59,7 +58,7 @@ function tool(host: ToolDefinition['host']): ToolDefinition {
 }
 
 describe('network execution host registry', () => {
-  it('routes bound tools to the selected node and leaves independent tools untouched', () => {
+  it('routes bound tools to the selected node and leaves non-bound tools untouched', () => {
     const service = {
       localNodeId: 'win11',
       sessionState: () => ({ mode: 'fixed' as const, activeNode: 'mac', updatedAt: 1 }),
@@ -68,25 +67,30 @@ describe('network execution host registry', () => {
     const registry = createNetworkHostRegistry(service as never)
     const bound = tool('bound')
     const independent = tool('independent')
+    const localOnly = tool(undefined)
     let view: Pick<ToolRegistry, 'get' | 'getAll'> | undefined
     registry.include({
-      get: (name: string) => (name === 'bash' ? bound : name === 'web' ? independent : undefined),
-      getAll: () => [bound, independent],
+      get: (name: string) =>
+        name === 'bash' ? bound : name === 'web' ? independent : name === 'switch_machine' ? localOnly : undefined,
+      getAll: () => [bound, independent, localOnly],
     } as never)
     view = registry
     const offeredBound = view.get('bash')!
     const offeredIndependent = view.get('web')!
+    const offeredLocalOnly = view.get('switch_machine')!
     expect(offeredBound).not.toBe(bound)
     expect(offeredBound.origin).toBe(bound)
     expect(offeredIndependent).toBe(independent)
+    expect(offeredLocalOnly).toBe(localOnly)
+    expect(offeredLocalOnly.resolveHost).toBeUndefined()
     expect(offeredBound.resolveHost?.({}, { agent: { session: { id: 's1' } } } as never)).toEqual({
       id: 'mac',
       cwd: '/Users/yinhf/work/dsh-lab',
     })
-    expect(view.getAll().map((definition) => definition.name)).toEqual(['sample', 'sample'])
+    expect(view.getAll().map((definition) => definition.name)).toEqual(['sample', 'sample', 'sample'])
   })
 
-  it('returns local for the local node and fails workspace tools without a mapping', () => {
+  it('returns local for the local node and fails workspace tools without a shared workspace match', () => {
     let node = 'win11'
     const service = {
       localNodeId: 'win11',
@@ -99,7 +103,7 @@ describe('network execution host registry', () => {
     const exec = { agent: { session: { id: 's1' } } } as never
     expect(definition.resolveHost?.({}, exec)).toBeUndefined()
     node = 'mac'
-    expect(() => definition.resolveHost?.({}, exec)).toThrow(/workspace mapping/i)
+    expect(() => definition.resolveHost?.({}, exec)).toThrow(/shared workspace/i)
   })
 })
 
@@ -109,13 +113,18 @@ describe('authenticated exec host bridge', () => {
     const config = {
       ...baseConfig,
       execPort: port,
-      peers: [{ id: 'mac', name: 'MacBook', url: 'http://127.0.0.1:3080' }],
+      peers: [{ url: 'http://127.0.0.1:3080' }],
     }
     const service = new NetworkService({} as Context, {
       readConfig: () => config,
       store: dummyStore as never,
-      fetch: (async () => new Response('{}')) as typeof globalThis.fetch,
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook', workspaces: [] }),
+          { status: 200 },
+        )) as typeof globalThis.fetch,
     })
+    await service.refreshHealth()
     const transports = new Map<string, NativeExecTransport>()
     const registrations: string[] = []
     const fakeRegistry = {

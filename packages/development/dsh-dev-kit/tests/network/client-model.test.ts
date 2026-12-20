@@ -20,8 +20,10 @@ const view: NetworkStateResponse = {
   activeNode: 'win11',
   localNode: 'win11',
   localCwd: '/home/yinhf/work/dsh-lab',
+  localWorkspaceId: 'ws-local',
+  sharedId: 'dsh-lab',
   targetCwd: '/home/yinhf/work/dsh-lab',
-  mappingConfigured: true,
+  workspaceLinked: true,
   nodes: [
     { id: 'win11', name: 'Win11 WSL', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
     {
@@ -58,7 +60,9 @@ describe('network selector model', () => {
     expect(selectorLabel(view)).toBe('Fixed · Win11 WSL')
     expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook')
     expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online')
-    expect(notesLabel(['node-offline', 'mapping-invalid'])).toBe('Network notes: node-offline, mapping-invalid')
+    expect(notesLabel(['node-offline', 'workspace-share-missing'])).toBe(
+      'Network notes: node-offline, workspace-share-missing',
+    )
   })
 
   it('only allows the local node or an online peer', () => {
@@ -68,7 +72,7 @@ describe('network selector model', () => {
     expect(canChooseNode({ ...view.nodes[1]!, status: 'unconfigured' })).toBe(false)
   })
 
-  it('only offers fork targets on another online node with a workspace mapping', () => {
+  it('only offers fork targets on another online node with a matching shared workspace', () => {
     expect(canForkNode(view.nodes[0]!)).toBe(false)
     expect(canForkNode(view.nodes[1]!)).toBe(true)
     expect(canForkNode({ ...view.nodes[1]!, status: 'offline' })).toBe(false)

@@ -3110,6 +3110,60 @@ describe('workspace → category → Session hierarchy', () => {
     expect(operation?.action === 'set-defaults' ? operation.defaults : undefined).toEqual({ prompt: '新的默认' })
   })
 
+  it('edits workspace node sharing from the workspace settings dialog', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ schemaVersion: 1, networkEnabled: true, workspaces: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          networkEnabled: true,
+          workspaces: [
+            {
+              workspaceId: 'ws',
+              sharedId: 'dsh-lab',
+              linkedNodes: [{ id: 'mac', name: 'MacBook Pro' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const h = harness()
+      mount(h.props)
+      openCategoryMenu()
+      fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.editWorkspace }))
+      const enable = ORGANIZATION_COPY.en.workspaceShareEnable
+      await waitFor(() =>
+        expect((screen.getByRole('checkbox', { name: enable }) as HTMLInputElement).checked).toBe(true),
+      )
+      expect(
+        (screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.workspaceShareId }) as HTMLInputElement).value,
+      ).toBe('dsh-lab')
+      expect(screen.getByText('Linked nodes: MacBook Pro')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('checkbox', { name: enable }))
+      expect(screen.queryByRole('textbox', { name: ORGANIZATION_COPY.en.workspaceShareId })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.workspaceShareSave }))
+      await waitFor(() => expect(screen.getByText(ORGANIZATION_COPY.en.workspaceShareSaved)).toBeTruthy())
+      const postCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')
+      expect(String(postCall?.[0])).toMatch(/\/dev-kit\/api\/network\/workspaces$/)
+      expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+        workspaceId: 'ws',
+        shared: false,
+        sharedId: '',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('starts a session from a category with the category template and reports a kept draft', async () => {
     const h = harness({
       status: 'ready',

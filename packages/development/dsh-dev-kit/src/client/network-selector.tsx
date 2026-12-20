@@ -232,9 +232,9 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
   ]
 
   const activeName = view.nodes.find((node) => node.id === view.activeNode)?.name ?? view.activeNode
-  const mappingNote =
-    !view.mappingConfigured && view.activeNode !== view.localNode
-      ? t('networkMappingMissing').replace('{node}', activeName)
+  const shareNote =
+    !view.workspaceLinked && view.activeNode !== view.localNode
+      ? t('networkWorkspaceMissing').replace('{node}', activeName)
       : ''
   const notes = notesLabel(view.notes, t)
   const forkNodeName = (node: NetworkNodeView): string => node.name
@@ -279,9 +279,9 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
           <span className={css.notice} role="alert" title={error}>
             {error}
           </span>
-        ) : mappingNote ? (
-          <span className={css.note} title={mappingNote}>
-            {mappingNote}
+        ) : shareNote ? (
+          <span className={css.note} title={shareNote}>
+            {shareNote}
           </span>
         ) : notes ? (
           <span className={css.note} title={notes}>
@@ -319,7 +319,7 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
                     <span className={css.forkTargetText}>
                       <span className={css.forkTargetName}>{forkNodeName(node)}</span>
                       <span className={css.forkTargetPath}>
-                        {node.workspace ? node.workspace : t('networkForkNeedsMapping')}
+                        {node.workspace ? node.workspace : t('networkForkNeedsSharedWorkspace')}
                       </span>
                     </span>
                   </button>

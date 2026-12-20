@@ -3,21 +3,12 @@ import {
   DEFAULT_EXEC_PORT,
   DEFAULT_NETWORK_CONFIG,
   type NetworkConfig,
-  type NetworkMapping,
   type NetworkNote,
   type NetworkPeerConfig,
 } from './types.js'
 
 export const NetworkPeerConfigSchema: z<NetworkPeerConfig> = z.object({
-  id: z.string().default(''),
-  name: z.string().default(''),
   url: z.string().default(''),
-})
-
-export const NetworkMappingSchema: z<NetworkMapping> = z.object({
-  node: z.string().default(''),
-  local: z.string().default(''),
-  remote: z.string().default(''),
 })
 
 export const NetworkConfigSchema: z<NetworkConfig> = z.object({
@@ -29,7 +20,6 @@ export const NetworkConfigSchema: z<NetworkConfig> = z.object({
   hubUrl: z.string().default(''),
   execPort: z.number().step(1).min(1).max(65535).default(DEFAULT_EXEC_PORT),
   peers: z.array(NetworkPeerConfigSchema).default([]),
-  mappings: z.array(NetworkMappingSchema).default([]),
 })
 
 export interface NormalizedNetworkConfig {
@@ -37,8 +27,12 @@ export interface NormalizedNetworkConfig {
   notes: NetworkNote[]
 }
 
-const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
+export const NODE_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,64}$/
+const NODE_ID = NODE_ID_PATTERN
 const MAX_PATH = 4096
+export const MAX_SHARED_ID = 64
+/** Shared workspace id: trimmed, 1..64 chars, no control characters. Chinese/space are allowed. */
+const SHARED_ID = /^[^\u0000-\u001f\u007f]{1,64}$/
 
 /** Accept only an http(s) base URL without credentials, query, hash or nested path. */
 export function normalizeBaseUrl(value: unknown): string | undefined {
@@ -71,51 +65,28 @@ export function trimWorkspacePath(value: string): string {
   return trimmed
 }
 
-/**
- * Resolve one mapped target cwd.
- *
- * The longest matching local prefix wins, and only on a path boundary: a mapping for
- * `/work/app` must not capture `/work/application`. The suffix's own separator style
- * is preserved, so a Windows target can still receive a POSIX source path.
- */
-export function resolveMappedWorkspace(
-  mappings: readonly NetworkMapping[],
-  nodeId: string,
-  localCwd: string | null | undefined,
-): string | undefined {
-  if (localCwd === undefined || localCwd === null || !isAbsoluteWorkspacePath(localCwd)) return undefined
-  const path = trimWorkspacePath(localCwd)
-  let best: { mapping: NetworkMapping; prefix: string } | undefined
-  for (const mapping of mappings) {
-    if (mapping.node !== nodeId) continue
-    const prefix = trimWorkspacePath(mapping.local)
-    if (!samePathPrefix(path, prefix)) continue
-    if (best === undefined || prefix.length > best.prefix.length) best = { mapping, prefix }
-  }
-  if (best === undefined) return undefined
-  const suffix = path.slice(best.prefix.length)
-  const target = trimWorkspacePath(best.mapping.remote)
-  if (suffix === '') return target
-  const separator = suffix.includes('\\') || best.mapping.remote.includes('\\') ? '\\' : '/'
-  return `${target.replace(/[\\/]+$/, '')}${separator}${suffix.replace(/^[\\/]+/, '')}`
+/** Validate and normalize a cross-node logical workspace shared id. */
+export function normalizeSharedId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!SHARED_ID.test(trimmed)) return undefined
+  if (trimmed.trim() !== trimmed) return undefined
+  return trimmed
 }
 
-function samePathPrefix(path: string, prefix: string): boolean {
-  if (path === prefix) return true
-  if (!path.startsWith(prefix)) return false
-  const next = path.charAt(prefix.length)
-  const last = prefix.charAt(prefix.length - 1)
-  return next === '/' || next === '\\' || last === '/' || last === '\\'
+/** Whether a value is a valid shared id already. */
+export function validSharedId(value: unknown): value is string {
+  return normalizeSharedId(value) === value
 }
 
 /**
- * Normalize the row before the Host acts on it. Invalid peers and mappings are dropped
+ * Normalize the row before the Host acts on it. Invalid peers are dropped
  * rather than partially applied; every drop leaves a stable note for the UI.
+ * Peer identity is not configured here: it is discovered from each peer's /health.
  */
 export function normalizeNetworkConfig(raw: NetworkConfig | undefined): NormalizedNetworkConfig {
   const notes: NetworkNote[] = []
-  if (raw === undefined || raw === null)
-    return { config: { ...DEFAULT_NETWORK_CONFIG, peers: [], mappings: [] }, notes }
+  if (raw === undefined || raw === null) return { config: { ...DEFAULT_NETWORK_CONFIG, peers: [] }, notes }
   const rawId = typeof raw.nodeId === 'string' ? raw.nodeId.trim() : ''
   const nodeId = NODE_ID.test(rawId) ? rawId : DEFAULT_NETWORK_CONFIG.nodeId
   const rawName = typeof raw.displayName === 'string' ? raw.displayName.trim() : ''
@@ -132,34 +103,13 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
   const peers: NetworkPeerConfig[] = []
   const seen = new Set<string>()
   for (const candidate of Array.isArray(raw.peers) ? raw.peers : []) {
-    const id = typeof candidate?.id === 'string' ? candidate.id.trim() : ''
-    const url = normalizeBaseUrl(candidate?.url)
-    if (!NODE_ID.test(id) || id === nodeId || url === undefined || seen.has(id)) {
+    const url = normalizeBaseUrl((candidate as { url?: unknown } | undefined)?.url)
+    if (url === undefined || url === advertiseUrl || seen.has(url)) {
       notes.push('peer-invalid')
       continue
     }
-    const name =
-      typeof candidate?.name === 'string' && candidate.name.trim() !== '' ? candidate.name.trim().slice(0, 128) : id
-    peers.push({ id, name, url })
-    seen.add(id)
-  }
-
-  const mappings: NetworkMapping[] = []
-  for (const candidate of Array.isArray(raw.mappings) ? raw.mappings : []) {
-    const node = typeof candidate?.node === 'string' ? candidate.node.trim() : ''
-    if (
-      !NODE_ID.test(node) ||
-      !isAbsoluteWorkspacePath(candidate?.local) ||
-      !isAbsoluteWorkspacePath(candidate?.remote)
-    ) {
-      notes.push('mapping-invalid')
-      continue
-    }
-    mappings.push({
-      node,
-      local: trimWorkspacePath(candidate.local),
-      remote: trimWorkspacePath(candidate.remote),
-    })
+    peers.push({ url })
+    seen.add(url)
   }
 
   const enabled = raw.enabled === true
@@ -176,7 +126,6 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
       hubUrl,
       execPort,
       peers,
-      mappings,
     },
     notes: [...new Set(notes)],
   }

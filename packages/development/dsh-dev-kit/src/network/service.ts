@@ -7,7 +7,9 @@ import {
   isAbsoluteWorkspacePath,
   normalizeBaseUrl,
   normalizeNetworkConfig,
-  resolveMappedWorkspace,
+  normalizeSharedId,
+  trimWorkspacePath,
+  NODE_ID_PATTERN,
   type NormalizedNetworkConfig,
 } from './config.js'
 import {
@@ -17,8 +19,10 @@ import {
   type NetworkConfig,
   type NetworkDirectory,
   type NetworkHealth,
+  type NetworkSharedWorkspace,
 } from './types.js'
 import type { NetworkStore } from './store.js'
+import type { WorkspaceShareProvider } from './workspace-shares.js'
 import type {
   ForkImportPayload,
   ForkImportResult,
@@ -32,6 +36,7 @@ import type {
   NetworkSessionState,
   NetworkSessionView,
   ToolAttribution,
+  WorkspaceShareRecord,
 } from './types.js'
 
 export class NetworkError extends Error {
@@ -43,16 +48,52 @@ export class NetworkError extends Error {
   }
 }
 
+/** Minimal workspace registry face used by the network service. */
+export interface WorkspaceRegistryEntry {
+  readonly id: string
+  readonly path: string
+  readonly title?: string
+  readonly sessionIds?: readonly string[]
+}
+
+export interface WorkspaceRegistryFace {
+  list(): readonly WorkspaceRegistryEntry[]
+  get?(id: string): WorkspaceRegistryEntry | undefined
+}
+
+/** Runtime peer row used by the selector, native execution bridge and fork flow. */
+export interface RuntimePeer {
+  readonly url: string
+  readonly id: string
+  readonly name: string
+  readonly status: NetworkNodeStatus
+  readonly workspaces: readonly NetworkSharedWorkspace[]
+  readonly known: boolean
+}
+
 export interface NetworkServiceOptions {
   readConfig: () => NetworkConfig | undefined
   store: NetworkStore
+  workspaceShares?: WorkspaceShareProvider | undefined
   fetch?: typeof fetch
   now?: () => number
   probeTimeoutMs?: number
 }
 
+function sameWorkspacePath(left: string, right: string): boolean {
+  const a = trimWorkspacePath(left)
+  const b = trimWorkspacePath(right)
+  return a === b
+}
+
+function displayNameForUrl(url: string): string {
+  return url
+}
+
 export class NetworkService {
   private probes = new Map<string, NetworkNodeStatus>()
+  private healths = new Map<string, NetworkHealth>()
+  private duplicatePeerUrls = new Set<string>()
   private discovered = new Map<string, NetworkPeerConfig>()
   private readonly peerListeners = new Set<() => void>()
   private forkHandles = new Map<string, { dispose(): Promise<void> }>()
@@ -82,32 +123,46 @@ export class NetworkService {
   }
 
   private baseNotes(): NetworkNote[] {
-    return this.normalized().notes
+    const notes = this.normalized().notes
+    if (this.duplicatePeerUrls.size > 0) notes.push('peer-invalid')
+    return [...new Set(notes)]
   }
 
-  /** Peers from explicit configuration plus nodes discovered through the optional hub. */
+  /** Peer URLs from explicit configuration plus nodes discovered through the optional hub. */
   peerList(): NetworkPeerConfig[] {
     const { config } = this.normalized()
-    const seen = new Set(config.peers.map((peer) => peer.id))
-    const peers = [...config.peers]
-    for (const peer of this.discovered.values()) {
-      if (peer.id === config.nodeId || seen.has(peer.id)) continue
-      seen.add(peer.id)
+    const seen = new Set<string>()
+    const peers: NetworkPeerConfig[] = []
+    const add = (peer: NetworkPeerConfig): void => {
+      if (seen.has(peer.url) || peer.url === config.advertiseUrl) return
+      seen.add(peer.url)
       peers.push(peer)
     }
+    for (const peer of config.peers) add(peer)
+    for (const peer of this.discovered.values()) add(peer)
     return peers
   }
 
-  /** Notify the execution bridge when hub discovery changes the reachable peer set. */
+  private peerSignature(): string {
+    return this.runtimePeers()
+      .map((peer) => `${peer.url}\u0000${peer.id}\u0000${peer.name}`)
+      .join('\u0001')
+  }
+
+  /** Notify the execution bridge when the reachable/self-identified peer set changes. */
   onPeersChanged(listener: () => void): () => void {
     this.peerListeners.add(listener)
     return () => this.peerListeners.delete(listener)
   }
 
-  private peerSignature(): string {
-    return this.peerList()
-      .map((peer) => `${peer.id}\u0000${peer.name}\u0000${peer.url}`)
-      .join('\u0001')
+  private notifyPeersChanged(): void {
+    for (const listener of this.peerListeners) {
+      try {
+        listener()
+      } catch {
+        // A listener failure must not break health probing.
+      }
+    }
   }
 
   private async discoverHub(config: NetworkConfig, signal?: AbortSignal): Promise<void> {
@@ -130,16 +185,14 @@ export class NetworkService {
       const raw = (await response.json().catch(() => undefined)) as Partial<NetworkDirectory> | undefined
       if (raw?.schemaVersion !== 1) return
       const next = new Map<string, NetworkPeerConfig>()
-      const add = (id: unknown, name: unknown, url: unknown): void => {
-        const peerId = typeof id === 'string' ? id.trim() : ''
+      const add = (url: unknown): void => {
         const peerUrl = normalizeBaseUrl(url)
-        if (!/^[A-Za-z0-9_.:@-]{1,64}$/.test(peerId) || peerId === config.nodeId || peerUrl === undefined) return
-        if (next.has(peerId)) return
-        const peerName = typeof name === 'string' && name.trim() !== '' ? name.trim().slice(0, 128) : peerId
-        next.set(peerId, { id: peerId, name: peerName, url: peerUrl })
+        if (peerUrl === undefined || peerUrl === config.advertiseUrl || next.has(peerUrl)) return
+        next.set(peerUrl, { url: peerUrl })
       }
-      add(raw.nodeId, raw.displayName, raw.advertiseUrl)
-      for (const peer of Array.isArray(raw.peers) ? raw.peers : []) add(peer?.id, peer?.name, peer?.url)
+      // The hub itself is an ordinary node; its directory advertises its own URL plus peer URLs.
+      add(raw.advertiseUrl ?? config.hubUrl)
+      for (const peer of Array.isArray(raw.peers) ? raw.peers : []) add((peer as { url?: unknown } | undefined)?.url)
       this.discovered = next
     } catch {
       // The previous directory snapshot stays until the hub answers again.
@@ -152,54 +205,129 @@ export class NetworkService {
   /** Probe every configured or hub-discovered peer and publish the latest online set. */
   async refreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
     const { config } = this.normalized()
+    const before = this.peerSignature()
     if (!config.enabled || config.token === '') {
       this.probes.clear()
+      this.healths.clear()
       this.discovered.clear()
+      if (this.peerSignature() !== before) this.notifyPeersChanged()
       return this.nodes(undefined)
     }
-    const before = this.peerSignature()
     await this.discoverHub(config, signal)
     const peers = this.peerList()
-    if (this.peerSignature() !== before) {
-      for (const listener of this.peerListeners) {
-        try {
-          listener()
-        } catch {
-          // A listener failure must not break health probing.
-        }
-      }
-    }
-    const ids = new Set(peers.map((peer) => peer.id))
-    for (const id of this.probes.keys()) if (!ids.has(id)) this.probes.delete(id)
+    const urls = new Set(peers.map((peer) => peer.url))
+    for (const url of [...this.probes.keys()]) if (!urls.has(url)) this.probes.delete(url)
+    for (const url of [...this.healths.keys()]) if (!urls.has(url)) this.healths.delete(url)
     await Promise.all(
       peers.map(async (peer) => {
-        const ok = await this.probePeer(peer.url, peer.id, config.token, signal)
-        this.probes.set(peer.id, ok ? 'online' : 'offline')
+        const health = await this.probePeer(peer.url, config.token, signal)
+        if (health !== undefined) {
+          this.healths.set(peer.url, health)
+          this.probes.set(peer.url, 'online')
+        } else {
+          this.probes.set(peer.url, 'offline')
+        }
       }),
     )
+    if (this.peerSignature() !== before) this.notifyPeersChanged()
     return this.nodes(undefined)
   }
 
-  private async probePeer(url: string, expectedId: string, token: string, signal?: AbortSignal): Promise<boolean> {
+  private async probePeer(url: string, token: string, signal?: AbortSignal): Promise<NetworkHealth | undefined> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      if (signal?.aborted) return false
+      if (signal?.aborted) return undefined
       const response = await this.fetchImpl(`${url}${NETWORK_HEALTH_ROUTE}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         signal: controller.signal,
       })
-      if (!response.ok) return false
+      if (!response.ok) return undefined
       const value = (await response.json()) as Partial<NetworkHealth>
-      return value.ok === true && value.nodeId === expectedId
+      const { config } = this.normalized()
+      if (
+        value.schemaVersion !== 1 ||
+        value.ok !== true ||
+        typeof value.nodeId !== 'string' ||
+        !NODE_ID_PATTERN.test(value.nodeId) ||
+        value.nodeId === config.nodeId
+      )
+        return undefined
+      const displayName =
+        typeof value.displayName === 'string' && value.displayName.trim() !== ''
+          ? value.displayName.trim().slice(0, 128)
+          : value.nodeId
+      const workspaces: NetworkSharedWorkspace[] = []
+      const seen = new Set<string>()
+      for (const candidate of Array.isArray(value.workspaces) ? value.workspaces : []) {
+        const sharedId = normalizeSharedId(candidate?.sharedId)
+        if (sharedId === undefined || seen.has(sharedId) || !isAbsoluteWorkspacePath(candidate?.path)) continue
+        seen.add(sharedId)
+        workspaces.push({
+          sharedId,
+          path: trimWorkspacePath(candidate.path),
+          ...(typeof candidate.title === 'string' && candidate.title.trim() !== ''
+            ? { title: candidate.title.trim().slice(0, 128) }
+            : {}),
+        })
+      }
+      return { schemaVersion: 1, ok: true, nodeId: value.nodeId, displayName, workspaces }
     } catch {
-      return false
+      return undefined
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  /** Runtime peers keyed by self-reported node id; never relies on locally assigned peer names. */
+  runtimePeers(): RuntimePeer[] {
+    const { config } = this.normalized()
+    const rows: RuntimePeer[] = []
+    const seenIds = new Set<string>([config.nodeId])
+    this.duplicatePeerUrls.clear()
+    for (const peer of this.peerList()) {
+      const health = this.healths.get(peer.url)
+      if (health !== undefined && health.nodeId === config.nodeId) continue
+      const id = health?.nodeId ?? peer.url
+      if (seenIds.has(id)) {
+        this.duplicatePeerUrls.add(peer.url)
+        continue
+      }
+      seenIds.add(id)
+      const status: NetworkNodeStatus = !config.enabled ? 'unconfigured' : (this.probes.get(peer.url) ?? 'offline')
+      rows.push({
+        url: peer.url,
+        id,
+        name: health?.displayName ?? displayNameForUrl(peer.url),
+        status,
+        workspaces: health?.workspaces ?? [],
+        known: health !== undefined,
+      })
+    }
+    return rows
+  }
+
+  /** Peers with a self-reported identity, suitable for registering native execution hosts. */
+  execPeers(): Array<{ id: string; name: string; url: string }> {
+    return this.runtimePeers()
+      .filter((peer) => peer.known)
+      .map((peer) => ({ id: peer.id, name: peer.name, url: peer.url }))
+  }
+
+  workspaceRegistry(): WorkspaceRegistryFace | undefined {
+    const holder = this.ctx as unknown as {
+      get?: (name: string) => unknown
+      workspaceRegistry?: unknown
+    }
+    try {
+      const value = typeof holder.get === 'function' ? holder.get('workspaceRegistry') : undefined
+      return (value ?? holder.workspaceRegistry) as WorkspaceRegistryFace | undefined
+    } catch {
+      return undefined
     }
   }
 
@@ -211,9 +339,66 @@ export class NetworkService {
     return typeof cwd === 'string' && cwd !== '' ? cwd : null
   }
 
+  /** Resolve the local workspace record owning this Session. */
+  localWorkspace(sessionId: string): WorkspaceRegistryEntry | undefined {
+    const registry = this.workspaceRegistry()
+    let rows: readonly WorkspaceRegistryEntry[] = []
+    try {
+      rows = registry?.list() ?? []
+    } catch {
+      rows = []
+    }
+    const bySession = rows.find((workspace) => workspace.sessionIds?.includes(sessionId) === true)
+    if (bySession !== undefined) return bySession
+    const cwd = this.localCwd(sessionId)
+    if (cwd === null) return undefined
+    return rows.find((workspace) => sameWorkspacePath(workspace.path, cwd))
+  }
+
+  /** Shared id of this Session's local workspace, or null when unshared/unresolvable. */
+  sessionSharedId(sessionId: string): string | null {
+    const workspace = this.localWorkspace(sessionId)
+    if (workspace === undefined || this.options.workspaceShares === undefined) return null
+    return this.options.workspaceShares.sharedIdFor(workspace.id) ?? null
+  }
+
+  /** Workspaces this node shares with peers, resolved from its own registry and share metadata. */
+  sharedWorkspaces(): NetworkSharedWorkspace[] {
+    const store = this.options.workspaceShares
+    if (store === undefined) return []
+    const registry = this.workspaceRegistry()
+    let rows: readonly WorkspaceRegistryEntry[] = []
+    try {
+      rows = registry?.list() ?? []
+    } catch {
+      rows = []
+    }
+    const shared: NetworkSharedWorkspace[] = []
+    const seen = new Set<string>()
+    for (const workspace of rows) {
+      const sharedId = store.sharedIdFor(workspace.id)
+      if (sharedId === undefined || seen.has(sharedId) || !isAbsoluteWorkspacePath(workspace.path)) continue
+      seen.add(sharedId)
+      shared.push({
+        sharedId,
+        path: trimWorkspacePath(workspace.path),
+        ...(typeof workspace.title === 'string' && workspace.title !== '' ? { title: workspace.title } : {}),
+      })
+    }
+    return shared
+  }
+
+  /** Target-side shared workspace lookup by logical shared id. */
+  resolveSharedWorkspace(sharedId: string): string | undefined {
+    const normalized = normalizeSharedId(sharedId)
+    if (normalized === undefined) return undefined
+    return this.sharedWorkspaces().find((workspace) => workspace.sharedId === normalized)?.path
+  }
+
   nodes(sessionId: string | undefined): NetworkNodeView[] {
     const { config } = this.normalized()
     const localCwd = sessionId === undefined ? null : this.localCwd(sessionId)
+    const sharedId = sessionId === undefined ? null : this.sessionSharedId(sessionId)
     const rows: NetworkNodeView[] = [
       {
         id: config.nodeId,
@@ -222,18 +407,20 @@ export class NetworkService {
         local: true,
         status: 'self',
         workspace: localCwd,
+        sharedId,
       },
     ]
-    for (const peer of this.peerList()) {
-      const status: NetworkNodeStatus = !config.enabled ? 'unconfigured' : (this.probes.get(peer.id) ?? 'offline')
+    for (const peer of this.runtimePeers()) {
+      const matched =
+        sharedId === null ? undefined : peer.workspaces.find((workspace) => workspace.sharedId === sharedId)
       rows.push({
         id: peer.id,
         name: peer.name,
         url: peer.url,
         local: false,
-        status,
-        workspace:
-          sessionId === undefined ? null : (resolveMappedWorkspace(config.mappings, peer.id, localCwd) ?? null),
+        status: peer.status,
+        workspace: matched?.path ?? null,
+        sharedId: matched?.sharedId ?? null,
       })
     }
     return rows
@@ -254,10 +441,13 @@ export class NetworkService {
     const { config } = this.normalized()
     const state = this.sessionState(sessionId)
     const localCwd = this.localCwd(sessionId)
+    const localWorkspace = this.localWorkspace(sessionId)
+    const sharedId =
+      localWorkspace !== undefined && this.options.workspaceShares !== undefined
+        ? (this.options.workspaceShares.sharedIdFor(localWorkspace.id) ?? null)
+        : null
     const targetCwd =
-      state.activeNode === config.nodeId
-        ? localCwd
-        : (resolveMappedWorkspace(config.mappings, state.activeNode, localCwd) ?? null)
+      state.activeNode === config.nodeId ? localCwd : (this.workspaceFor(sessionId, state.activeNode) ?? null)
     const notes = [...this.baseNotes()]
     const stored = this.options.store.getSession(sessionId)
     if (stored && stored.activeNode !== state.activeNode) notes.push('node-unknown')
@@ -269,8 +459,10 @@ export class NetworkService {
       activeNode: state.activeNode,
       localNode: config.nodeId,
       localCwd,
+      localWorkspaceId: localWorkspace?.id ?? null,
+      sharedId,
       targetCwd,
-      mappingConfigured: targetCwd !== null,
+      workspaceLinked: targetCwd !== null,
       nodes: this.nodes(sessionId),
       notes: [...new Set(notes)],
     }
@@ -287,8 +479,9 @@ export class NetworkService {
     if (target === undefined) throw new NetworkError('invalid-request')
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
     if (target !== config.nodeId) {
-      const peer = this.nodes(undefined).find((node) => node.id === target)
+      const peer = this.runtimePeers().find((node) => node.id === target)
       if (config.enabled && peer?.status === 'offline') throw new NetworkError('node-offline')
+      if (peer === undefined) throw new NetworkError('node-unknown')
     }
     await this.options.store.setSession(sessionId, { mode: input.mode, activeNode: target, updatedAt: this.now() })
     return this.view(sessionId)
@@ -302,18 +495,23 @@ export class NetworkService {
     if (current.mode === 'fixed') throw new NetworkError('fixed-node')
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
     if (target !== config.nodeId) {
-      const peer = this.nodes(undefined).find((node) => node.id === target)
-      if (peer?.status === 'offline') throw new NetworkError('node-offline')
+      const peer = this.runtimePeers().find((node) => node.id === target)
+      if (peer === undefined) throw new NetworkError('node-unknown')
+      if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
     }
     if (current.activeNode === target) return this.view(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
     return this.view(sessionId)
   }
 
+  /** Resolve the cwd for a bound workspace tool on the active node via matching shared id. */
   workspaceFor(sessionId: string, nodeId: string): string | null {
     const { config } = this.normalized()
     if (nodeId === config.nodeId) return this.localCwd(sessionId)
-    return resolveMappedWorkspace(config.mappings, nodeId, this.localCwd(sessionId)) ?? null
+    const sharedId = this.sessionSharedId(sessionId)
+    if (sharedId === null) return null
+    const peer = this.runtimePeers().find((item) => item.id === nodeId)
+    return peer?.workspaces.find((workspace) => workspace.sharedId === sharedId)?.path ?? null
   }
 
   /** Record which node owns a tool call. Called from the pre-execute hook. */
@@ -336,8 +534,8 @@ export class NetworkService {
     return this.options.store.listCalls(sessionId)
   }
 
-  private peer(id: string): NetworkPeerConfig {
-    const peer = this.peerList().find((item) => item.id === id)
+  private peer(id: string): RuntimePeer {
+    const peer = this.runtimePeers().find((item) => item.id === id)
     if (!peer) throw new NetworkError('node-unknown')
     return peer
   }
@@ -393,10 +591,12 @@ export class NetworkService {
     const { config } = this.normalized()
     if (!config.enabled) throw new NetworkError('disabled')
     if (targetNode === config.nodeId) throw new NetworkError('invalid-request')
+    const sharedId = this.sessionSharedId(sessionId)
+    if (sharedId === null) throw new NetworkError('workspace-share-missing')
     const peer = this.peer(targetNode)
-    if ((this.probes.get(targetNode) ?? 'offline') !== 'online') throw new NetworkError('node-offline')
-    const targetCwd = this.workspaceFor(sessionId, targetNode)
-    if (targetCwd === null) throw new NetworkError('workspace-mapping-missing')
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.workspaces.some((workspace) => workspace.sharedId === sharedId))
+      throw new NetworkError('workspace-share-missing')
     const query = (
       this.ctx as unknown as {
         sessionQuery?: {
@@ -415,11 +615,11 @@ export class NetworkService {
       inheritedEventCount: at + 1,
       sourceNode: config.nodeId,
       sourceSession: sessionId,
-      targetCwd,
+      sharedId,
       ...(typeof agentPreset === 'string' && agentPreset !== '' ? { agentPreset } : {}),
       seed,
     }
-    const response = await this.postRpc(peer, { method: 'fork.import', payload })
+    const response = await this.postRpc({ url: peer.url }, { method: 'fork.import', payload })
     const result = response.result as Partial<ForkImportResult> | undefined
     if (
       typeof result?.sessionId !== 'string' ||
@@ -431,10 +631,10 @@ export class NetworkService {
     return { targetNode, targetSessionId: result.sessionId, cwd: result.cwd, atSeq: at }
   }
 
-  /** Target-side peer RPC: validate and create a normal seeded DSH Session at the mapped cwd. */
+  /** Target-side peer RPC: resolve the same shared workspace locally and create a seeded DSH Session. */
   async importFork(raw: unknown): Promise<ForkImportResult> {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
-    const payload = raw as Partial<ForkImportPayload>
+    const payload = raw as Partial<ForkImportPayload> & { targetCwd?: unknown }
     if (
       payload.schemaVersion !== 1 ||
       !Number.isSafeInteger(payload.atSeq) ||
@@ -445,9 +645,10 @@ export class NetworkService {
       payload.sourceNode === '' ||
       typeof payload.sourceSession !== 'string' ||
       payload.sourceSession === '' ||
+      typeof payload.sharedId !== 'string' ||
+      normalizeSharedId(payload.sharedId) !== payload.sharedId ||
       (payload.agentPreset !== undefined &&
         (typeof payload.agentPreset !== 'string' || payload.agentPreset.length > 256)) ||
-      !isAbsoluteWorkspacePath(payload.targetCwd) ||
       !Array.isArray(payload.seed) ||
       payload.seed.length < payload.inheritedEventCount! ||
       payload.seed.length > 200_000
@@ -462,12 +663,13 @@ export class NetworkService {
       })
     )
       throw new NetworkError('invalid-request')
-    const cwd = payload.targetCwd!
+    const cwd = this.resolveSharedWorkspace(payload.sharedId)
+    if (cwd === undefined) throw new NetworkError('workspace-share-missing')
     try {
       const info = await stat(cwd)
       if (!info.isDirectory()) throw new Error('not a directory')
     } catch {
-      throw new NetworkError('workspace-mapping-missing')
+      throw new NetworkError('workspace-share-missing')
     }
     const agents = (
       this.ctx as unknown as {
@@ -518,9 +720,28 @@ export class NetworkService {
       .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))
   }
 
+  /** Peers that currently advertise the same shared workspace id and are online. */
+  linkedNodesFor(sharedId: string): Array<{ id: string; name: string }> {
+    return this.runtimePeers()
+      .filter(
+        (peer) => peer.status === 'online' && peer.workspaces.some((workspace) => workspace.sharedId === sharedId),
+      )
+      .map((peer) => ({ id: peer.id, name: peer.name }))
+  }
+
+  workspaceShares(): readonly WorkspaceShareRecord[] {
+    return this.options.workspaceShares?.list() ?? []
+  }
+
   health(): NetworkHealth {
     const { config } = this.normalized()
-    return { schemaVersion: 1, ok: true, nodeId: config.nodeId, displayName: config.displayName }
+    return {
+      schemaVersion: 1,
+      ok: true,
+      nodeId: config.nodeId,
+      displayName: config.displayName,
+      workspaces: this.sharedWorkspaces(),
+    }
   }
 
   directory(): NetworkDirectory {

@@ -35,12 +35,10 @@ import type { NetworkConfig } from '../network/types.js'
 import {
   NETWORK_SETTING_PATHS,
   isNetworkSettingKey,
-  networkMappingRowValid,
   networkPeerRowValid,
   networkSettingValue,
   networkSettingsErrors,
   networkSettingsValues,
-  type NetworkMappingDraft,
   type NetworkPeerDraft,
   type NetworkSettingsValues,
 } from './network-settings.ts'
@@ -1757,7 +1755,7 @@ export function DevKitSettings({
       'networkPeers',
       value.networkPeers.map((peer, current) => (current === index ? { ...peer, ...patch } : peer)),
     )
-  const addPeer = (): void => change('networkPeers', [...value.networkPeers, { id: '', name: '', url: '' }])
+  const addPeer = (): void => change('networkPeers', [...value.networkPeers, { url: '' }])
   const removePeer = (index: number): void =>
     change(
       'networkPeers',
@@ -1779,9 +1777,7 @@ export function DevKitSettings({
         'div',
         { className: css.settingsRows },
         value.networkPeers.map((peer, index) => {
-          const invalid =
-            edited.has('networkPeers') &&
-            !networkPeerRowValid(peer, value.networkNodeId.trim(), value.networkPeers, index)
+          const invalid = edited.has('networkPeers') && !networkPeerRowValid(peer, value.networkPeers, index)
           return h(
             'div',
             {
@@ -1790,12 +1786,6 @@ export function DevKitSettings({
               'data-dev-kit-network-peer': index,
               'data-invalid': invalid || undefined,
             },
-            networkRowField('peer-id', 'networkPeerId', index + 1, peer.id, 'mac', invalid, (next) =>
-              updatePeer(index, { id: next }),
-            ),
-            networkRowField('peer-name', 'networkPeerName', index + 1, peer.name, 'MacBook Pro', invalid, (next) =>
-              updatePeer(index, { name: next }),
-            ),
             networkRowField(
               'peer-url',
               'networkPeerUrl',
@@ -1848,110 +1838,6 @@ export function DevKitSettings({
           : null,
       ),
       errors.networkPeers ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkPeers)) : null,
-    )
-  const updateMapping = (index: number, patch: Partial<NetworkMappingDraft>): void =>
-    change(
-      'networkMappings',
-      value.networkMappings.map((mapping, current) => (current === index ? { ...mapping, ...patch } : mapping)),
-    )
-  const addMapping = (): void =>
-    change('networkMappings', [...value.networkMappings, { node: '', local: '', remote: '' }])
-  const removeMapping = (index: number): void =>
-    change(
-      'networkMappings',
-      value.networkMappings.filter((_, current) => current !== index),
-    )
-  const networkMappingsEditor = () =>
-    h(
-      'div',
-      {
-        key: 'network-mappings',
-        className: css.settingsSubgroup,
-        'data-dev-kit-network-mappings': true,
-        'data-dev-kit-error-fields': 'networkMappings',
-      },
-      h('h4', null, t('networkMappings')),
-      h('p', null, t('networkMappingsHelp')),
-      value.networkMappings.length === 0 ? h('small', null, t('networkMappingsEmpty')) : null,
-      h(
-        'div',
-        { className: css.settingsRows },
-        value.networkMappings.map((mapping, index) => {
-          const invalid = edited.has('networkMappings') && !networkMappingRowValid(mapping)
-          return h(
-            'div',
-            {
-              key: index,
-              className: css.settingsRow,
-              'data-dev-kit-network-mapping': index,
-              'data-invalid': invalid || undefined,
-            },
-            networkRowField('mapping-node', 'networkMappingNode', index + 1, mapping.node, 'mac', invalid, (next) =>
-              updateMapping(index, { node: next }),
-            ),
-            networkRowField(
-              'mapping-local',
-              'networkMappingLocal',
-              index + 1,
-              mapping.local,
-              '/home/yinhf/work/dsh-lab',
-              invalid,
-              (next) => updateMapping(index, { local: next }),
-            ),
-            networkRowField(
-              'mapping-remote',
-              'networkMappingRemote',
-              index + 1,
-              mapping.remote,
-              '/Users/yinhf/work/dsh-lab',
-              invalid,
-              (next) => updateMapping(index, { remote: next }),
-            ),
-            h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                disabled: networkInputDisabled,
-                'data-dev-kit-network-remove-mapping': index,
-                onClick: () => removeMapping(index),
-              },
-              t('networkMappingRemove'),
-            ),
-            invalid ? h('small', { className: css.settingsRowError }, t('networkMappingRowInvalid')) : null,
-          )
-        }),
-      ),
-      h(
-        'div',
-        { className: css.networkRowActions },
-        h(
-          Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            disabled: networkInputDisabled,
-            'data-dev-kit-network-add-mapping': '',
-            onClick: addMapping,
-          },
-          t('networkMappingAdd'),
-        ),
-        userCarries(SETTINGS_PATHS.networkMappings)
-          ? h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                disabled: networkInputDisabled,
-                onClick: () => clearFields(['networkMappings']),
-              },
-              t('fieldReset'),
-            )
-          : null,
-      ),
-      errors.networkMappings
-        ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkMappings))
-        : null,
     )
   return h(
     'section',
@@ -2048,7 +1934,6 @@ export function DevKitSettings({
             !value.networkEnabled,
           ),
           networkPeersEditor(),
-          networkMappingsEditor(),
         ]),
         group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
           check('sessionOrganization', 'moduleEnabled'),
