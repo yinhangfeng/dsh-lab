@@ -2,15 +2,17 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-storage'
 import { admissionFor } from '../admission.js'
-import { NetworkService } from './service.js'
+import { NetworkError, NetworkService } from './service.js'
 import { NetworkStore } from './store.js'
 import { NetworkExecBridge, type NativeExecBridgeDeps } from './native-exec.js'
+import { WorkspaceShareStore } from './workspace-shares.js'
 import {
   networkDirectoryRoute,
   networkForkRoute,
   networkHealthRoute,
   networkRpcRoute,
   networkStateRoute,
+  networkWorkspacesRoute,
 } from './routes.js'
 import {
   NETWORK_DIRECTORY_ROUTE,
@@ -18,11 +20,13 @@ import {
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
+  NETWORK_WORKSPACES_ROUTE,
   type NetworkConfig,
 } from './types.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
+export const NETWORK_STATE_TOOL = 'dev_kit_network_state'
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
 
 export interface NetworkIntegrationOptions {
@@ -34,14 +38,16 @@ export interface NetworkIntegrationOptions {
 
 /**
  * Mount the LAN node network: Session node selection, attribution and peer probes.
- * Disabled configuration touches neither storage nor routes. Enabling opens the owned
- * KV, mounts routes/tool/timer, and disabling drains all of them before closing it.
+ * Node-network routes/tool/timer open only while enabled. The workspace-sharing settings
+ * route is always owner-available, but its KV store opens lazily on first use.
  * Tool-call execution proxy and cross-node fork build on this layer.
  */
 export async function integrateNetwork(ctx: Context, options: NetworkIntegrationOptions): Promise<() => Promise<void>> {
   const connection = admissionFor(ctx)
   let store: NetworkStore | undefined
   let service: NetworkService | undefined
+  let workspaceShares: WorkspaceShareStore | undefined
+  let releaseWorkspaceShares: (() => void) | undefined
   let execBridge: NetworkExecBridge | undefined
   let release: (() => Promise<void>) | undefined
   let starting: Promise<void> | undefined
@@ -49,6 +55,70 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
   let generation = 0
 
   const enabled = (): boolean => options.readConfig()?.enabled === true
+
+  const workspaceExists = (workspaceId: string): boolean => {
+    try {
+      const holder = ctx as unknown as {
+        get?: (name: string) => unknown
+        workspaceRegistry?: unknown
+      }
+      const candidate =
+        (typeof holder.get === 'function' ? holder.get('workspaceRegistry') : undefined) ?? holder.workspaceRegistry
+      const registry = candidate as { list?: () => readonly { id: string }[] } | undefined
+      return registry?.list?.().some((workspace) => workspace.id === workspaceId) === true
+    } catch {
+      return false
+    }
+  }
+
+  // Workspace sharing is a workspace setting, independent from whether the node
+  // network switch is currently enabled; persist it and serve its owner route always.
+  const openWorkspaceShares = async (): Promise<void> => {
+    if (workspaceShares !== undefined) return
+    let backend: ReturnType<typeof ctx.storage.backend.get> | undefined
+    try {
+      backend = ctx.storage?.backend?.get(options.storageBackend)
+    } catch {
+      return
+    }
+    if (!backend?.kv) return
+    const unit = await backend.kv.open({
+      name: 'dev_kit_network_workspaces',
+      version: 1,
+      tables: ['shares'],
+      hasGlobal: false,
+      layout: 'per-record',
+    })
+    const next = new WorkspaceShareStore(unit)
+    try {
+      await next.load()
+    } catch (error) {
+      await unit.close().catch(() => undefined)
+      throw error
+    }
+    if (disposed) {
+      await next.close()
+      return
+    }
+    workspaceShares = next
+  }
+
+  if (ctx.webServer && typeof ctx.webServer.register === 'function') {
+    releaseWorkspaceShares = ctx.webServer.register({
+      kind: 'exact',
+      path: NETWORK_WORKSPACES_ROUTE,
+      auth: 'anonymous',
+      handler: networkWorkspacesRoute(connection, {
+        store: async () => {
+          await openWorkspaceShares()
+          if (workspaceShares === undefined) throw new NetworkError('unavailable')
+          return workspaceShares
+        },
+        service: () => service,
+        workspaceExists,
+      }),
+    })
+  }
 
   const unmount = async (): Promise<void> => {
     const current = release
@@ -103,11 +173,36 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         }),
         ctx.tools.register(
           defineTool({
-            name: SWITCH_MACHINE_TOOL,
+            name: NETWORK_STATE_TOOL,
+            host: 'independent',
             description:
-              'Switch this Session to another associated DSH node. Only available while the user has selected automatic node mode; fixed mode rejects the call. Subsequent steps then use the target node, while earlier steps and history stay on their original nodes.',
+              'Read this Session node network state: current mode, active node, local node, shared workspace id, associated nodes with self-reported ids/names/online status, and their resolved workspace path when the same shared workspace id is present. Use this before switch_machine or fork_session to discover node ids and whether a shared workspace match exists.',
+            parameters: {},
+            output: {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  summary: { type: 'string', required: true, description: 'JSON network state snapshot.' },
+                },
+              },
+              render: (_args, value) => [{ type: 'text', text: value.summary }],
+            },
+            execute: async (_args, exec) => {
+              const sessionId = exec.agent?.session?.id
+              if (sessionId === undefined) throw new Error('dev_kit_network_state requires an active Session')
+              return { summary: JSON.stringify(active.view(String(sessionId)), null, 2) }
+            },
+          }),
+        ),
+        ctx.tools.register(
+          defineTool({
+            name: SWITCH_MACHINE_TOOL,
+            host: 'independent',
+            description:
+              'Switch this Session to another associated DSH node. Only available while the user has selected automatic node mode; fixed mode rejects the call. Call dev_kit_network_state first to discover self-reported node ids and whether the current workspace is shared with the target. Subsequent steps then use the target node, while earlier steps and history stay on their original nodes.',
             parameters: {
-              node: { type: 'string', required: true, description: 'Configured node id to switch to.' },
+              node: { type: 'string', required: true, description: 'Self-reported target node id to switch to.' },
             },
             output: {
               schema: {
@@ -128,8 +223,9 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         ctx.tools.register(
           defineTool({
             name: FORK_SESSION_TOOL,
+            host: 'independent',
             description:
-              'Fork this Session to an associated DSH node at the latest completed turn (or an explicit event boundary). Requires an explicit workspace mapping to the target node and creates a new Session on that node using DSH native seeded-fork semantics.',
+              'Fork this Session to an associated DSH node at the latest completed turn (or an explicit event boundary). Requires the current workspace to be shared with the same shared id on the target node, and creates a new Session there using DSH native seeded-fork semantics.',
             parameters: {
               node: { type: 'string', required: true, description: 'Associated target node id.' },
               atSeq: { type: 'number', description: 'Optional inclusive source event seq.' },
@@ -196,6 +292,11 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
     if (starting !== undefined) return starting
     const expected = generation
     starting = (async () => {
+      await openWorkspaceShares().catch((error) => {
+        ctx.logger?.warn?.(
+          `dev-kit: workspace share store unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
       const backend = ctx.storage.backend.get(options.storageBackend)
       if (!backend.kv) return
       const unit = await backend.kv.open({
@@ -217,7 +318,11 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         return
       }
       store = nextStore
-      service = new NetworkService(ctx, { readConfig: options.readConfig, store: nextStore })
+      service = new NetworkService(ctx, {
+        readConfig: options.readConfig,
+        store: nextStore,
+        workspaceShares,
+      })
       mount()
     })().finally(() => {
       starting = undefined
@@ -248,5 +353,10 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
     disposed = true
     stopVolatile()
     await stop()
+    releaseWorkspaceShares?.()
+    releaseWorkspaceShares = undefined
+    const shares = workspaceShares
+    workspaceShares = undefined
+    await shares?.close()
   }
 }

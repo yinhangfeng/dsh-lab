@@ -9,7 +9,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
 import { DEFAULT_EXEC_PORT } from './types.js'
 import type { NetworkService } from './service.js'
-import type { NetworkPeerConfig } from './types.js'
 
 const AUTH_MAGIC = 'dev-kit-exec-host/1'
 const MAX_AUTH_LINE = 16 * 1024
@@ -304,7 +303,7 @@ async function connectChannel(
   }
 }
 
-function peerHost(peer: NetworkPeerConfig): string {
+function peerHost(peer: { url: string }): string {
   let host = new URL(peer.url).hostname
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
   return host
@@ -430,7 +429,7 @@ export class NetworkExecBridge {
         )
       }
     }
-    const peerList = typeof this.service.peerList === 'function' ? this.service.peerList() : config.peers
+    const peerList = typeof this.service.execPeers === 'function' ? this.service.execPeers() : []
     const wanted = new Map(peerList.map((peer) => [peer.id, peer]))
     for (const [id, registration] of this.registrations) {
       if (!wanted.has(id)) {
@@ -483,16 +482,18 @@ export class NetworkExecBridge {
 }
 
 /**
- * Copy a tool definition and bind every host-capable call to the Session's selected
- * network node. This mirrors DSH's own switch style without recording host changes in
- * the session log, so existing worktree Sessions keep working.
+ * Copy a host-bound tool definition and bind every host-capable call to the Session's
+ * selected network node. This mirrors DSH's own switch style without recording host
+ * changes in the session log, so existing worktree Sessions keep working. Tools that
+ * are not declared `host: 'bound'` stay local: `explicit`, `independent` and
+ * local-only control tools (such as `switch_machine`) must never be routed to a peer.
  */
 export function createNetworkHostRegistry(
   service: Pick<NetworkService, 'sessionState' | 'localNodeId' | 'workspaceFor'>,
 ): ToolRegistry {
   const offered = new WeakMap<ToolDefinition, ToolDefinition>()
   const offer = (definition: ToolDefinition): ToolDefinition => {
-    if (definition.host === 'explicit' || definition.host === 'independent') return definition
+    if (definition.host !== 'bound') return definition
     const cached = offered.get(definition)
     if (cached) return cached
     const resolveHost = (_args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined => {
@@ -504,9 +505,9 @@ export function createNetworkHostRegistry(
       const cwd = service.workspaceFor(id, state.activeNode)
       if (cwd === null) {
         const error = new Error(
-          `No workspace mapping is configured for node "${state.activeNode}". Configure network.mappings before running workspace tools there.`,
+          `No shared workspace matches the current Session on node "${state.activeNode}". Enable workspace sharing with the same shared id on both nodes before running workspace tools there.`,
         ) as Error & { code?: string }
-        error.code = 'workspace-mapping-missing'
+        error.code = 'workspace-share-missing'
         throw error
       }
       return { id: state.activeNode as ToolHostTarget['id'], cwd }

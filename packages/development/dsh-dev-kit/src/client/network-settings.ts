@@ -9,15 +9,7 @@ import { DEFAULT_EXEC_PORT, type NetworkConfig } from '../network/types.js'
 import type { LocaleKey } from './locale.ts'
 
 export interface NetworkPeerDraft {
-  id: string
-  name: string
   url: string
-}
-
-export interface NetworkMappingDraft {
-  node: string
-  local: string
-  remote: string
 }
 
 export interface NetworkSettingsValues {
@@ -29,7 +21,6 @@ export interface NetworkSettingsValues {
   networkHubUrl: string
   networkExecPort: string
   networkPeers: readonly NetworkPeerDraft[]
-  networkMappings: readonly NetworkMappingDraft[]
 }
 
 export type NetworkSettingsKey = keyof NetworkSettingsValues
@@ -43,14 +34,12 @@ export const NETWORK_SETTING_PATHS: Record<NetworkSettingsKey, string[]> = {
   networkHubUrl: ['network', 'hubUrl'],
   networkExecPort: ['network', 'execPort'],
   networkPeers: ['network', 'peers'],
-  networkMappings: ['network', 'mappings'],
 }
 
 export const NETWORK_NUMERIC_KEYS: ReadonlySet<NetworkSettingsKey> = new Set(['networkExecPort'])
 
 const NETWORK_KEYS: ReadonlySet<string> = new Set(Object.keys(NETWORK_SETTING_PATHS))
 const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
-const MAX_PATH = 4096
 const MAX_NAME = 128
 const MAX_TOKEN = 512
 
@@ -68,56 +57,39 @@ export function networkSettingsValues(config: NetworkConfig | undefined): Networ
     networkAdvertiseUrl: config?.advertiseUrl ?? '',
     networkHubUrl: config?.hubUrl ?? '',
     networkExecPort: String(port),
-    networkPeers: (config?.peers ?? []).map((peer) => ({ id: peer.id, name: peer.name, url: peer.url })),
-    networkMappings: (config?.mappings ?? []).map((mapping) => ({
-      node: mapping.node,
-      local: mapping.local,
-      remote: mapping.remote,
-    })),
+    networkPeers: (config?.peers ?? []).map((peer) => ({ url: peer.url })),
   }
 }
 
 /** Accept only a bare http(s) origin, matching the Host's normalizeBaseUrl. */
 export function validNetworkBaseUrl(value: string): boolean {
-  const raw = value.trim()
-  if (raw === '' || raw.length > 2048) return false
-  try {
-    const url = new URL(raw)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-    if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return false
-    if (url.pathname !== '/' && url.pathname !== '') return false
-    return url.hostname !== ''
-  } catch {
-    return false
-  }
+  return canonicalNetworkUrl(value) !== undefined
 }
 
-/** Absolute POSIX/Windows path grammar mirrored from the Host normalizer. */
-export function validNetworkWorkspacePath(value: string): boolean {
+/** Normalized origin used for duplicate detection; undefined when invalid. */
+export function canonicalNetworkUrl(value: string): string | undefined {
   const raw = value.trim()
-  if (raw === '' || raw.length > MAX_PATH || raw.includes('\0')) return false
-  return raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\')
+  if (raw === '' || raw.length > 2048) return undefined
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+    if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
+    if (url.pathname !== '/' && url.pathname !== '') return undefined
+    if (url.hostname === '') return undefined
+    return url.origin
+  } catch {
+    return undefined
+  }
 }
 
 export function networkPeerRowValid(
   peer: NetworkPeerDraft,
-  nodeId: string,
   peers: readonly NetworkPeerDraft[],
   index: number,
 ): boolean {
-  const id = peer.id.trim()
-  if (!NODE_ID.test(id) || id === nodeId.trim()) return false
-  if (peer.name.trim().length > MAX_NAME) return false
-  if (!validNetworkBaseUrl(peer.url)) return false
-  return peers.findIndex((candidate) => candidate.id.trim() === id) === index
-}
-
-export function networkMappingRowValid(mapping: NetworkMappingDraft): boolean {
-  return (
-    NODE_ID.test(mapping.node.trim()) &&
-    validNetworkWorkspacePath(mapping.local) &&
-    validNetworkWorkspacePath(mapping.remote)
-  )
+  const origin = canonicalNetworkUrl(peer.url)
+  if (origin === undefined) return false
+  return peers.findIndex((candidate) => canonicalNetworkUrl(candidate.url) === origin) === index
 }
 
 /** Serialize one edited network leaf for the Host path op. */
@@ -127,16 +99,7 @@ export function networkSettingValue(
 ): boolean | number | string | Array<Record<string, string>> {
   if (key === 'networkPeers') {
     return (value as readonly NetworkPeerDraft[]).map((peer) => ({
-      id: peer.id.trim(),
-      name: peer.name.trim(),
       url: peer.url.trim(),
-    }))
-  }
-  if (key === 'networkMappings') {
-    return (value as readonly NetworkMappingDraft[]).map((mapping) => ({
-      node: mapping.node.trim(),
-      local: mapping.local.trim(),
-      remote: mapping.remote.trim(),
     }))
   }
   if (key === 'networkExecPort') return Number(value)
@@ -151,8 +114,7 @@ export function networkSettingsErrors(
   const errors: Partial<Record<NetworkSettingsKey, LocaleKey>> = {}
   const nodeId = value.networkNodeId.trim()
   if (edited.has('networkNodeId')) {
-    if (!NODE_ID.test(nodeId) || value.networkPeers.some((peer) => peer.id.trim() === nodeId))
-      errors.networkNodeId = 'invalidNetworkNodeId'
+    if (!NODE_ID.test(nodeId)) errors.networkNodeId = 'invalidNetworkNodeId'
   }
   if (edited.has('networkDisplayName') && value.networkDisplayName.trim().length > MAX_NAME)
     errors.networkDisplayName = 'invalidNetworkDisplayName'
@@ -173,11 +135,8 @@ export function networkSettingsErrors(
     if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) errors.networkExecPort = 'invalidNetworkPort'
   }
   if (edited.has('networkPeers')) {
-    if (!value.networkPeers.every((peer, index, peers) => networkPeerRowValid(peer, nodeId, peers, index)))
+    if (!value.networkPeers.every((peer, index, peers) => networkPeerRowValid(peer, peers, index)))
       errors.networkPeers = 'invalidNetworkPeers'
-  }
-  if (edited.has('networkMappings')) {
-    if (!value.networkMappings.every(networkMappingRowValid)) errors.networkMappings = 'invalidNetworkMappings'
   }
   return errors
 }
