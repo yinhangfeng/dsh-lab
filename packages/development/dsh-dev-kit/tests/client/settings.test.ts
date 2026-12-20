@@ -73,6 +73,7 @@ describe('one DevKit settings home', () => {
     ).toEqual([
       'directory-menu',
       'code-server',
+      'network',
       'session-organization',
       'quick-commands',
       'session-docs',
@@ -91,6 +92,7 @@ describe('one DevKit settings home', () => {
     for (const group of [
       'directory-menu',
       'code-server',
+      'network',
       'session-organization',
       'quick-commands',
       'session-docs',

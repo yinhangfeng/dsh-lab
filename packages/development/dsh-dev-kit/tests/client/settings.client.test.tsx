@@ -56,6 +56,7 @@ type Config = {
   showTerminalAction: boolean
   showCodeServerAction: boolean
   codeServer: { origin: string; port: number; basePath: string }
+  network?: NonNullable<ViewConfig['network']>
   idleRestart: { enabled: boolean; timing?: { kind?: string; time?: string; weekdays?: number[] } }
   gwm?: { enabled?: boolean; source?: string; globalExecutable?: string }
   rpx?: { enabled?: boolean; stateDirectory?: string }
@@ -167,6 +168,7 @@ function organizationFixture(config: Partial<Config> = {}, writable = true) {
 const MODULES: Array<[string, string]> = [
   [en.moduleTaskDirectories, en.moduleTaskDirectories],
   [en.moduleCodeServer, en.moduleCodeServer],
+  [en.moduleNetwork, en.moduleNetwork],
   [en.moduleQuickCommands, en.moduleQuickCommands],
   [en.moduleSessionDocs, en.moduleSessionDocs],
   [en.moduleOutline, en.moduleOutline],
@@ -737,6 +739,109 @@ describe('Session organization model policy in unified Settings', () => {
   })
 })
 
+describe('node network settings', () => {
+  it('maps defaults and structured rows from the Host config', () => {
+    expect(settingsValues(undefined, undefined)).toMatchObject({
+      networkEnabled: false,
+      networkNodeId: 'local',
+      networkDisplayName: '',
+      networkToken: '',
+      networkAdvertiseUrl: '',
+      networkHubUrl: '',
+      networkExecPort: '39871',
+      networkPeers: [],
+      networkMappings: [],
+    })
+    expect(
+      settingsValues(
+        {
+          network: {
+            enabled: true,
+            nodeId: 'win11',
+            displayName: 'Win11 WSL',
+            token: 'secret',
+            advertiseUrl: 'http://192.168.1.20:3080',
+            hubUrl: '',
+            execPort: 39872,
+            peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
+            mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+          },
+        },
+        undefined,
+      ),
+    ).toMatchObject({
+      networkEnabled: true,
+      networkNodeId: 'win11',
+      networkExecPort: '39872',
+      networkPeers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
+      networkMappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+    })
+  })
+  it('serializes trimmed network scalars and complete row arrays', () => {
+    expect(
+      settingsOperations({
+        networkEnabled: true,
+        networkNodeId: ' win11 ',
+        networkToken: ' secret ',
+        networkExecPort: '39872',
+        networkPeers: [{ id: ' mac ', name: ' MacBook ', url: ' http://192.168.1.3:3080 ' }],
+        networkMappings: [{ node: ' mac ', local: ' /home/yinhf/work ', remote: ' /Users/yinhf/work ' }],
+      }),
+    ).toEqual([
+      { op: 'set', path: ['network', 'enabled'], value: true },
+      { op: 'set', path: ['network', 'nodeId'], value: 'win11' },
+      { op: 'set', path: ['network', 'token'], value: 'secret' },
+      { op: 'set', path: ['network', 'execPort'], value: 39872 },
+      {
+        op: 'set',
+        path: ['network', 'peers'],
+        value: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
+      },
+      {
+        op: 'set',
+        path: ['network', 'mappings'],
+        value: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+      },
+    ])
+    expect(settingsOperations({}, new Set(['networkPeers']))).toEqual([{ op: 'unset', path: ['network', 'peers'] }])
+    expect(settingsOperations({ networkPeers: [] })).toEqual([{ op: 'set', path: ['network', 'peers'], value: [] }])
+  })
+  it('validates only edited network leaves and rejects self or duplicate peers', () => {
+    const values = settingsValues(undefined, undefined)
+    expect(settingsErrors({ ...values, networkEnabled: true }, new Set(['networkEnabled']))).toEqual({
+      networkToken: 'invalidNetworkToken',
+    })
+    const invalid = {
+      ...values,
+      networkEnabled: true,
+      networkToken: 'secret',
+      networkNodeId: 'bad id',
+      networkAdvertiseUrl: 'http://192.168.1.20:3080/path',
+      networkExecPort: '70000',
+      networkPeers: [
+        { id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' },
+        { id: 'mac', name: '', url: 'ftp://192.168.1.4:3080' },
+      ],
+      networkMappings: [{ node: 'mac', local: 'relative/path', remote: '/Users/yinhf/work' }],
+    }
+    expect(
+      settingsErrors(
+        invalid,
+        new Set(['networkNodeId', 'networkAdvertiseUrl', 'networkExecPort', 'networkPeers', 'networkMappings']),
+      ),
+    ).toEqual({
+      networkNodeId: 'invalidNetworkNodeId',
+      networkAdvertiseUrl: 'invalidNetworkUrl',
+      networkExecPort: 'invalidNetworkPort',
+      networkPeers: 'invalidNetworkPeers',
+      networkMappings: 'invalidNetworkMappings',
+    })
+    // Disabling or touching another module must not reject pre-existing invalid rows.
+    expect(settingsErrors(invalid, new Set(['networkEnabled']))).toEqual({})
+    expect(settingsErrors(invalid, new Set(['outline']))).toEqual({})
+  })
+})
+
 describe('typed DevKit unified settings source DOM', () => {
   it('gives every feature module one group with its own enable switch', () => {
     const f = fixture()
@@ -746,6 +851,7 @@ describe('typed DevKit unified settings source DOM', () => {
       [
         'directory-menu',
         'code-server',
+        'network',
         'session-organization',
         'quick-commands',
         'session-docs',
@@ -771,6 +877,7 @@ describe('typed DevKit unified settings source DOM', () => {
       // width memory is off because it overrides a shell layout value.
       expect(box(section, en.moduleEnabled).checked).toBe(
         group !== en.idleSettings &&
+          group !== en.moduleNetwork &&
           group !== en.sidebarDefaultSettings &&
           group !== en.moduleSessionOrganization &&
           group !== en.sidebarWidthSettings,
@@ -1417,5 +1524,125 @@ describe('DevKit settings group disclosure in nested sub-blocks', () => {
     // The sub-block's field is not a direct child, so the group must still see its error.
     expect(collapsedRegion(en.idleSettings).getAttribute('data-dev-kit-group-open')).toBe('true')
     expect(within(collapsedRegion(en.idleSettings)).getByRole('textbox', { name: en.idleGrace })).toBeTruthy()
+  })
+})
+
+describe('node network settings DOM', () => {
+  const networkConfig = (
+    overrides: Partial<NonNullable<ViewConfig['network']>> = {},
+  ): NonNullable<ViewConfig['network']> => ({
+    enabled: false,
+    nodeId: 'win11',
+    displayName: 'Win11 WSL',
+    token: '',
+    advertiseUrl: '',
+    hubUrl: '',
+    execPort: 39871,
+    peers: [],
+    mappings: [],
+    ...overrides,
+  })
+  it('adds nodes and mappings, blocks an invalid draft, and saves only edited network leaves', async () => {
+    const f = fixture()
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(within(section).getAllByRole('checkbox')[0]).toBe(box(section, en.moduleEnabled))
+    expect(field(section, en.networkNodeId).disabled).toBe(true)
+    fireEvent.click(box(section, en.moduleEnabled))
+    expect(field(section, en.networkNodeId).disabled).toBe(false)
+    // Enabling without a token is refused before saving.
+    expect(screen.getByText(en.invalidNetworkToken)).not.toBeNull()
+    expect(save().disabled).toBe(true)
+    fireEvent.change(field(section, en.networkToken), { target: { value: ' secret ' } })
+    fireEvent.change(field(section, en.networkExecPort), { target: { value: '39872' } })
+
+    fireEvent.click(within(section).getByRole('button', { name: en.networkPeerAdd }))
+    const peer = section.querySelector('[data-dev-kit-network-peer="0"]') as HTMLElement
+    expect(peer.getAttribute('data-invalid')).toBe('true')
+    expect(save().disabled).toBe(true)
+    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerId} 1` }), {
+      target: { value: ' mac ' },
+    })
+    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerName} 1` }), {
+      target: { value: ' MacBook Pro ' },
+    })
+    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` }), {
+      target: { value: ' http://192.168.1.3:3080 ' },
+    })
+    expect(peer.getAttribute('data-invalid')).toBeNull()
+
+    fireEvent.click(within(section).getByRole('button', { name: en.networkMappingAdd }))
+    const mapping = section.querySelector('[data-dev-kit-network-mapping="0"]') as HTMLElement
+    expect(mapping.getAttribute('data-invalid')).toBe('true')
+    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingNode} 1` }), {
+      target: { value: 'mac' },
+    })
+    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingLocal} 1` }), {
+      target: { value: '/home/yinhf/work/dsh-lab' },
+    })
+    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingRemote} 1` }), {
+      target: { value: '/Users/yinhf/work/dsh-lab' },
+    })
+    expect(mapping.getAttribute('data-invalid')).toBeNull()
+    expect(save().disabled).toBe(false)
+    fireEvent.click(save())
+    await waitFor(() =>
+      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
+        [
+          { op: 'set', path: ['network', 'enabled'], value: true },
+          { op: 'set', path: ['network', 'token'], value: 'secret' },
+          { op: 'set', path: ['network', 'execPort'], value: 39872 },
+          {
+            op: 'set',
+            path: ['network', 'peers'],
+            value: [{ id: 'mac', name: 'MacBook Pro', url: 'http://192.168.1.3:3080' }],
+          },
+          {
+            op: 'set',
+            path: ['network', 'mappings'],
+            value: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/work/dsh-lab' }],
+          },
+        ],
+        7,
+      ),
+    )
+  })
+  it('removes rows and resets overridden arrays to inherited config', async () => {
+    const f = fixture()
+    f.replace({
+      user: {
+        network: {
+          peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
+          mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+        },
+      },
+      base: { network: networkConfig({ peers: [], mappings: [] }) },
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({
+          enabled: true,
+          token: 'secret',
+          peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
+          mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+        }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    fireEvent.click(within(section).getAllByRole('button', { name: en.networkPeerRemove })[0]!)
+    fireEvent.click(within(section).getAllByRole('button', { name: en.networkMappingRemove })[0]!)
+    expect(section.querySelector('[data-dev-kit-network-peer="0"]')).toBeNull()
+    expect(section.querySelector('[data-dev-kit-network-mapping="0"]')).toBeNull()
+    fireEvent.click(save())
+    await waitFor(() =>
+      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
+        [
+          { op: 'set', path: ['network', 'peers'], value: [] },
+          { op: 'set', path: ['network', 'mappings'], value: [] },
+        ],
+        7,
+      ),
+    )
   })
 })

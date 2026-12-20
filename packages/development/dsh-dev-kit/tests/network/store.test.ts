@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest'
+import { NetworkStore, NETWORK_STORE_LIMITS } from '../../src/network/store.js'
+
+function unit(seed?: { sessions?: unknown; calls?: unknown }) {
+  const records = new Map<string, unknown>()
+  if (seed?.sessions !== undefined) records.set('sessions', seed.sessions)
+  if (seed?.calls !== undefined) records.set('calls', seed.calls)
+  return {
+    records,
+    loadAll: async () => {
+      const tables: Record<string, Record<string, unknown>> = { sessions: {}, calls: {} }
+      if (seed?.sessions !== undefined) tables.sessions!.sessions = seed.sessions
+      if (seed?.calls !== undefined) tables.calls!.calls = seed.calls
+      return { tables }
+    },
+    putRecord: vi.fn(async (table: string, key: string, value: unknown) => {
+      records.set(`${table}:${key}`, structuredClone(value))
+    }),
+    close: vi.fn(async () => {}),
+  }
+}
+
+function attribution(callId: string, sessionId: string, at = 1) {
+  return { callId, sessionId, nodeId: 'win11', toolName: 'bash', cwd: '/work', at }
+}
+
+describe('NetworkStore', () => {
+  it('round-trips Session selection and call attribution', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.getSession('s1')).toBeUndefined()
+
+    await store.setSession('s1', { mode: 'auto', activeNode: 'mac', updatedAt: 10 })
+    await store.recordCall(attribution('c1', 's1', 11))
+    await store.recordCall(attribution('c2', 's1', 12))
+    await store.recordCall(attribution('c3', 's2', 13))
+
+    expect(store.getSession('s1')).toEqual({ mode: 'auto', activeNode: 'mac', updatedAt: 10 })
+    expect(store.listCalls('s1').map((call) => call.callId)).toEqual(['c1', 'c2'])
+    expect(store.listCalls('s2').map((call) => call.callId)).toEqual(['c3'])
+
+    const reloaded = new NetworkStore(
+      unit({
+        sessions: u.records.get('sessions:sessions'),
+        calls: u.records.get('calls:calls'),
+      }) as never,
+    )
+    await reloaded.load()
+    expect(reloaded.getSession('s1')).toEqual({ mode: 'auto', activeNode: 'mac', updatedAt: 10 })
+    expect(reloaded.listCalls('s1')).toHaveLength(2)
+  })
+
+  it('serializes concurrent writes so later operations see earlier ones', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    await Promise.all([
+      store.setSession('s1', { mode: 'fixed', activeNode: 'win11', updatedAt: 1 }),
+      store.setSession('s2', { mode: 'auto', activeNode: 'mac', updatedAt: 2 }),
+      store.recordCall(attribution('c1', 's1', 3)),
+    ])
+    expect(store.getSession('s1')?.activeNode).toBe('win11')
+    expect(store.getSession('s2')?.mode).toBe('auto')
+    expect(store.listCalls('s1')).toHaveLength(1)
+  })
+
+  it('does not overwrite an attribution when the same call id is recorded twice', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    await store.recordCall({ ...attribution('c1', 's1', 1), nodeId: 'win11' })
+    const stored = await store.recordCall({ ...attribution('c1', 's1', 2), nodeId: 'mac' })
+    expect(stored.nodeId).toBe('win11')
+    expect(store.listCalls('s1')).toEqual([{ ...attribution('c1', 's1', 1), nodeId: 'win11' }])
+    expect(u.putRecord).toHaveBeenCalledTimes(1)
+  })
+
+  it('prunes the oldest attributions for one Session without touching another', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    for (let index = 0; index <= NETWORK_STORE_LIMITS.callsPerSession; index += 1) {
+      await store.recordCall(attribution(`c${index}`, 's1', index))
+    }
+    await store.recordCall(attribution('other', 's2', 1))
+    const calls = store.listCalls('s1')
+    expect(calls).toHaveLength(NETWORK_STORE_LIMITS.callsPerSession)
+    expect(calls[0]!.callId).toBe('c1')
+    expect(store.listCalls('s2').map((call) => call.callId)).toEqual(['other'])
+  })
+
+  it('rejects malformed persisted state instead of booting with partial data', async () => {
+    const store = new NetworkStore(
+      unit({
+        sessions: { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
+      }) as never,
+    )
+    await expect(store.load()).rejects.toThrow('Invalid Dev Kit network sessions')
+  })
+})
