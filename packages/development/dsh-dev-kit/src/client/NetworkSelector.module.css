@@ -1,0 +1,161 @@
+.wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trigger.trigger {
+  max-width: min(280px, 32vw);
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-secondary);
+}
+
+.dot[data-status='self'],
+.dot[data-status='online'] {
+  background: var(--dsw-alias-status-success, #30a46c);
+}
+
+.dot[data-status='offline'] {
+  background: var(--dsw-alias-status-danger, #e5484d);
+}
+
+.dot[data-status='unconfigured'] {
+  background: var(--dsw-alias-status-warning, #f5a623);
+}
+
+.note,
+.notice {
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.notice {
+  color: var(--dsw-alias-status-danger, #e5484d);
+}
+
+.callNode {
+  flex: none;
+  align-self: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  white-space: nowrap;
+}
+
+.callNode[data-local='false'] {
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 12%, transparent);
+}
+
+.forkDialog {
+  min-width: min(460px, 90vw);
+  max-width: 560px;
+}
+
+.forkBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.forkBody h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.forkDescription {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.forkTargets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.forkTarget {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.forkTarget[aria-pressed='true'] {
+  border-color: var(--dsw-alias-brand-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 8%, transparent);
+}
+
+.forkTargetText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.forkTargetName {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.forkTargetPath {
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.forkActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.forkSuccess {
+  margin: 0;
+  color: var(--dsw-alias-status-success, #30a46c);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.forkError {
+  margin: 0;
+  color: var(--dsw-alias-status-danger, #e5484d);
+  font-size: 13px;
+  line-height: 19px;
+}

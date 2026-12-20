@@ -128,6 +128,7 @@ import {
   safeCodeLink,
   shortcutActions,
 } from './header-menu.tsx'
+import { NetworkSelector } from './network-selector.tsx'
 
 const LIMITS = CLIENT_LIMITS
 
@@ -414,6 +415,12 @@ export function createClientPlugin() {
             }),
           })
         },
+      ),
+    )
+    ctx.slots.inject('conversation.session.header.utilities', () =>
+      ctx.slots.register(
+        { name: 'conversation.session.header.utilities', id: 'dev-kit:network-selector', order: 10, locale: NS },
+        (props) => h(NetworkSelector, { sessionId: props.sessionId, t }),
       ),
     )
     ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>

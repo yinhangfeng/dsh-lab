@@ -1,0 +1,274 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+import type { RequestAdmission } from '../admission.js'
+import type { NetworkService } from './service.js'
+import { NetworkError } from './service.js'
+import {
+  NETWORK_DIRECTORY_ROUTE,
+  NETWORK_FORK_ROUTE,
+  NETWORK_HEALTH_ROUTE,
+  NETWORK_RPC_ROUTE,
+  NETWORK_STATE_ROUTE,
+  type NetworkRpcResponse,
+  type NetworkStateResponse,
+} from './types.js'
+
+const BODY_BYTES = 64 * 1024
+const RPC_BODY_BYTES = 32 * 1024 * 1024
+const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
+const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
+
+function json(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+  response.end(JSON.stringify(value))
+}
+
+function headers(response: ServerResponse): void {
+  response.setHeader('Cache-Control', 'no-store')
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+}
+
+function ownerAdmitted(connection: RequestAdmission, request: IncomingMessage): boolean {
+  return !('rejection' in connection.admit(request))
+}
+
+function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
+  if (expected === '') return false
+  const value = Array.isArray(header) ? header[0] : header
+  if (typeof value !== 'string' || !value.startsWith('Bearer ')) return false
+  const supplied = Buffer.from(value.slice('Bearer '.length))
+  const actual = Buffer.from(expected)
+  return supplied.length === actual.length && timingSafeEqual(supplied, actual)
+}
+
+/** An owner browser session or a peer presenting the shared LAN token may call. */
+function peerAdmitted(connection: RequestAdmission, request: IncomingMessage, token: string): boolean {
+  if (ownerAdmitted(connection, request)) return true
+  return tokenMatches(request.headers.authorization, token)
+}
+
+async function readJson(
+  request: IncomingMessage,
+  signal: AbortSignal,
+  limit = BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const declared = request.headers['content-length']
+  if (declared !== undefined && (!/^\d+$/.test(String(declared)) || Number(declared) > limit)) {
+    throw new NetworkError('invalid-request')
+  }
+  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') {
+    throw new NetworkError('invalid-request')
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  const abort = () => request.destroy(new NetworkError('unavailable'))
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    if (signal.aborted) throw new NetworkError('unavailable')
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      total += bytes.length
+      if (total > limit) throw new NetworkError('invalid-request')
+      chunks.push(bytes)
+    }
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
+    return value as Record<string, unknown>
+  } catch {
+    throw new NetworkError('invalid-request')
+  }
+}
+
+function sessionIdOf(value: unknown): string {
+  if (typeof value !== 'string' || !SESSION_ID.test(value)) throw new NetworkError('invalid-request')
+  return value
+}
+
+function nodeIdOf(value: unknown): string {
+  if (typeof value !== 'string' || !NODE_ID.test(value)) throw new NetworkError('invalid-request')
+  return value
+}
+
+function stateResponse(service: NetworkService, sessionId: string): NetworkStateResponse {
+  return { ...service.view(sessionId), calls: service.attribution(sessionId) }
+}
+
+function failureStatus(error: unknown): number {
+  if (!(error instanceof NetworkError)) return 503
+  if (error.code === 'invalid-request') return 400
+  if (error.code === 'unavailable') return 503
+  if (error.code === 'disabled') return 409
+  return 409
+}
+
+/**
+ * Owner-only Session state route plus peer-authenticated health and RPC routes.
+ * The owner browser never needs the peer token. Peer requests must present it exactly.
+ */
+export function networkStateRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'GET, POST' })
+      response.end()
+      return
+    }
+    const controller = new AbortController()
+    try {
+      if (request.method === 'GET') {
+        const url = new URL(request.url ?? '', 'http://route.invalid')
+        const ids = url.searchParams.getAll('sessionId')
+        if (ids.length !== 1) throw new NetworkError('invalid-request')
+        json(response, 200, stateResponse(service, sessionIdOf(ids[0])))
+        return
+      }
+      const input = await readJson(request, controller.signal)
+      const keys = Object.keys(input)
+      if (keys.some((key) => !['sessionId', 'mode', 'activeNode', 'node'].includes(key)))
+        throw new NetworkError('invalid-request')
+      const sessionId = sessionIdOf(input.sessionId)
+      const mode = input.mode
+      if (mode !== 'fixed' && mode !== 'auto') throw new NetworkError('invalid-request')
+      const rawNode = input.activeNode ?? input.node
+      const activeNode = rawNode === undefined ? undefined : nodeIdOf(rawNode)
+      const view = await service.setSelection(sessionId, { mode, ...(activeNode === undefined ? {} : { activeNode }) })
+      json(response, 200, { ...view, calls: service.attribution(sessionId) })
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+/** Peer health probe; both the owner and an associated token holder may call it. */
+export function networkHealthRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    const token = service.config.token
+    if (!peerAdmitted(connection, request, token)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' })
+      response.end()
+      return
+    }
+    const body = service.health()
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(body))
+  }
+}
+
+/** Hub directory endpoint: returns this node and the peers it knows for optional LAN discovery. */
+export function networkDirectoryRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    const token = service.config.token
+    if (!peerAdmitted(connection, request, token)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' })
+      response.end()
+      return
+    }
+    const body = service.directory()
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(body))
+  }
+}
+
+/** Peer RPC endpoint. The first slice answers ping and the tool catalog; execution lands next. */
+export function networkRpcRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    const token = service.config.token
+    if (!peerAdmitted(connection, request, token)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' })
+      response.end()
+      return
+    }
+    try {
+      const body = await readJson(request, new AbortController().signal, RPC_BODY_BYTES)
+      const method = body.method
+      let payload: NetworkRpcResponse
+      if (method === 'ping') {
+        payload = { ok: true, result: service.health() }
+      } else if (method === 'tools.catalog') {
+        payload = { ok: true, result: service.toolCatalog() }
+      } else if (method === 'tools.execute') {
+        const toolName = body.toolName
+        if (typeof toolName !== 'string' || toolName === '') throw new NetworkError('invalid-request')
+        json(response, 501, { ok: false, error: 'not-implemented' })
+        return
+      } else if (method === 'fork.import') {
+        payload = { ok: true, result: await service.importFork(body.payload) }
+      } else {
+        throw new NetworkError('invalid-request')
+      }
+      json(response, 200, payload)
+    } catch (error) {
+      json(response, failureStatus(error), {
+        ok: false,
+        error: error instanceof NetworkError ? error.code : 'unavailable',
+      })
+    }
+  }
+}
+
+/** Owner-only cross-node fork endpoint: forks this Session onto an associated peer. */
+export function networkForkRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' })
+      response.end()
+      return
+    }
+    try {
+      const body = await readJson(request, new AbortController().signal)
+      const keys = Object.keys(body)
+      if (keys.some((key) => !['sessionId', 'targetNode', 'atSeq'].includes(key)))
+        throw new NetworkError('invalid-request')
+      const sessionId = sessionIdOf(body.sessionId)
+      const targetNode = nodeIdOf(body.targetNode)
+      const atSeq = body.atSeq
+      if (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || (atSeq as number) < 0))
+        throw new NetworkError('invalid-request')
+      const result = await service.forkToNode(sessionId, targetNode, atSeq as number | undefined)
+      json(response, 200, result)
+    } catch (error) {
+      json(response, 409, { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+export const networkRoutes = [
+  NETWORK_STATE_ROUTE,
+  NETWORK_HEALTH_ROUTE,
+  NETWORK_DIRECTORY_ROUTE,
+  NETWORK_RPC_ROUTE,
+  NETWORK_FORK_ROUTE,
+] as const
