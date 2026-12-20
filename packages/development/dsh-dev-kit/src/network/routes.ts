@@ -3,20 +3,24 @@ import { timingSafeEqual } from 'node:crypto'
 import type { RequestAdmission } from '../admission.js'
 import type { NetworkService } from './service.js'
 import { NetworkError } from './service.js'
+import { normalizeSharedId } from './config.js'
+import type { WorkspaceShareStore } from './workspace-shares.js'
 import {
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
+  NETWORK_WORKSPACES_ROUTE,
   type NetworkRpcResponse,
   type NetworkStateResponse,
+  type WorkspaceSharesResponse,
 } from './types.js'
 
 const BODY_BYTES = 64 * 1024
 const RPC_BODY_BYTES = 32 * 1024 * 1024
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
-const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
+const TARGET_ID = /^[^\u0000-\u001f\u007f]{1,512}$/
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -89,7 +93,7 @@ function sessionIdOf(value: unknown): string {
 }
 
 function nodeIdOf(value: unknown): string {
-  if (typeof value !== 'string' || !NODE_ID.test(value)) throw new NetworkError('invalid-request')
+  if (typeof value !== 'string' || !TARGET_ID.test(value)) throw new NetworkError('invalid-request')
   return value
 }
 
@@ -267,8 +271,106 @@ export function networkForkRoute(connection: RequestAdmission, service: NetworkS
 
 export const networkRoutes = [
   NETWORK_STATE_ROUTE,
+  NETWORK_WORKSPACES_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_FORK_ROUTE,
 ] as const
+
+function workspaceSharesResponse(
+  service: NetworkService | undefined,
+  store: WorkspaceShareStore,
+  workspaceExists: (workspaceId: string) => boolean,
+): WorkspaceSharesResponse {
+  const workspaces = store
+    .list()
+    .filter((record) => workspaceExists(record.workspaceId))
+    .map((record) => ({
+      workspaceId: record.workspaceId,
+      sharedId: record.sharedId,
+      linkedNodes: service?.linkedNodesFor(record.sharedId) ?? [],
+    }))
+  return {
+    schemaVersion: 1,
+    networkEnabled: service?.config.enabled === true,
+    workspaces,
+  }
+}
+
+/**
+ * Owner-only workspace sharing settings. Sharing is stored per DSH Workspace.id and
+ * lives in the workspace settings dialog, not in the node-network peer configuration.
+ */
+export function networkWorkspacesRoute(
+  connection: RequestAdmission,
+  options: {
+    /** Lazily opens the share store so a disabled network does not read storage at startup. */
+    store: () => Promise<WorkspaceShareStore>
+    service: () => NetworkService | undefined
+    workspaceExists: (workspaceId: string) => boolean
+  },
+) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'GET, POST' })
+      response.end()
+      return
+    }
+    try {
+      if (request.method === 'GET') {
+        const store = await options.store()
+        const service = options.service()
+        json(response, 200, workspaceSharesResponse(service, store, options.workspaceExists))
+        return
+      }
+      const body = await readJson(request, new AbortController().signal)
+      const keys = Object.keys(body)
+      if (keys.some((key) => !['workspaceId', 'shared', 'sharedId'].includes(key)))
+        throw new NetworkError('invalid-request')
+      const workspaceId = body.workspaceId
+      if (typeof workspaceId !== 'string' || workspaceId === '' || workspaceId.length > 256)
+        throw new NetworkError('invalid-request')
+      if (!options.workspaceExists(workspaceId)) {
+        json(response, 404, { error: 'not-found' })
+        return
+      }
+      if (typeof body.shared !== 'boolean') throw new NetworkError('invalid-request')
+      const store = await options.store()
+      // Drop records left behind by deleted workspaces so they cannot reserve a shared id forever.
+      for (const record of store.list()) {
+        if (!options.workspaceExists(record.workspaceId)) await store.remove(record.workspaceId)
+      }
+      if (body.shared) {
+        const sharedId = normalizeSharedId(body.sharedId)
+        if (sharedId === undefined) {
+          json(response, 400, { error: 'invalid-shared-id' })
+          return
+        }
+        if (store.hasSharedId(sharedId, workspaceId)) {
+          json(response, 409, { error: 'shared-id-conflict' })
+          return
+        }
+        await store.set(workspaceId, sharedId)
+      } else {
+        await store.remove(workspaceId)
+      }
+      const service = options.service()
+      if (service !== undefined && typeof service.refreshHealth === 'function')
+        void service.refreshHealth().catch(() => undefined)
+      json(response, 200, workspaceSharesResponse(service, store, options.workspaceExists))
+    } catch (error) {
+      if (error instanceof NetworkError && error.code === 'invalid-request') {
+        json(response, 400, { error: 'invalid-request' })
+        return
+      }
+      json(response, 503, { error: 'unavailable' })
+    }
+  }
+}

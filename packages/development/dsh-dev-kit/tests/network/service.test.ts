@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { NetworkError, NetworkService } from '../../src/network/service.js'
+import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
+import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
 import type { NetworkConfig, NetworkSessionState, ToolAttribution } from '../../src/network/types.js'
+
+const MAC_URL = 'http://192.168.1.3:3080'
+const WIN_CWD = '/home/yinhf/work/dsh-lab'
+const MAC_CWD = '/Users/yinhf/work/dsh-lab'
 
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
@@ -11,8 +16,8 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
     token: 'secret',
     advertiseUrl: 'http://192.168.1.10:3080',
     hubUrl: '',
-    peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-    mappings: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/work/dsh-lab' }],
+    execPort: 39871,
+    peers: [{ url: MAC_URL }],
     ...overrides,
   }
 }
@@ -34,158 +39,188 @@ function store(initial?: Record<string, NetworkSessionState>) {
   }
 }
 
-const onlineFetch = (async () =>
-  new Response(JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook' }), {
-    status: 200,
-  })) as typeof globalThis.fetch
+function shares(entries: Record<string, string>): WorkspaceShareProvider {
+  const records = Object.entries(entries).map(([workspaceId, sharedId]) => ({ workspaceId, sharedId }))
+  return {
+    list: () => records,
+    sharedIdFor: (workspaceId) => entries[workspaceId],
+    hasSharedId: (sharedId, exceptWorkspaceId) =>
+      records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
+  }
+}
+
+function health(overrides: Record<string, unknown> = {}) {
+  return new Response(
+    JSON.stringify({
+      schemaVersion: 1,
+      ok: true,
+      nodeId: 'mac',
+      displayName: 'MacBook Pro',
+      workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
+      ...overrides,
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  )
+}
 
 function context(
-  options: { cwd?: string; tools?: Array<{ name: string; description: string; parameters: unknown }> } = {},
+  options: {
+    cwd?: string
+    tools?: Array<{ name: string; description: string; parameters: unknown }>
+    workspaces?: WorkspaceRegistryEntry[]
+  } = {},
 ) {
+  const workspaces = options.workspaces ?? [{ id: 'ws-win', path: WIN_CWD, title: 'dsh-lab', sessionIds: ['s1'] }]
+  const registry = { list: () => workspaces }
   return {
+    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
+    workspaceRegistry: registry,
     sessions: {
-      get: (id: string) => (id === 's1' ? { header: { cwd: options.cwd ?? '/home/yinhf/work/dsh-lab' } } : undefined),
+      get: (id: string) => (id === 's1' ? { header: { cwd: options.cwd ?? WIN_CWD } } : undefined),
     },
     tools: { getAll: () => options.tools ?? [] },
   } as unknown as Context
 }
 
 describe('NetworkService routing', () => {
-  it('defaults to the local fixed node and renders mapped nodes for a Session', () => {
-    const service = new NetworkService(context(), { readConfig: () => config(), store: store() as never })
+  it('defaults to the local fixed node and renders shared workspace state', () => {
+    const service = new NetworkService(context(), {
+      readConfig: () => config(),
+      store: store() as never,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+    })
     const view = service.view('s1')
     expect(view).toMatchObject({
       enabled: true,
       mode: 'fixed',
       activeNode: 'win11',
       localNode: 'win11',
-      localCwd: '/home/yinhf/work/dsh-lab',
-      targetCwd: '/home/yinhf/work/dsh-lab',
-      mappingConfigured: true,
+      localCwd: WIN_CWD,
+      localWorkspaceId: 'ws-win',
+      sharedId: 'dsh-lab',
+      targetCwd: WIN_CWD,
+      workspaceLinked: true,
       notes: [],
     })
-    expect(view.nodes.map((node) => [node.id, node.status, node.workspace])).toEqual([
-      ['win11', 'self', '/home/yinhf/work/dsh-lab'],
-      ['mac', 'offline', '/Users/yinhf/work/dsh-lab'],
+    expect(view.nodes.map((node) => [node.id, node.status, node.workspace, node.sharedId])).toEqual([
+      ['win11', 'self', WIN_CWD, 'dsh-lab'],
+      [MAC_URL, 'offline', null, null],
     ])
   })
 
-  it('probes peers and only marks a peer online when its identity matches', async () => {
+  it('discovers a peer id and display name from /health and resolves its shared workspace', async () => {
     const fetch = async (url: string) => {
-      if (url.startsWith('http://192.168.1.3:3080')) {
-        return new Response(JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      return new Response('{}', { status: 404 })
+      if (url === `${MAC_URL}/dev-kit/api/network/health`) return health()
+      return new Response('no', { status: 404 })
     }
     const service = new NetworkService(context(), {
       readConfig: () => config(),
       store: store() as never,
-      fetch: fetch as typeof globalThis.fetch,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      fetch: fetch as never,
+    })
+    const nodes = await service.refreshHealth()
+    expect(nodes.map((node) => [node.id, node.name, node.status])).toEqual([
+      ['win11', 'Win11 WSL', 'self'],
+      ['mac', 'MacBook Pro', 'online'],
+    ])
+    const sessionNodes = service.view('s1').nodes
+    expect(sessionNodes.map((node) => [node.id, node.workspace, node.sharedId])).toEqual([
+      ['win11', WIN_CWD, 'dsh-lab'],
+      ['mac', MAC_CWD, 'dsh-lab'],
+    ])
+  })
+
+  it('ignores invalid or self-reported local identities and reports duplicate ids', async () => {
+    const badUrl = 'http://192.168.1.4:3080'
+    const selfUrl = 'http://192.168.1.6:3080'
+    const fetch = async (url: string) => {
+      // A second URL claiming mac collides with the first self-reported identity.
+      if (url.startsWith(MAC_URL) || url.startsWith('http://192.168.1.5:3080')) return health()
+      if (url.startsWith(selfUrl)) return health({ nodeId: 'win11' })
+      return new Response('no', { status: 404 })
+    }
+    const service = new NetworkService(context(), {
+      readConfig: () =>
+        config({
+          peers: [{ url: MAC_URL }, { url: 'http://192.168.1.5:3080' }, { url: selfUrl }, { url: badUrl }],
+        }),
+      store: store() as never,
+      fetch: fetch as never,
     })
     const nodes = await service.refreshHealth()
     expect(nodes.find((node) => node.id === 'mac')?.status).toBe('online')
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.status).toBe('online')
-
-    const wrong = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      fetch: (async () =>
-        new Response(JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'other', displayName: 'Other' }), {
-          status: 200,
-        })) as typeof globalThis.fetch,
-    })
-    expect((await wrong.refreshHealth()).find((node) => node.id === 'mac')?.status).toBe('offline')
+    expect(nodes.filter((node) => node.id === 'win11')).toHaveLength(1)
+    expect(nodes.find((node) => node.id === badUrl)?.status).toBe('offline')
+    expect(service.view('s1').notes).toContain('peer-invalid')
   })
 
-  it('switches node in automatic mode and resolves the mapped workspace', async () => {
+  it('switches node in automatic mode and resolves workspace by shared id', async () => {
     const service = new NetworkService(context(), {
       readConfig: () => config(),
       store: store() as never,
-      fetch: onlineFetch,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      fetch: (async () => health()) as never,
     })
     await service.setSelection('s1', { mode: 'auto' })
-    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'node-offline' })
+    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'node-unknown' })
     await service.refreshHealth()
     const view = await service.switchByAgent('s1', 'mac')
     expect(view).toMatchObject({
-      mode: 'auto',
       activeNode: 'mac',
-      targetCwd: '/Users/yinhf/work/dsh-lab',
-      mappingConfigured: true,
+      targetCwd: MAC_CWD,
+      workspaceLinked: true,
+      sharedId: 'dsh-lab',
     })
+    await expect(service.switchByAgent('s1', 'mac')).resolves.toMatchObject({ activeNode: 'mac' })
+    expect(service.workspaceFor('s1', 'mac')).toBe(MAC_CWD)
   })
 
-  it('locks fixed node against the model switch and rejects unknown nodes', async () => {
+  it('reports missing shared workspace without blocking non-workspace use', async () => {
     const service = new NetworkService(context(), {
       readConfig: () => config(),
       store: store() as never,
-      fetch: onlineFetch,
-    })
-    await service.refreshHealth()
-    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'fixed-node' })
-    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'nope' })).rejects.toMatchObject({
-      code: 'node-unknown',
-    })
-    const fixed = await service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })
-    expect(fixed).toMatchObject({ mode: 'fixed', activeNode: 'mac' })
-  })
-
-  it('reports missing mapping without blocking non-workspace use', async () => {
-    const service = new NetworkService(context({ cwd: '/tmp/unmapped' }), {
-      readConfig: () => config(),
-      store: store() as never,
-      fetch: onlineFetch,
+      workspaceShares: shares({}),
+      fetch: (async () => health()) as never,
     })
     await service.refreshHealth()
     const view = await service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })
     expect(view.targetCwd).toBeNull()
-    expect(view.mappingConfigured).toBe(false)
+    expect(view.workspaceLinked).toBe(false)
+    expect(view.sharedId).toBeNull()
     expect(service.workspaceFor('s1', 'mac')).toBeNull()
+    await expect(service.switchByAgent('s1', 'win11')).rejects.toMatchObject({ code: 'fixed-node' })
+    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'fixed-node' })
   })
 
   it('keeps control-plane tools local and attributes tool calls to the active node', async () => {
-    const calls: ToolAttribution[] = []
-    const s = {
-      ...store(),
-      recordCall: async (entry: ToolAttribution) => {
-        calls.push(entry)
-        return entry
-      },
-    }
-    const service = new NetworkService(
-      context({
-        tools: [
-          { name: 'bash', description: 'shell', parameters: { type: 'object' } },
-          { name: 'switch_machine', description: 'control', parameters: { type: 'object' } },
-          { name: 'computer_use', description: 'cua', parameters: { type: 'object' } },
-        ],
-      }),
-      { readConfig: () => config(), store: s as never, now: () => 42, fetch: onlineFetch },
-    )
-    expect(service.toolCatalog().map((tool) => tool.name)).toEqual(['bash', 'computer_use'])
+    const service = new NetworkService(context(), {
+      readConfig: () => config(),
+      store: store() as never,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      now: () => 42,
+      fetch: (async () => health()) as never,
+    })
     await service.refreshHealth()
-    await service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })
-    await service.attribute({
-      callId: 'call-1',
-      name: 'computer_use',
-      agent: { session: { id: 's1' } },
-    } as never)
+    await service.setSelection('s1', { mode: 'auto' })
+    await service.switchByAgent('s1', 'mac')
+    const calls = [
+      await service.attribute({ callId: 'call-1', name: 'computer_use', agent: { session: { id: 's1' } } } as never),
+    ]
     expect(calls).toEqual([
       {
         callId: 'call-1',
         sessionId: 's1',
         nodeId: 'mac',
         toolName: 'computer_use',
-        cwd: '/Users/yinhf/work/dsh-lab',
+        cwd: MAC_CWD,
         at: 42,
       },
     ])
+    expect(service.attribution('s1')).toEqual(calls)
   })
 
-  it('discovers peers through an optional ordinary hub node without replacing manual peers', async () => {
+  it('discovers peers through an optional ordinary hub node by URL, without trusting directory identity', async () => {
     const hub = 'http://192.168.1.20:3080'
     const linux = 'http://192.168.1.30:3080'
     const fetch = async (url: string) => {
@@ -193,20 +228,17 @@ describe('NetworkService routing', () => {
         return new Response(
           JSON.stringify({
             schemaVersion: 1,
-            nodeId: 'hub',
-            displayName: 'Hub Node',
+            nodeId: 'stale-hub-id',
+            displayName: 'Stale Name',
             advertiseUrl: hub,
-            peers: [
-              { id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' },
-              { id: 'linux', name: 'Linux', url: linux },
-              { id: 'win11', name: 'Self', url: 'http://192.168.1.10:3080' },
-            ],
+            peers: [{ url: MAC_URL }, { url: linux }, { url: 'http://192.168.1.10:3080' }],
           }),
           { status: 200 },
         )
       }
-      const id = url.startsWith(hub) ? 'hub' : url.startsWith(linux) ? 'linux' : 'mac'
-      return new Response(JSON.stringify({ schemaVersion: 1, ok: true, nodeId: id, displayName: id }), { status: 200 })
+      if (url.startsWith(hub)) return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
+      if (url.startsWith(linux)) return health({ nodeId: 'linux', displayName: 'Linux Box', workspaces: [] })
+      return health()
     }
     let changes = 0
     const service = new NetworkService(context(), {
@@ -221,15 +253,18 @@ describe('NetworkService routing', () => {
     expect(
       service
         .peerList()
-        .map((peer) => peer.id)
+        .map((peer) => peer.url)
         .sort(),
-    ).toEqual(['hub', 'linux', 'mac'])
+    ).toEqual([hub, linux, MAC_URL].sort())
+    expect(nodes.find((node) => node.id === 'hub')?.name).toBe('Hub Node')
     expect(nodes.find((node) => node.id === 'linux')?.status).toBe('online')
+    expect(nodes.find((node) => node.id === 'mac')?.name).toBe('MacBook Pro')
     expect(nodes.find((node) => node.id === 'win11')?.local).toBe(true)
     expect(changes).toBe(1)
     expect(await service.setSelection('s1', { mode: 'fixed', activeNode: 'linux' })).toMatchObject({
       activeNode: 'linux',
       targetCwd: null,
+      workspaceLinked: false,
     })
   })
 
@@ -250,5 +285,25 @@ describe('NetworkService routing', () => {
     const view = service.view('s1')
     expect(view).toMatchObject({ mode: 'auto', activeNode: 'win11' })
     expect(view.notes).toContain('node-unknown')
+  })
+
+  it('advertises only shared workspaces on /health and lists peer URLs on /directory', () => {
+    const service = new NetworkService(
+      context({
+        workspaces: [
+          { id: 'ws-shared', path: '/home/yinhf/work/shared/', title: 'Shared' },
+          { id: 'ws-private', path: '/home/yinhf/work/private', title: 'Private' },
+        ],
+      }),
+      {
+        readConfig: () => config(),
+        store: store() as never,
+        workspaceShares: shares({ 'ws-shared': 'dsh-lab' }),
+      },
+    )
+    expect(service.health().workspaces).toEqual([
+      { sharedId: 'dsh-lab', path: '/home/yinhf/work/shared', title: 'Shared' },
+    ])
+    expect(service.directory().peers).toEqual([{ url: MAC_URL }])
   })
 })

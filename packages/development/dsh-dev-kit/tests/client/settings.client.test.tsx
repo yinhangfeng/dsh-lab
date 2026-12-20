@@ -750,7 +750,6 @@ describe('node network settings', () => {
       networkHubUrl: '',
       networkExecPort: '39871',
       networkPeers: [],
-      networkMappings: [],
     })
     expect(
       settingsValues(
@@ -763,8 +762,7 @@ describe('node network settings', () => {
             advertiseUrl: 'http://192.168.1.20:3080',
             hubUrl: '',
             execPort: 39872,
-            peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-            mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+            peers: [{ url: 'http://192.168.1.3:3080' }],
           },
         },
         undefined,
@@ -773,8 +771,7 @@ describe('node network settings', () => {
       networkEnabled: true,
       networkNodeId: 'win11',
       networkExecPort: '39872',
-      networkPeers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-      networkMappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+      networkPeers: [{ url: 'http://192.168.1.3:3080' }],
     })
   })
   it('serializes trimmed network scalars and complete row arrays', () => {
@@ -784,8 +781,7 @@ describe('node network settings', () => {
         networkNodeId: ' win11 ',
         networkToken: ' secret ',
         networkExecPort: '39872',
-        networkPeers: [{ id: ' mac ', name: ' MacBook ', url: ' http://192.168.1.3:3080 ' }],
-        networkMappings: [{ node: ' mac ', local: ' /home/yinhf/work ', remote: ' /Users/yinhf/work ' }],
+        networkPeers: [{ url: ' http://192.168.1.3:3080 ' }],
       }),
     ).toEqual([
       { op: 'set', path: ['network', 'enabled'], value: true },
@@ -795,18 +791,13 @@ describe('node network settings', () => {
       {
         op: 'set',
         path: ['network', 'peers'],
-        value: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-      },
-      {
-        op: 'set',
-        path: ['network', 'mappings'],
-        value: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+        value: [{ url: 'http://192.168.1.3:3080' }],
       },
     ])
     expect(settingsOperations({}, new Set(['networkPeers']))).toEqual([{ op: 'unset', path: ['network', 'peers'] }])
     expect(settingsOperations({ networkPeers: [] })).toEqual([{ op: 'set', path: ['network', 'peers'], value: [] }])
   })
-  it('validates only edited network leaves and rejects self or duplicate peers', () => {
+  it('validates only edited network leaves and rejects invalid or duplicate peer URLs', () => {
     const values = settingsValues(undefined, undefined)
     expect(settingsErrors({ ...values, networkEnabled: true }, new Set(['networkEnabled']))).toEqual({
       networkToken: 'invalidNetworkToken',
@@ -818,23 +809,15 @@ describe('node network settings', () => {
       networkNodeId: 'bad id',
       networkAdvertiseUrl: 'http://192.168.1.20:3080/path',
       networkExecPort: '70000',
-      networkPeers: [
-        { id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' },
-        { id: 'mac', name: '', url: 'ftp://192.168.1.4:3080' },
-      ],
-      networkMappings: [{ node: 'mac', local: 'relative/path', remote: '/Users/yinhf/work' }],
+      networkPeers: [{ url: 'http://192.168.1.3:3080' }, { url: 'http://192.168.1.3:3080/' }],
     }
     expect(
-      settingsErrors(
-        invalid,
-        new Set(['networkNodeId', 'networkAdvertiseUrl', 'networkExecPort', 'networkPeers', 'networkMappings']),
-      ),
+      settingsErrors(invalid, new Set(['networkNodeId', 'networkAdvertiseUrl', 'networkExecPort', 'networkPeers'])),
     ).toEqual({
       networkNodeId: 'invalidNetworkNodeId',
       networkAdvertiseUrl: 'invalidNetworkUrl',
       networkExecPort: 'invalidNetworkPort',
       networkPeers: 'invalidNetworkPeers',
-      networkMappings: 'invalidNetworkMappings',
     })
     // Disabling or touching another module must not reject pre-existing invalid rows.
     expect(settingsErrors(invalid, new Set(['networkEnabled']))).toEqual({})
@@ -1539,10 +1522,9 @@ describe('node network settings DOM', () => {
     hubUrl: '',
     execPort: 39871,
     peers: [],
-    mappings: [],
     ...overrides,
   })
-  it('adds nodes and mappings, blocks an invalid draft, and saves only edited network leaves', async () => {
+  it('adds a node by URL, blocks an invalid draft, and saves only edited network leaves', async () => {
     const f = fixture()
     f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
     render(<DevKitSettings form={f.form} t={t} />)
@@ -1561,30 +1543,10 @@ describe('node network settings DOM', () => {
     const peer = section.querySelector('[data-dev-kit-network-peer="0"]') as HTMLElement
     expect(peer.getAttribute('data-invalid')).toBe('true')
     expect(save().disabled).toBe(true)
-    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerId} 1` }), {
-      target: { value: ' mac ' },
-    })
-    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerName} 1` }), {
-      target: { value: ' MacBook Pro ' },
-    })
     fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` }), {
       target: { value: ' http://192.168.1.3:3080 ' },
     })
     expect(peer.getAttribute('data-invalid')).toBeNull()
-
-    fireEvent.click(within(section).getByRole('button', { name: en.networkMappingAdd }))
-    const mapping = section.querySelector('[data-dev-kit-network-mapping="0"]') as HTMLElement
-    expect(mapping.getAttribute('data-invalid')).toBe('true')
-    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingNode} 1` }), {
-      target: { value: 'mac' },
-    })
-    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingLocal} 1` }), {
-      target: { value: '/home/yinhf/work/dsh-lab' },
-    })
-    fireEvent.change(within(mapping).getByRole('textbox', { name: `${en.networkMappingRemote} 1` }), {
-      target: { value: '/Users/yinhf/work/dsh-lab' },
-    })
-    expect(mapping.getAttribute('data-invalid')).toBeNull()
     expect(save().disabled).toBe(false)
     fireEvent.click(save())
     await waitFor(() =>
@@ -1596,12 +1558,7 @@ describe('node network settings DOM', () => {
           {
             op: 'set',
             path: ['network', 'peers'],
-            value: [{ id: 'mac', name: 'MacBook Pro', url: 'http://192.168.1.3:3080' }],
-          },
-          {
-            op: 'set',
-            path: ['network', 'mappings'],
-            value: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/work/dsh-lab' }],
+            value: [{ url: 'http://192.168.1.3:3080' }],
           },
         ],
         7,
@@ -1613,36 +1570,26 @@ describe('node network settings DOM', () => {
     f.replace({
       user: {
         network: {
-          peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-          mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+          peers: [{ url: 'http://192.168.1.3:3080' }],
         },
       },
-      base: { network: networkConfig({ peers: [], mappings: [] }) },
+      base: { network: networkConfig({ peers: [] }) },
       value: {
         ...f.form.getSnapshot().value!,
         network: networkConfig({
           enabled: true,
           token: 'secret',
-          peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-          mappings: [{ node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' }],
+          peers: [{ url: 'http://192.168.1.3:3080' }],
         }),
       },
     })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     fireEvent.click(within(section).getAllByRole('button', { name: en.networkPeerRemove })[0]!)
-    fireEvent.click(within(section).getAllByRole('button', { name: en.networkMappingRemove })[0]!)
     expect(section.querySelector('[data-dev-kit-network-peer="0"]')).toBeNull()
-    expect(section.querySelector('[data-dev-kit-network-mapping="0"]')).toBeNull()
     fireEvent.click(save())
     await waitFor(() =>
-      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
-        [
-          { op: 'set', path: ['network', 'peers'], value: [] },
-          { op: 'set', path: ['network', 'mappings'], value: [] },
-        ],
-        7,
-      ),
+      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith([{ op: 'set', path: ['network', 'peers'], value: [] }], 7),
     )
   })
 })

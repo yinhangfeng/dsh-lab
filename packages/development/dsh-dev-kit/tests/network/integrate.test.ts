@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { FORK_SESSION_TOOL, integrateNetwork, SWITCH_MACHINE_TOOL } from '../../src/network/index.js'
+import {
+  FORK_SESSION_TOOL,
+  integrateNetwork,
+  NETWORK_STATE_TOOL,
+  SWITCH_MACHINE_TOOL,
+} from '../../src/network/index.js'
 import {
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
+  NETWORK_WORKSPACES_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
   type NetworkConfig,
@@ -89,11 +95,10 @@ const enabled: NetworkConfig = {
   advertiseUrl: '',
   hubUrl: '',
   peers: [],
-  mappings: [],
 }
 
 describe('integrateNetwork', () => {
-  it('does not touch storage or routes while disabled', async () => {
+  it('mounts only the workspace-sharing settings route while the network is disabled', async () => {
     const fake = fakeContext()
     const dispose = await integrateNetwork(fake.ctx, {
       readConfig: () => ({ ...enabled, enabled: false }),
@@ -101,10 +106,11 @@ describe('integrateNetwork', () => {
       probeIntervalMs: 0,
     })
     expect(fake.opens()).toBe(0)
-    expect(fake.routes.size).toBe(0)
+    expect([...fake.routes.keys()]).toEqual([NETWORK_WORKSPACES_ROUTE])
     expect(fake.tools.size).toBe(0)
     await dispose()
-    expect(fake.opens()).toBe(0)
+    expect(fake.closes()).toBe(0)
+    expect(fake.routes.size).toBe(0)
   })
 
   it('mounts on enable, withdraws and closes on disable, and reopens on enable', async () => {
@@ -115,7 +121,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.opens()).toBe(1)
+    expect(fake.opens()).toBe(2)
     expect([...fake.routes.keys()].sort()).toEqual(
       [
         NETWORK_DIRECTORY_ROUTE,
@@ -123,26 +129,31 @@ describe('integrateNetwork', () => {
         NETWORK_HEALTH_ROUTE,
         NETWORK_RPC_ROUTE,
         NETWORK_STATE_ROUTE,
+        NETWORK_WORKSPACES_ROUTE,
       ].sort(),
     )
+    expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
 
     current = { ...enabled, enabled: false }
     fake.emit('loader/volatile-update', [['network']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(0))
+    await vi.waitFor(() => expect(fake.routes.size).toBe(1))
+    expect(fake.routes.has(NETWORK_WORKSPACES_ROUTE)).toBe(true)
+    expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(false)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(false)
     expect(fake.closes()).toBe(1)
 
     current = enabled
     fake.emit('loader/volatile-update', [['network', 'peers']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(5))
-    expect(fake.opens()).toBe(2)
+    await vi.waitFor(() => expect(fake.routes.size).toBe(6))
+    expect(fake.opens()).toBe(3)
+    expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
 
     await dispose()
     expect(fake.routes.size).toBe(0)
-    expect(fake.closes()).toBe(2)
+    expect(fake.closes()).toBe(3)
   })
 })

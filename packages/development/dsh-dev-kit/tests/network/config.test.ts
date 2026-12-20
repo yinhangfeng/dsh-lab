@@ -3,12 +3,12 @@ import {
   isAbsoluteWorkspacePath,
   normalizeBaseUrl,
   normalizeNetworkConfig,
-  resolveMappedWorkspace,
+  normalizeSharedId,
   trimWorkspacePath,
 } from '../../src/network/config.js'
 
 describe('network config normalization', () => {
-  it('fills defaults and accepts a configured node', () => {
+  it('fills defaults and accepts URL-only peers', () => {
     const { config, notes } = normalizeNetworkConfig({
       enabled: true,
       nodeId: 'win11',
@@ -16,22 +16,22 @@ describe('network config normalization', () => {
       token: 'secret',
       advertiseUrl: 'http://192.168.1.10:3080/',
       hubUrl: 'http://192.168.1.2:3080',
-      peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080/' }],
-      mappings: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab/', remote: '/Users/yinhf/work/dsh-lab/' }],
-    })
+      peers: [{ url: 'http://192.168.1.3:3080/' }],
+    } as never)
     expect(notes).toEqual([])
-    expect(config).toMatchObject({
+    expect(config).toEqual({
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
+      token: 'secret',
       advertiseUrl: 'http://192.168.1.10:3080',
       hubUrl: 'http://192.168.1.2:3080',
-      peers: [{ id: 'mac', name: 'MacBook', url: 'http://192.168.1.3:3080' }],
-      mappings: [{ node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/work/dsh-lab' }],
+      execPort: 39871,
+      peers: [{ url: 'http://192.168.1.3:3080' }],
     })
   })
 
-  it('drops invalid peers and mappings instead of partially applying them', () => {
+  it('drops invalid and duplicate peers instead of partially applying them', () => {
     const { config, notes } = normalizeNetworkConfig({
       enabled: true,
       nodeId: 'win11',
@@ -40,22 +40,16 @@ describe('network config normalization', () => {
       advertiseUrl: 'ftp://192.168.1.10:3080',
       hubUrl: 'not a url',
       peers: [
-        { id: 'mac', name: '', url: 'http://mac.local:3080' },
-        { id: 'mac', name: 'duplicate', url: 'http://other.local:3080' },
-        { id: 'win11', name: 'self', url: 'http://self.local:3080' },
-        { id: 'bad peer', name: 'bad', url: 'http://bad.local:3080' },
+        { id: 'mac', name: 'Legacy fields are ignored', url: 'http://mac.local:3080' },
+        { url: 'http://mac.local:3080/' },
+        { url: 'http://bad.local:3080/path' },
       ],
-      mappings: [
-        { node: 'mac', local: 'relative/path', remote: '/Users/yinhf/work' },
-        { node: 'mac', local: '/home/yinhf/work', remote: 'relative' },
-      ],
-    })
+    } as never)
     expect(config.displayName).toBe('win11')
-    expect(config.peers).toEqual([{ id: 'mac', name: 'mac', url: 'http://mac.local:3080' }])
-    expect(config.mappings).toEqual([])
+    expect(config.peers).toEqual([{ url: 'http://mac.local:3080' }])
     expect(notes).toContain('peer-invalid')
-    expect(notes).toContain('mapping-invalid')
     expect(notes).toContain('token-missing')
+    expect('mappings' in config).toBe(false)
   })
 
   it('validates only bare http(s) base URLs and absolute workspace paths', () => {
@@ -70,39 +64,14 @@ describe('network config normalization', () => {
     expect(trimWorkspacePath('C:\\')).toBe('C:\\')
     expect(trimWorkspacePath('/work/a///')).toBe('/work/a')
   })
-})
 
-describe('workspace mapping resolution', () => {
-  const mappings = [
-    { node: 'mac', local: '/home/yinhf/work', remote: '/Users/yinhf/work' },
-    { node: 'mac', local: '/home/yinhf/work/dsh-lab', remote: '/Users/yinhf/code/dsh-lab' },
-    { node: 'mac', local: '/home/yinhf/work/dsh-lab/sub', remote: '/Volumes/ext/sub' },
-    { node: 'other', local: '/home/yinhf/work', remote: '/tmp/work' },
-  ]
-
-  it('uses the longest local prefix and preserves the suffix', () => {
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/work/dsh-lab')).toBe('/Users/yinhf/code/dsh-lab')
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/work/dsh-lab/packages/a')).toBe(
-      '/Users/yinhf/code/dsh-lab/packages/a',
-    )
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/work/project')).toBe('/Users/yinhf/work/project')
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/work/dsh-lab/sub/file.ts')).toBe(
-      '/Volumes/ext/sub/file.ts',
-    )
-  })
-
-  it('matches on path boundaries and returns undefined when no mapping applies', () => {
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/work/application')).toBe(
-      '/Users/yinhf/work/application',
-    )
-    expect(resolveMappedWorkspace(mappings, 'mac', '/home/yinhf/workspace')).toBeUndefined()
-    expect(resolveMappedWorkspace(mappings, 'unknown', '/home/yinhf/work')).toBeUndefined()
-    expect(resolveMappedWorkspace(mappings, 'mac', 'relative/path')).toBeUndefined()
-  })
-
-  it('maps a root-level mapping without producing a missing separator', () => {
-    expect(resolveMappedWorkspace([{ node: 'mac', local: '/', remote: '/Users/yinhf' }], 'mac', '/work/dsh-lab')).toBe(
-      '/Users/yinhf/work/dsh-lab',
-    )
+  it('validates shared workspace ids: trimmed, 1..64 chars, no control characters', () => {
+    expect(normalizeSharedId('dsh-lab')).toBe('dsh-lab')
+    expect(normalizeSharedId(' 共享工作区 ')).toBe('共享工作区')
+    expect(normalizeSharedId('')).toBeUndefined()
+    expect(normalizeSharedId('   ')).toBeUndefined()
+    expect(normalizeSharedId('x'.repeat(65))).toBeUndefined()
+    expect(normalizeSharedId('bad\nid')).toBeUndefined()
+    expect(normalizeSharedId(42)).toBeUndefined()
   })
 })

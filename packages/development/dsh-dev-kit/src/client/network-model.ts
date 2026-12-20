@@ -39,11 +39,10 @@ const NOTES: readonly NetworkNote[] = [
   'disabled',
   'token-missing',
   'peer-invalid',
-  'mapping-invalid',
   'node-unknown',
   'node-offline',
   'fixed-node',
-  'workspace-mapping-missing',
+  'workspace-share-missing',
 ]
 
 function isMode(value: unknown): value is 'fixed' | 'auto' {
@@ -136,7 +135,7 @@ export function canChooseNode(node: NetworkNodeView): boolean {
   return node.local || node.status === 'online'
 }
 
-/** A fork target must be another online node with an explicit workspace mapping. */
+/** A fork target must be another online node with a matching shared workspace. */
 export function canForkNode(node: NetworkNodeView): boolean {
   return !node.local && node.status === 'online' && typeof node.workspace === 'string' && node.workspace !== ''
 }

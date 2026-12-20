@@ -831,3 +831,30 @@
     overflow-y: hidden;
   }
 }
+
+.shareSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  padding-top: 12px;
+}
+.shareHeader {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.shareActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shareStatus {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
