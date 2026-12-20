@@ -19,7 +19,16 @@ const ROOT = resolve(import.meta.dirname, '..')
 /** The preview home, resolved from the same configuration the helper uses. */
 const PREVIEW_HOME = resolveConfig(process.env).home
 /** Workspace the preview's Sessions run in; override with DSH_E2E_WORKSPACE. */
-const PREVIEW_WORKSPACE = process.env.DSH_E2E_WORKSPACE ?? join(PREVIEW_HOME, '..', 'e2e-workspace')
+function previewWorkspace() {
+  if (process.env.DSH_E2E_WORKSPACE) return process.env.DSH_E2E_WORKSPACE
+  try {
+    const data = JSON.parse(readFileSync(join(PREVIEW_HOME, 'storages', 'workspace.json'), 'utf8'))
+    const id = data?.global?.defaultWorkspaceId
+    const path = data?.tables?.workspaces?.[id]?.path
+    if (typeof path === 'string' && path.length > 0) return path
+  } catch {}
+  return join(PREVIEW_HOME, '..', 'e2e-workspace')
+}
 export const EXIT = { pass: 0, fail: 1, partial: 3 }
 const NAV_TIMEOUT_MS = 30_000
 /** Errors from these origins are environment noise, not this shell. */
@@ -50,7 +59,7 @@ export function chromePath(env = process.env) {
     if (!existsSync(base)) continue
     for (const entry of readdirSync(base)) {
       if (!entry.startsWith('chrome-') && !entry.startsWith('chromium-')) continue
-      for (const binary of ['chrome', 'chrome-linux/chrome']) {
+      for (const binary of ['chrome', 'chrome-linux/chrome', 'chrome-linux64/chrome']) {
         const candidate = join(base, entry, binary)
         if (existsSync(candidate)) candidates.push({ entry, candidate })
       }
@@ -63,12 +72,37 @@ export function chromePath(env = process.env) {
 
 /** The current private launch URL of the verified preview instance. */
 export function launchUrl() {
-  const result = spawnSync('pnpm', ['local:instance', 'token'], { cwd: ROOT, encoding: 'utf8' })
+  const result = spawnSync('pnpm', ['preview:instance', 'token'], { cwd: ROOT, encoding: 'utf8' })
   if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(`local:instance token exited ${String(result.status)}: ${result.stderr}`)
+  if (result.status !== 0) throw new Error(`preview:instance token exited ${String(result.status)}: ${result.stderr}`)
   const urls = result.stdout.match(/https?:\/\/[^\s]+/gu)
-  if (!urls?.length) throw new Error('no preview launch URL in local:instance token output')
+  if (!urls?.length) throw new Error('no preview launch URL in preview:instance token output')
   return urls.at(-1)
+}
+
+/**
+ * Navigate to the shell and wait for it to boot.
+ *
+ * `networkidle` never settles reliably because the shell keeps WebSocket and
+ * polling traffic open, so wait for DOM ready and the first shell control instead.
+ */
+async function gotoShell(page, url, timeout = NAV_TIMEOUT_MS) {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout })
+  await page
+    .waitForFunction(
+      () => {
+        const text = document.body?.innerText ?? ''
+        return (
+          text.includes('探索未至之境') ||
+          /^(新会话|新建会话|New session|New chat)/mu.test(text) ||
+          document.querySelector('button[aria-label]') !== null
+        )
+      },
+      undefined,
+      { timeout },
+    )
+    .catch(() => {})
+  await page.waitForTimeout(600)
 }
 
 /** Open Settings through the entry this shell exposes. */
@@ -93,7 +127,7 @@ async function openSettingsSection(page, label) {
       return
     } catch (error) {
       if (attempt === 1) throw error
-      await page.goto(page.url(), { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS }).catch(() => {})
+      await gotoShell(page, page.url()).catch(() => {})
       await page.waitForTimeout(600)
     }
   }
@@ -244,7 +278,7 @@ function cases() {
       section: 'host',
       title: 'page boots from the launch URL',
       async run({ page, url }) {
-        await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+        await gotoShell(page, url)
         if (page.url().includes('token=')) throw new Error('launch token was not consumed by the shell')
         return page.url().replace(/token=[^&]+/u, 'token=REDACTED')
       },
@@ -320,7 +354,13 @@ function cases() {
       async run({ page }) {
         await openSession(page)
         await openRightTab(page, '新建终端', /^(zsh|bash|sh|终端|Terminal)/u)
-        const terminals = await page.locator('[class*="xterm"], [class*="terminal"]').count()
+        // xterm mounts after the PTY handshake, so poll instead of one snapshot.
+        let terminals = 0
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          terminals = await page.locator('[class*="xterm"], [class*="terminal"]').count()
+          if (terminals > 0) break
+          await page.waitForTimeout(500)
+        }
         if (terminals === 0) throw new Error('the terminal tab opened but rendered no terminal surface')
         // Write case: close the tab so the PTY does not outlive the run.
         const tab = page
@@ -375,7 +415,13 @@ function cases() {
           .click({ timeout: 15_000 })
         await page.waitForTimeout(2500)
         // The shell exposes the current Session id in its own store; no URL parsing needed.
-        const sessionId = await page.evaluate(() => window.localStorage.getItem('dsh.sessions.current'))
+        // Newer shells store a JSON object ({"sessionId":"..."}); older ones store the raw id.
+        const rawSession = await page.evaluate(() => window.localStorage.getItem('dsh.sessions.current'))
+        let sessionId = rawSession
+        try {
+          const parsed = rawSession ? JSON.parse(rawSession) : undefined
+          if (parsed && typeof parsed === 'object') sessionId = parsed.sessionId ?? parsed.id ?? rawSession
+        } catch {}
         if (!sessionId) skip('the shell exposes no current Session id to target')
         const composer = page.locator('textarea, [contenteditable="true"]').first()
         if ((await composer.count()) === 0) throw new Error('no composer in the new Session')
@@ -399,7 +445,7 @@ function cases() {
           throw new Error(`the agent wrote no document (${body.slice(0, 120)})`)
         // Write cases restore what they created: drop the docs the turn produced.
         // The Session itself stays, because no public API deletes one.
-        const docs = join(PREVIEW_WORKSPACE, '.dsh', sessionId, 'docs')
+        const docs = join(previewWorkspace(), '.dsh', sessionId, 'docs')
         if (existsSync(docs)) rmSync(docs, { recursive: true, force: true })
         return body.slice(0, 160)
       },
@@ -422,7 +468,7 @@ function cases() {
       title: 'model picker opens with the current model and favourites',
       async run({ page }) {
         await openSession(page)
-        const trigger = page.getByRole('button', { name: /^(选择模型|Select model)/u }).first()
+        const trigger = page.getByRole('button', { name: /^(请选择模型|选择模型|Select model)/u }).first()
         if ((await trigger.count()) === 0) throw new Error('no model picker trigger in the composer')
         await trigger.click({ timeout: 10_000 })
         await page.waitForTimeout(1200)
@@ -504,7 +550,7 @@ function cases() {
         })
         try {
           const page = await context.newPage()
-          await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+          await gotoShell(page, url)
           await page.waitForTimeout(1500)
           const overflow = await page.evaluate(
             () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -596,7 +642,7 @@ function cases() {
         })
         try {
           const page = await context.newPage()
-          await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS })
+          await gotoShell(page, url)
           await page.waitForTimeout(1500)
           const open = page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)/u }).first()
           if ((await open.count()) === 0) skip('this shell exposes no phone-width sidebar toggle')
@@ -740,7 +786,7 @@ export async function main(argv = process.argv.slice(2)) {
       try {
         // Each case starts from a clean shell: a modal left open by the previous
         // case would otherwise swallow its clicks.
-        await page.goto(url, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS }).catch(() => {})
+        await gotoShell(page, url).catch(() => {})
         await page.waitForTimeout(400)
         const detail = await item.run(ctx)
         results.push({ id: item.id, section: item.section, title: item.title, status: 'PASS', detail: detail ?? '' })
