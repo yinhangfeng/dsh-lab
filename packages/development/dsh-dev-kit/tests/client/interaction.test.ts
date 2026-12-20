@@ -355,6 +355,7 @@ describe('header apply registration', () => {
     client.apply(ctx)
     expect(registrations.map((item) => item.descriptor.name)).toEqual([
       'conversation.session.header.utilities',
+      'conversation.session.header.utilities',
       'sidebar.workspaces.session.menu.item',
       'shell.overlay',
       'conversation.composer.dock',
@@ -369,23 +370,24 @@ describe('header apply registration', () => {
       'settings.section',
     ])
     expect(registrations[0].descriptor.id).toBe('dev-kit:recent-directories')
+    expect(registrations[1].descriptor.id).toBe('dev-kit:network-selector')
     // The strip registers for both composer rows; each instance renders in one viewport band.
-    expect(registrations[3].descriptor.id).toBe('dev-kit:directory-strip')
     expect(registrations[4].descriptor.id).toBe('dev-kit:directory-strip')
+    expect(registrations[5].descriptor.id).toBe('dev-kit:directory-strip')
     // One seat holds every phone affordance: the swipes, the widened drawer and the
     // card's way out.
-    expect(registrations[5].descriptor).toMatchObject({ id: 'dev-kit:phone', order: 90 })
+    expect(registrations[6].descriptor).toMatchObject({ id: 'dev-kit:phone', order: 90 })
     // Conversation navigation owns its own overlay seat: it is not a panel affordance.
-    expect(registrations[6].descriptor).toMatchObject({ id: 'dev-kit:question-jump', order: 91 })
+    expect(registrations[7].descriptor).toMatchObject({ id: 'dev-kit:question-jump', order: 91 })
     // The turn rail holds a body attribute and draws nothing, but it is still a frame-wide
     // concern rather than a conversation one, so it takes an overlay seat of its own.
-    expect(registrations[7].descriptor).toMatchObject({ id: 'dev-kit:turn-rail', order: 92 })
-    expect(registrations[8].descriptor.id).toBe('dev-kit:quick-commands')
+    expect(registrations[8].descriptor).toMatchObject({ id: 'dev-kit:turn-rail', order: 92 })
+    expect(registrations[9].descriptor.id).toBe('dev-kit:quick-commands')
     // The repository picker shares the tool row and the overlay anchor with quick
     // commands, so both surfaces read as one composer toolbar.
-    expect(registrations[9].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
     expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    expect(registrations[11].descriptor.id).toBe('dev-kit:quick-commands')
+    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
+    expect(registrations[12].descriptor.id).toBe('dev-kit:quick-commands')
     expect(scopes).toEqual([
       ['sidebarRight', 'webTerminals', 'remote.terminal'],
       ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],

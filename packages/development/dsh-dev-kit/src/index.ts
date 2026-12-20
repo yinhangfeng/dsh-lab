@@ -31,6 +31,9 @@ import { commandsRoute } from './quick-commands/routes.js'
 import { CommandStore } from './quick-commands/store.js'
 import { COMMANDS_ROUTE } from './quick-commands/types.js'
 import { GwmConfigSchema, type GwmConfig as GwmConfigValue } from './gwm/config.js'
+import { NetworkConfigSchema } from './network/config.js'
+import type { NetworkConfig as NetworkConfigValue } from './network/types.js'
+import { integrateNetwork } from './network/index.js'
 import { integrateGwm } from './gwm/index.js'
 import { integrateRepositories, RepositoryIndexService } from './repositories/index.js'
 import { registerModelUsage } from './model-usage/index.js'
@@ -94,6 +97,7 @@ export interface Config {
   codeServerView?: boolean
   quickCommands?: boolean
   gwm?: GwmConfigValue
+  network?: NetworkConfigValue
   /** RPX read-only service entry inside the Agent file tree. */
   rpx?: RpxConfigValue
   /** The right Sidebar's default state: auto-expand and the page it lands on. */
@@ -168,6 +172,7 @@ export const Config = z.object({
   codeServerView: z.boolean().default(false).volatile(),
   quickCommands: z.boolean().default(true).volatile(),
   gwm: GwmConfigSchema.volatile(),
+  network: NetworkConfigSchema.volatile(),
   rpx: RpxConfigSchema.volatile(),
   // Browser-only: the rows are drawn by the client half, so the Host keeps the
   // leaves readable for the settings form and for the plugin's own snapshot only.
@@ -702,6 +707,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   })
 
   await guardedAsync('gwm', () => integrateGwm(ctx, config.gwm))
+  const releaseNetwork = await guardedAsync('network', () =>
+    integrateNetwork(ctx, {
+      readConfig: () => liveValue(config.network, undefined),
+      storageBackend: config.storageBackend ?? 'json',
+    }),
+  )
+  if (releaseNetwork) ctx.effect(() => releaseNetwork, 'dev-kit: network')
 }
 
 /** Owned pin record plus its one owner-only route; it never derives a directory. */
@@ -769,6 +781,11 @@ export { DirectoryActivityService } from './directory-activity/service.js'
 export * from './maintenance/index.js'
 export * from './gwm/index.js'
 export { GwmConfigSchema, normalizeGwmConfig, type GwmConfig, type GwmSource } from './gwm/config.js'
+export { NetworkConfigSchema, normalizeNetworkConfig, resolveMappedWorkspace } from './network/config.js'
+export { integrateNetwork, SWITCH_MACHINE_TOOL } from './network/index.js'
+export { NetworkService, NetworkError } from './network/service.js'
+export { NetworkStore } from './network/store.js'
+export * from './network/types.js'
 export { GWM_ROUTE, GWM_SCHEMA_VERSION, type GwmStatus } from './gwm/types.js'
 export { registerModelUsage, type ModelUsageOptions } from './model-usage/index.js'
 export {

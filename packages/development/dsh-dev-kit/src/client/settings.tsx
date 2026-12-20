@@ -31,6 +31,19 @@ import {
   validSessionOrganizationModelId,
   type SessionOrganizationModelConfig,
 } from '../session-organization/config-policy.js'
+import type { NetworkConfig } from '../network/types.js'
+import {
+  NETWORK_SETTING_PATHS,
+  isNetworkSettingKey,
+  networkMappingRowValid,
+  networkPeerRowValid,
+  networkSettingValue,
+  networkSettingsErrors,
+  networkSettingsValues,
+  type NetworkMappingDraft,
+  type NetworkPeerDraft,
+  type NetworkSettingsValues,
+} from './network-settings.ts'
 
 /** Placeholder snapshot while the Host form is unavailable; never a fabricated value. */
 const EMPTY_FORM = Object.freeze({
@@ -117,6 +130,7 @@ export interface ViewConfig {
   /** Conversation View tab for code-server; opt-in because it joins every Session's strip. */
   codeServerView?: boolean
   codeServer?: CodeSettings
+  network?: NetworkConfig
   idleRestart?: IdleRestartSettings
   gwm?: GwmSettings
   rpx?: RpxSettings
@@ -147,7 +161,7 @@ export interface ViewConfig {
   sessionOrganizationAllowCreate?: boolean
   sessionOrganizationModel?: Partial<SessionOrganizationModelConfig>
 }
-export interface SettingsValues {
+export interface SettingsValues extends NetworkSettingsValues {
   menuInHeader: boolean
   menuInSessionMenu: boolean
   menuInComposer: boolean
@@ -270,6 +284,7 @@ export function settingsValues(
     showCodeServerAction: config?.showCodeServerAction !== false,
     codeServerSidebarTab: config?.codeServerSidebarTab !== false,
     codeServerView: config?.codeServerView === true,
+    ...networkSettingsValues(config?.network),
     codeOrigin: code?.origin ?? '',
     codePort: String(code?.port ?? 8080),
     codeBasePath: code?.basePath ?? '/',
@@ -433,6 +448,7 @@ export function settingsErrors(
   if (edited.has('idleMethod') && !RESTART_METHODS.includes(value.idleMethod)) errors.idleMethod = 'invalidMethod'
   if (edited.has('modelFavoritesCount') && !(FAVORITE_COUNTS as readonly string[]).includes(value.modelFavoritesCount))
     errors.modelFavoritesCount = 'invalidFavoritesCount'
+  Object.assign(errors, networkSettingsErrors(value, edited))
   const organizationModelEdited = [...edited].some(
     (key) =>
       key.startsWith('sessionOrganization') &&
@@ -674,6 +690,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   codeOrigin: ['codeServer', 'origin'],
   codePort: ['codeServer', 'port'],
   codeBasePath: ['codeServer', 'basePath'],
+  ...NETWORK_SETTING_PATHS,
   gwmEnabled: ['gwm', 'enabled'],
   gwmSource: ['gwm', 'source'],
   gwmGlobalExecutable: ['gwm', 'globalExecutable'],
@@ -737,6 +754,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
 }
 export const NUMERIC_SETTINGS = new Set<SettingsKey>([
   'codePort',
+  'networkExecPort',
   'idleGrace',
   'idleInterval',
   'idleCooldown',
@@ -749,6 +767,32 @@ export const NUMERIC_SETTINGS = new Set<SettingsKey>([
   'sessionOrganizationTimeoutMs',
   'sessionOrganizationTitleMaxLength',
 ])
+/** Compare two staged values, including the structured network rows. */
+function sameSettingValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (Array.isArray(left) && Array.isArray(right))
+    return left.length === right.length && left.every((item, index) => sameSettingValue(item, right[index]))
+  if (
+    typeof left === 'object' &&
+    left !== null &&
+    !Array.isArray(left) &&
+    typeof right === 'object' &&
+    right !== null &&
+    !Array.isArray(right)
+  ) {
+    const leftKeys = Object.keys(left)
+    const rightKeys = Object.keys(right)
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every(
+        (key) =>
+          Object.hasOwn(right, key) &&
+          sameSettingValue((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
+      )
+    )
+  }
+  return false
+}
 export function settingsOperations(
   draft: Partial<SettingsValues>,
   cleared: ReadonlySet<SettingsKey> = new Set(),
@@ -764,19 +808,17 @@ export function settingsOperations(
     if (!Object.hasOwn(draft, key)) continue
     const value = draft[key]
     if (value === undefined) throw new Error('invalid-setting')
-    operations.push({
-      op: 'set',
-      path: SETTINGS_PATHS[key],
-      value:
-        key === 'idleWeekdays'
-          ? String(value)
-              .split(',')
-              .map((part) => Number(part.trim()))
-              .filter((day) => Number.isInteger(day))
-          : NUMERIC_SETTINGS.has(key)
-            ? Number(value)
-            : value,
-    })
+    const serialized = isNetworkSettingKey(key)
+      ? networkSettingValue(key, value)
+      : key === 'idleWeekdays'
+        ? String(value)
+            .split(',')
+            .map((part) => Number(part.trim()))
+            .filter((day) => Number.isInteger(day))
+        : NUMERIC_SETTINGS.has(key)
+          ? Number(value)
+          : (value as string | number | boolean)
+    operations.push({ op: 'set', path: SETTINGS_PATHS[key], value: serialized })
   }
   return operations
 }
@@ -941,7 +983,7 @@ export function DevKitSettings({
         key === 'sessionOrganizationRoute'
           ? (snapshot.value?.sessionOrganizationModel?.route ?? 'session')
           : accepted[key]
-      if (Object.is(patch[key], acceptedValue)) delete nextDraft[key]
+      if (sameSettingValue(patch[key], acceptedValue)) delete nextDraft[key]
       else Object.assign(nextDraft, { [key]: patch[key] })
     }
     setCleared(nextCleared)
@@ -1406,6 +1448,7 @@ export function DevKitSettings({
     | 'sidebarWidthMemory'
     | 'officialSidebar'
     | 'hideSessionTab'
+    | 'networkEnabled'
     | 'sessionOrganization'
     | 'sessionOrganizationDetails'
     | 'sessionOrganizationAutomatic'
@@ -1414,6 +1457,12 @@ export function DevKitSettings({
     | 'codeOrigin'
     | 'codePort'
     | 'codeBasePath'
+    | 'networkNodeId'
+    | 'networkDisplayName'
+    | 'networkToken'
+    | 'networkAdvertiseUrl'
+    | 'networkHubUrl'
+    | 'networkExecPort'
     | 'gwmGlobalExecutable'
     | 'rpxStateDirectory'
     | 'idleMethod'
@@ -1679,6 +1728,231 @@ export function DevKitSettings({
       })
     return options
   })()
+  const networkInputDisabled = disabled || !value.networkEnabled
+  const networkRowField = (
+    rowKey: string,
+    label: LocaleKey,
+    rowNumber: number,
+    current: string,
+    placeholder: string,
+    invalid: boolean,
+    onEdit: (next: string) => void,
+  ) =>
+    h(
+      'label',
+      { key: rowKey, className: css.settingsRowField },
+      h('span', null, t(label)),
+      h(Input, {
+        className: css.settingsInput,
+        value: current,
+        placeholder,
+        'aria-label': `${t(label)} ${rowNumber}`,
+        'aria-invalid': invalid || undefined,
+        disabled: networkInputDisabled,
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => onEdit(event.currentTarget.value),
+      }),
+    )
+  const updatePeer = (index: number, patch: Partial<NetworkPeerDraft>): void =>
+    change(
+      'networkPeers',
+      value.networkPeers.map((peer, current) => (current === index ? { ...peer, ...patch } : peer)),
+    )
+  const addPeer = (): void => change('networkPeers', [...value.networkPeers, { id: '', name: '', url: '' }])
+  const removePeer = (index: number): void =>
+    change(
+      'networkPeers',
+      value.networkPeers.filter((_, current) => current !== index),
+    )
+  const networkPeersEditor = () =>
+    h(
+      'div',
+      {
+        key: 'network-peers',
+        className: css.settingsSubgroup,
+        'data-dev-kit-network-peers': true,
+        'data-dev-kit-error-fields': 'networkPeers',
+      },
+      h('h4', null, t('networkPeers')),
+      h('p', null, t('networkPeersHelp')),
+      value.networkPeers.length === 0 ? h('small', null, t('networkPeersEmpty')) : null,
+      h(
+        'div',
+        { className: css.settingsRows },
+        value.networkPeers.map((peer, index) => {
+          const invalid =
+            edited.has('networkPeers') &&
+            !networkPeerRowValid(peer, value.networkNodeId.trim(), value.networkPeers, index)
+          return h(
+            'div',
+            {
+              key: index,
+              className: css.settingsRow,
+              'data-dev-kit-network-peer': index,
+              'data-invalid': invalid || undefined,
+            },
+            networkRowField('peer-id', 'networkPeerId', index + 1, peer.id, 'mac', invalid, (next) =>
+              updatePeer(index, { id: next }),
+            ),
+            networkRowField('peer-name', 'networkPeerName', index + 1, peer.name, 'MacBook Pro', invalid, (next) =>
+              updatePeer(index, { name: next }),
+            ),
+            networkRowField(
+              'peer-url',
+              'networkPeerUrl',
+              index + 1,
+              peer.url,
+              'http://192.168.1.3:3080',
+              invalid,
+              (next) => updatePeer(index, { url: next }),
+            ),
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                disabled: networkInputDisabled,
+                'data-dev-kit-network-remove-peer': index,
+                onClick: () => removePeer(index),
+              },
+              t('networkPeerRemove'),
+            ),
+            invalid ? h('small', { className: css.settingsRowError }, t('networkPeerRowInvalid')) : null,
+          )
+        }),
+      ),
+      h(
+        'div',
+        { className: css.networkRowActions },
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            disabled: networkInputDisabled,
+            'data-dev-kit-network-add-peer': '',
+            onClick: addPeer,
+          },
+          t('networkPeerAdd'),
+        ),
+        userCarries(SETTINGS_PATHS.networkPeers)
+          ? h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                disabled: networkInputDisabled,
+                onClick: () => clearFields(['networkPeers']),
+              },
+              t('fieldReset'),
+            )
+          : null,
+      ),
+      errors.networkPeers ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkPeers)) : null,
+    )
+  const updateMapping = (index: number, patch: Partial<NetworkMappingDraft>): void =>
+    change(
+      'networkMappings',
+      value.networkMappings.map((mapping, current) => (current === index ? { ...mapping, ...patch } : mapping)),
+    )
+  const addMapping = (): void =>
+    change('networkMappings', [...value.networkMappings, { node: '', local: '', remote: '' }])
+  const removeMapping = (index: number): void =>
+    change(
+      'networkMappings',
+      value.networkMappings.filter((_, current) => current !== index),
+    )
+  const networkMappingsEditor = () =>
+    h(
+      'div',
+      {
+        key: 'network-mappings',
+        className: css.settingsSubgroup,
+        'data-dev-kit-network-mappings': true,
+        'data-dev-kit-error-fields': 'networkMappings',
+      },
+      h('h4', null, t('networkMappings')),
+      h('p', null, t('networkMappingsHelp')),
+      value.networkMappings.length === 0 ? h('small', null, t('networkMappingsEmpty')) : null,
+      h(
+        'div',
+        { className: css.settingsRows },
+        value.networkMappings.map((mapping, index) => {
+          const invalid = edited.has('networkMappings') && !networkMappingRowValid(mapping)
+          return h(
+            'div',
+            {
+              key: index,
+              className: css.settingsRow,
+              'data-dev-kit-network-mapping': index,
+              'data-invalid': invalid || undefined,
+            },
+            networkRowField('mapping-node', 'networkMappingNode', index + 1, mapping.node, 'mac', invalid, (next) =>
+              updateMapping(index, { node: next }),
+            ),
+            networkRowField(
+              'mapping-local',
+              'networkMappingLocal',
+              index + 1,
+              mapping.local,
+              '/home/yinhf/work/dsh-lab',
+              invalid,
+              (next) => updateMapping(index, { local: next }),
+            ),
+            networkRowField(
+              'mapping-remote',
+              'networkMappingRemote',
+              index + 1,
+              mapping.remote,
+              '/Users/yinhf/work/dsh-lab',
+              invalid,
+              (next) => updateMapping(index, { remote: next }),
+            ),
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                disabled: networkInputDisabled,
+                'data-dev-kit-network-remove-mapping': index,
+                onClick: () => removeMapping(index),
+              },
+              t('networkMappingRemove'),
+            ),
+            invalid ? h('small', { className: css.settingsRowError }, t('networkMappingRowInvalid')) : null,
+          )
+        }),
+      ),
+      h(
+        'div',
+        { className: css.networkRowActions },
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            disabled: networkInputDisabled,
+            'data-dev-kit-network-add-mapping': '',
+            onClick: addMapping,
+          },
+          t('networkMappingAdd'),
+        ),
+        userCarries(SETTINGS_PATHS.networkMappings)
+          ? h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                disabled: networkInputDisabled,
+                onClick: () => clearFields(['networkMappings']),
+              },
+              t('fieldReset'),
+            )
+          : null,
+      ),
+      errors.networkMappings
+        ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkMappings))
+        : null,
+    )
   return h(
     'section',
     { className: css.settings },
@@ -1743,6 +2017,38 @@ export function DevKitSettings({
             !value.showCodeServerAction,
           ),
           field('codeBasePath', 'codeBasePath', 'codeBasePathHelp', '/', {}, !value.showCodeServerAction),
+        ]),
+        group('network', 'moduleNetwork', 'networkSettingsHelp', [
+          check('networkEnabled', 'moduleEnabled'),
+          field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', 'local', {}, !value.networkEnabled),
+          field('networkDisplayName', 'networkDisplayName', 'networkDisplayNameHelp', '', {}, !value.networkEnabled),
+          field('networkToken', 'networkToken', 'networkTokenHelp', '', {}, !value.networkEnabled),
+          field(
+            'networkAdvertiseUrl',
+            'networkAdvertiseUrl',
+            'networkAdvertiseUrlHelp',
+            'http://192.168.1.20:3080',
+            {},
+            !value.networkEnabled,
+          ),
+          field(
+            'networkHubUrl',
+            'networkHubUrl',
+            'networkHubUrlHelp',
+            'http://192.168.1.10:3080',
+            {},
+            !value.networkEnabled,
+          ),
+          field(
+            'networkExecPort',
+            'networkExecPort',
+            'networkExecPortHelp',
+            '39871',
+            { type: 'number', min: 1, max: 65535, step: 1 },
+            !value.networkEnabled,
+          ),
+          networkPeersEditor(),
+          networkMappingsEditor(),
         ]),
         group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
           check('sessionOrganization', 'moduleEnabled'),

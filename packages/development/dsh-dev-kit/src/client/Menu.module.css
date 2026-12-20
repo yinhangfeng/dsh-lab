@@ -463,6 +463,62 @@
   min-width: 0;
   box-sizing: border-box;
 }
+.settingsRows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.settingsRow {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: end;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+}
+.settingsRow[data-invalid='true'] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+.settingsRowField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.settingsRowField > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settingsRowError {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+.networkRowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settingsSubgroup .settingsError {
+  color: var(--dsw-alias-state-error-primary);
+}
+@media (max-width: 767px) {
+  .settingsRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .settingsSelect {
   width: 100%;
   min-width: 0;
