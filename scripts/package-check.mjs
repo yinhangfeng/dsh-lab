@@ -313,11 +313,7 @@ export async function checkPackage(directory) {
   }
   for await (const path of glob('lib/**/*.{js,d.ts}', { cwd: root })) {
     const text = await readFile(await safePath(path), 'utf8')
-    if (
-      /(?:from\s*["']|import\s*["']|(?:import|require)\s*\(\s*["'`])@acme\/(?:acme|prov)-cli-protocol/u.test(
-        text,
-      )
-    )
+    if (/(?:from\s*["']|import\s*["']|(?:import|require)\s*\(\s*["'`])@acme\/(?:acme|prov)-cli-protocol/u.test(text))
       throw new Error(`private runtime import in ${path}`)
     // The minifier quotes a call's argument with backticks, and a call keeps its parentheses,
     // so prose like "import `x`" is not read as a module specifier; a bare side-effect
