@@ -5,7 +5,7 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 3,
+  protocolVersion: 4,
   pluginVersion: '0.4.3',
   capabilities: [
     'health',
@@ -16,6 +16,8 @@ const handshake = {
     'exec.upgrade',
     'relay.control',
     'relay.data',
+    'relay.forward',
+    'relay.forward',
   ],
   compatible: true,
 }

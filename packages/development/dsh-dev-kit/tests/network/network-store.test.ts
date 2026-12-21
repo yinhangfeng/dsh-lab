@@ -6,7 +6,7 @@ import type { NetworkStateResponse } from '../../src/network/types.js'
 
 function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -26,7 +26,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         status: 'self',
         transport: 'local',
         workspace: '/home/yinhf/work/dsh-lab',
-        protocolVersion: 3,
+        protocolVersion: 4,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -37,6 +37,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
           'exec.upgrade',
           'relay.control',
           'relay.data',
+          'relay.forward',
+          'relay.forward',
         ],
         compatible: true,
       },
@@ -48,7 +50,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         status: 'online',
         transport: 'direct',
         workspace: '/Users/yinhf/work/dsh-lab',
-        protocolVersion: 3,
+        protocolVersion: 4,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -59,6 +61,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
           'exec.upgrade',
           'relay.control',
           'relay.data',
+          'relay.forward',
+          'relay.forward',
         ],
         compatible: true,
       },
@@ -75,7 +79,7 @@ const json = (body: unknown, status = 200) =>
 
 function diagnosticsView() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt: 100,
     enabled: true,
     nodeId: 'win11',

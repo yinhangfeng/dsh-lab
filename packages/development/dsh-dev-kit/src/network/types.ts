@@ -11,6 +11,7 @@ export const NETWORK_EVENTS_ROUTE = '/dev-kit/api/network/events'
 export const NETWORK_EXEC_ROUTE = '/dev-kit/api/network/exec'
 export const NETWORK_RELAY_CONTROL_ROUTE = '/dev-kit/api/network/relay/control'
 export const NETWORK_RELAY_DATA_ROUTE = '/dev-kit/api/network/relay/data'
+export const NETWORK_RELAY_FORWARD_ROUTE = '/dev-kit/api/network/relay/forward'
 
 export const DEFAULT_NETWORK_PORT = 39871
 export const DEFAULT_BIND_HOST = '0.0.0.0'
@@ -19,7 +20,7 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 2
+export const NETWORK_SCHEMA_VERSION = 3
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
@@ -27,7 +28,7 @@ export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
  * required capability; missing or mismatched handshakes are incompatible. Any protocol change
  * bumps this number instead of keeping compatibility branches.
  */
-export const NETWORK_PROTOCOL_VERSION = 3
+export const NETWORK_PROTOCOL_VERSION = 4
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -39,6 +40,7 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'exec.upgrade',
   'relay.control',
   'relay.data',
+  'relay.forward',
 ])
 
 /** Complete handshake carried by health, directory and node views. */
@@ -121,7 +123,7 @@ export interface NetworkNodeView {
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
 export interface NetworkSessionView {
-  schemaVersion: 2
+  schemaVersion: 3
   enabled: boolean
   sessionId: string
   mode: NetworkMode
@@ -195,13 +197,21 @@ export interface ToolAttribution {
   at: number
 }
 
-/** Optional hub directory: the hub itself plus the peer URLs it knows. Identity is still self-reported by each node. */
+/** One peer row in a hub directory. `relay` means the hub can forward a tunnel to this member. */
+export interface NetworkDirectoryPeer {
+  nodeId: string
+  displayName: string
+  url: string
+  relay: boolean
+}
+
+/** Optional hub directory: the hub itself plus the peers it knows. Identity is still self-reported by each node. */
 export interface NetworkDirectory extends NetworkHandshake {
-  schemaVersion: 2
+  schemaVersion: 3
   nodeId: string
   displayName: string
   advertiseUrl: string
-  peers: NetworkPeerConfig[]
+  peers: NetworkDirectoryPeer[]
 }
 
 /** One workspace this node shares with peers. Path is resolved by the node that owns it. */
@@ -218,7 +228,7 @@ export function forkImportKey(payload: Pick<ForkImportPayload, 'sourceNode' | 's
 
 /** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
 export interface NetworkHealth extends NetworkHandshake {
-  schemaVersion: 2
+  schemaVersion: 3
   ok: true
   nodeId: string
   displayName: string
@@ -250,7 +260,7 @@ export interface NetworkRpcResponse {
  * same fork request returns the Session created by the first successful import.
  */
 export interface ForkImportPayload {
-  schemaVersion: 2
+  schemaVersion: 3
   atSeq: number
   inheritedEventCount: number
   sourceNode: string
@@ -382,7 +392,7 @@ export interface NetworkRelayClientDiagnostics {
 }
 
 export interface NetworkDiagnostics {
-  schemaVersion: 2
+  schemaVersion: 3
   generatedAt: number
   enabled: boolean
   nodeId: string

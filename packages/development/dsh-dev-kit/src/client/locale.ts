@@ -681,6 +681,10 @@ export const text = {
       'Only reachable from this machine. Check advanced settings and set an advertise URL.',
     networkAdvertiseInterfaceWarning:
       'Multiple interfaces or a virtual adapter may be selected. Check that other nodes can reach this address.',
+    networkAdvertiseDefaultRouteWarning:
+      'Using the default-route address. With multiple adapters or VPNs, other nodes may not reach this address; choose one below or set an advertise URL in advanced settings.',
+    networkAdvertiseCandidates: 'Candidate addresses (click Use to fill the advertise URL):',
+    networkAdvertiseUse: 'Use',
     networkListenerError: 'Listener error: {error}',
     networkInvite: 'Invite code',
     networkInviteUnavailable: 'Waiting for a reachable advertise address…',
@@ -1367,6 +1371,10 @@ export const text = {
     networkAdvertiseSource_loopback: '本机回环',
     networkAdvertiseLoopbackWarning: '当前地址仅本机可达，请检查高级设置并填写对外地址。',
     networkAdvertiseInterfaceWarning: '检测到多网卡或虚拟网卡，请确认其它节点能够访问此地址。',
+    networkAdvertiseDefaultRouteWarning:
+      '当前使用默认路由地址。多网卡或 VPN 环境下其它节点可能无法访问此地址；请在下方选择地址，或在高级设置中填写对外地址。',
+    networkAdvertiseCandidates: '候选地址（点击“使用”可填入对外地址）：',
+    networkAdvertiseUse: '使用',
     networkListenerError: '监听错误：{error}',
     networkInvite: '邀请码',
     networkInviteUnavailable: '正在等待可用的对外地址…',

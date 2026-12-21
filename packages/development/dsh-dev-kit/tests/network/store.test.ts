@@ -113,7 +113,7 @@ describe('NetworkStore', () => {
   })
 
   it('quarantines an unsupported schema version without throwing', async () => {
-    const future = { schemaVersion: 2, calls: { c1: attribution('c1', 's1', 1) } }
+    const future = { schemaVersion: 3, calls: { c1: attribution('c1', 's1', 1) } }
     const u = unit({ calls: future })
     const store = new NetworkStore(u as never)
     await store.load()

@@ -11,6 +11,7 @@ import {
   NETWORK_HEALTH_ROUTE,
   NETWORK_RELAY_CONTROL_ROUTE,
   NETWORK_RELAY_DATA_ROUTE,
+  NETWORK_RELAY_FORWARD_ROUTE,
   NETWORK_RPC_ROUTE,
 } from './types.js'
 import { writeHttpError } from './ws.js'
@@ -187,6 +188,7 @@ export class PeerListener {
       case NETWORK_EXEC_ROUTE:
       case NETWORK_RELAY_CONTROL_ROUTE:
       case NETWORK_RELAY_DATA_ROUTE:
+      case NETWORK_RELAY_FORWARD_ROUTE:
         writeJson(response, 426, { error: 'upgrade-required' })
         return
       default:
@@ -243,6 +245,18 @@ export class PeerListener {
           return
         }
         this.relayHub.handleDataUpgrade(request, socket, head, url)
+        return
+      }
+      case NETWORK_RELAY_FORWARD_ROUTE: {
+        if (this.relayHub === undefined) {
+          writeHttpError(socket, 503, 'relay-unavailable')
+          return
+        }
+        if (upgradeHeader.trim().toLowerCase() !== 'dev-kit-relay/1') {
+          writeHttpError(socket, 426, 'upgrade-required')
+          return
+        }
+        this.relayHub.handleForwardUpgrade(request, socket, head, url)
         return
       }
       default:

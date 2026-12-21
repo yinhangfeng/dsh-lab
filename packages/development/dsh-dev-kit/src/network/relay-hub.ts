@@ -29,13 +29,15 @@ export interface RelayHubOptions {
 }
 
 interface PendingEntry {
-  socket: Socket
+  socket: Duplex
   timer: NodeJS.Timeout
+  /** Bytes already read from an upgrading caller before the target data channel pairs. */
+  head?: Buffer
 }
 
 interface Tunnel {
   id: string
-  localSocket: Socket
+  localSocket: Duplex
   remoteSocket: Duplex
 }
 
@@ -416,6 +418,74 @@ export class RelayHub {
     member.ttlTimer.unref?.()
   }
 
+  /**
+   * Handle `/relay/forward?target=<nodeId>`: a member or peer asks the Hub to splice its
+   * upgraded stream with a fresh tunnel to another member. The target member still dials
+   * `/relay/data?id=...` outbound, so both sides can live behind NAT.
+   */
+  handleForwardUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, url: URL): void {
+    const upgrade = headerValue(request.headers.upgrade).trim().toLowerCase()
+    if (upgrade !== 'dev-kit-relay/1') {
+      writeHttpError(socket, 400, 'invalid-relay-upgrade')
+      return
+    }
+    const targets = url.searchParams.getAll('target')
+    const targetNodeId = targets.length === 1 ? targets[0] : undefined
+    if (
+      targetNodeId === undefined ||
+      targetNodeId === '' ||
+      !NODE_ID_PATTERN.test(targetNodeId) ||
+      targetNodeId === this.options.selfNodeId()
+    ) {
+      writeHttpError(socket, 400, 'invalid-relay-target')
+      return
+    }
+    const member = this.members.get(targetNodeId)
+    if (member === undefined) {
+      writeHttpError(socket, 404, 'unknown-relay-member')
+      return
+    }
+    if (member.pending.size >= this.maxPending || member.tunnels.size >= this.maxTunnels) {
+      writeHttpError(socket, 409, 'too-many-relay-tunnels')
+      return
+    }
+    socket.pause()
+    const id = randomUUID()
+    const timer = setTimeout(() => {
+      const entry = member.pending.get(id)
+      if (entry === undefined) return
+      member.pending.delete(id)
+      entry.socket.destroy()
+      this.options.log?.('relay-pending-timeout', { nodeId: member.nodeId, id })
+    }, this.pendingTimeoutMs)
+    timer.unref?.()
+    const entry: PendingEntry = { socket, timer, ...(head.length > 0 ? { head } : {}) }
+    member.pending.set(id, entry)
+    socket.once('close', () => {
+      const pending = member.pending.get(id)
+      if (pending === undefined) return
+      clearTimeout(pending.timer)
+      member.pending.delete(id)
+    })
+    try {
+      socket.write(
+        ['HTTP/1.1 101 Switching Protocols', 'Upgrade: dev-kit-relay/1', 'Connection: Upgrade', '', ''].join('\r\n'),
+      )
+    } catch (error) {
+      clearTimeout(timer)
+      member.pending.delete(id)
+      socket.destroy()
+      this.options.log?.('relay-forward-upgrade-failed', { nodeId: member.nodeId, error: String(error) })
+      return
+    }
+    if (!member.controlSocket.sendText(JSON.stringify({ type: 'open', id }))) {
+      member.pending.delete(id)
+      clearTimeout(timer)
+      socket.destroy()
+      this.options.log?.('relay-forward-open-failed', { nodeId: member.nodeId, id })
+    }
+  }
+
   /** Handle `/relay/data?id=...` after the listener has authenticated the shared token. */
   handleDataUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, url: URL): void {
     const upgrade = headerValue(request.headers.upgrade).trim().toLowerCase()
@@ -471,6 +541,7 @@ export class RelayHub {
       )
       // Bytes sent by the local caller before pairing belong to the tunnel payload.
       if (head.length > 0) localSocket.write(head)
+      if (entry.head !== undefined && entry.head.length > 0 && socket.writable) socket.write(entry.head)
       localSocket.pipe(socket)
       // pipe() does not resume a socket that was explicitly pause()d for pending buffering.
       localSocket.resume()

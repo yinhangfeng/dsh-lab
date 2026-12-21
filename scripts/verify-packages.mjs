@@ -1,6 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkPackage } from './package-check.mjs'
 
 /**
@@ -11,9 +11,20 @@ import { checkPackage } from './package-check.mjs'
 export const PUBLISHED_PACKAGES = ['packages/development/dsh-dev-kit/', 'packages/development/dsh-preset-manager/']
 
 for (const relative of PUBLISHED_PACKAGES) {
-  await checkPackage(fileURLToPath(new URL(`../${relative}`, import.meta.url)))
+  const packageDir = fileURLToPath(new URL(`../${relative}`, import.meta.url))
+  await checkPackage(packageDir)
+  if (relative === 'packages/development/dsh-dev-kit/') {
+    const manifest = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'))
+    const built = await import(pathToFileURL(join(packageDir, 'lib/index.js')).href)
+    if (built.NETWORK_PLUGIN_VERSION !== manifest.version)
+      throw new Error(
+        `Built Dev Kit plugin version mismatch: expected ${String(manifest.version)}, got ${String(built.NETWORK_PLUGIN_VERSION)}`,
+      )
+  }
 }
-console.log('Static package exports, required peers, resources and safe patch: PASS (runtime loading is separate)')
+console.log(
+  'Static package exports, required peers, resources, safe patch and built Dev Kit version: PASS (runtime loading is separate)',
+)
 
 /** Every non-private workspace package directory, in the same relative form as the list above. */
 export async function workspacePackages(root = fileURLToPath(new URL('..', import.meta.url))) {

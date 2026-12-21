@@ -160,12 +160,12 @@ describe('network routes', () => {
     })
     expect(health.status).toBe(200)
     await expect(health.json()).resolves.toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       ok: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
       workspaces: [],
-      protocolVersion: 3,
+      protocolVersion: 4,
       capabilities: expect.arrayContaining(['health', 'fork.import', 'exec.upgrade', 'relay.control', 'relay.data']),
     })
     const healthBody = (await (
@@ -224,12 +224,12 @@ describe('network routes', () => {
     })
     expect(directory.status).toBe(200)
     await expect(directory.json()).resolves.toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
       advertiseUrl: expect.any(String),
       peers: [],
-      protocolVersion: 3,
+      protocolVersion: 4,
       pluginVersion: expect.any(String),
       capabilities: expect.arrayContaining(['directory', 'exec.upgrade', 'relay.control', 'relay.data']),
     })
@@ -304,7 +304,7 @@ describe('network routes', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as Record<string, unknown>
     expect(body).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',

@@ -787,6 +787,7 @@ export { integrateNetwork, SWITCH_MACHINE_TOOL, FORK_SESSION_TOOL } from './netw
 export { NetworkService, NetworkError } from './network/service.js'
 export { NetworkStore } from './network/store.js'
 export * from './network/types.js'
+export { NETWORK_PLUGIN_VERSION } from './network/version.js'
 export { GWM_ROUTE, GWM_SCHEMA_VERSION, type GwmStatus } from './gwm/types.js'
 export { registerModelUsage, type ModelUsageOptions } from './model-usage/index.js'
 export {

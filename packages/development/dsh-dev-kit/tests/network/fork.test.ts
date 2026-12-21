@@ -99,9 +99,9 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 2,
+            schemaVersion: 3,
             ok: true,
-            protocolVersion: 3,
+            protocolVersion: 4,
             pluginVersion: '0.4.3',
             capabilities: [
               'health',
@@ -112,6 +112,8 @@ describe('cross-node fork', () => {
               'exec.upgrade',
               'relay.control',
               'relay.data',
+              'relay.forward',
+              'relay.forward',
             ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
@@ -147,7 +149,7 @@ describe('cross-node fork', () => {
     expect(JSON.parse(String(rpc.init.body))).toMatchObject({
       method: 'fork.import',
       payload: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         atSeq: 1,
         inheritedEventCount: 2,
         sourceNode: 'win11',
@@ -166,9 +168,9 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 2,
+            schemaVersion: 3,
             ok: true,
-            protocolVersion: 3,
+            protocolVersion: 4,
             pluginVersion: '0.4.3',
             capabilities: [
               'health',
@@ -179,6 +181,8 @@ describe('cross-node fork', () => {
               'exec.upgrade',
               'relay.control',
               'relay.data',
+              'relay.forward',
+              'relay.forward',
             ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
@@ -209,9 +213,9 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 2,
+            schemaVersion: 3,
             ok: true,
-            protocolVersion: 3,
+            protocolVersion: 4,
             pluginVersion: '0.4.3',
             capabilities: [
               'health',
@@ -222,6 +226,8 @@ describe('cross-node fork', () => {
               'exec.upgrade',
               'relay.control',
               'relay.data',
+              'relay.forward',
+              'relay.forward',
             ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
@@ -267,7 +273,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -325,7 +331,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -376,7 +382,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -411,7 +417,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -441,7 +447,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-missing': 'dsh-lab' }),
     })
     const base = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -486,7 +492,7 @@ describe('cross-node fork', () => {
       },
     }
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -550,9 +556,9 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 2,
+            schemaVersion: 3,
             ok: true,
-            protocolVersion: 3,
+            protocolVersion: 4,
             pluginVersion: '0.4.3',
             capabilities: [
               'health',
@@ -563,6 +569,8 @@ describe('cross-node fork', () => {
               'exec.upgrade',
               'relay.control',
               'relay.data',
+              'relay.forward',
+              'relay.forward',
             ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',

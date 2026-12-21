@@ -4,6 +4,7 @@ import { connect as netConnect, createServer as createNetServer, type Server as 
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RelayClient } from '../../src/network/relay-client.js'
+import { RelayForwarder } from '../../src/network/relay-forwarder.js'
 import { RelayHub, type RelayHubOptions } from '../../src/network/relay-hub.js'
 import { currentHandshake } from '../../src/network/handshake.js'
 import { PeerListener } from '../../src/network/listener.js'
@@ -12,6 +13,7 @@ import { acceptWebSocket, connectWebSocket, MiniWebSocket } from '../../src/netw
 import {
   NETWORK_RELAY_CONTROL_ROUTE,
   NETWORK_RELAY_DATA_ROUTE,
+  NETWORK_RELAY_FORWARD_ROUTE,
   type NetworkConfig,
   type NetworkHealth,
   type NetworkRelayHello,
@@ -59,7 +61,7 @@ async function waitUntil<T>(probe: () => T | undefined | false, timeoutMs = 2_00
 
 function health(): NetworkHealth {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     ok: true,
     nodeId: 'hub-node',
     displayName: 'Hub',
@@ -236,7 +238,7 @@ describe('RelayHub control protocol', () => {
       type: 'welcome',
       hubNodeId: 'hub-node',
       hubDisplayName: 'Hub',
-      protocolVersion: 3,
+      protocolVersion: 4,
       pluginVersion: PLUGIN,
     })
     expect(welcome.capabilities).toContain('relay.data')
@@ -247,7 +249,7 @@ describe('RelayHub control protocol', () => {
       advertiseUrl: 'http://192.0.2.99:39871',
       port: 39871,
       workspaces: WORKSPACES,
-      handshake: { protocolVersion: 3, pluginVersion: PLUGIN },
+      handshake: { protocolVersion: 4, pluginVersion: PLUGIN },
     })
     expect(member.relayOrigin).toBe(`http://127.0.0.1:${member.relayPort}`)
     expect(hub.hub.memberDiagnostics()).toEqual([
@@ -353,6 +355,103 @@ describe('RelayHub control protocol', () => {
     // The pending connection times out and is destroyed.
     await firstClosed
     expect(opens).toHaveLength(1)
+  })
+  it('validates /relay/forward upgrades and splices a forwarder stream to the target dial-back', async () => {
+    const hub = await startHub({ ttlMs: 5_000 })
+    const plain = await fetch(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    })
+    expect(plain.status).toBe(426)
+    const unauthorized = await upgradeStatus(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a`, {
+      Upgrade: 'dev-kit-relay/1',
+      Authorization: 'Bearer wrong-token',
+    })
+    expect(unauthorized.statusCode).toBe(401)
+    const wrongUpgrade = await upgradeStatus(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a`, {
+      Upgrade: 'websocket',
+      Authorization: `Bearer ${TOKEN}`,
+    })
+    expect(wrongUpgrade.statusCode).toBe(426)
+    const invalidTarget = await upgradeStatus(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=bad%20id`, {
+      Upgrade: 'dev-kit-relay/1',
+      Authorization: `Bearer ${TOKEN}`,
+    })
+    expect(invalidTarget.statusCode).toBe(400)
+    const duplicateTarget = await upgradeStatus(
+      `${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a&target=node-b`,
+      { Upgrade: 'dev-kit-relay/1', Authorization: `Bearer ${TOKEN}` },
+    )
+    expect(duplicateTarget.statusCode).toBe(400)
+    const unknownTarget = await upgradeStatus(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a`, {
+      Upgrade: 'dev-kit-relay/1',
+      Authorization: `Bearer ${TOKEN}`,
+    })
+    expect(unknownTarget.statusCode).toBe(404)
+
+    const { ws } = await registerRaw(hub, 'node-a')
+    const opens: string[] = []
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { type?: string; id?: string }
+      if (message.type === 'open' && message.id !== undefined) opens.push(message.id)
+    })
+
+    const forwardReq = httpRequest(`${hub.url}${NETWORK_RELAY_FORWARD_ROUTE}?target=node-a`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        Connection: 'Upgrade',
+        Upgrade: 'dev-kit-relay/1',
+      },
+    })
+    const callerUpgrade = new Promise<Duplex>((resolve, reject) => {
+      forwardReq.once('upgrade', (_response, socket) => resolve(socket))
+      forwardReq.once('response', (response) => reject(new Error(`unexpected ${response.statusCode}`)))
+      forwardReq.once('error', reject)
+    })
+    forwardReq.end()
+    const [callerSocket] = await Promise.all([
+      callerUpgrade,
+      waitUntil(() => (opens.length === 1 ? opens[0] : undefined)),
+    ])
+    cleanups.push(() => {
+      callerSocket.destroy()
+    })
+    expect(callerSocket).toBeDefined()
+
+    const dataReq = httpRequest(`${hub.url}${NETWORK_RELAY_DATA_ROUTE}?id=${opens[0]}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        'X-Dev-Kit-Node-Id': 'node-a',
+        Connection: 'Upgrade',
+        Upgrade: 'dev-kit-relay/1',
+      },
+    })
+    const dataUpgrade = new Promise<Duplex>((resolve, reject) => {
+      dataReq.once('upgrade', (_response, socket) => resolve(socket))
+      dataReq.once('response', (response) => reject(new Error(`unexpected ${response.statusCode}`)))
+      dataReq.once('error', reject)
+    })
+    dataReq.end()
+    const dataSocket = await dataUpgrade
+    cleanups.push(() => {
+      dataSocket.destroy()
+    })
+
+    const nextChunk = (socket: Duplex): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out waiting for tunnel data')), 1_500)
+        socket.once('data', (chunk: Buffer) => {
+          clearTimeout(timer)
+          resolve(chunk.toString())
+        })
+      })
+    const fromCaller = nextChunk(dataSocket)
+    callerSocket.write('ping-through-forwarder')
+    expect(await fromCaller).toBe('ping-through-forwarder')
+    const fromTarget = nextChunk(callerSocket)
+    dataSocket.write('pong-from-member')
+    expect(await fromTarget).toBe('pong-from-member')
   })
 })
 
@@ -813,5 +912,43 @@ describe('RelayClient and data tunnels', () => {
     await waitUntil(() => (targetSockets[0]?.destroyed ? true : undefined))
     await waitUntil(() => (hub.hub.membersInfo().length === 0 ? true : undefined))
     raw.destroy()
+  })
+
+  it('RelayForwarder lazily proxies through the hub, reuses proxies, and resets on config changes or prune', async () => {
+    const hub = await startHub({ ttlMs: 5_000 })
+    const target = await httpTarget()
+    const { client } = startClient(hub.url, () => ({ host: '127.0.0.1', port: target.port }))
+    client.start()
+    await waitUntil(() => (hub.hub.membersInfo().length === 1 && client.diagnostics().connected ? true : undefined))
+
+    const forwarder = new RelayForwarder()
+    cleanups.push(() => forwarder.close())
+    const origin = await forwarder.ensure('node-a', hub.url, TOKEN)
+    expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(await forwarder.ensure('node-a', hub.url, TOKEN)).toBe(origin)
+    const response = await fetch(`${origin}/via-forward?x=1`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer inner' },
+      body: 'forwarded-body',
+    })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('target POST /via-forward?x=1 auth=Bearer inner body=forwarded-body')
+
+    // A missing target is rejected by the Hub and tears down the local tunnel.
+    const missingOrigin = await forwarder.ensure('missing-node', hub.url, TOKEN)
+    await expect(fetch(`${missingOrigin}/health`)).rejects.toThrow()
+
+    // Rotating credentials closes old proxies; ensuring again creates a proxy with the new config.
+    const rotated = await forwarder.ensure('node-a', hub.url, NEXT_TOKEN)
+    expect(rotated).not.toBe(origin)
+    await expect(fetch(`${origin}/after-rotate`)).rejects.toThrow()
+    await expect(fetch(`${rotated}/after-rotate`)).rejects.toThrow()
+
+    const recreated = await forwarder.ensure('node-a', hub.url, TOKEN)
+    expect(await (await fetch(`${recreated}/again`)).text()).toBe('target GET /again auth= body=')
+    await forwarder.prune(new Set(['node-a']))
+    expect((await fetch(`${recreated}/still-active`)).status).toBe(200)
+    await forwarder.prune(new Set())
+    await expect(fetch(`${recreated}/pruned`)).rejects.toThrow()
   })
 })

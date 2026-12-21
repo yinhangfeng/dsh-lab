@@ -12,11 +12,11 @@ interface BundleManifest {
 }
 
 /**
- * Identifier the Client bundles read their own version from.
+ * Identifier the Host and Client bundles read their own version from.
  *
- * A release rewrites `package.json` only, so a hand-written cache-buster drifts from the
- * published version and the package tests fail at the release tag. Injecting the manifest
- * value keeps the browser cache key in step without a second place to update.
+ * A release rewrites `package.json` only, so a hand-written cache-buster or runtime manifest
+ * read (which fails once the Host entry is bundled one level below the package root) drifts
+ * from the published version. Injecting the manifest value keeps both halves in step.
  */
 export const PACKAGE_VERSION_DEFINE = '__DSH_PACKAGE_VERSION__'
 
@@ -79,6 +79,7 @@ export async function pluginBundles(packageDir: string, clients: readonly Client
     clean: false,
     dts: false,
     sourcemap: !releaseBuild(),
+    define: { [PACKAGE_VERSION_DEFINE]: JSON.stringify(manifest.version) },
     deps: { neverBundle: isProduction, alwaysBundle: (id) => !isBuiltin(id) && !isProduction(id) },
     outputOptions: { codeSplitting: false },
   }

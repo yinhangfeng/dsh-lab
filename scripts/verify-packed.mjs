@@ -89,11 +89,17 @@ const CHECKS = {
   '@vuact/dsh-dev-kit': {
     sourceDir: 'development/dsh-dev-kit',
     entry: 'lib/index.js',
-    assert(plugin) {
+    async assert(plugin, _run, directory) {
       if (typeof plugin.apply !== 'function' || plugin.name !== 'dev-kit')
         throw new Error('Packed Dev Kit registration missing')
+      const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+      if (plugin.NETWORK_PLUGIN_VERSION !== pkg.version)
+        throw new Error(
+          `Packed Dev Kit plugin version mismatch: expected ${String(pkg.version)}, got ${String(plugin.NETWORK_PLUGIN_VERSION)}`,
+        )
     },
-    consumer: "import { apply, name } from './lib/index.js'\nvoid apply; void name\n",
+    consumer:
+      "import { apply, name, NETWORK_PLUGIN_VERSION } from './lib/index.js'\nconst version: string = NETWORK_PLUGIN_VERSION\nvoid apply; void name; void version\n",
   },
 }
 

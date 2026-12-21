@@ -1592,7 +1592,7 @@ describe('node network settings DOM', () => {
     ...overrides,
   })
   const diagnosticsPayload = (overrides: Record<string, unknown> = {}) => ({
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt: 1,
     enabled: true,
     nodeId: 'win11',
@@ -1807,6 +1807,40 @@ describe('node network settings DOM', () => {
     await within(section).findByText(en.networkAdvertiseLoopbackWarning)
     expect(section.textContent).toContain('Listener error: listen EADDRINUSE')
     expect(section.textContent).toContain('Advertise source: loopback')
+  })
+
+  it('warns about an ambiguous default-route advertise and lets the user pick a candidate address', async () => {
+    stubDiagnostics(
+      diagnosticsPayload({
+        listener: {
+          listening: true,
+          bindHost: '0.0.0.0',
+          port: 39871,
+          advertiseUrl: 'http://192.0.2.20:39871',
+          advertiseSource: 'default-route',
+          advertiseCandidates: ['192.0.2.20', '10.0.0.5', 'http://192.0.2.20:39871'],
+          lastError: null,
+        },
+      }),
+    )
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({ enabled: true, nodeId: 'win11', token: TOKEN }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    await within(section).findByText(en.networkAdvertiseDefaultRouteWarning)
+    const choices = section.querySelectorAll('[data-dev-kit-network-advertise-use]')
+    expect([...choices].map((choice) => choice.getAttribute('data-dev-kit-network-advertise-use'))).toEqual([
+      'http://192.0.2.20:39871',
+      'http://10.0.0.5:39871',
+    ])
+    expect(section.querySelector('#dev-kit-networkAdvertiseUrl')).toBeNull()
+    fireEvent.click(section.querySelector('[data-dev-kit-network-advertise-use="http://10.0.0.5:39871"]')!)
+    expect(field(section, en.networkAdvertiseUrl).value).toBe('http://10.0.0.5:39871')
   })
 
   it('shows the Node role, relay state and error, and leaves the network without clearing enabled', async () => {

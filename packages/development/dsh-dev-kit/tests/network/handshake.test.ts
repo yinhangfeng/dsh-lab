@@ -32,7 +32,7 @@ describe('strict network handshake', () => {
 
   it('rejects missing and invalid handshake fields with specific reasons', () => {
     expect(parseHandshake(null)).toEqual({ ok: false, reason: 'handshake-missing' })
-    expect(parseHandshake({ protocolVersion: 3, pluginVersion: '1.0.0' })).toEqual({
+    expect(parseHandshake({ protocolVersion: 4, pluginVersion: '1.0.0' })).toEqual({
       ok: false,
       reason: 'handshake-missing',
     })
@@ -41,7 +41,7 @@ describe('strict network handshake', () => {
       ok: false,
       reason: 'protocol-invalid',
     })
-    expect(parseHandshake({ protocolVersion: 3.5, pluginVersion: '1.0.0', capabilities: CAPS })).toEqual({
+    expect(parseHandshake({ protocolVersion: 4.5, pluginVersion: '1.0.0', capabilities: CAPS })).toEqual({
       ok: false,
       reason: 'protocol-invalid',
     })

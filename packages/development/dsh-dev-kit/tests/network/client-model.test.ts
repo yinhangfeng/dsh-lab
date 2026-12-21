@@ -15,7 +15,7 @@ import {
 import type { NetworkStateResponse } from '../../src/network/types.js'
 
 const view: NetworkStateResponse = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -35,7 +35,7 @@ const view: NetworkStateResponse = {
       status: 'self',
       transport: 'local',
       workspace: '/home/yinhf/work/dsh-lab',
-      protocolVersion: 3,
+      protocolVersion: 4,
       pluginVersion: '0.4.3',
       capabilities: [
         'health',
@@ -46,6 +46,8 @@ const view: NetworkStateResponse = {
         'exec.upgrade',
         'relay.control',
         'relay.data',
+        'relay.forward',
+        'relay.forward',
       ],
       compatible: true,
     },
@@ -57,7 +59,7 @@ const view: NetworkStateResponse = {
       status: 'online',
       transport: 'direct',
       workspace: '/Users/yinhf/work/dsh-lab',
-      protocolVersion: 3,
+      protocolVersion: 4,
       pluginVersion: '0.4.3',
       capabilities: [
         'health',
@@ -68,6 +70,8 @@ const view: NetworkStateResponse = {
         'exec.upgrade',
         'relay.control',
         'relay.data',
+        'relay.forward',
+        'relay.forward',
       ],
       compatible: true,
     },
@@ -152,7 +156,7 @@ describe('network selector model', () => {
   })
   it('parses diagnostics snapshots defensively', () => {
     const diagnostics = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
@@ -174,7 +178,7 @@ describe('network selector model', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 3,
+          protocolVersion: 4,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -185,6 +189,8 @@ describe('network selector model', () => {
             'exec.upgrade',
             'relay.control',
             'relay.data',
+            'relay.forward',
+            'relay.forward',
           ],
           compatible: true,
         },

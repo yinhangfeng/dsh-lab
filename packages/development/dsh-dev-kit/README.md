@@ -1754,13 +1754,13 @@ and stored in the volatile `network` leaf of DevKit settings:
 | `nodeId` / `displayName` | This node's identity. An empty `nodeId` is generated at runtime and cached as a stable value; `displayName` falls back to `nodeId`. Identity is self-reported in `/health`. |
 | `token` | Shared network secret, 32–128 base64url characters. Empty is valid while unconfigured; a non-empty `hubUrl` with an empty token reports `token-missing`. |
 | `bindHost` / `port` | Single peer listener address. Defaults are `0.0.0.0` and `39871`; the bind host must be IPv4. The old separate `execPort` no longer exists. |
-| `advertiseUrl` | Optional manual HTTP(S) origin peers call. When empty it is detected automatically (manual override, concrete bind host, route source IP toward the Hub, default-route source IP, interface candidates, then loopback). |
+| `advertiseUrl` | Optional manual HTTP(S) origin peers call. When empty it is detected automatically (manual override, concrete bind host, route source IP toward the Hub, default-route source IP, interface candidates, then loopback). If auto-detection picks the default route while multiple interface candidates exist (common with VPNs or multiple adapters), the settings view warns and lists the candidate addresses with a Use action to fill this field. |
 | `hubUrl` | Optional Hub origin for a member node. The Hub is an ordinary node whose listener also serves relaying; discovery is one hop. |
 | `peers[]` | Static direct peers (`{ url }`). Entries resolving to this node's effective advertise URL are dropped. |
 
 **Single listener and trust boundary.** An independent `PeerListener` owns `bindHost:port` and
 serves the peer API (`/health`, `/directory`, `/rpc`), the `/exec` HTTP Upgrade and Hub relay
-(`/relay/control`, `/relay/data`). The DSH web server only keeps owner routes such as network
+(`/relay/control`, `/relay/data`, `/relay/forward`). The DSH web server only keeps owner routes such as network
 state, workspace sharing, fork, diagnostics and SSE events. The listener authenticates every peer
 request with the shared token only; one token grants all node capabilities. Traffic is plain
 HTTP/WebSocket on a trusted LAN with no per-node keys or TLS; run the network only on trusted
@@ -1775,11 +1775,13 @@ settings edit.
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with older
 nodes, old configuration fields or old stored schemas: incompatible versions are rejected rather
-than migrated or downgraded. Network wire/state/diagnostics responses use `schemaVersion: 2` and
-`protocolVersion: 3`; required capabilities are `health`, `directory`, `rpc.ping`, `tools.catalog`,
-`fork.import`, `exec.upgrade`, `relay.control` and `relay.data`. Every `/health`, `/directory` and
+than migrated or downgraded. Network wire/state/diagnostics responses use `schemaVersion: 3` and
+`protocolVersion: 4`; required capabilities are `health`, `directory`, `rpc.ping`, `tools.catalog`,
+`fork.import`, `exec.upgrade`, `relay.control`, `relay.data` and `relay.forward`. Every `/health`, `/directory` and
 Hub directory response carries the complete handshake (`protocolVersion`, non-empty `pluginVersion`,
-`capabilities`). Receivers require the exact protocol version and every required capability
+`capabilities`). The Host and Client bundles inject `pluginVersion` from `package.json` at build
+time so the reported version cannot drift or fall back to `unknown`. Receivers require the exact
+protocol version and every required capability
 (additional capabilities are allowed). Missing, malformed or mismatched handshakes mark a peer
 incompatible (`handshake-missing`, `protocol-invalid`, `protocol-mismatch`,
 `plugin-version-invalid`, `capabilities-invalid`, `capabilities-mismatch`); the online identity is
@@ -1791,13 +1793,28 @@ clear relay status.
 **Hub relay.** A member node keeps an outbound control WebSocket to the Hub (`/relay/control`),
 sends a `hello` first frame and validates the Hub's `welcome` handshake with the same strict parser.
 Heartbeats refresh member presence (15 s TTL) and advertise URL changes. The Hub opens per-member
-loopback data listeners and established calls are paired to `/relay/data` upgrade tunnels; pending
-sockets are paused until paired and early bytes (`head`) on both ends are preserved. Limits are 64
-pending connections, 256 tunnels and a 10 s pending timeout; control disconnect/replacement, network
-disable, disposal and token rotation destroy the member's tunnels. The client reconnects with
-backoff and reconnects when token or configuration changes. Hub probes, Fork and exec calls route
-through the relay using a 3 s relay timeout; relay entries win node-id deduplication over direct
-entries, and Hub-side diagnostics never leak local relay ports.
+loopback data listeners and previously established Hub→member calls are paired to `/relay/data`
+upgrade tunnels; pending sockets are paused until paired and early bytes (`head`) on both ends are
+preserved. Limits are 64 pending connections, 256 tunnels and a 10 s pending timeout; control
+disconnect/replacement, network disable, disposal and token rotation destroy the member's tunnels.
+The client reconnects with backoff and reconnects when token or configuration changes.
+
+Members are also relay targets for other leaves. A leaf with `hubUrl` opens an authenticated
+`dev-kit-relay/1` Upgrade to `GET /relay/forward?target=<nodeId>`; the Hub accepts the caller stream
+as pending, sends `{type:'open', id}` on the target member's control socket and pairs the stream
+when the target dials `/relay/data?id=<id>` back. Both sides dial outward to the Hub, so leaves
+behind NAT stay reachable without inbound ports. `/directory` lists every relayable peer as
+`{nodeId, displayName, url, relay}` and never exposes loopback relay ports. Each leaf's
+`RelayForwarder` creates a loopback proxy per relay target during refresh, but only opens a
+`/relay/forward` tunnel when a request actually uses that proxy; changing `hubUrl`/token, pruning,
+disabling or disposing closes stale proxies.
+
+Routing is direct-first for every logical peer: health refresh tries direct routes first and only
+falls back to the Hub relay route when direct probing fails, then uses the selected route's
+endpoint for health, RPC/Fork and exec until the next refresh. Direct probes use the normal timeout
+(800 ms by default), relay probes use a 3 s relay timeout. Same-node-id entries merge into one
+logical target with direct preferred when online and relay available as fallback. Hub-side
+diagnostics and member `/directory` output never leak relay loopback ports.
 
 **Shared workspaces and Fork.** A workspace is associated across nodes by the same locally stored
 `sharedId` (Workspace defaults dialog). Paths are resolved by the owning node; a peer never supplies
@@ -1821,8 +1838,9 @@ to locate the nested daemon. The Host RPC surface (`tools.catalog`, `ping`, `for
 `GET dev-kit/api/network` (4 s enabled, 15 s disabled, paused in hidden tabs, one in-flight request,
 stale responses dropped by generation). The settings page renders role-specific views: an
 unconfigured guide with create/join actions, an incomplete state for a missing token, Hub view with
-invite copy and member presence, and Node view with Hub address and relay status; advanced settings
-hold every field. Owner diagnostics use the shared store at a 3 s cadence only while the settings
+invite copy and member presence, and Node view with Hub address and relay status; ambiguous
+default-route or interface advertise choices show candidate addresses with a Use action that fills
+the advanced `advertiseUrl` field, while advanced settings hold every field. Owner diagnostics use the shared store at a 3 s cadence only while the settings
 page is visible and enabled (or the selector diagnostics dialog is open) and stop when hidden,
 unmounted or disabled. The selector shows direct/relay/local transport, offers cross-node Fork and
 one-click return to the local node, and disables incompatible nodes with align/upgrade text.

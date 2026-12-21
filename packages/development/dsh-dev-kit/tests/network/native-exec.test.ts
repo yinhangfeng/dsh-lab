@@ -28,6 +28,7 @@ const CAPS = [
   'exec.upgrade',
   'relay.control',
   'relay.data',
+  'relay.forward',
 ]
 
 const baseConfig: NetworkConfig = {
@@ -85,12 +86,12 @@ function tool(host: ToolDefinition['host']): ToolDefinition {
 function healthResponse(): Response {
   return new Response(
     JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       ok: true,
       nodeId: 'mac',
       displayName: 'MacBook',
       workspaces: [],
-      protocolVersion: 3,
+      protocolVersion: 4,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
     }),

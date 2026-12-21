@@ -34,7 +34,7 @@ describe('workspace sharing client helpers', () => {
       workspaces: snapshot.workspaces,
       sharedIdOptions: snapshot.sharedIdOptions,
     })
-    expect(parseWorkspaceShares({ ...snapshot, schemaVersion: 2 })).toBeUndefined()
+    expect(parseWorkspaceShares({ ...snapshot, schemaVersion: 3 })).toBeUndefined()
     expect(parseWorkspaceShares({ ...snapshot, workspaces: [{ workspaceId: 'ws-1' }] })).toBeUndefined()
     expect(parseWorkspaceShares({ ...snapshot, sharedIdOptions: undefined })).toBeUndefined()
     expect(

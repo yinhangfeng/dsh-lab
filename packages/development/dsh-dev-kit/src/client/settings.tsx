@@ -1864,6 +1864,19 @@ export function DevKitSettings({
   const networkDiagnostics = networkDiagnosticsSnapshot.diagnostics
   const networkEffectiveAdvertise = networkDiagnostics?.listener.advertiseUrl ?? networkDiagnostics?.advertiseUrl ?? ''
   const networkAdvertiseSource = networkDiagnostics?.listener.advertiseSource
+  const networkAdvertiseCandidates = networkDiagnostics?.listener.advertiseCandidates ?? []
+  const networkAdvertiseCandidateUrls = [
+    ...new Set(
+      networkAdvertiseCandidates
+        .map((candidate) => {
+          const trimmed = candidate.trim()
+          if (trimmed === '') return ''
+          if (trimmed.includes('://')) return trimmed
+          return `http://${trimmed}:${networkDiagnostics?.listener.port ?? value.networkPort}`
+        })
+        .filter((candidate) => candidate !== ''),
+    ),
+  ]
   const networkListenerError = networkDiagnostics?.listener.lastError ?? null
   const networkMembers = networkDiagnostics?.relayMembers ?? []
   const networkNow = Date.now()
@@ -2019,7 +2032,41 @@ export function DevKitSettings({
         ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseLoopbackWarning'))
         : networkAdvertiseSource === 'interface'
           ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseInterfaceWarning'))
-          : null,
+          : networkAdvertiseSource === 'default-route' && networkAdvertiseCandidateUrls.length > 1
+            ? h(
+                'p',
+                { className: css.settingsWarning, role: 'status', 'data-dev-kit-network-default-route-warning': true },
+                t('networkAdvertiseDefaultRouteWarning'),
+              )
+            : null,
+      networkAdvertiseCandidateUrls.length > 1
+        ? h(
+            'div',
+            { 'data-dev-kit-network-advertise-candidates': true },
+            h('p', null, t('networkAdvertiseCandidates')),
+            ...networkAdvertiseCandidateUrls.map((candidateUrl) =>
+              h(
+                'div',
+                { key: candidateUrl, className: css.networkRowActions },
+                h('span', null, candidateUrl),
+                h(
+                  Button,
+                  {
+                    variant: 'ghost',
+                    size: 'sm',
+                    disabled: networkInputDisabled,
+                    'data-dev-kit-network-advertise-use': candidateUrl,
+                    onClick: () => {
+                      change('networkAdvertiseUrl', candidateUrl)
+                      setNetworkAdvancedOpen(true)
+                    },
+                  },
+                  t('networkAdvertiseUse'),
+                ),
+              ),
+            ),
+          )
+        : null,
       networkListenerError
         ? h(
             'p',

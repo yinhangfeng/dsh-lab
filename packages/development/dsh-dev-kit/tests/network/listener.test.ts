@@ -30,12 +30,12 @@ function baseConfig(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
 
 function health(): NetworkHealth {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     ok: true,
     nodeId: 'node-a',
     displayName: 'Node A',
     workspaces: [{ sharedId: 'dsh-lab', path: '/work/dsh-lab' }],
-    protocolVersion: 3,
+    protocolVersion: 4,
     pluginVersion: '0.4.4-next.0',
     capabilities: [
       'health',
@@ -46,6 +46,8 @@ function health(): NetworkHealth {
       'exec.upgrade',
       'relay.control',
       'relay.data',
+      'relay.forward',
+      'relay.forward',
     ],
   }
 }
