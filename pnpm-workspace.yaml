@@ -29,7 +29,7 @@ minimumReleaseAgeExclude:
 overrides:
   # 整个 DSH 家族统一到当前开发基线。逐条列举会漏掉传递依赖里的包，让它们解析回
   # 旧版本并触发 peer 冲突，所以用通配兜底、只对例外单独钉住。
-  '@deepseek-ai/dsh-*': 0.3.0-rc.3
+  '@deepseek-ai/dsh-*': 0.3.0-rc.4
   # 上游始终停在 alpha.2（没有 alpha.3、alpha.4 与 0.3.0），且不在运行时主链路上。
   '@deepseek-ai/dsh-tool-executor-native': 0.2.3-alpha.2
   '@deepseek-ai/cordis': 4.2.1
