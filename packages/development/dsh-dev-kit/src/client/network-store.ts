@@ -9,7 +9,13 @@
  */
 import * as React from 'react'
 import { hostUrl } from './directory-store.ts'
-import { networkForkUrl, networkStateUrl, parseForkResult, parseNetworkState } from './network-model.ts'
+import {
+  networkEventsUrl,
+  networkForkUrl,
+  networkStateUrl,
+  parseForkResult,
+  parseNetworkState,
+} from './network-model.ts'
 import type { ForkResult, NetworkStateResponse } from '../network/types.js'
 
 export const NETWORK_POLL_MS = 4000
@@ -52,9 +58,17 @@ export interface NetworkStore {
   size(): number
 }
 
+/** Minimal EventSource face used for Server-Sent Events; tests can inject a fake. */
+export interface NetworkEventSource {
+  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void
+  close(): void
+}
+
 export interface NetworkStoreOptions {
   fetch: (url: string, init?: RequestInit) => Promise<Response>
   document?: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'> | undefined
+  /** EventSource factory; defaults to the browser global when available, otherwise polling. */
+  createEventSource?: ((url: string) => NetworkEventSource | undefined) | undefined
   pollMs?: number
   disabledPollMs?: number
   setTimeout?: typeof setTimeout
@@ -71,6 +85,8 @@ interface Entry {
   touched: number
   timer?: ReturnType<typeof setTimeout> | undefined
   request?: AbortController | undefined
+  events?: NetworkEventSource | undefined
+  eventProbe: boolean
   pending: boolean
 }
 
@@ -83,6 +99,17 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
   const clear = options.clearTimeout ?? clearTimeout
   const pollMs = options.pollMs ?? NETWORK_POLL_MS
   const disabledPollMs = options.disabledPollMs ?? NETWORK_DISABLED_POLL_MS
+  const createEventSource =
+    options.createEventSource ??
+    ((url: string) => {
+      const ctor = (globalThis as { EventSource?: new (url: string) => NetworkEventSource }).EventSource
+      if (typeof ctor !== 'function') return undefined
+      try {
+        return new ctor(url)
+      } catch {
+        return undefined
+      }
+    })
   let disposed = false
   const pageVisible = () => doc === undefined || doc.visibilityState !== 'hidden'
   const active = (entry: Entry) => !disposed && entry.users > 0 && pageVisible()
@@ -93,12 +120,26 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
     for (const listener of entry.listeners) listener()
   }
 
+  const closeEvents = (entry: Entry): void => {
+    const source = entry.events
+    entry.events = undefined
+    if (source !== undefined) {
+      try {
+        source.close()
+      } catch {
+        // A broken EventSource must not block cleanup.
+      }
+    }
+  }
+
   const stop = (entry: Entry): void => {
     entry.generation += 1
     if (entry.timer !== undefined) clear(entry.timer)
     entry.timer = undefined
     entry.request?.abort()
     entry.request = undefined
+    closeEvents(entry)
+    entry.eventProbe = false
     entry.pending = false
   }
 
@@ -120,14 +161,54 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
       listeners: new Set(),
       generation: 0,
       touched: options.now?.() ?? Date.now(),
+      eventProbe: false,
       pending: false,
     }
     entries.set(sessionId, entry)
     return entry
   }
 
+  const openEvents = (entry: Entry): boolean => {
+    if (!active(entry) || entry.events !== undefined) return entry.events !== undefined
+    let source: NetworkEventSource | undefined
+    try {
+      source = createEventSource(networkEventsUrl(entry.sessionId))
+    } catch {
+      source = undefined
+    }
+    if (source === undefined) return false
+    entry.events = source
+    source.addEventListener('state', (event) => {
+      if (!active(entry) || entry.events !== source) return
+      try {
+        const parsed = parseNetworkState(JSON.parse(String(event.data)))
+        if (!parsed) return
+        entry.eventProbe = false
+        publish(entry, { status: 'ready', view: parsed })
+      } catch {
+        // Ignore malformed events; the next event or explicit refresh recovers.
+      }
+    })
+    source.addEventListener('error', () => {
+      if (!active(entry) || entry.events !== source) return
+      // EventSource reconnects by itself; probe once via HTTP when no state has arrived yet
+      // so a missing/unauthorized Session can still settle into hidden/failed.
+      if (entry.value.view === undefined && !entry.eventProbe) {
+        entry.eventProbe = true
+        void poll(entry)
+      }
+    })
+    return true
+  }
+
+  const activate = (entry: Entry): void => {
+    if (!active(entry)) return
+    if (openEvents(entry)) return
+    void poll(entry)
+  }
+
   const schedule = (entry: Entry): void => {
-    if (!active(entry) || entry.timer !== undefined) return
+    if (!active(entry) || entry.events !== undefined || entry.timer !== undefined) return
     const delay = entry.value.view?.enabled === false ? disabledPollMs : pollMs
     entry.timer = timer(() => {
       entry.timer = undefined
@@ -157,6 +238,7 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
       })
       if (!active(entry) || generation !== entry.generation) return
       if (response.status === 404) {
+        closeEvents(entry)
         publish(entry, { status: 'hidden', view: undefined })
         return
       }
@@ -174,14 +256,14 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
         if (entry.pending) {
           entry.pending = false
           void poll(entry)
-        } else schedule(entry)
+        } else if (entry.events === undefined) schedule(entry)
       }
     }
   }
 
   const visibility = (): void => {
     for (const entry of entries.values()) {
-      if (active(entry)) void poll(entry)
+      if (active(entry)) activate(entry)
       else if (!pageVisible()) stop(entry)
     }
   }
@@ -203,7 +285,7 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
       if (entry === undefined) return { value: EMPTY, dispose: () => undefined }
       entry.users += 1
       entry.touched = options.now?.() ?? Date.now()
-      void poll(entry)
+      activate(entry)
       let released = false
       return {
         value: entry.value,

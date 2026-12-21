@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canonicalWorkspacePath,
   isAbsoluteWorkspacePath,
   normalizeBaseUrl,
   normalizeNetworkConfig,
   normalizeSharedId,
+  sameWorkspacePath,
   trimWorkspacePath,
 } from '../../src/network/config.js'
 
@@ -63,6 +65,15 @@ describe('network config normalization', () => {
     expect(trimWorkspacePath('/')).toBe('/')
     expect(trimWorkspacePath('C:\\')).toBe('C:\\')
     expect(trimWorkspacePath('/work/a///')).toBe('/work/a')
+  })
+
+  it('normalizes workspace paths for cross-platform comparison', () => {
+    expect(canonicalWorkspacePath('/work/a/../b//./c/')).toBe('/work/b/c')
+    expect(sameWorkspacePath('/work/a/../b/', '/work/b')).toBe(true)
+    expect(sameWorkspacePath('/Work/b', '/work/b')).toBe(false)
+    expect(canonicalWorkspacePath('C:\\Work\\Dsh\\..\\Lab\\')).toBe('c:/work/lab')
+    expect(sameWorkspacePath('c:/work/lab/', 'C:\\Work\\Lab')).toBe(true)
+    expect(canonicalWorkspacePath('\\\\Server\\Share\\Dir\\..\\Other')).toBe('//server/share/other')
   })
 
   it('validates shared workspace ids: trimmed, 1..64 chars, no control characters', () => {

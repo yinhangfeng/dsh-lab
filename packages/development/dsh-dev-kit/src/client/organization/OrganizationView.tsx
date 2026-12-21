@@ -40,6 +40,7 @@ import {
   saveWorkspaceShare,
   validSharedIdInput,
   type WorkspaceLinkedNode,
+  type WorkspaceSharedIdOption,
 } from './workspace-share.ts'
 import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
 import { browserStorage } from '../sidebar-default.ts'
@@ -2606,6 +2607,9 @@ function WorkspaceDefaultsDialog({
   const [savedShared, setSavedShared] = React.useState(false)
   const [savedSharedId, setSavedSharedId] = React.useState('')
   const [linkedNodes, setLinkedNodes] = React.useState<readonly WorkspaceLinkedNode[]>([])
+  const [sharedIdOptions, setSharedIdOptions] = React.useState<readonly WorkspaceSharedIdOption[]>([])
+  const [otherShares, setOtherShares] = React.useState<readonly { workspaceId: string; sharedId: string }[]>([])
+  const shareListId = React.useId()
   const [shareSaving, setShareSaving] = React.useState(false)
   const [shareError, setShareError] = React.useState<string>()
   const [shareSaved, setShareSaved] = React.useState(false)
@@ -2624,6 +2628,12 @@ function WorkspaceDefaultsDialog({
         setSharedId(entry?.sharedId ?? '')
         setSavedSharedId(entry?.sharedId ?? '')
         setLinkedNodes(entry?.linkedNodes ?? [])
+        setSharedIdOptions(snapshot.sharedIdOptions)
+        setOtherShares(
+          snapshot.workspaces
+            .filter((row) => row.workspaceId !== workspaceId)
+            .map((row) => ({ workspaceId: row.workspaceId, sharedId: row.sharedId })),
+        )
       })
       .catch(() => {
         if (controller.signal.aborted) return
@@ -2646,6 +2656,9 @@ function WorkspaceDefaultsDialog({
     })
   }
   const normalizedSharedId = sharedId.trim()
+  const matchingSharedIdOption = sharedIdOptions.find((option) => option.sharedId === normalizedSharedId)
+  const localSharedIdConflict =
+    normalizedSharedId !== '' && otherShares.some((row) => row.sharedId === normalizedSharedId)
   const shareDirty = shareAvailable && (shared !== savedShared || (shared && normalizedSharedId !== savedSharedId))
   const saveShare = async (): Promise<void> => {
     if (disabled || shareSaving || !shareAvailable || !shareDirty) return
@@ -2675,6 +2688,12 @@ function WorkspaceDefaultsDialog({
     setSharedId(nextShared ? entry.sharedId : '')
     setSavedSharedId(nextShared ? entry.sharedId : '')
     setLinkedNodes(entry?.linkedNodes ?? [])
+    setSharedIdOptions(result.snapshot.sharedIdOptions)
+    setOtherShares(
+      result.snapshot.workspaces
+        .filter((row) => row.workspaceId !== workspaceId)
+        .map((row) => ({ workspaceId: row.workspaceId, sharedId: row.sharedId })),
+    )
     setShareSaving(false)
     setShareSaved(true)
   }
@@ -2760,14 +2779,32 @@ function WorkspaceDefaultsDialog({
                     disabled={disabled || shareSaving}
                     aria-label={t('workspaceShareId')}
                     aria-invalid={!validSharedIdInput(sharedId) || undefined}
+                    list={shareListId}
                     onChange={(event) => {
                       setSharedId(event.currentTarget.value)
                       setShareSaved(false)
                       setShareError(undefined)
                     }}
                   />
+                  <datalist id={shareListId} data-dev-kit="workspace-share-options">
+                    {sharedIdOptions.map((option) => (
+                      <option key={option.sharedId} value={option.sharedId}>
+                        {option.nodes.join(', ')}
+                      </option>
+                    ))}
+                  </datalist>
                 </label>
               )}
+              {shared && matchingSharedIdOption ? (
+                <p className={css.hint} data-dev-kit="workspace-share-suggestion">
+                  {t('workspaceShareSuggestion').replace('{nodes}', matchingSharedIdOption.nodes.join(', '))}
+                </p>
+              ) : null}
+              {shared && localSharedIdConflict ? (
+                <p className={css.hint} data-dev-kit="workspace-share-conflict-hint">
+                  {t('workspaceShareLocalConflict')}
+                </p>
+              ) : null}
               <p className={css.hint}>{t('workspaceShareHelp')}</p>
               {shared ? (
                 linkedNodes.length > 0 ? (

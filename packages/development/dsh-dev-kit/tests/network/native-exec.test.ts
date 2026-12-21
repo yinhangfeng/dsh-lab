@@ -1,5 +1,5 @@
 import { createServer, connect as netConnect } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostHandle } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
@@ -28,6 +28,11 @@ const dummyStore = {
   setSession: async (_id: string, state: unknown) => state,
   recordCall: async (entry: unknown) => entry,
   listCalls: () => [],
+  getForkImport: () => undefined,
+  recordForkImport: async (record: unknown) => record,
+  removeForkImport: async () => {},
+  listSourceForks: () => [],
+  recordSourceFork: async (record: unknown) => record,
 }
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -123,7 +128,24 @@ describe('authenticated exec host bridge', () => {
       fetch: (async () =>
         online
           ? new Response(
-              JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook', workspaces: [] }),
+              JSON.stringify({
+                schemaVersion: 1,
+                ok: true,
+                nodeId: 'mac',
+                displayName: 'MacBook',
+                workspaces: [],
+                protocolVersion: 2,
+                pluginVersion: '0.4.3',
+                capabilities: [
+                  'health',
+                  'directory',
+                  'rpc.ping',
+                  'tools.catalog',
+                  'fork.import',
+                  'diagnostics',
+                  'events',
+                ],
+              }),
               { status: 200 },
             )
           : new Response('down', { status: 503 })) as typeof globalThis.fetch,
@@ -203,5 +225,85 @@ describe('authenticated exec host bridge', () => {
         socket.once('error', () => resolve())
       }),
     ).resolves.toBeUndefined()
+  })
+  it('retries when the exec-host registry and tool host registry mount late', async () => {
+    let registryAvailable = false
+    let hostsAvailable = false
+    const service = new NetworkService({} as Context, {
+      readConfig: () => ({ ...baseConfig, execPort: 39871 }),
+      store: dummyStore as never,
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            ok: true,
+            nodeId: 'mac',
+            displayName: 'MacBook',
+            workspaces: [],
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+          }),
+          { status: 200 },
+        )) as typeof globalThis.fetch,
+    })
+    await service.refreshHealth()
+    const registrations: string[] = []
+    const fakeRegistry = {
+      handle: (value: string) => value as unknown as ExecHostHandle,
+      register: (info: { handle: ExecHostHandle }) => {
+        const id = String(info.handle)
+        registrations.push(id)
+        return () => {
+          registrations.splice(registrations.indexOf(id), 1)
+        }
+      },
+      list: () => [],
+    }
+    const logs: string[] = []
+    const context = {
+      tools: {
+        get setHosts() {
+          return hostsAvailable ? () => () => undefined : undefined
+        },
+      },
+    } as unknown as Context
+    const bridge = new NetworkExecBridge(context, service, {
+      loadRegistry: async () => (registryAvailable ? fakeRegistry : undefined),
+      resolveDaemon: () => undefined,
+      retryMs: 10,
+      log: (message) => logs.push(message),
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.sync()
+    expect(bridge.diagnostics()).toMatchObject({
+      available: false,
+      registeredIds: [],
+      lastError: 'registry-unavailable',
+      retryScheduled: true,
+    })
+
+    registryAvailable = true
+    await vi.waitFor(() =>
+      expect(bridge.diagnostics()).toMatchObject({
+        lastError: 'tool-registry-unavailable',
+        retryScheduled: true,
+      }),
+    )
+    expect(registrations).toEqual([])
+
+    hostsAvailable = true
+    await vi.waitFor(
+      () =>
+        expect(bridge.diagnostics()).toMatchObject({
+          available: true,
+          registeredIds: ['mac'],
+          lastError: null,
+          retryScheduled: false,
+        }),
+      { timeout: 1000 },
+    )
+    expect(registrations).toEqual(['mac'])
+    expect(logs.filter((line) => line.includes('unavailable: @deepseek-ai/dsh-exec-host'))).toHaveLength(1)
   })
 })

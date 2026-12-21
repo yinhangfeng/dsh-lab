@@ -6,8 +6,37 @@ export const NETWORK_HEALTH_ROUTE = '/dev-kit/api/network/health'
 export const NETWORK_DIRECTORY_ROUTE = '/dev-kit/api/network/directory'
 export const NETWORK_RPC_ROUTE = '/dev-kit/api/network/rpc'
 export const NETWORK_FORK_ROUTE = '/dev-kit/api/network/fork'
+export const NETWORK_DIAGNOSTICS_ROUTE = '/dev-kit/api/network/diagnostics'
+export const NETWORK_EVENTS_ROUTE = '/dev-kit/api/network/events'
+/**
+ * Current wire schema version. This product is not released yet: there is deliberately no
+ * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
+ */
 export const NETWORK_SCHEMA_VERSION = 1
 export const DEFAULT_EXEC_PORT = 39871
+/**
+ * Current interop protocol version. Nodes must speak this exact version and advertise every
+ * required capability; missing or mismatched handshakes are incompatible. Any protocol change
+ * bumps this number instead of keeping compatibility branches.
+ */
+export const NETWORK_PROTOCOL_VERSION = 2
+/** Required capabilities every compatible node must advertise during the handshake. */
+export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
+  'health',
+  'directory',
+  'rpc.ping',
+  'tools.catalog',
+  'fork.import',
+  'diagnostics',
+  'events',
+])
+
+/** Complete handshake carried by health, directory and node views. */
+export interface NetworkHandshake {
+  protocolVersion: number
+  pluginVersion: string
+  capabilities: string[]
+}
 
 /** A peer node reachable over plain HTTP within the trusted LAN. Identity is self-reported by /health. */
 export interface NetworkPeerConfig {
@@ -64,6 +93,13 @@ export interface NetworkNodeView {
   workspace?: string | null
   /** Logical shared workspace id when this node has a matching shared workspace for the Session. */
   sharedId?: string | null
+  /** Complete handshake reported by this node (local node reports the current build). */
+  protocolVersion: number
+  pluginVersion: string
+  capabilities: string[]
+  /** False when the handshake is missing or incompatible with this build. */
+  compatible: boolean
+  incompatibleReason?: string
 }
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
@@ -87,9 +123,33 @@ export interface NetworkSessionView {
   notes: NetworkNote[]
 }
 
-/** Base state plus this Session's recorded tool-call attributions. */
+/** Durable target-side idempotency record for one imported fork. */
+export interface ForkImportRecord {
+  sourceNode: string
+  sourceSession: string
+  atSeq: number
+  sharedId: string
+  nodeId: string
+  sessionId: string
+  cwd: string
+  createdAt: number
+}
+
+/** Source-side record of a fork sent to another node. */
+export interface SourceForkRecord {
+  sourceSession: string
+  targetNode: string
+  targetSessionId: string
+  cwd: string
+  atSeq: number
+  sharedId: string
+  createdAt: number
+}
+
+/** Base state plus this Session's recorded tool-call attributions and source fork records. */
 export interface NetworkStateResponse extends NetworkSessionView {
   calls: ToolAttribution[]
+  forks: SourceForkRecord[]
 }
 
 export type NetworkNote =
@@ -100,6 +160,7 @@ export type NetworkNote =
   | 'node-offline'
   | 'fixed-node'
   | 'workspace-share-missing'
+  | 'peer-incompatible'
 
 /** Attribution of one tool call to the node that actually ran it. */
 export interface ToolAttribution {
@@ -112,7 +173,7 @@ export interface ToolAttribution {
 }
 
 /** Optional hub directory: the hub itself plus the peer URLs it knows. Identity is still self-reported by each node. */
-export interface NetworkDirectory {
+export interface NetworkDirectory extends NetworkHandshake {
   schemaVersion: 1
   nodeId: string
   displayName: string
@@ -133,7 +194,7 @@ export function forkImportKey(payload: Pick<ForkImportPayload, 'sourceNode' | 's
 }
 
 /** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
-export interface NetworkHealth {
+export interface NetworkHealth extends NetworkHandshake {
   schemaVersion: 1
   ok: true
   nodeId: string
@@ -216,8 +277,66 @@ export interface WorkspaceShareView {
   linkedNodes: Array<{ id: string; name: string }>
 }
 
+export interface WorkspaceSharedIdOption {
+  sharedId: string
+  /** Names of online compatible nodes advertising this shared workspace id. */
+  nodes: string[]
+}
+
 export interface WorkspaceSharesResponse {
   schemaVersion: 1
   networkEnabled: boolean
   workspaces: WorkspaceShareView[]
+  sharedIdOptions: WorkspaceSharedIdOption[]
+}
+
+/** Owner-facing diagnostics for recent probe errors, hub directory freshness and native exec-host state. */
+export interface NetworkPeerDiagnostics {
+  url: string
+  source: 'config' | 'hub'
+  nodeId: string | null
+  name: string | null
+  status: NetworkNodeStatus
+  known: boolean
+  lastAttemptAt: number | null
+  lastSuccessAt: number | null
+  lastError: string | null
+  consecutiveFailures: number
+  execRegistered: boolean
+  protocolVersion: number | null
+  pluginVersion: string | null
+  capabilities: string[]
+  compatible: boolean | null
+  incompatibleReason?: string
+}
+
+export interface NetworkHubDiagnostics {
+  url: string | null
+  ttlMs: number
+  lastAttemptAt: number | null
+  lastSuccessAt: number | null
+  lastError: string | null
+  discoveredCount: number
+  /** Timestamp after which the cached directory snapshot is considered stale; null when empty. */
+  snapshotExpiresAt: number | null
+}
+
+export interface NetworkExecHostDiagnostics {
+  available: boolean
+  registeredIds: string[]
+  lastError: string | null
+  retryScheduled: boolean
+}
+
+export interface NetworkDiagnostics {
+  schemaVersion: 1
+  generatedAt: number
+  enabled: boolean
+  nodeId: string
+  displayName: string
+  advertiseUrl: string
+  notes: NetworkNote[]
+  peers: NetworkPeerDiagnostics[]
+  hub: NetworkHubDiagnostics
+  execHost?: NetworkExecHostDiagnostics
 }

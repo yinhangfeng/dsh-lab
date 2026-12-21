@@ -7,8 +7,11 @@ import { normalizeSharedId } from './config.js'
 import type { WorkspaceShareStore } from './workspace-shares.js'
 import { SharedIdConflictError } from './workspace-shares.js'
 import {
+  NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_DIRECTORY_ROUTE,
+  NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_SCHEMA_VERSION,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
@@ -99,7 +102,7 @@ function nodeIdOf(value: unknown): string {
 }
 
 function stateResponse(service: NetworkService, sessionId: string): NetworkStateResponse {
-  return { ...service.view(sessionId), calls: service.attribution(sessionId) }
+  return { ...service.view(sessionId), calls: service.attribution(sessionId), forks: service.sourceForks(sessionId) }
 }
 
 function failureStatus(error: unknown): number {
@@ -145,10 +148,32 @@ export function networkStateRoute(connection: RequestAdmission, service: Network
       if (mode !== 'fixed' && mode !== 'auto') throw new NetworkError('invalid-request')
       const rawNode = input.activeNode ?? input.node
       const activeNode = rawNode === undefined ? undefined : nodeIdOf(rawNode)
-      const view = await service.setSelection(sessionId, { mode, ...(activeNode === undefined ? {} : { activeNode }) })
-      json(response, 200, { ...view, calls: service.attribution(sessionId) })
+      await service.setSelection(sessionId, { mode, ...(activeNode === undefined ? {} : { activeNode }) })
+      json(response, 200, stateResponse(service, sessionId))
     } catch (error) {
       json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+/** Owner-only diagnostics snapshot: probe errors, hub freshness and exec-host availability. */
+export function networkDiagnosticsRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' })
+      response.end()
+      return
+    }
+    try {
+      json(response, 200, service.diagnostics())
+    } catch {
+      json(response, 503, { error: 'unavailable' })
     }
   }
 }
@@ -270,6 +295,79 @@ export function networkForkRoute(connection: RequestAdmission, service: NetworkS
   }
 }
 
+/** Owner-only Server-Sent Events stream pushing Session state whenever it changes. */
+export function networkEventsRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401, { 'Cache-Control': 'no-store' })
+      response.end()
+      return
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET', 'Cache-Control': 'no-store' })
+      response.end()
+      return
+    }
+    let sessionId: string
+    try {
+      const url = new URL(request.url ?? '', 'http://route.invalid')
+      const ids = url.searchParams.getAll('sessionId')
+      if (ids.length !== 1) throw new NetworkError('invalid-request')
+      sessionId = sessionIdOf(ids[0])
+    } catch {
+      json(response, 400, { error: 'invalid-request' })
+      return
+    }
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    if (typeof response.flushHeaders === 'function') response.flushHeaders()
+    let closed = false
+    let lastSerialized = ''
+    const push = (): void => {
+      if (closed || response.writableEnded || response.destroyed) return
+      try {
+        const payload = JSON.stringify(stateResponse(service, sessionId))
+        if (payload === lastSerialized) return
+        lastSerialized = payload
+        response.write(`event: state\ndata: ${payload}\n\n`)
+      } catch {
+        // The next change or heartbeat will retry; a broken socket closes below.
+      }
+    }
+    push()
+    const unsubscribe = service.onStateChanged((changed) => {
+      if (changed === undefined || changed === sessionId) push()
+    })
+    const heartbeat = setInterval(() => {
+      if (closed || response.writableEnded || response.destroyed) return
+      try {
+        response.write(': ping\n\n')
+      } catch {
+        // Ignore transient write failures; close cleanup follows the socket event.
+      }
+    }, 15_000)
+    heartbeat.unref?.()
+    await new Promise<void>((resolve) => {
+      const cleanup = (): void => {
+        if (closed) return
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribe()
+        resolve()
+      }
+      request.once('close', cleanup)
+      response.once('close', cleanup)
+      response.once('error', cleanup)
+      if (response.destroyed || response.writableEnded) cleanup()
+    })
+  }
+}
+
 export const networkRoutes = [
   NETWORK_STATE_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
@@ -277,6 +375,8 @@ export const networkRoutes = [
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_DIAGNOSTICS_ROUTE,
+  NETWORK_EVENTS_ROUTE,
 ] as const
 
 function workspaceSharesResponse(
@@ -292,10 +392,12 @@ function workspaceSharesResponse(
       sharedId: record.sharedId,
       linkedNodes: service?.linkedNodesFor(record.sharedId) ?? [],
     }))
+  const sharedIdOptions = service === undefined ? [] : service.sharedIdOptions()
   return {
-    schemaVersion: 1,
+    schemaVersion: NETWORK_SCHEMA_VERSION,
     networkEnabled: service?.config.enabled === true,
     workspaces,
+    sharedIdOptions,
   }
 }
 

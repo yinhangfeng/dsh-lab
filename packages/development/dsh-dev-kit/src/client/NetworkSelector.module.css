@@ -159,3 +159,45 @@
   font-size: 13px;
   line-height: 19px;
 }
+
+.diagnosticsDialog {
+  min-width: min(520px, 92vw);
+  max-width: 640px;
+}
+
+.diagnosticsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.diagnosticsBody h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.diagnosticsBody h3 {
+  margin: 4px 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.diagnosticsBody p {
+  margin: 0;
+}
+
+.diagnosticsList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.returnLocal {
+  flex: none;
+  white-space: nowrap;
+}

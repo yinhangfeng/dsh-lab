@@ -291,6 +291,8 @@ export const ROUTES = new Set([
   'dev-kit/api/network',
   'dev-kit/api/network/fork',
   'dev-kit/api/network/workspaces',
+  'dev-kit/api/network/diagnostics',
+  'dev-kit/api/network/events',
   'dev-kit/api/model-usage',
   'dev-kit/api/model-usage/remove',
 ])

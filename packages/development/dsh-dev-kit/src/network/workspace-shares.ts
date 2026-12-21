@@ -25,6 +25,8 @@ export interface WorkspaceShareProvider {
   list(): readonly WorkspaceShareRecord[]
   sharedIdFor(workspaceId: string): string | undefined
   hasSharedId(sharedId: string, exceptWorkspaceId?: string): boolean
+  /** Change subscription used to push Session state events. */
+  subscribe(listener: () => void): () => void
 }
 
 /**
@@ -36,6 +38,7 @@ export interface WorkspaceShareProvider {
  */
 export class WorkspaceShareStore implements WorkspaceShareProvider {
   private shares = new Map<string, string>()
+  private readonly listeners = new Set<() => void>()
   private loaded = false
   private writes: Promise<void> = Promise.resolve()
   /** Set when load() found a corrupted/unsupported record that was quarantined. */
@@ -86,6 +89,21 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
     return false
   }
 
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener()
+      } catch {
+        // A subscriber failure must not break share persistence.
+      }
+    }
+  }
+
   async set(workspaceId: string, sharedId: string): Promise<void> {
     if (workspaceId === '' || workspaceId.length > 256 || !validSharedId(sharedId))
       throw new Error('Invalid Dev Kit workspace share')
@@ -124,6 +142,7 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
     const payload: StoredShares = { schemaVersion: 1, shares: Object.fromEntries(next) }
     await this.unit.putRecord(TABLE, KEY, payload)
     this.shares = next
+    this.notify()
   }
 
   async close(): Promise<void> {
@@ -133,8 +152,8 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
 }
 
 /**
- * Parse one persisted shares record. `schemaVersion` migrations belong here:
- * add upgrade steps before the current-version validation when the format changes.
+ * Parse one persisted shares record. This product is unpublished: only the exact current
+ * schemaVersion is accepted and there are no upgrade/migration shims; mismatches are quarantined.
  */
 function readShares(record: unknown): Map<string, string> {
   if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit workspace shares')

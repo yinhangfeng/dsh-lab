@@ -65,6 +65,50 @@ export function trimWorkspacePath(value: string): string {
   return trimmed
 }
 
+/**
+ * Canonical lexical form used only to compare two workspace paths across nodes/filesystems.
+ * Handles Windows drive/UNC separators and case folding, duplicate slashes and `.`/`..`
+ * segments. POSIX paths stay case-sensitive. Filesystem symlink resolution is a fallback
+ * in the service where a live cwd is available.
+ */
+export function canonicalWorkspacePath(value: string): string {
+  const windows = /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+  if (windows) {
+    let raw = value.replace(/\\/g, '/')
+    const unc = raw.startsWith('//')
+    let drive = ''
+    if (!unc) {
+      drive = raw.slice(0, 2).toUpperCase()
+      raw = raw.slice(2)
+    }
+    const parts: string[] = []
+    for (const segment of raw.split('/')) {
+      if (segment === '' || segment === '.') continue
+      if (segment === '..') {
+        parts.pop()
+        continue
+      }
+      parts.push(segment)
+    }
+    const prefix = unc ? '//' : `${drive}/`
+    return `${prefix}${parts.join('/')}`.toLowerCase()
+  }
+  const parts: string[] = []
+  for (const segment of value.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (parts.length > 0) parts.pop()
+      continue
+    }
+    parts.push(segment)
+  }
+  return `/${parts.join('/')}`
+}
+
+export function sameWorkspacePath(left: string, right: string): boolean {
+  return canonicalWorkspacePath(left) === canonicalWorkspacePath(right)
+}
+
 /** Validate and normalize a cross-node logical workspace shared id. */
 export function normalizeSharedId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined

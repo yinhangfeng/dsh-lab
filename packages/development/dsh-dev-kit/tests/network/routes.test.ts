@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RequestAdmission } from '../../src/admission.js'
 import {
+  networkDiagnosticsRoute,
   networkDirectoryRoute,
+  networkEventsRoute,
   networkForkRoute,
   networkHealthRoute,
   networkRpcRoute,
@@ -11,7 +13,9 @@ import {
 } from '../../src/network/routes.js'
 import { NetworkError, NetworkService } from '../../src/network/service.js'
 import {
+  NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_DIRECTORY_ROUTE,
+  NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
@@ -51,6 +55,11 @@ function memoryStore() {
       return entry
     },
     listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
+    getForkImport: () => undefined,
+    recordForkImport: async (record: unknown) => record,
+    removeForkImport: async () => {},
+    listSourceForks: () => [],
+    recordSourceFork: async (record: unknown) => record,
   }
 }
 
@@ -85,7 +94,11 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
               ? networkForkRoute(admission, service)
               : path === NETWORK_DIRECTORY_ROUTE
                 ? networkDirectoryRoute(admission, service)
-                : undefined
+                : path === NETWORK_DIAGNOSTICS_ROUTE
+                  ? networkDiagnosticsRoute(admission, service)
+                  : path === NETWORK_EVENTS_ROUTE
+                    ? networkEventsRoute(admission, service)
+                    : undefined
     if (!handler) {
       response.writeHead(404)
       response.end()
@@ -144,13 +157,20 @@ describe('network routes', () => {
       headers: { Authorization: 'Bearer secret' },
     })
     expect(health.status).toBe(200)
-    await expect(health.json()).resolves.toEqual({
+    await expect(health.json()).resolves.toMatchObject({
       schemaVersion: 1,
       ok: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
       workspaces: [],
+      protocolVersion: 2,
+      capabilities: expect.arrayContaining(['health', 'fork.import', 'diagnostics', 'events']),
     })
+    const healthBody = (await (
+      await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, { headers: { Authorization: 'Bearer secret' } })
+    ).json()) as { pluginVersion?: unknown; capabilities?: unknown }
+    expect(typeof healthBody.pluginVersion).toBe('string')
+    expect(Array.isArray(healthBody.capabilities)).toBe(true)
   })
 
   it('answers ping/catalog and reports execution as not implemented yet', async () => {
@@ -199,12 +219,15 @@ describe('network routes', () => {
       headers: { Authorization: 'Bearer secret' },
     })
     expect(directory.status).toBe(200)
-    await expect(directory.json()).resolves.toEqual({
+    await expect(directory.json()).resolves.toMatchObject({
       schemaVersion: 1,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
       advertiseUrl: '',
       peers: [],
+      protocolVersion: 2,
+      pluginVersion: expect.any(String),
+      capabilities: expect.arrayContaining(['directory', 'events']),
     })
     const post = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
       method: 'POST',
@@ -259,5 +282,79 @@ describe('network routes', () => {
     })
     expect(response.status).toBe(503)
     await expect(response.json()).resolves.toEqual({ error: 'unavailable' })
+  })
+  it('serves owner-only diagnostics with probe errors and honors GET only', async () => {
+    const { base, service } = await start()
+    expect((await fetch(`${base}${NETWORK_DIAGNOSTICS_ROUTE}`)).status).toBe(401)
+    expect((await fetch(`${base}${NETWORK_DIAGNOSTICS_ROUTE}`, { method: 'POST', headers: owner })).status).toBe(405)
+    service.setExecDiagnosticsProvider(() => ({
+      available: false,
+      registeredIds: [],
+      lastError: 'registry-unavailable',
+      retryScheduled: true,
+    }))
+    const response = await fetch(`${base}${NETWORK_DIAGNOSTICS_ROUTE}`, { headers: owner })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as Record<string, unknown>
+    expect(body).toMatchObject({
+      schemaVersion: 1,
+      enabled: true,
+      nodeId: 'win11',
+      displayName: 'Win11 WSL',
+      advertiseUrl: '',
+      notes: [],
+      peers: [],
+      hub: { url: null, discoveredCount: 0, lastError: null },
+      execHost: { available: false, lastError: 'registry-unavailable', retryScheduled: true },
+    })
+    expect(JSON.stringify(body)).not.toContain('secret')
+  })
+
+  it('streams owner-only Session state events over SSE and pushes changes', async () => {
+    const { base, service } = await start()
+    expect((await fetch(`${base}${NETWORK_EVENTS_ROUTE}?sessionId=s1`)).status).toBe(401)
+    expect(
+      (await fetch(`${base}${NETWORK_EVENTS_ROUTE}?sessionId=s1`, { method: 'POST', headers: owner })).status,
+    ).toBe(405)
+    expect((await fetch(`${base}${NETWORK_EVENTS_ROUTE}`, { headers: owner })).status).toBe(400)
+    expect((await fetch(`${base}${NETWORK_EVENTS_ROUTE}?sessionId=s1&sessionId=s2`, { headers: owner })).status).toBe(
+      400,
+    )
+
+    const controller = new AbortController()
+    const response = await fetch(`${base}${NETWORK_EVENTS_ROUTE}?sessionId=s1`, {
+      headers: owner,
+      signal: controller.signal,
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/event-stream')
+    expect(response.headers.get('cache-control')).toContain('no-transform')
+    expect(response.headers.get('x-accel-buffering')).toBe('no')
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const readUntil = async (predicate: (text: string) => boolean): Promise<void> => {
+      for (let attempt = 0; attempt < 50 && !predicate(buffer); attempt += 1) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        buffer += decoder.decode(chunk.value, { stream: true })
+      }
+    }
+    await readUntil((text) => text.includes('event: state') && text.includes('"sessionId":"s1"'))
+    const initialCount = (buffer.match(/event: state/g) ?? []).length
+    expect(initialCount).toBe(1)
+    expect(buffer).toContain('"mode":"fixed"')
+
+    await service.setSelection('s1', { mode: 'auto' })
+    await readUntil((text) => (text.match(/event: state/g) ?? []).length > initialCount)
+    expect(buffer).toContain('"mode":"auto"')
+    // Unrelated Session changes do not push duplicate events to this stream.
+    const beforeOther = (buffer.match(/event: state/g) ?? []).length
+    await service.setSelection('s2', { mode: 'auto' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect((buffer.match(/event: state/g) ?? []).length).toBe(beforeOther)
+
+    controller.abort()
+    await reader.cancel().catch(() => undefined)
   })
 })
