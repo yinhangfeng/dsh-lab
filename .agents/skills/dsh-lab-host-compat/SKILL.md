@@ -45,7 +45,7 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 
 6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
    - push 分支并用 `create-mr` 建 MR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。合入由真人完成。
-   - 定时会话不自己合入、不自己打 tag；需要 tag 的手工发布走 release 流水线。
+   - 定时会话不自己合入、不自己打 tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 的 main 推送事件检测版本推进并自动发布（例如 `0.4.4-next.0` → `next`），不需要手工打 tag。
    - 完成条件：MR 已建并说明证据；合入后用 registry 查询确认该版本已上架。
 
 7. **报告。** 写 `artifacts/host-compat/<日期>-<目标版本>.md`：被测源码／产物指纹、逐包结论、每层证据、发布结果、未验证场景与剩余缺口。`artifacts/` 被 gitignore，报告进不了 MR——把结论与证据摘要同时写进 MR 正文。

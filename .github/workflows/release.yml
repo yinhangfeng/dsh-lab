@@ -1,8 +1,13 @@
 name: Release
 
-# 打 v* tag 触发：先跑完整门禁，再校验 tag 与包版本一致，最后用 OIDC 发布到 npmjs。
+# 两种触发：
+# - push 到 main：版本提交随 MR 合入后，比较 HEAD 与父提交的可发布包版本，
+#   版本推进且 dist-tag 为 latest/next 时自动跑门禁并发布；
+# - push v* tag：手工/补发路径，校验 tag 与包版本一致后发布。
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 
@@ -12,14 +17,38 @@ permissions:
   id-token: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  # 同一个发布渠道串行执行，避免 main 合并与手工 tag 同时发布同一版本。
+  group: release-publish
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      dist_tag: ${{ steps.plan.outputs.dist_tag }}
+      source: ${{ steps.plan.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main 自动发版需要读取父提交的版本，拿两段历史即可。
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        name: Plan release
+        run: node scripts/release-plan.mjs
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+
   publish:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
       # 用事件里的不可变 SHA 而不是 ref 名：tag 在排队期间被移动时，
       # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
@@ -54,12 +83,13 @@ jobs:
       - name: Pack and verify fresh import
         run: pnpm run pack:verify
 
-      # fail-closed：tag 去掉 v 之后必须与所有可发布包版本完全一致。
-      - name: Validate release tag
+      # fail-closed：计划里的版本必须与所有可发布包完全一致。
+      - name: Validate release version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "tag=$GITHUB_REF_NAME version=$VERSION"
+          echo "source=${{ needs.plan.outputs.source }} version=$VERSION"
           node --input-type=module -e '
             import { readFileSync, readdirSync, existsSync } from "node:fs";
             const version = process.env.VERSION;
@@ -73,28 +103,21 @@ jobs:
               const manifest = JSON.parse(readFileSync(file, "utf8"));
               if (manifest.private === true) continue;
               if (manifest.version !== version) {
-                throw new Error(`${manifest.name} version ${manifest.version} != tag ${version}`);
+                throw new Error(`${manifest.name} version ${manifest.version} != release ${version}`);
               }
               count += 1;
             }
             if (count === 0) throw new Error("no publishable package found");
             console.log(`validated ${count} publishable package(s) at ${version}`);
           '
-        env:
-          VERSION: ${{ github.ref_name }}
 
       - name: Publish packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_NAME}" = "v${VERSION}" ] && ! printf '%s' "$VERSION" | grep -q -- '-'; then
-            DIST_TAG=latest
-          else
-            DIST_TAG="${VERSION#*-}"
-            DIST_TAG="${DIST_TAG%%.*}"
-          fi
           echo "dist-tag=$DIST_TAG"
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             echo "auth: NPM_TOKEN (bootstrap only)"

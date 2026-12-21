@@ -16,7 +16,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 检查渠道 | `next` 自动适配，`alpha` 仅报告，`latest` 只作参考 | `latest` 线的 Client 包不发布 `/client` 子路径；试验版不为它改基线 |
 | 覆盖范围 | 全部非 private 包 | 当前是 `@vuact/dsh-dev-kit`、`@vuact/dsh-preset-manager` |
 | 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本，只增不减 | 删除旧条目会让老用户装不上；收窄需人工确认 |
-| 发布渠道 | 跟随 DSH dist-tag | 版本号 `0.x.y` / `0.x.y-next.N`；版本提升与发布由发布流程处理 |
+| 发布渠道 | 跟随 DSH dist-tag | 版本号 `0.x.y` / `0.x.y-next.N`；版本提升随 MR 合入 main 后由 release workflow 自动发布 |
 | 失败策略 | fail-closed | 任一门禁不过就停在报告，不放宽区间、不跳过 hook、不加版本豁免 |
 
 检测脚本 `scripts/host-compat-watch.mjs`（`pnpm host:compat`）只读：读仓库基线、`host-compat.json` 与 registry 发布信息，给出 `none`（0）、`adapt`（10）、`report`（11）、`pending`（12）、`error`（2）。
@@ -35,7 +35,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 ## 4. 授权与边界
 
 - 定时任务应在新会话中执行；所有适配改动走 MR，**合入 `main` 由真人完成**。
-- 定时任务不直接推 `main`、不手工打 release tag、不修改已发布版本。
+- 定时任务不直接推 `main`、不手工打 release tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 的 main 推送事件自动发布，不修改已发布版本。
 - 任一门禁失败、slot/worktree 不干净、分支已存在或 registry 查询失败时停止并报告；不绕过门禁、不放宽版本区间、不加版本豁免。
 - 预览实例的升级、重启和 E2E 必须按[本地预览实例](<preview-instance.md>)在隔离配置内执行；不要改动日常 profile 或其它实例。
 
@@ -55,7 +55,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 适配后门禁失败 | 停在任务分支，报告失败包与契约依据，不发版 |
 | E2E 有 `NOT RUN` | 退出码 3 一律阻塞；只有每个 NOT RUN 编号都在已知缺口里时才可继续，并在报告里列出 |
 | 预览升级后 Host 起不来或版本不符 | 按预览 helper 的回滚/恢复流程处理并报告 |
-| 发布失败 | 不改 tag、不改版本号重试；报告流水线现场 |
+| 发布失败 | 不改版本号重试；报告流水线现场 |
 
 ## 7. 验证记录
 

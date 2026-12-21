@@ -7,8 +7,8 @@ dsh plugin add @vuact/dsh-preset-manager
 dsh plugin add @vuact/dsh-dev-kit
 ```
 
-一次发布 = **一个版本提交 + 一个 tag**。tag 触发 GitHub Actions，由 CI 重新跑门禁并发布；
-正常流程不从开发机直接 `npm publish`。
+一次发布 = **一个版本提升提交随 MR 合入 `main`**。合入后由 GitHub Actions 自动比较版本并发布；
+手工推 `v*` tag 仍可补发。正常流程不从开发机直接 `npm publish`。
 
 ## 发布什么
 
@@ -42,26 +42,37 @@ pnpm check
 pnpm run pack          # 打包并做全新解包 / 导入校验
 ```
 
-3. 提交并打 tag，tag 名必须与版本号一致：
+3. 提交版本提升，走 MR 合入 `main`（不需要手工打 tag）：
 
 ```sh
 git commit -am "chore(release): v0.3.0"
+git push origin <branch>
+```
+
+   需要绕过合入路径或补发时，也可以手工打 tag（tag 名必须与版本号一致）：
+
+```sh
 git tag v0.3.0
-git push origin main
 git push origin v0.3.0
 ```
 
 ## CI 做什么
 
-`.github/workflows/release.yml` 在 `v*` tag 上运行：
+`.github/workflows/release.yml` 在两种事件上运行：
 
-1. 用**不可变 SHA** checkout，避免 tag 在排队期间被移动导致「发的是 A、校验的是 B」
-2. `pnpm install --frozen-lockfile` → `pnpm check` → `pnpm run build`
-3. 校验 tag 去掉 `v` 后与每个可发布包的 `version` 完全一致，不一致直接失败
+- **push 到 `main`**：比较 `main` 版本提交与父提交的可发布包版本。版本未推进时直接跳过；
+  版本推进且 dist-tag 为 `latest` 或 `next` 时，自动跑完整门禁并发布（例如 `0.4.4-next.0` → `next`）。
+  其它预发布渠道不从 `main` 自动发布，避免把分支渠道的构建带进 `latest`。
+- **push `v*` tag**：手工/补发路径，校验 tag 去掉 `v` 后与每个可发布包的 `version` 完全一致；
+  预发布版本按 tag 自动落到同名 dist-tag（`beta` / `rc` / `alpha` / `next`），正式版落 `latest`。
+
+发布任务都会：
+
+1. 用**不可变 SHA** checkout，避免排队期间引用变化导致「发的是 A、校验的是 B」
+2. `pnpm install --frozen-lockfile` → `pnpm check` → `pnpm run pack:verify`
+3. 校验计划版本与每个可发布包的 `version` 完全一致，不一致直接失败
 4. 用 **npm Trusted Publishing（OIDC）** 发布，不依赖任何长期 token
 5. 已发布过的同名版本跳过而不是报错，重跑 CI 是安全的
-
-预发布版本按 tag 自动落到同名 dist-tag（`beta` / `rc` / `alpha` / `next`），正式版落 `latest`。
 
 ## 一次性配置：Trusted Publisher
 
