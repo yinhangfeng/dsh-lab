@@ -18,7 +18,18 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     targetCwd: '/Users/yinhf/work/dsh-lab',
     workspaceLinked: true,
     nodes: [
-      { id: 'win11', name: 'Win11 WSL', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
+      {
+        id: 'win11',
+        name: 'Win11 WSL',
+        url: null,
+        local: true,
+        status: 'self',
+        workspace: '/home/yinhf/work/dsh-lab',
+        protocolVersion: 2,
+        pluginVersion: '0.4.3',
+        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        compatible: true,
+      },
       {
         id: 'mac',
         name: 'MacBook',
@@ -26,10 +37,15 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         local: false,
         status: 'online',
         workspace: '/Users/yinhf/work/dsh-lab',
+        protocolVersion: 2,
+        pluginVersion: '0.4.3',
+        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        compatible: true,
       },
     ],
     notes: [],
     calls: [],
+    forks: [],
     ...overrides,
   }
 }
@@ -42,7 +58,64 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+class FakeEventSource {
+  closed = false
+  listeners = new Map<string, Array<(event: { data?: unknown }) => void>>()
+  constructor(readonly url: string) {}
+  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(listener)
+    this.listeners.set(type, list)
+  }
+  close(): void {
+    this.closed = true
+  }
+  emit(type: string, event: { data?: unknown } = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+}
+
 describe('shared client network store', () => {
+  it('prefers Server-Sent Events, pushes state updates, and falls back to an HTTP probe on error', async () => {
+    const sources: FakeEventSource[] = []
+    const fetch = vi.fn(async () => json(stateView()))
+    const store = createNetworkStore({
+      fetch,
+      pollMs: 60_000,
+      createEventSource: (url) => {
+        const source = new FakeEventSource(url)
+        sources.push(source)
+        return source
+      },
+    })
+    const lease = store.retain('s1')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(sources).toHaveLength(1)
+    expect(sources[0]!.url).toContain('/dev-kit/api/network/events?sessionId=s1')
+
+    sources[0]!.emit('state', { data: JSON.stringify(stateView({ activeNode: 'mac', mode: 'auto' })) })
+    expect(store.getSnapshot('s1')).toMatchObject({ status: 'ready', view: { activeNode: 'mac', mode: 'auto' } })
+
+    // A ready stream does not probe on transient reconnect errors.
+    sources[0]!.emit('error')
+    expect(fetch).not.toHaveBeenCalled()
+
+    // A second Session with no state yet probes once over HTTP when its stream errors.
+    const other = store.retain('s2')
+    expect(fetch).not.toHaveBeenCalled()
+    sources[1]!.emit('error')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(store.getSnapshot('s2').status).toBe('ready'))
+    sources[1]!.emit('error')
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    lease.dispose()
+    expect(sources[0]!.closed).toBe(true)
+    other.dispose()
+    expect(sources[1]!.closed).toBe(true)
+    store.dispose()
+  })
+
   it('polls once per lease, shares the snapshot and stops when the last seat is released', async () => {
     let release: ((response: Response) => void) | undefined
     const fetch = vi.fn(
@@ -181,6 +254,7 @@ describe('shared client network store', () => {
           schemaVersion: 1,
           networkEnabled: true,
           workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab', linkedNodes: [] }],
+          sharedIdOptions: [],
         })
       }
       return json(stateView())

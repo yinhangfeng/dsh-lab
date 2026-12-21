@@ -1,3 +1,4 @@
+import { NETWORK_SCHEMA_VERSION } from '../../network/types.js'
 import { hostUrl } from '../directory-store.ts'
 import { invalidateNetworkState } from '../network-store.ts'
 
@@ -14,9 +15,16 @@ export interface WorkspaceShareEntry {
   linkedNodes: WorkspaceLinkedNode[]
 }
 
+export interface WorkspaceSharedIdOption {
+  sharedId: string
+  nodes: string[]
+}
+
 export interface WorkspaceSharesSnapshot {
   networkEnabled: boolean
   workspaces: WorkspaceShareEntry[]
+  /** Shared ids advertised by online compatible peer nodes. */
+  sharedIdOptions: WorkspaceSharedIdOption[]
 }
 
 /** Default shared id offered when a workspace enables sharing. */
@@ -38,7 +46,13 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseWorkspaceShares(value: unknown): WorkspaceSharesSnapshot | undefined {
-  if (!record(value) || value.schemaVersion !== 1 || typeof value.networkEnabled !== 'boolean') return undefined
+  if (
+    !record(value) ||
+    value.schemaVersion !== NETWORK_SCHEMA_VERSION ||
+    typeof value.networkEnabled !== 'boolean' ||
+    !Array.isArray(value.sharedIdOptions)
+  )
+    return undefined
   if (!Array.isArray(value.workspaces)) return undefined
   const workspaces: WorkspaceShareEntry[] = []
   for (const row of value.workspaces) {
@@ -51,7 +65,17 @@ export function parseWorkspaceShares(value: unknown): WorkspaceSharesSnapshot | 
     }
     workspaces.push({ workspaceId: row.workspaceId, sharedId: row.sharedId, linkedNodes })
   }
-  return { networkEnabled: value.networkEnabled, workspaces }
+  const sharedIdOptions: WorkspaceSharedIdOption[] = []
+  for (const row of value.sharedIdOptions) {
+    if (!record(row) || typeof row.sharedId !== 'string' || !Array.isArray(row.nodes)) return undefined
+    if (row.nodes.some((node) => typeof node !== 'string')) return undefined
+    sharedIdOptions.push({ sharedId: row.sharedId, nodes: [...row.nodes] as string[] })
+  }
+  return {
+    networkEnabled: value.networkEnabled,
+    workspaces,
+    sharedIdOptions,
+  }
 }
 
 export async function loadWorkspaceShares(signal?: AbortSignal): Promise<WorkspaceSharesSnapshot> {

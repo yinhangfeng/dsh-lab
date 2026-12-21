@@ -1,16 +1,20 @@
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
-import type { NetworkMode, NetworkSessionState, ToolAttribution } from './types.js'
+import type { ForkImportRecord, NetworkMode, NetworkSessionState, SourceForkRecord, ToolAttribution } from './types.js'
 
 export const NETWORK_STORE_LIMITS = {
   sessions: 4096,
   calls: 20_000,
   callsPerSession: 2000,
+  forkRecords: 256,
 } as const
 
 const SESSION_TABLE = 'sessions'
 const CALL_TABLE = 'calls'
+const FORK_TABLE = 'forks'
 const SESSIONS_KEY = 'sessions'
 const CALLS_KEY = 'calls'
+const FORK_IMPORTS_KEY = 'imports'
+const SOURCE_FORKS_KEY = 'sources'
 
 interface StoredSessions {
   schemaVersion: number
@@ -20,6 +24,20 @@ interface StoredSessions {
 interface StoredCalls {
   schemaVersion: number
   calls: Record<string, ToolAttribution>
+}
+
+interface StoredForkImports {
+  schemaVersion: number
+  imports: Record<string, ForkImportRecord>
+}
+
+interface StoredSourceForks {
+  schemaVersion: number
+  sources: Record<string, SourceForkRecord>
+}
+
+function sourceForkKey(record: Pick<SourceForkRecord, 'sourceSession' | 'targetNode' | 'atSeq'>): string {
+  return `${record.sourceSession}\u0000${record.targetNode}\u0000${record.atSeq}`
 }
 
 const STORE_SCHEMA_VERSION = 1
@@ -71,6 +89,8 @@ export class NetworkStore {
   private writes: Promise<void> = Promise.resolve()
   private sessions = new Map<string, NetworkSessionState>()
   private calls = new Map<string, ToolAttribution>()
+  private forkImports = new Map<string, ForkImportRecord>()
+  private sourceForks = new Map<string, SourceForkRecord>()
   private loaded = false
   /** Set when load() found a corrupted/unsupported record that was quarantined. */
   recovered = false
@@ -88,6 +108,18 @@ export class NetworkStore {
       readSessions,
     )
     this.calls = await this.loadSection(CALL_TABLE, CALLS_KEY, snapshot.tables[CALL_TABLE]?.[CALLS_KEY], readCalls)
+    this.forkImports = await this.loadSection(
+      FORK_TABLE,
+      FORK_IMPORTS_KEY,
+      snapshot.tables[FORK_TABLE]?.[FORK_IMPORTS_KEY],
+      readForkImports,
+    )
+    this.sourceForks = await this.loadSection(
+      FORK_TABLE,
+      SOURCE_FORKS_KEY,
+      snapshot.tables[FORK_TABLE]?.[SOURCE_FORKS_KEY],
+      readSourceForks,
+    )
     this.loaded = true
   }
 
@@ -150,6 +182,47 @@ export class NetworkStore {
       .sort((left, right) => left.at - right.at || left.callId.localeCompare(right.callId))
   }
 
+  getForkImport(key: string): ForkImportRecord | undefined {
+    return this.forkImports.get(key)
+  }
+
+  async recordForkImport(record: ForkImportRecord): Promise<ForkImportRecord> {
+    return this.mutate(async () => {
+      const key = `${record.sourceNode}\u0000${record.sourceSession}\u0000${record.atSeq}`
+      const next = new Map(this.forkImports)
+      next.set(key, record)
+      if (next.size > NETWORK_STORE_LIMITS.forkRecords) pruneOldestForkImports(next, next.size)
+      await this.commitForkImports(next)
+      return record
+    })
+  }
+
+  async removeForkImport(key: string): Promise<void> {
+    if (!this.forkImports.has(key)) return
+    await this.mutate(async () => {
+      const next = new Map(this.forkImports)
+      next.delete(key)
+      await this.commitForkImports(next)
+    })
+  }
+
+  listSourceForks(sessionId?: string): SourceForkRecord[] {
+    return [...this.sourceForks.values()]
+      .filter((record) => sessionId === undefined || record.sourceSession === sessionId)
+      .sort((left, right) => left.createdAt - right.createdAt)
+  }
+
+  async recordSourceFork(record: SourceForkRecord): Promise<SourceForkRecord> {
+    return this.mutate(async () => {
+      const key = sourceForkKey(record)
+      const next = new Map(this.sourceForks)
+      next.set(key, record)
+      if (next.size > NETWORK_STORE_LIMITS.forkRecords) pruneOldestSourceForks(next, next.size)
+      await this.commitSourceForks(next)
+      return record
+    })
+  }
+
   private mutate<T>(mutation: () => Promise<T>): Promise<T> {
     const operation = this.writes.then(mutation)
     this.writes = operation.then(
@@ -173,6 +246,20 @@ export class NetworkStore {
     this.calls = next
   }
 
+  private async commitForkImports(next: Map<string, ForkImportRecord>): Promise<void> {
+    if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+    const payload: StoredForkImports = { schemaVersion: 1, imports: Object.fromEntries(next) }
+    await this.unit.putRecord(FORK_TABLE, FORK_IMPORTS_KEY, payload)
+    this.forkImports = next
+  }
+
+  private async commitSourceForks(next: Map<string, SourceForkRecord>): Promise<void> {
+    if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+    const payload: StoredSourceForks = { schemaVersion: 1, sources: Object.fromEntries(next) }
+    await this.unit.putRecord(FORK_TABLE, SOURCE_FORKS_KEY, payload)
+    this.sourceForks = next
+  }
+
   async close(): Promise<void> {
     await this.writes
     await this.unit.close()
@@ -187,6 +274,21 @@ function pruneSession(calls: Map<string, ToolAttribution>, sessionId: string, ta
   for (let index = 0; index < excess; index += 1) calls.delete(matching[index]!.callId)
 }
 
+function pruneOldestForkImports(records: Map<string, ForkImportRecord>, target: number): void {
+  const ordered = [...records.values()].sort((left, right) => left.createdAt - right.createdAt)
+  const excess = ordered.length - target
+  for (let index = 0; index < excess; index += 1) {
+    const item = ordered[index]!
+    records.delete(`${item.sourceNode}\u0000${item.sourceSession}\u0000${item.atSeq}`)
+  }
+}
+
+function pruneOldestSourceForks(records: Map<string, SourceForkRecord>, target: number): void {
+  const ordered = [...records.values()].sort((left, right) => left.createdAt - right.createdAt)
+  const excess = ordered.length - target
+  for (let index = 0; index < excess; index += 1) records.delete(sourceForkKey(ordered[index]!))
+}
+
 function pruneOldest(calls: Map<string, ToolAttribution>, target: number): void {
   const ordered = [...calls.values()].sort(
     (left, right) => left.at - right.at || left.callId.localeCompare(right.callId),
@@ -195,7 +297,7 @@ function pruneOldest(calls: Map<string, ToolAttribution>, target: number): void 
   for (let index = 0; index < excess; index += 1) calls.delete(ordered[index]!.callId)
 }
 
-/** Parse persisted Session selections; future schemaVersion upgrades belong here. */
+/** Parse persisted Session selections; only the exact current schemaVersion is accepted (no migration). */
 function readSessions(record: unknown): Map<string, NetworkSessionState> {
   if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network sessions')
   const value = record as Partial<StoredSessions>
@@ -212,7 +314,7 @@ function readSessions(record: unknown): Map<string, NetworkSessionState> {
   return new Map(entries)
 }
 
-/** Parse persisted call attributions; future schemaVersion upgrades belong here. */
+/** Parse persisted call attributions; only the exact current schemaVersion is accepted (no migration). */
 function readCalls(record: unknown): Map<string, ToolAttribution> {
   if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network calls')
   const value = record as Partial<StoredCalls>
@@ -226,5 +328,85 @@ function readCalls(record: unknown): Map<string, ToolAttribution> {
   const entries = Object.entries(value.calls)
   if (entries.length > NETWORK_STORE_LIMITS.calls || entries.some(([, entry]) => !validAttribution(entry)))
     throw new Error('Invalid Dev Kit network calls')
+  return new Map(entries)
+}
+
+function validForkImport(candidate: unknown): candidate is ForkImportRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  return (
+    typeof value.sourceNode === 'string' &&
+    value.sourceNode.length > 0 &&
+    typeof value.sourceSession === 'string' &&
+    value.sourceSession.length > 0 &&
+    typeof value.atSeq === 'number' &&
+    Number.isSafeInteger(value.atSeq) &&
+    value.atSeq >= 0 &&
+    typeof value.sharedId === 'string' &&
+    value.sharedId.length > 0 &&
+    typeof value.nodeId === 'string' &&
+    value.nodeId.length > 0 &&
+    typeof value.sessionId === 'string' &&
+    value.sessionId.length > 0 &&
+    typeof value.cwd === 'string' &&
+    value.cwd.length > 0 &&
+    typeof value.createdAt === 'number' &&
+    Number.isSafeInteger(value.createdAt) &&
+    value.createdAt >= 0
+  )
+}
+
+function validSourceFork(candidate: unknown): candidate is SourceForkRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  return (
+    typeof value.sourceSession === 'string' &&
+    value.sourceSession.length > 0 &&
+    typeof value.targetNode === 'string' &&
+    value.targetNode.length > 0 &&
+    typeof value.targetSessionId === 'string' &&
+    value.targetSessionId.length > 0 &&
+    typeof value.cwd === 'string' &&
+    value.cwd.length > 0 &&
+    typeof value.atSeq === 'number' &&
+    Number.isSafeInteger(value.atSeq) &&
+    value.atSeq >= 0 &&
+    typeof value.sharedId === 'string' &&
+    value.sharedId.length > 0 &&
+    typeof value.createdAt === 'number' &&
+    Number.isSafeInteger(value.createdAt) &&
+    value.createdAt >= 0
+  )
+}
+
+function readForkImports(record: unknown): Map<string, ForkImportRecord> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network fork imports')
+  const value = record as Partial<StoredForkImports>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.imports !== 'object' ||
+    value.imports === null ||
+    Array.isArray(value.imports)
+  )
+    throw new Error('Invalid Dev Kit network fork imports')
+  const entries = Object.entries(value.imports)
+  if (entries.length > NETWORK_STORE_LIMITS.forkRecords || entries.some(([, entry]) => !validForkImport(entry)))
+    throw new Error('Invalid Dev Kit network fork imports')
+  return new Map(entries)
+}
+
+function readSourceForks(record: unknown): Map<string, SourceForkRecord> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network source forks')
+  const value = record as Partial<StoredSourceForks>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.sources !== 'object' ||
+    value.sources === null ||
+    Array.isArray(value.sources)
+  )
+    throw new Error('Invalid Dev Kit network source forks')
+  const entries = Object.entries(value.sources)
+  if (entries.length > NETWORK_STORE_LIMITS.forkRecords || entries.some(([, entry]) => !validSourceFork(entry)))
+    throw new Error('Invalid Dev Kit network source forks')
   return new Map(entries)
 }

@@ -47,6 +47,11 @@ function memoryStore() {
       return entry
     },
     listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
+    getForkImport: () => undefined,
+    recordForkImport: async (record: unknown) => record,
+    removeForkImport: async () => {},
+    listSourceForks: () => [],
+    recordSourceFork: async (record: unknown) => record,
   }
 }
 
@@ -57,6 +62,7 @@ function shareProvider(entries: Record<string, string>): WorkspaceShareProvider 
     sharedIdFor: (workspaceId) => entries[workspaceId],
     hasSharedId: (sharedId, exceptWorkspaceId) =>
       records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
+    subscribe: () => () => {},
   }
 }
 

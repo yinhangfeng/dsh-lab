@@ -4,8 +4,22 @@ import { annotateNetworkCallRows, callIdFromFlowNodeKey } from '../../src/client
 import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
+const handshake = {
+  protocolVersion: 2,
+  pluginVersion: '0.4.3',
+  capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+  compatible: true,
+}
 const nodes: NetworkNodeView[] = [
-  { id: 'win11', name: 'Win11', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
+  {
+    id: 'win11',
+    name: 'Win11',
+    url: null,
+    local: true,
+    status: 'self',
+    workspace: '/home/yinhf/work/dsh-lab',
+    ...handshake,
+  },
   {
     id: 'mac',
     name: 'MacBook',
@@ -13,6 +27,7 @@ const nodes: NetworkNodeView[] = [
     local: false,
     status: 'online',
     workspace: '/Users/yinhf/work/dsh-lab',
+    ...handshake,
   },
 ]
 

@@ -24,11 +24,12 @@ export function annotateNetworkCallRows(
   nodes: readonly NetworkNodeView[],
   t: Translate,
   className: string,
+  root: ParentNode = doc,
 ): void {
   if (calls.length === 0) return
   const callById = new Map(calls.map((call) => [call.callId, call]))
   const nodeById = new Map(nodes.map((node) => [node.id, node]))
-  const flowNodes = doc.querySelectorAll<HTMLElement>('[data-chat-flow-kind="tool-call"]')
+  const flowNodes = root.querySelectorAll<HTMLElement>('[data-chat-flow-kind="tool-call"]')
   for (const flowNode of flowNodes) {
     const callId = callIdFromFlowNodeKey(flowNode.getAttribute('data-chat-node-key'))
     if (callId === undefined) continue

@@ -3113,10 +3113,13 @@ describe('workspace → category → Session hierarchy', () => {
   it('edits workspace node sharing from the workspace settings dialog', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
-        return new Response(JSON.stringify({ schemaVersion: 1, networkEnabled: true, workspaces: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        return new Response(
+          JSON.stringify({ schemaVersion: 1, networkEnabled: true, workspaces: [], sharedIdOptions: [] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )
       }
       return new Response(
         JSON.stringify({
@@ -3128,7 +3131,13 @@ describe('workspace → category → Session hierarchy', () => {
               sharedId: 'dsh-lab',
               linkedNodes: [{ id: 'mac', name: 'MacBook Pro' }],
             },
+            {
+              workspaceId: 'ws-other',
+              sharedId: 'other-shared',
+              linkedNodes: [],
+            },
           ],
+          sharedIdOptions: [{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
@@ -3144,12 +3153,24 @@ describe('workspace → category → Session hierarchy', () => {
         expect((screen.getByRole('checkbox', { name: enable }) as HTMLInputElement).checked).toBe(true),
       )
       expect(
-        (screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.workspaceShareId }) as HTMLInputElement).value,
+        (screen.getByRole('combobox', { name: ORGANIZATION_COPY.en.workspaceShareId }) as HTMLInputElement).value,
       ).toBe('dsh-lab')
       expect(screen.getByText('Linked nodes: MacBook Pro')).toBeTruthy()
+      expect(screen.getByText('Matches online node(s): MacBook Pro')).toBeTruthy()
+      const options = document.querySelector('[data-dev-kit="workspace-share-options"]')
+      expect(options?.querySelector('option')?.getAttribute('value')).toBe('dsh-lab')
+      fireEvent.change(screen.getByRole('combobox', { name: ORGANIZATION_COPY.en.workspaceShareId }), {
+        target: { value: 'other-shared' },
+      })
+      expect(document.querySelector('[data-dev-kit="workspace-share-conflict-hint"]')?.textContent).toContain(
+        'already uses this shared ID',
+      )
+      fireEvent.change(screen.getByRole('combobox', { name: ORGANIZATION_COPY.en.workspaceShareId }), {
+        target: { value: 'dsh-lab' },
+      })
 
       fireEvent.click(screen.getByRole('checkbox', { name: enable }))
-      expect(screen.queryByRole('textbox', { name: ORGANIZATION_COPY.en.workspaceShareId })).toBeNull()
+      expect(screen.queryByRole('combobox', { name: ORGANIZATION_COPY.en.workspaceShareId })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.workspaceShareSave }))
       await waitFor(() => expect(screen.getByText(ORGANIZATION_COPY.en.workspaceShareSaved)).toBeTruthy())
       const postCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')

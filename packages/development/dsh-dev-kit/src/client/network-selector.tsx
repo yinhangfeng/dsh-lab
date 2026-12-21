@@ -1,19 +1,22 @@
 import * as React from 'react'
 import { Button, IconChevronDownOutlineRegular, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from './locale.ts'
-import type { ForkResult, NetworkNodeView } from '../network/types.js'
+import type { ForkResult, NetworkDiagnostics, NetworkNodeView } from '../network/types.js'
 import {
   canChooseNode,
   canForkNode,
+  loadNetworkDiagnostics,
   nodeOptionLabel,
   notesLabel,
   reasonLabel,
   selectedMenuId,
   selectionPayload,
   selectorLabel,
+  statusLabel,
 } from './network-model.ts'
 import { sharedNetworkStore, useNetworkSession, type NetworkStore } from './network-store.ts'
 import { annotateNetworkCallRows } from './network-attribution.ts'
+import { findChatRoot } from './outline/dom-anchor.ts'
 import css from './NetworkSelector.module.css'
 
 export interface NetworkSelectorProps {
@@ -42,6 +45,10 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
   const [forkBusy, setForkBusy] = React.useState(false)
   const [forkError, setForkError] = React.useState<string>()
   const [forkResult, setForkResult] = React.useState<ForkResult>()
+  const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
+  const [diagnosticsLoading, setDiagnosticsLoading] = React.useState(false)
+  const [diagnosticsError, setDiagnosticsError] = React.useState<string>()
+  const [diagnostics, setDiagnostics] = React.useState<NetworkDiagnostics>()
   const stateRef = React.useRef({ view, t })
   stateRef.current = { view, t }
 
@@ -51,35 +58,78 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     setForkTarget(undefined)
     setForkError(undefined)
     setForkResult(undefined)
+    setDiagnosticsOpen(false)
+    setDiagnosticsError(undefined)
+    setDiagnostics(undefined)
   }, [sessionId])
 
-  // Keep per-call node badges in sync with the polled attribution and new rows.
+  const observedRoot = React.useCallback((): HTMLElement | null => {
+    const root = findChatRoot(document)
+    if (root !== null) return root
+    const flow = document.querySelector<HTMLElement>('[data-chat-flow-kind]')
+    return flow?.closest<HTMLElement>('[data-slot]') ?? flow?.parentElement ?? null
+  }, [])
+  const hasView = view !== undefined
+
+  // Keep per-call node badges in sync with the pushed attribution and new rows.
   React.useEffect(() => {
-    if (view) annotateNetworkCallRows(document, view.calls, view.nodes, t, css.callNode)
-  }, [view, t])
+    if (view) annotateNetworkCallRows(document, view.calls, view.nodes, t, css.callNode, observedRoot() ?? document)
+  }, [observedRoot, view, t])
 
   React.useEffect(() => {
+    if (!hasView) return
+    const root = observedRoot()
+    if (root === null) return
     let frame = 0
     const run = (): void => {
       frame = 0
       const current = stateRef.current
       if (current.view) {
-        annotateNetworkCallRows(document, current.view.calls, current.view.nodes, current.t, css.callNode)
+        annotateNetworkCallRows(
+          document,
+          current.view.calls,
+          current.view.nodes,
+          current.t,
+          css.callNode,
+          observedRoot() ?? document,
+        )
       }
     }
     const observer = new MutationObserver(() => {
       if (frame !== 0) return
       frame = window.requestAnimationFrame(run)
     })
-    observer.observe(document.body, { childList: true, subtree: true })
+    // Watch only the chat flow, not the whole document body, so unrelated UI churn
+    // does not schedule badge reconciliation.
+    observer.observe(root, { childList: true, subtree: true })
     return () => {
       observer.disconnect()
       if (frame !== 0) window.cancelAnimationFrame(frame)
     }
+  }, [hasView, observedRoot, sessionId, t])
+
+  const loadDiagnostics = React.useCallback(async (): Promise<void> => {
+    setDiagnosticsLoading(true)
+    setDiagnosticsError(undefined)
+    const result = await loadNetworkDiagnostics()
+    setDiagnosticsLoading(false)
+    if (!result.ok) {
+      setDiagnosticsError(result.error)
+      return
+    }
+    setDiagnostics(result.diagnostics)
   }, [])
 
   const choose = React.useCallback(
     async (id: string): Promise<void> => {
+      if (id === 'diagnostics') {
+        setOpen(false)
+        setDiagnosticsOpen(true)
+        setDiagnostics(undefined)
+        setDiagnosticsError(undefined)
+        void loadDiagnostics()
+        return
+      }
       if (id === 'fork') {
         setOpen(false)
         setForkError(undefined)
@@ -101,8 +151,17 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
       setBusy(false)
       if (!result.ok) setSelectError(t('networkSelectFailed'))
     },
-    [busy, networkStore, sessionId, t, view],
+    [busy, loadDiagnostics, networkStore, sessionId, t, view],
   )
+
+  const returnToLocal = React.useCallback(async (): Promise<void> => {
+    if (!view || busy || view.activeNode === view.localNode) return
+    setBusy(true)
+    setSelectError(undefined)
+    const result = await networkStore.select(sessionId, { mode: 'fixed', activeNode: view.localNode })
+    setBusy(false)
+    if (!result.ok) setSelectError(t('networkSelectFailed'))
+  }, [busy, networkStore, sessionId, t, view])
 
   const submitFork = React.useCallback(async (): Promise<void> => {
     if (!forkTarget || forkBusy) return
@@ -148,9 +207,16 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
       label: t('networkForkAction'),
       disabled: !view.enabled || forkCandidates.length === 0,
     },
+    ...(view.enabled
+      ? [
+          { type: 'separator' as const, id: 'network-diagnostics-separator' },
+          { id: 'diagnostics', label: t('networkDiagnosticsAction'), disabled: busy },
+        ]
+      : []),
   ]
 
   const activeName = view.nodes.find((node) => node.id === view.activeNode)?.name ?? view.activeNode
+  const localNodeName = view.nodes.find((node) => node.local)?.name ?? view.localNode
   const shareNote =
     !view.workspaceLinked && view.activeNode !== view.localNode
       ? t('networkWorkspaceMissing').replace('{node}', activeName)
@@ -161,6 +227,12 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     forkResult !== undefined
       ? (view.nodes.find((node) => node.id === forkResult.targetNode)?.name ?? forkResult.targetNode)
       : ''
+  const previousFork =
+    forkTarget === undefined
+      ? undefined
+      : view.forks
+          ?.filter((record) => record.targetNode === forkTarget)
+          .sort((left, right) => right.createdAt - left.createdAt)[0]
   const loadError = snapshot.status === 'failed' ? t('networkLoadFailed') : undefined
   const error = selectError ?? loadError
 
@@ -196,6 +268,20 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           portal
           compact
         />
+        {view.enabled && view.activeNode !== view.localNode ? (
+          <Button
+            data-dev-kit="network-return-local"
+            variant="ghost"
+            size="sm"
+            className={css.returnLocal}
+            disabled={busy}
+            aria-label={t('networkReturnLocalTitle').replace('{node}', localNodeName)}
+            title={t('networkReturnLocalTitle').replace('{node}', localNodeName)}
+            onClick={() => void returnToLocal()}
+          >
+            {t('networkReturnLocal')}
+          </Button>
+        ) : null}
         {error ? (
           <span className={css.notice} role="alert" title={error}>
             {error}
@@ -249,6 +335,13 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
               })}
             </div>
           )}
+          {previousFork ? (
+            <p className={css.note} data-dev-kit="network-fork-previous">
+              {t('networkForkPrevious')
+                .replace('{session}', previousFork.targetSessionId)
+                .replace('{time}', new Date(previousFork.createdAt).toLocaleString())}
+            </p>
+          ) : null}
           {forkError ? (
             <p className={css.forkError} role="alert">
               {forkError}
@@ -272,6 +365,133 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
               onClick={() => void submitFork()}
             >
               {forkBusy ? t('networkForkWorking') : t('networkForkSubmit')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+      <Modal
+        open={diagnosticsOpen}
+        onClose={() => setDiagnosticsOpen(false)}
+        title={t('networkDiagnosticsTitle')}
+        headless
+        className={css.diagnosticsDialog}
+      >
+        <div className={css.diagnosticsBody} data-dev-kit="network-diagnostics">
+          <h2>{t('networkDiagnosticsTitle')}</h2>
+          {diagnosticsLoading ? <p className={css.note}>{t('networkDiagnosticsLoading')}</p> : null}
+          {diagnosticsError ? (
+            <p className={css.forkError} role="alert">
+              {t('networkDiagnosticsFailed').replace('{reason}', diagnosticsError)}
+            </p>
+          ) : null}
+          {diagnostics ? (
+            <>
+              <p>
+                {t('networkDiagnosticsNode')
+                  .replace('{name}', diagnostics.displayName)
+                  .replace('{id}', diagnostics.nodeId)}
+              </p>
+              <p>{t('networkDiagnosticsAdvertise').replace('{url}', diagnostics.advertiseUrl || '—')}</p>
+              {notesLabel(diagnostics.notes, t) ? <p className={css.note}>{notesLabel(diagnostics.notes, t)}</p> : null}
+              <section>
+                <h3>Hub</h3>
+                <p>
+                  {diagnostics.hub.url
+                    ? t('networkDiagnosticsHub').replace('{url}', diagnostics.hub.url)
+                    : t('networkDiagnosticsHubDisabled')}
+                </p>
+                {diagnostics.hub.url ? (
+                  <p className={css.note}>
+                    {t('networkDiagnosticsHubOk').replace('{count}', String(diagnostics.hub.discoveredCount))}
+                  </p>
+                ) : null}
+                {diagnostics.hub.lastError ? (
+                  <p className={css.forkError}>
+                    {t('networkDiagnosticsHubError').replace('{error}', diagnostics.hub.lastError)}
+                  </p>
+                ) : null}
+              </section>
+              <section>
+                <h3>{t('networkDiagnosticsPeers')}</h3>
+                {diagnostics.peers.length === 0 ? (
+                  <p className={css.note}>{t('networkDiagnosticsNoPeers')}</p>
+                ) : (
+                  <ul className={css.diagnosticsList}>
+                    {diagnostics.peers.map((peer) => (
+                      <li key={peer.url}>
+                        <strong>{peer.name ?? peer.url}</strong>
+                        {peer.name !== null && peer.name !== peer.url ? ` (${peer.nodeId ?? peer.url})` : ''} ·{' '}
+                        {statusLabel(peer.status, t)}
+                        {peer.lastError ? (
+                          <span className={css.forkError}>
+                            {' '}
+                            · {t('networkDiagnosticsPeerError').replace('{error}', peer.lastError)}
+                          </span>
+                        ) : (
+                          <span className={css.note}> · {t('networkDiagnosticsPeerOk')}</span>
+                        )}
+                        {peer.lastAttemptAt === null ? (
+                          <span className={css.note}> · {t('networkDiagnosticsPeerNever')}</span>
+                        ) : null}
+                        {typeof peer.protocolVersion === 'number' && peer.protocolVersion > 0 ? (
+                          <span className={css.note}>
+                            {' '}
+                            ·{' '}
+                            {t('networkDiagnosticsPeerProtocol')
+                              .replace('{protocol}', String(peer.protocolVersion))
+                              .replace('{plugin}', peer.pluginVersion ?? 'unknown')}
+                          </span>
+                        ) : null}
+                        {Array.isArray(peer.capabilities) && peer.capabilities.length > 0 ? (
+                          <span className={css.note}>
+                            {' '}
+                            ·{' '}
+                            {t('networkDiagnosticsPeerCapabilities').replace(
+                              '{capabilities}',
+                              peer.capabilities.join(', '),
+                            )}
+                          </span>
+                        ) : null}
+                        {peer.compatible === false ? (
+                          <span className={css.forkError}>
+                            {' '}
+                            ·{' '}
+                            {t('networkDiagnosticsPeerIncompatible').replace(
+                              '{reason}',
+                              peer.incompatibleReason ?? 'protocol',
+                            )}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              {diagnostics.execHost ? (
+                <section>
+                  <h3>{t('networkDiagnosticsExec')}</h3>
+                  <p>
+                    {diagnostics.execHost.available
+                      ? t('networkDiagnosticsExecReady')
+                      : t('networkDiagnosticsExecUnavailable')}
+                    {diagnostics.execHost.registeredIds.length > 0
+                      ? ` · ${t('networkDiagnosticsExecIds').replace('{ids}', diagnostics.execHost.registeredIds.join(', '))}`
+                      : ''}
+                    {diagnostics.execHost.retryScheduled ? ` · ${t('networkDiagnosticsExecRetry')}` : ''}
+                  </p>
+                  {diagnostics.execHost.lastError ? (
+                    <p className={css.forkError}>{diagnostics.execHost.lastError}</p>
+                  ) : null}
+                </section>
+              ) : null}
+            </>
+          ) : null}
+          <div className={css.forkActions}>
+            <Button variant="ghost" size="sm" disabled={diagnosticsLoading} onClick={() => void loadDiagnostics()}>
+              {t('networkDiagnosticsRefresh')}
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setDiagnosticsOpen(false)}>
+              {t('networkForkCancel')}
             </Button>
           </div>
         </div>

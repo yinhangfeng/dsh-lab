@@ -19,7 +19,9 @@
 - `network` 配置是 volatile 叶子：`loader/volatile-update` 触发 `reconcile()`；关闭时停止探测定时器、exec 桥和会话切换，只保留工作区共享的所有者路由与已保存数据；重新开启无需重启 Host。
 - 服务端分层保持 `config → store / workspace-shares → service → routes → native-exec`；宿主服务（`workspaceRegistry`、`sessionQuery`、`agents`、`execHosts`、`tools`）经 `ctx` 动态获取，缺失时降级为 note/不可用而非抛错。
 - 跨节点 Fork **只复制会话日志，不同步工作区文件**；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，导入句柄在目标 `session/disposed` 事件或模块卸载时释放（上限 256 条记录）。
-- 节点在线状态由 `/health` 探测维护：连续 3 次失败清除旧快照；只有 online 节点注册 exec-host。`/health`、`/directory`、hub 发现与协议校验当前只接受 `schemaVersion: 1`，升级协议需同步改探测、store 读取与客户端解析。
+- **未发布阶段不做向后兼容**：不保留旧节点、旧配置或旧存储的兼容分支与迁移垫片；`/health`、`/directory`、hub 目录与客户端响应只接受当前 `schemaVersion`（当前为 `1`）。协议或能力发生不兼容变化时直接提升 `protocolVersion`（当前为 `2`）并拒绝不匹配节点，需同步更新探测、store 读取、客户端解析与测试，不保留旧版本放行路径。
+- 节点必须发送完整握手（`protocolVersion`、`pluginVersion`、`capabilities`）：`protocolVersion` 必须严格等于当前版本，`capabilities` 必须包含全部当前必需能力（允许额外能力）；缺失、非法或不匹配统一判为不兼容，保留在线自报身份供界面展示并提示对齐/升级两端版本，但禁止选择、执行、共享建议与 Fork。握手本身用于识别运行版本并拒绝互操作，不得省略或降级。
+- 节点在线状态由 `/health` 探测维护：连续 3 次失败清除旧快照；只有 online 且兼容的节点注册 exec-host。`/directory` 或 hub 目录握手不兼容时拒绝采纳该目录并记录 `incompatible-peer` 失败。
 - 存储损坏或版本不支持时隔离为 `<key>-corrupt-<timestamp>` 并以空态启动 + 警告日志，不得让损坏记录拖垮整个模块。
 - 客户端共享状态在 `src/client/network-store.ts`（`useNetworkSession` + `invalidateNetworkState`），组件不得自行轮询；写操作（保存工作区共享）后主动失效。
 - `@deepseek-ai/dsh-exec-host` 是可选 peer 依赖（仅 type 导入，运行时动态解析）；修改桥接接口须与真实 `ExecHostRegistry` 类型对齐。
