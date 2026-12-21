@@ -4,6 +4,7 @@ import {
   canForkNode,
   nodeOptionLabel,
   parseForkResult,
+  parseNetworkDiagnostics,
   notesLabel,
   parseNetworkState,
   reasonLabel,
@@ -26,7 +27,18 @@ const view: NetworkStateResponse = {
   targetCwd: '/home/yinhf/work/dsh-lab',
   workspaceLinked: true,
   nodes: [
-    { id: 'win11', name: 'Win11 WSL', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
+    {
+      id: 'win11',
+      name: 'Win11 WSL',
+      url: null,
+      local: true,
+      status: 'self',
+      workspace: '/home/yinhf/work/dsh-lab',
+      protocolVersion: 2,
+      pluginVersion: '0.4.3',
+      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+      compatible: true,
+    },
     {
       id: 'mac',
       name: 'MacBook',
@@ -34,10 +46,15 @@ const view: NetworkStateResponse = {
       local: false,
       status: 'online',
       workspace: '/Users/yinhf/work/dsh-lab',
+      protocolVersion: 2,
+      pluginVersion: '0.4.3',
+      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+      compatible: true,
     },
   ],
   notes: [],
   calls: [],
+  forks: [],
 }
 
 describe('network selector model', () => {
@@ -45,6 +62,9 @@ describe('network selector model', () => {
     expect(parseNetworkState(view)).toEqual(view)
     expect(parseNetworkState({ ...view, schemaVersion: 2 })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ id: 'x' }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, forks: undefined })).toBeUndefined()
+    const { protocolVersion: _protocol, ...legacyNode } = view.nodes[1]!
+    expect(parseNetworkState({ ...view, nodes: [legacyNode] })).toBeUndefined()
     expect(parseNetworkState(null)).toBeUndefined()
   })
 
@@ -109,5 +129,96 @@ describe('network selector model', () => {
     expect(parseForkResult({ ...result, atSeq: -1 })).toBeUndefined()
     expect(parseForkResult({ ...result, targetSessionId: '' })).toBeUndefined()
     expect(parseForkResult(null)).toBeUndefined()
+  })
+  it('parses diagnostics snapshots defensively', () => {
+    const diagnostics = {
+      schemaVersion: 1,
+      generatedAt: 100,
+      enabled: true,
+      nodeId: 'win11',
+      displayName: 'Win11 WSL',
+      advertiseUrl: '',
+      notes: [],
+      peers: [
+        {
+          url: 'http://192.168.1.3:3080',
+          source: 'config',
+          nodeId: 'mac',
+          name: 'MacBook Pro',
+          status: 'online',
+          known: true,
+          lastAttemptAt: 100,
+          lastSuccessAt: 100,
+          lastError: null,
+          consecutiveFailures: 0,
+          execRegistered: true,
+          protocolVersion: 2,
+          pluginVersion: '0.4.3',
+          capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+          compatible: true,
+        },
+      ],
+      hub: {
+        url: null,
+        ttlMs: 30000,
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        discoveredCount: 0,
+        snapshotExpiresAt: null,
+      },
+    }
+    expect(parseNetworkDiagnostics(diagnostics)).toMatchObject({ nodeId: 'win11', peers: [diagnostics.peers[0]] })
+    expect(parseNetworkDiagnostics({ ...diagnostics, schemaVersion: 2 })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...diagnostics, peers: [null] })).toBeUndefined()
+    const { compatible: _compatible, ...incompletePeer } = diagnostics.peers[0]!
+    expect(parseNetworkDiagnostics({ ...diagnostics, peers: [incompletePeer] })).toBeUndefined()
+    expect(parseNetworkDiagnostics(null)).toBeUndefined()
+  })
+
+  it('disables selection and fork for incompatible or fork-incapable nodes', () => {
+    const incompatible = {
+      id: 'mac',
+      name: 'Mac',
+      url: 'http://192.168.1.3:3080',
+      local: false,
+      status: 'online' as const,
+      workspace: '/Users/yinhf/work/dsh-lab',
+      compatible: false,
+      incompatibleReason: 'protocol-mismatch',
+      protocolVersion: 99,
+      pluginVersion: '9.9.9',
+      capabilities: ['health'],
+    }
+    expect(canChooseNode(incompatible)).toBe(false)
+    expect(canForkNode(incompatible)).toBe(false)
+    expect(nodeOptionLabel(incompatible)).toContain('incompatible')
+    const { incompatibleReason: _reason, ...compatibleNode } = incompatible
+    const noFork = { ...compatibleNode, compatible: true, capabilities: ['health'] }
+    expect(canChooseNode(noFork)).toBe(true)
+    expect(canForkNode(noFork)).toBe(false)
+    const modern = { ...noFork, capabilities: ['health', 'fork.import'] }
+    expect(canForkNode(modern)).toBe(true)
+    expect(parseNetworkState({ ...view, nodes: [view.nodes[0]!, modern] })?.nodes[1]).toMatchObject({
+      compatible: true,
+      protocolVersion: 99,
+    })
+    expect(parseNetworkState({ ...view, nodes: [{ ...modern, compatible: 'no' }] })).toBeUndefined()
+  })
+
+  it('parses source fork records tolerantly', () => {
+    const record = {
+      sourceSession: 's1',
+      targetNode: 'mac',
+      targetSessionId: 'child-1',
+      cwd: '/Users/yinhf/work/dsh-lab',
+      atSeq: 1,
+      sharedId: 'dsh-lab',
+      createdAt: 500,
+    }
+    expect(parseNetworkState({ ...view, forks: [record] })?.forks).toEqual([record])
+    expect(parseNetworkState({ ...view, forks: [record, { bad: true }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, forks: 'nope' })).toBeUndefined()
+    expect(parseNetworkState(view)?.forks).toEqual([])
   })
 })

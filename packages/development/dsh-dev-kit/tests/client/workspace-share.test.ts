@@ -27,10 +27,20 @@ describe('workspace sharing client helpers', () => {
       schemaVersion: 1,
       networkEnabled: true,
       workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab', linkedNodes: [{ id: 'mac', name: 'MacBook Pro' }] }],
+      sharedIdOptions: [{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }],
     }
-    expect(parseWorkspaceShares(snapshot)).toEqual({ networkEnabled: true, workspaces: snapshot.workspaces })
+    expect(parseWorkspaceShares(snapshot)).toEqual({
+      networkEnabled: true,
+      workspaces: snapshot.workspaces,
+      sharedIdOptions: snapshot.sharedIdOptions,
+    })
     expect(parseWorkspaceShares({ ...snapshot, schemaVersion: 2 })).toBeUndefined()
     expect(parseWorkspaceShares({ ...snapshot, workspaces: [{ workspaceId: 'ws-1' }] })).toBeUndefined()
+    expect(parseWorkspaceShares({ ...snapshot, sharedIdOptions: undefined })).toBeUndefined()
+    expect(
+      parseWorkspaceShares({ ...snapshot, sharedIdOptions: [{ sharedId: 'dsh-lab', nodes: ['MacBook Pro', 3] }] }),
+    ).toBeUndefined()
+    expect(parseWorkspaceShares({ ...snapshot, sharedIdOptions: [{ sharedId: 'dsh-lab' }] })).toBeUndefined()
     expect(parseWorkspaceShares(null)).toBeUndefined()
   })
 
@@ -43,6 +53,7 @@ describe('workspace sharing client helpers', () => {
             schemaVersion: 1,
             networkEnabled: true,
             workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab', linkedNodes: [] }],
+            sharedIdOptions: [],
           }),
           { status: 200 },
         ),
@@ -53,6 +64,7 @@ describe('workspace sharing client helpers', () => {
             schemaVersion: 1,
             networkEnabled: true,
             workspaces: [{ workspaceId: 'ws-1', sharedId: 'renamed', linkedNodes: [] }],
+            sharedIdOptions: [],
           }),
           { status: 200 },
         ),

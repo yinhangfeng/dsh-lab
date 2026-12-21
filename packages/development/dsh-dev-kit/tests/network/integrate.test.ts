@@ -7,7 +7,9 @@ import {
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
 import {
+  NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_DIRECTORY_ROUTE,
+  NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
@@ -154,7 +156,9 @@ describe('integrateNetwork', () => {
     expect(fake.opens()).toBe(2)
     expect([...fake.routes.keys()].sort()).toEqual(
       [
+        NETWORK_DIAGNOSTICS_ROUTE,
         NETWORK_DIRECTORY_ROUTE,
+        NETWORK_EVENTS_ROUTE,
         NETWORK_FORK_ROUTE,
         NETWORK_HEALTH_ROUTE,
         NETWORK_RPC_ROUTE,
@@ -176,7 +180,7 @@ describe('integrateNetwork', () => {
 
     current = enabled
     fake.emit('loader/volatile-update', [['network', 'peers']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(6))
+    await vi.waitFor(() => expect(fake.routes.size).toBe(8))
     expect(fake.opens()).toBe(3)
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
@@ -216,7 +220,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.routes.size).toBe(6)
+    expect(fake.routes.size).toBe(8)
     expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
     await dispose()
   })

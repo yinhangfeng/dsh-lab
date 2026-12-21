@@ -102,7 +102,11 @@ async function start(
     workspaces?: string[]
     seed?: Record<string, string>
     service?:
-      | { config: { enabled: boolean }; linkedNodesFor: (sharedId: string) => Array<{ id: string; name: string }> }
+      | {
+          config: { enabled: boolean }
+          linkedNodesFor: (sharedId: string) => Array<{ id: string; name: string }>
+          sharedIdOptions: () => Array<{ sharedId: string; nodes: string[] }>
+        }
       | undefined
   } = {},
 ) {
@@ -110,10 +114,11 @@ async function start(
   await store.load()
   for (const [workspaceId, sharedId] of Object.entries(options.seed ?? {})) await store.set(workspaceId, sharedId)
   const known = new Set(options.workspaces ?? ['ws-1', 'ws-2'])
+  const service = options.service
   const handler = networkWorkspacesRoute(admission, {
     store: async () => store,
     workspaceExists: (id) => known.has(id),
-    service: () => options.service as never,
+    service: () => service as never,
   })
   server = createServer((request, response) => {
     void handler(request, response)
@@ -138,6 +143,7 @@ describe('workspace sharing owner route', () => {
       schemaVersion: 1,
       networkEnabled: false,
       workspaces: [],
+      sharedIdOptions: [],
     } satisfies WorkspaceSharesResponse)
   })
 
@@ -145,6 +151,7 @@ describe('workspace sharing owner route', () => {
     const service = {
       config: { enabled: true },
       linkedNodesFor: (sharedId: string) => (sharedId === 'dsh-lab' ? [{ id: 'mac', name: 'MacBook Pro' }] : []),
+      sharedIdOptions: () => [],
     }
     const { base, store } = await start({ service })
 
@@ -154,6 +161,7 @@ describe('workspace sharing owner route', () => {
       schemaVersion: 1,
       networkEnabled: true,
       workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab', linkedNodes: [{ id: 'mac', name: 'MacBook Pro' }] }],
+      sharedIdOptions: [],
     } satisfies WorkspaceSharesResponse)
     expect(store.sharedIdFor('ws-1')).toBe('dsh-lab')
 
@@ -181,6 +189,7 @@ describe('workspace sharing owner route', () => {
       schemaVersion: 1,
       networkEnabled: true,
       workspaces: [],
+      sharedIdOptions: [],
     } satisfies WorkspaceSharesResponse)
     expect(store.sharedIdFor('ws-1')).toBeUndefined()
   })
@@ -203,5 +212,20 @@ describe('workspace sharing owner route', () => {
     expect(response.status).toBe(200)
     expect(store.sharedIdFor('ws-deleted')).toBeUndefined()
     expect(store.sharedIdFor('ws-1')).toBe('dsh-lab')
+  })
+  it('offers shared id suggestions aggregated from online compatible peers', async () => {
+    const service = {
+      config: { enabled: true },
+      linkedNodesFor: () => [],
+      sharedIdOptions: () => [{ sharedId: 'dsh-lab', nodes: ['MacBook Pro', 'Linux Box'] }],
+    }
+    const { base } = await start({ service, seed: { 'ws-1': 'dsh-lab' } })
+    const response = await fetch(`${base}${NETWORK_WORKSPACES_ROUTE}`, { headers: owner })
+    await expect(response.json()).resolves.toMatchObject({
+      schemaVersion: 1,
+      networkEnabled: true,
+      workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab' }],
+      sharedIdOptions: [{ sharedId: 'dsh-lab', nodes: ['MacBook Pro', 'Linux Box'] }],
+    })
   })
 })

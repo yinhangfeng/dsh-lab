@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
@@ -7,6 +10,7 @@ import type { NetworkConfig, NetworkSessionState, ToolAttribution } from '../../
 const MAC_URL = 'http://192.168.1.3:3080'
 const WIN_CWD = '/home/yinhf/work/dsh-lab'
 const MAC_CWD = '/Users/yinhf/work/dsh-lab'
+const CAPS = ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events']
 
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
@@ -36,6 +40,11 @@ function store(initial?: Record<string, NetworkSessionState>) {
       return entry
     },
     listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
+    getForkImport: () => undefined,
+    recordForkImport: async (record: unknown) => record,
+    removeForkImport: async () => {},
+    listSourceForks: () => [],
+    recordSourceFork: async (record: unknown) => record,
   }
 }
 
@@ -46,6 +55,7 @@ function shares(entries: Record<string, string>): WorkspaceShareProvider {
     sharedIdFor: (workspaceId) => entries[workspaceId],
     hasSharedId: (sharedId, exceptWorkspaceId) =>
       records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
+    subscribe: () => () => {},
   }
 }
 
@@ -57,6 +67,9 @@ function health(overrides: Record<string, unknown> = {}) {
       nodeId: 'mac',
       displayName: 'MacBook Pro',
       workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
+      protocolVersion: 2,
+      pluginVersion: '0.4.3',
+      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
       ...overrides,
     }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -81,6 +94,11 @@ function context(
     tools: { getAll: () => options.tools ?? [] },
   } as unknown as Context
 }
+
+const tempRoots: string[] = []
+afterEach(async () => {
+  for (const root of tempRoots.splice(0)) await rm(root, { recursive: true, force: true })
+})
 
 describe('NetworkService routing', () => {
   it('defaults to the local fixed node and renders shared workspace state', () => {
@@ -231,6 +249,9 @@ describe('NetworkService routing', () => {
             nodeId: 'stale-hub-id',
             displayName: 'Stale Name',
             advertiseUrl: hub,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
             peers: [{ url: MAC_URL }, { url: linux }, { url: 'http://192.168.1.10:3080' }],
           }),
           { status: 200 },
@@ -383,5 +404,208 @@ describe('NetworkService routing', () => {
       { sharedId: 'dsh-lab', path: '/home/yinhf/work/shared', title: 'Shared' },
     ])
     expect(service.directory().peers).toEqual([{ url: MAC_URL }])
+  })
+  it('records probe errors and expires the hub directory snapshot after its TTL', async () => {
+    const hub = 'http://192.168.1.20:3080'
+    let now = 1000
+    let hubOnline = true
+    let macOnline = true
+    const fetch = async (url: string) => {
+      if (url === `${hub}/dev-kit/api/network/directory`) {
+        if (!hubOnline) return new Response('down', { status: 503 })
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            nodeId: 'hub',
+            displayName: 'Hub Node',
+            advertiseUrl: hub,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            peers: [{ url: MAC_URL }],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith(hub)) return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
+      if (url.startsWith(MAC_URL)) return macOnline ? health() : new Response('down', { status: 503 })
+      return new Response('missing', { status: 404 })
+    }
+    const service = new NetworkService(context(), {
+      readConfig: () => config({ hubUrl: hub, peers: [] }),
+      store: store() as never,
+      fetch: fetch as never,
+      now: () => now,
+      hubTtlMs: 100,
+    })
+    await service.refreshHealth()
+    let diagnostics = service.diagnostics()
+    expect(diagnostics.hub).toMatchObject({
+      url: hub,
+      ttlMs: 100,
+      lastError: null,
+      discoveredCount: 2,
+      snapshotExpiresAt: 1100,
+    })
+    expect(diagnostics.peers.find((peer) => peer.url === MAC_URL)).toMatchObject({
+      source: 'hub',
+      nodeId: 'mac',
+      name: 'MacBook Pro',
+      status: 'online',
+      known: true,
+      lastError: null,
+      lastSuccessAt: 1000,
+      consecutiveFailures: 0,
+    })
+
+    // Hub and peer both fail before the TTL: the cached snapshot remains for a short outage
+    // and the diagnostics record the concrete probe error.
+    now = 1050
+    hubOnline = false
+    macOnline = false
+    await service.refreshHealth()
+    diagnostics = service.diagnostics()
+    expect(diagnostics.hub).toMatchObject({ lastError: 'HTTP 503', discoveredCount: 2, snapshotExpiresAt: 1100 })
+    expect(service.peerList().map((peer) => peer.url)).toContain(MAC_URL)
+    expect(diagnostics.peers.find((peer) => peer.url === MAC_URL)).toMatchObject({
+      status: 'offline',
+      lastError: 'HTTP 503',
+      consecutiveFailures: 1,
+      known: true,
+    })
+
+    // Once the TTL passes without a successful hub refresh, stale discovered peers are dropped.
+    now = 1101
+    await service.refreshHealth()
+    diagnostics = service.diagnostics()
+    expect(diagnostics.hub).toMatchObject({
+      lastError: 'HTTP 503',
+      discoveredCount: 0,
+      snapshotExpiresAt: null,
+      lastSuccessAt: 1000,
+    })
+    expect(service.peerList()).toEqual([])
+    expect(diagnostics.peers).toEqual([])
+  })
+
+  it('matches workspace paths through lexical variants and symlinks', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'devkit-path-'))
+    tempRoots.push(root)
+    const real = join(root, 'real')
+    await mkdir(real)
+    const link = join(root, 'link')
+    await symlink(real, link)
+    const workspacePath = `${real}/nested/../`
+    const service = new NetworkService(context({ cwd: link, workspaces: [{ id: 'ws-path', path: workspacePath }] }), {
+      readConfig: () => config(),
+      store: store() as never,
+      workspaceShares: shares({ 'ws-path': 'dsh-lab' }),
+    })
+    expect(service.localWorkspace('s1')?.id).toBe('ws-path')
+    expect(service.view('s1')).toMatchObject({
+      localWorkspaceId: 'ws-path',
+      sharedId: 'dsh-lab',
+      localCwd: link,
+    })
+  })
+
+  it('requires the exact current protocol and complete required capabilities', async () => {
+    let response = health()
+    const service = new NetworkService(context(), {
+      readConfig: () => config(),
+      store: store({ s1: { mode: 'fixed', activeNode: 'mac', updatedAt: 1 } }) as never,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      fetch: (async () => response.clone()) as never,
+    })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({
+      id: 'mac',
+      compatible: true,
+      protocolVersion: 2,
+      pluginVersion: '0.4.3',
+      capabilities: CAPS,
+    })
+    expect(service.view('s1').nodes.find((node) => node.id === 'mac')).toMatchObject({
+      compatible: true,
+      protocolVersion: 2,
+      pluginVersion: '0.4.3',
+      capabilities: CAPS,
+    })
+    expect(service.health()).toMatchObject({ protocolVersion: 2, capabilities: CAPS })
+    expect(service.directory()).toMatchObject({ protocolVersion: 2, pluginVersion: expect.any(String) })
+    expect(service.sharedIdOptions()).toEqual([{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }])
+
+    // Old/unpublished peers without the full handshake are not accepted at all.
+    response = health({ protocolVersion: undefined, pluginVersion: undefined, capabilities: undefined })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({
+      status: 'online',
+      compatible: false,
+      incompatibleReason: 'handshake-missing',
+      protocolVersion: 0,
+      pluginVersion: 'unknown',
+      capabilities: [],
+    })
+    expect(service.execPeers()).toEqual([])
+    expect(service.linkedNodesFor('dsh-lab')).toEqual([])
+    expect(service.sharedIdOptions()).toEqual([])
+    expect(service.workspaceFor('s1', 'mac')).toBeNull()
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).rejects.toMatchObject({
+      code: 'peer-incompatible',
+    })
+    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'peer-incompatible' })
+
+    // Any protocol version other than the exact current one is incompatible.
+    for (const protocolVersion of [1, 99]) {
+      response = health({ protocolVersion, pluginVersion: '9.9.9', capabilities: CAPS })
+      await service.refreshHealth()
+      expect(service.runtimePeers()[0]).toMatchObject({
+        status: 'online',
+        compatible: false,
+        incompatibleReason: 'protocol-mismatch',
+        protocolVersion,
+        pluginVersion: '9.9.9',
+        capabilities: CAPS,
+      })
+      await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).rejects.toMatchObject({
+        code: 'peer-incompatible',
+      })
+    }
+    expect(service.view('s1').notes).toContain('peer-incompatible')
+    expect(service.diagnostics().peers[0]).toMatchObject({
+      protocolVersion: 99,
+      pluginVersion: '9.9.9',
+      capabilities: CAPS,
+      compatible: false,
+      incompatibleReason: 'protocol-mismatch',
+    })
+
+    // Malformed handshake fields are incompatible rather than silently repaired.
+    response = health({ protocolVersion: 'two', capabilities: CAPS })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'protocol-invalid' })
+    response = health({ pluginVersion: '' })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'plugin-version-invalid' })
+    response = health({ capabilities: 'health' })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'capabilities-invalid' })
+    response = health({ capabilities: ['health', 'rpc.ping'] })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({
+      compatible: false,
+      incompatibleReason: 'capabilities-mismatch',
+      capabilities: ['health', 'rpc.ping'],
+    })
+    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'peer-incompatible' })
+
+    // Extra capabilities are fine once the protocol and all required capabilities match.
+    response = health({ capabilities: [...CAPS, 'future-cap'] })
+    await service.refreshHealth()
+    expect(service.runtimePeers()[0]).toMatchObject({ compatible: true, capabilities: [...CAPS, 'future-cap'] })
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).resolves.toMatchObject({
+      activeNode: 'mac',
+      targetCwd: MAC_CWD,
+    })
   })
 })

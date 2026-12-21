@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildForkSeed, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -8,21 +9,30 @@ import {
   normalizeBaseUrl,
   normalizeNetworkConfig,
   normalizeSharedId,
+  sameWorkspacePath,
   trimWorkspacePath,
   NODE_ID_PATTERN,
   type NormalizedNetworkConfig,
 } from './config.js'
 import {
+  NETWORK_CAPABILITIES,
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_HEALTH_ROUTE,
+  NETWORK_PROTOCOL_VERSION,
   NETWORK_RPC_ROUTE,
+  NETWORK_SCHEMA_VERSION,
   forkImportKey,
   type NetworkConfig,
+  type NetworkDiagnostics,
   type NetworkDirectory,
+  type NetworkExecHostDiagnostics,
   type NetworkHealth,
+  type NetworkPeerDiagnostics,
   type NetworkSharedWorkspace,
+  type SourceForkRecord,
 } from './types.js'
 import type { NetworkStore } from './store.js'
+import { NETWORK_PLUGIN_VERSION } from './version.js'
 import type { WorkspaceShareProvider } from './workspace-shares.js'
 import type {
   ForkImportPayload,
@@ -72,6 +82,61 @@ export interface RuntimePeer {
   readonly status: NetworkNodeStatus
   readonly workspaces: readonly NetworkSharedWorkspace[]
   readonly known: boolean
+  readonly protocolVersion: number
+  readonly pluginVersion: string
+  readonly capabilities: readonly string[]
+  readonly compatible: boolean
+  readonly incompatibleReason?: string
+}
+
+interface PeerHandshake {
+  protocolVersion: number
+  pluginVersion: string
+  capabilities: string[]
+  compatible: boolean
+  incompatibleReason?: string
+}
+
+/**
+ * Strict unpublished-stage handshake check: the peer must send the complete handshake,
+ * speak the exact current protocol version, and advertise every required capability.
+ * There is no legacy fallback or capability degradation.
+ */
+function parseHandshake(value: Record<string, unknown>): PeerHandshake {
+  const rawProtocol = value.protocolVersion
+  const rawPlugin = value.pluginVersion
+  const rawCapabilities = value.capabilities
+  const missing = rawProtocol === undefined || rawPlugin === undefined || rawCapabilities === undefined
+  const protocolVersion = typeof rawProtocol === 'number' && Number.isSafeInteger(rawProtocol) ? rawProtocol : 0
+  const pluginValid = typeof rawPlugin === 'string' && rawPlugin.trim() !== '' && rawPlugin.trim().length <= 128
+  const pluginVersion = pluginValid
+    ? (rawPlugin as string).trim()
+    : typeof rawPlugin === 'string' && rawPlugin.trim() !== ''
+      ? (rawPlugin as string).trim().slice(0, 128)
+      : 'unknown'
+  const capabilitiesValid =
+    Array.isArray(rawCapabilities) &&
+    rawCapabilities.length <= 64 &&
+    rawCapabilities.every((item) => typeof item === 'string' && item !== '' && item.trim() === item)
+  const capabilities = Array.isArray(rawCapabilities)
+    ? [...new Set(rawCapabilities.filter((item): item is string => typeof item === 'string' && item !== ''))]
+    : []
+  let incompatibleReason: string | undefined
+  if (missing) incompatibleReason = 'handshake-missing'
+  else if (typeof rawProtocol !== 'number' || !Number.isSafeInteger(rawProtocol) || rawProtocol <= 0)
+    incompatibleReason = 'protocol-invalid'
+  else if (protocolVersion !== NETWORK_PROTOCOL_VERSION) incompatibleReason = 'protocol-mismatch'
+  else if (!pluginValid) incompatibleReason = 'plugin-version-invalid'
+  else if (!capabilitiesValid) incompatibleReason = 'capabilities-invalid'
+  else if (NETWORK_CAPABILITIES.some((required) => !capabilities.includes(required)))
+    incompatibleReason = 'capabilities-mismatch'
+  return {
+    protocolVersion,
+    pluginVersion,
+    capabilities,
+    compatible: incompatibleReason === undefined,
+    ...(incompatibleReason === undefined ? {} : { incompatibleReason }),
+  }
 }
 
 export interface NetworkServiceOptions {
@@ -81,19 +146,41 @@ export interface NetworkServiceOptions {
   fetch?: typeof fetch
   now?: () => number
   probeTimeoutMs?: number
+  /** How long a cached hub directory snapshot survives when the hub is unreachable. */
+  hubTtlMs?: number
   log?: (message: string) => void
 }
 
 /** Consecutive failed probes after which a peer's stale health snapshot is dropped. */
 export const OFFLINE_FORGET_THRESHOLD = 3
 
+/** Default time-to-live for hub-discovered peers while the hub cannot be reached. */
+export const DEFAULT_HUB_TTL_MS = 30_000
+
 /** Upper bound of remembered fork imports (idempotency records). */
 const FORK_IMPORT_LIMIT = 256
+const FORK_IMPORT_CAPABILITY = 'fork.import'
 
-function sameWorkspacePath(left: string, right: string): boolean {
-  const a = trimWorkspacePath(left)
-  const b = trimWorkspacePath(right)
-  return a === b
+function realWorkspacePath(value: string): string {
+  try {
+    return realpathSync.native(value)
+  } catch {
+    return value
+  }
+}
+
+function errorMessageOf(error: unknown, fallback = 'network-error'): string {
+  return (error instanceof Error && error.message !== '' ? error.message : fallback).slice(0, 200)
+}
+
+interface ProbedHealth extends NetworkHealth {
+  compatible: boolean
+  incompatibleReason?: string
+}
+
+interface ProbeResult {
+  health?: ProbedHealth
+  error?: string
 }
 
 function displayNameForUrl(url: string): string {
@@ -102,11 +189,24 @@ function displayNameForUrl(url: string): string {
 
 export class NetworkService {
   private probes = new Map<string, NetworkNodeStatus>()
-  private healths = new Map<string, NetworkHealth>()
+  private healths = new Map<string, ProbedHealth>()
   private failures = new Map<string, number>()
   private duplicatePeerUrls = new Set<string>()
   private discovered = new Map<string, NetworkPeerConfig>()
+  private lastAttempts = new Map<string, number>()
+  private lastSuccesses = new Map<string, number>()
+  private lastErrors = new Map<string, string>()
+  private hubTrack = {
+    url: '',
+    discoveredAt: undefined as number | undefined,
+    lastAttemptAt: null as number | null,
+    lastSuccessAt: null as number | null,
+    lastError: null as string | null,
+  }
+  private execDiagnosticsProvider: (() => NetworkExecHostDiagnostics) | undefined
   private readonly peerListeners = new Set<() => void>()
+  private readonly stateListeners = new Set<(sessionId?: string) => void>()
+  private offWorkspaceShares: (() => void) | undefined
   private forkHandles = new Map<string, { dispose(): Promise<void> }>()
   private forkImports = new Map<string, ForkImportResult>()
   /** In-flight imports keyed by the same idempotency key as `forkImports`, so concurrent retries share one Session. */
@@ -117,6 +217,7 @@ export class NetworkService {
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
   private readonly timeoutMs: number
+  private readonly hubTtlMs: number
   private readonly log: (message: string) => void
 
   constructor(
@@ -126,6 +227,7 @@ export class NetworkService {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
     this.now = options.now ?? (() => Date.now())
     this.timeoutMs = options.probeTimeoutMs ?? 800
+    this.hubTtlMs = options.hubTtlMs ?? DEFAULT_HUB_TTL_MS
     this.log = options.log ?? (() => undefined)
     const on = (ctx as unknown as { on?: (name: string, listener: (...args: unknown[]) => void) => unknown }).on
     if (typeof on === 'function') {
@@ -138,6 +240,10 @@ export class NetworkService {
       } catch {
         // A host without session events still releases fork handles on module unload.
       }
+    }
+    const shares = options.workspaceShares
+    if (shares !== undefined) {
+      this.offWorkspaceShares = shares.subscribe(() => this.notifyStateChanged())
     }
   }
 
@@ -176,7 +282,21 @@ export class NetworkService {
 
   private peerSignature(): string {
     return this.runtimePeers()
-      .map((peer) => `${peer.url}\u0000${peer.id}\u0000${peer.name}\u0000${peer.status}`)
+      .map((peer) =>
+        JSON.stringify([
+          peer.url,
+          peer.id,
+          peer.name,
+          peer.status,
+          peer.known,
+          peer.workspaces.map((workspace) => [workspace.sharedId, workspace.path]),
+          peer.protocolVersion,
+          peer.pluginVersion,
+          peer.capabilities,
+          peer.compatible,
+          peer.incompatibleReason ?? null,
+        ]),
+      )
       .join('\u0001')
   }
 
@@ -184,6 +304,10 @@ export class NetworkService {
   onPeersChanged(listener: () => void): () => void {
     this.peerListeners.add(listener)
     return () => this.peerListeners.delete(listener)
+  }
+
+  setExecDiagnosticsProvider(provider: (() => NetworkExecHostDiagnostics) | undefined): void {
+    this.execDiagnosticsProvider = provider
   }
 
   private notifyPeersChanged(): void {
@@ -194,13 +318,58 @@ export class NetworkService {
         // A listener failure must not break health probing.
       }
     }
+    this.notifyStateChanged()
+  }
+
+  /** Subscribe to Session-visible state changes (undefined means any Session may have changed). */
+  onStateChanged(listener: (sessionId?: string) => void): () => void {
+    this.stateListeners.add(listener)
+    return () => this.stateListeners.delete(listener)
+  }
+
+  private notifyStateChanged(sessionId?: string): void {
+    for (const listener of this.stateListeners) {
+      try {
+        listener(sessionId)
+      } catch {
+        // A listener failure must not break the service.
+      }
+    }
+  }
+
+  private expireHubSnapshot(): void {
+    if (this.discovered.size === 0) {
+      this.hubTrack.discoveredAt = undefined
+      return
+    }
+    const discoveredAt = this.hubTrack.discoveredAt
+    if (discoveredAt !== undefined && this.now() - discoveredAt <= this.hubTtlMs) return
+    this.discovered.clear()
+    this.hubTrack.discoveredAt = undefined
+    this.log('network hub directory snapshot expired')
+  }
+
+  private hubFailure(message: string): void {
+    this.hubTrack.lastError = message.slice(0, 200)
+    this.expireHubSnapshot()
   }
 
   private async discoverHub(config: NetworkConfig, signal?: AbortSignal): Promise<void> {
+    if (config.hubUrl !== this.hubTrack.url) {
+      this.discovered.clear()
+      this.hubTrack = {
+        url: config.hubUrl,
+        discoveredAt: undefined,
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+      }
+    }
     if (config.hubUrl === '') {
       this.discovered.clear()
       return
     }
+    this.hubTrack.lastAttemptAt = this.now()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     const abort = () => controller.abort()
@@ -214,11 +383,25 @@ export class NetworkService {
       })
       if (!response.ok) {
         this.log(`network hub directory request failed: ${config.hubUrl} (HTTP ${response.status})`)
+        this.hubFailure(`HTTP ${response.status}`)
         return
       }
       const raw = (await response.json().catch(() => undefined)) as Partial<NetworkDirectory> | undefined
-      if (raw?.schemaVersion !== 1) {
+      if (raw?.schemaVersion !== NETWORK_SCHEMA_VERSION) {
         if (raw !== undefined) this.log(`network hub directory has unsupported schema: ${config.hubUrl}`)
+        this.hubFailure(raw === undefined ? 'invalid-json' : 'unsupported-schema')
+        return
+      }
+      const directoryHandshake = parseHandshake(raw as Record<string, unknown>)
+      if (!directoryHandshake.compatible) {
+        this.log(
+          `network hub directory handshake incompatible: ${config.hubUrl} (${directoryHandshake.incompatibleReason ?? 'incompatible'})`,
+        )
+        this.hubFailure(`incompatible-peer: ${directoryHandshake.incompatibleReason ?? 'incompatible'}`)
+        return
+      }
+      if (!Array.isArray(raw.peers)) {
+        this.hubFailure('invalid-response')
         return
       }
       const next = new Map<string, NetworkPeerConfig>()
@@ -229,14 +412,21 @@ export class NetworkService {
       }
       // The hub itself is an ordinary node; its directory advertises its own URL plus peer URLs.
       add(raw.advertiseUrl ?? config.hubUrl)
-      for (const peer of Array.isArray(raw.peers) ? raw.peers : []) add((peer as { url?: unknown } | undefined)?.url)
+      for (const peer of raw.peers) add((peer as { url?: unknown } | undefined)?.url)
       this.discovered = next
+      this.hubTrack.discoveredAt = this.now()
+      this.hubTrack.lastSuccessAt = this.hubTrack.discoveredAt
+      this.hubTrack.lastError = null
     } catch (error) {
-      // The previous directory snapshot stays until the hub answers again.
-      if (!controller.signal.aborted) {
-        this.log(
-          `network hub directory unreachable: ${config.hubUrl} (${error instanceof Error ? error.message : String(error)})`,
-        )
+      const aborted = controller.signal.aborted
+      if (aborted && !signal?.aborted) {
+        this.log(`network hub directory unreachable: ${config.hubUrl} (timeout)`)
+        this.hubFailure('timeout')
+      } else if (!aborted) {
+        this.log(`network hub directory unreachable: ${config.hubUrl} (${errorMessageOf(error)})`)
+        this.hubFailure(`unreachable: ${errorMessageOf(error)}`)
+      } else {
+        this.hubFailure('aborted')
       }
     } finally {
       clearTimeout(timer)
@@ -258,14 +448,30 @@ export class NetworkService {
     }
   }
 
+  private clearPeerRuntime(): void {
+    this.probes.clear()
+    this.healths.clear()
+    this.failures.clear()
+    this.lastAttempts.clear()
+    this.lastSuccesses.clear()
+    this.lastErrors.clear()
+  }
+
   private async runRefreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
     const { config } = this.normalized()
     const before = this.peerSignature()
     if (!config.enabled || config.token === '') {
-      this.probes.clear()
-      this.healths.clear()
-      this.failures.clear()
+      this.clearPeerRuntime()
       this.discovered.clear()
+      if (config.hubUrl !== this.hubTrack.url) {
+        this.hubTrack = {
+          url: config.hubUrl,
+          discoveredAt: undefined,
+          lastAttemptAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+        }
+      }
       if (this.peerSignature() !== before) this.notifyPeersChanged()
       return this.nodes(undefined)
     }
@@ -275,16 +481,23 @@ export class NetworkService {
     for (const url of [...this.probes.keys()]) if (!urls.has(url)) this.probes.delete(url)
     for (const url of [...this.healths.keys()]) if (!urls.has(url)) this.healths.delete(url)
     for (const url of [...this.failures.keys()]) if (!urls.has(url)) this.failures.delete(url)
+    for (const url of [...this.lastAttempts.keys()]) if (!urls.has(url)) this.lastAttempts.delete(url)
+    for (const url of [...this.lastSuccesses.keys()]) if (!urls.has(url)) this.lastSuccesses.delete(url)
+    for (const url of [...this.lastErrors.keys()]) if (!urls.has(url)) this.lastErrors.delete(url)
     await Promise.all(
       peers.map(async (peer) => {
-        const health = await this.probePeer(peer.url, config.token, signal)
-        if (health !== undefined) {
+        this.lastAttempts.set(peer.url, this.now())
+        const result = await this.probePeer(peer.url, config.token, signal)
+        if (result.health !== undefined) {
           this.failures.delete(peer.url)
-          this.healths.set(peer.url, health)
+          this.lastErrors.delete(peer.url)
+          this.lastSuccesses.set(peer.url, this.now())
+          this.healths.set(peer.url, result.health)
           this.probes.set(peer.url, 'online')
         } else {
           const failures = (this.failures.get(peer.url) ?? 0) + 1
           this.failures.set(peer.url, failures)
+          this.lastErrors.set(peer.url, result.error ?? 'unavailable')
           // Drop the stale snapshot (identity, name, shared workspaces) once a peer has been
           // unreachable for several consecutive rounds, so it stops advertising old paths.
           if (failures >= OFFLINE_FORGET_THRESHOLD) this.healths.delete(peer.url)
@@ -299,29 +512,34 @@ export class NetworkService {
     return this.nodes(undefined)
   }
 
-  private async probePeer(url: string, token: string, signal?: AbortSignal): Promise<NetworkHealth | undefined> {
+  private async probePeer(url: string, token: string, signal?: AbortSignal): Promise<ProbeResult> {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.timeoutMs)
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      if (signal?.aborted) return undefined
+      if (signal?.aborted) return { error: 'aborted' }
       const response = await this.fetchImpl(`${url}${NETWORK_HEALTH_ROUTE}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         signal: controller.signal,
       })
-      if (!response.ok) return undefined
-      const value = (await response.json()) as Partial<NetworkHealth>
+      if (!response.ok) return { error: `HTTP ${response.status}` }
+      let value: Partial<NetworkHealth>
+      try {
+        value = (await response.json()) as Partial<NetworkHealth>
+      } catch {
+        return { error: 'invalid-json' }
+      }
       const { config } = this.normalized()
-      if (
-        value.schemaVersion !== 1 ||
-        value.ok !== true ||
-        typeof value.nodeId !== 'string' ||
-        !NODE_ID_PATTERN.test(value.nodeId) ||
-        value.nodeId === config.nodeId
-      )
-        return undefined
+      if (value.schemaVersion !== NETWORK_SCHEMA_VERSION || value.ok !== true) return { error: 'unsupported-schema' }
+      if (typeof value.nodeId !== 'string' || !NODE_ID_PATTERN.test(value.nodeId)) return { error: 'invalid-identity' }
+      const handshake = parseHandshake(value as Record<string, unknown>)
+      if (value.nodeId === config.nodeId) return { error: 'self-identity' }
       const displayName =
         typeof value.displayName === 'string' && value.displayName.trim() !== ''
           ? value.displayName.trim().slice(0, 128)
@@ -340,12 +558,91 @@ export class NetworkService {
             : {}),
         })
       }
-      return { schemaVersion: 1, ok: true, nodeId: value.nodeId, displayName, workspaces }
-    } catch {
-      return undefined
+      return {
+        health: {
+          schemaVersion: NETWORK_SCHEMA_VERSION,
+          ok: true,
+          nodeId: value.nodeId,
+          displayName,
+          workspaces,
+          protocolVersion: handshake.protocolVersion,
+          pluginVersion: handshake.pluginVersion,
+          capabilities: handshake.capabilities,
+          compatible: handshake.compatible,
+          ...(handshake.incompatibleReason === undefined ? {} : { incompatibleReason: handshake.incompatibleReason }),
+        },
+      }
+    } catch (error) {
+      if (timedOut) return { error: 'timeout' }
+      if (signal?.aborted) return { error: 'aborted' }
+      return { error: errorMessageOf(error) }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  /** Owner diagnostics snapshot: recent probe errors, hub directory freshness and native exec state. */
+  diagnostics(): NetworkDiagnostics {
+    const { config } = this.normalized()
+    const configUrls = new Set(config.peers.map((peer) => peer.url))
+    const peers = this.runtimePeers()
+    const healthByUrl = new Map(peers.map((peer) => [peer.url, peer]))
+    let execHost: NetworkExecHostDiagnostics | undefined
+    if (this.execDiagnosticsProvider !== undefined) {
+      try {
+        execHost = this.execDiagnosticsProvider()
+      } catch {
+        execHost = { available: false, registeredIds: [], lastError: 'diagnostics-failed', retryScheduled: false }
+      }
+    }
+    const registered = new Set(execHost?.registeredIds ?? [])
+    const rows: NetworkPeerDiagnostics[] = this.peerList().map((peer) => {
+      const runtime = healthByUrl.get(peer.url)
+      const known = runtime?.known === true
+      return {
+        url: peer.url,
+        source: configUrls.has(peer.url) ? 'config' : 'hub',
+        nodeId: known ? (runtime?.id ?? null) : null,
+        name: known ? (runtime?.name ?? null) : null,
+        status: runtime?.status ?? 'offline',
+        known,
+        lastAttemptAt: this.lastAttempts.get(peer.url) ?? null,
+        lastSuccessAt: this.lastSuccesses.get(peer.url) ?? null,
+        lastError: this.lastErrors.get(peer.url) ?? null,
+        consecutiveFailures: this.failures.get(peer.url) ?? 0,
+        execRegistered: known && runtime !== undefined && registered.has(runtime.id),
+        protocolVersion: known ? (runtime?.protocolVersion ?? null) : null,
+        pluginVersion: known ? (runtime?.pluginVersion ?? null) : null,
+        capabilities: known ? [...(runtime?.capabilities ?? [])] : [],
+        compatible: known ? (runtime?.compatible ?? null) : null,
+        ...(known && runtime?.incompatibleReason !== undefined
+          ? { incompatibleReason: runtime.incompatibleReason }
+          : {}),
+      }
+    })
+    return {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      generatedAt: this.now(),
+      enabled: config.enabled,
+      nodeId: config.nodeId,
+      displayName: config.displayName,
+      advertiseUrl: config.advertiseUrl,
+      notes: this.baseNotes(),
+      peers: rows,
+      hub: {
+        url: config.hubUrl === '' ? null : config.hubUrl,
+        ttlMs: this.hubTtlMs,
+        lastAttemptAt: this.hubTrack.lastAttemptAt,
+        lastSuccessAt: this.hubTrack.lastSuccessAt,
+        lastError: this.hubTrack.lastError,
+        discoveredCount: this.discovered.size,
+        snapshotExpiresAt:
+          this.discovered.size > 0 && this.hubTrack.discoveredAt !== undefined
+            ? this.hubTrack.discoveredAt + this.hubTtlMs
+            : null,
+      },
+      ...(execHost === undefined ? {} : { execHost }),
     }
   }
 
@@ -365,6 +662,22 @@ export class NetworkService {
       }
       seenIds.add(id)
       const status: NetworkNodeStatus = !config.enabled ? 'unconfigured' : (this.probes.get(peer.url) ?? 'offline')
+      const handshake: PeerHandshake =
+        health === undefined
+          ? {
+              protocolVersion: 0,
+              pluginVersion: 'unknown',
+              capabilities: [],
+              compatible: false,
+              incompatibleReason: 'handshake-missing',
+            }
+          : {
+              protocolVersion: health.protocolVersion,
+              pluginVersion: health.pluginVersion,
+              capabilities: health.capabilities,
+              compatible: health.compatible,
+              ...(health.incompatibleReason === undefined ? {} : { incompatibleReason: health.incompatibleReason }),
+            }
       rows.push({
         url: peer.url,
         id,
@@ -372,6 +685,11 @@ export class NetworkService {
         status,
         workspaces: health?.workspaces ?? [],
         known: health !== undefined,
+        protocolVersion: handshake.protocolVersion,
+        pluginVersion: handshake.pluginVersion,
+        capabilities: handshake.capabilities,
+        compatible: handshake.compatible,
+        ...(handshake.incompatibleReason === undefined ? {} : { incompatibleReason: handshake.incompatibleReason }),
       })
     }
     return rows
@@ -380,7 +698,7 @@ export class NetworkService {
   /** Peers that are currently online with a self-reported identity, suitable for registering native execution hosts. */
   execPeers(): Array<{ id: string; name: string; url: string }> {
     return this.runtimePeers()
-      .filter((peer) => peer.known && peer.status === 'online')
+      .filter((peer) => peer.known && peer.status === 'online' && peer.compatible)
       .map((peer) => ({ id: peer.id, name: peer.name, url: peer.url }))
   }
 
@@ -418,7 +736,10 @@ export class NetworkService {
     if (bySession !== undefined) return bySession
     const cwd = this.localCwd(sessionId)
     if (cwd === null) return undefined
-    return rows.find((workspace) => sameWorkspacePath(workspace.path, cwd))
+    const lexical = rows.find((workspace) => sameWorkspacePath(workspace.path, cwd))
+    if (lexical !== undefined) return lexical
+    const resolvedCwd = realWorkspacePath(cwd)
+    return rows.find((workspace) => sameWorkspacePath(realWorkspacePath(workspace.path), resolvedCwd))
   }
 
   /** Shared id of this Session's local workspace, or null when unshared/unresolvable. */
@@ -485,6 +806,10 @@ export class NetworkService {
         status: 'self',
         workspace: localCwd,
         sharedId,
+        protocolVersion: NETWORK_PROTOCOL_VERSION,
+        pluginVersion: NETWORK_PLUGIN_VERSION,
+        capabilities: [...NETWORK_CAPABILITIES],
+        compatible: true,
       },
     ]
     for (const peer of this.runtimePeers()) {
@@ -498,6 +823,11 @@ export class NetworkService {
         status: peer.status,
         workspace: matched?.path ?? null,
         sharedId: matched?.sharedId ?? null,
+        protocolVersion: peer.protocolVersion,
+        pluginVersion: peer.pluginVersion,
+        capabilities: [...peer.capabilities],
+        compatible: peer.compatible,
+        ...(peer.incompatibleReason === undefined ? {} : { incompatibleReason: peer.incompatibleReason }),
       })
     }
     return rows
@@ -528,8 +858,12 @@ export class NetworkService {
     const notes = [...this.baseNotes()]
     const stored = this.options.store.getSession(sessionId)
     if (stored && stored.activeNode !== state.activeNode) notes.push('node-unknown')
+    if (state.activeNode !== config.nodeId) {
+      const activePeer = this.runtimePeers().find((peer) => peer.id === state.activeNode)
+      if (activePeer !== undefined && !activePeer.compatible) notes.push('peer-incompatible')
+    }
     return {
-      schemaVersion: 1,
+      schemaVersion: NETWORK_SCHEMA_VERSION,
       enabled: config.enabled,
       sessionId,
       mode: state.mode,
@@ -558,9 +892,11 @@ export class NetworkService {
     if (target !== config.nodeId) {
       const peer = this.runtimePeers().find((node) => node.id === target)
       if (peer === undefined) throw new NetworkError('node-unknown')
-      if (peer.status === 'offline') throw new NetworkError('node-offline')
+      if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
+      if (!peer.compatible) throw new NetworkError('peer-incompatible')
     }
     await this.options.store.setSession(sessionId, { mode: input.mode, activeNode: target, updatedAt: this.now() })
+    this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
 
@@ -575,9 +911,11 @@ export class NetworkService {
       const peer = this.runtimePeers().find((node) => node.id === target)
       if (peer === undefined) throw new NetworkError('node-unknown')
       if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
+      if (!peer.compatible) throw new NetworkError('peer-incompatible')
     }
     if (current.activeNode === target) return this.view(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
+    this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
 
@@ -588,7 +926,8 @@ export class NetworkService {
     const sharedId = this.sessionSharedId(sessionId)
     if (sharedId === null) return null
     const peer = this.runtimePeers().find((item) => item.id === nodeId)
-    return peer?.workspaces.find((workspace) => workspace.sharedId === sharedId)?.path ?? null
+    if (peer === undefined || !peer.compatible) return null
+    return peer.workspaces.find((workspace) => workspace.sharedId === sharedId)?.path ?? null
   }
 
   /** Record which node owns a tool call. Called from the pre-execute hook. */
@@ -604,7 +943,9 @@ export class NetworkService {
       cwd: this.workspaceFor(String(sessionId), state.activeNode),
       at: this.now(),
     }
-    return this.options.store.recordCall(attribution)
+    const recorded = await this.options.store.recordCall(attribution)
+    this.notifyStateChanged(String(sessionId))
+    return recorded
   }
 
   attribution(sessionId: string): ToolAttribution[] {
@@ -672,6 +1013,10 @@ export class NetworkService {
     if (sharedId === null) throw new NetworkError('workspace-share-missing')
     const peer = this.peer(targetNode)
     if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    if (!peer.capabilities.includes(FORK_IMPORT_CAPABILITY)) {
+      throw new NetworkError('peer-incompatible')
+    }
     if (!peer.workspaces.some((workspace) => workspace.sharedId === sharedId))
       throw new NetworkError('workspace-share-missing')
     const query = (
@@ -687,7 +1032,7 @@ export class NetworkService {
     const seed = buildForkSeed(source.events, SessionSeq(at))
     const agentPreset = source.session?.agentPreset
     const payload: ForkImportPayload = {
-      schemaVersion: 1,
+      schemaVersion: NETWORK_SCHEMA_VERSION,
       atSeq: at,
       inheritedEventCount: at + 1,
       sourceNode: config.nodeId,
@@ -705,7 +1050,23 @@ export class NetworkService {
       result.cwd === ''
     )
       throw new NetworkError('unavailable')
-    return { targetNode, targetSessionId: result.sessionId, cwd: result.cwd, atSeq: at }
+    const forkResult: ForkResult = { targetNode, targetSessionId: result.sessionId, cwd: result.cwd, atSeq: at }
+    const sourceRecord: SourceForkRecord = {
+      sourceSession: sessionId,
+      targetNode,
+      targetSessionId: result.sessionId,
+      cwd: result.cwd,
+      atSeq: at,
+      sharedId,
+      createdAt: this.now(),
+    }
+    try {
+      await this.options.store.recordSourceFork(sourceRecord)
+    } catch (error) {
+      this.log(`network fork source record could not be persisted: ${errorMessageOf(error)}`)
+    }
+    this.notifyStateChanged(sessionId)
+    return forkResult
   }
 
   /** Target-side peer RPC: resolve the same shared workspace locally and create a seeded DSH Session. */
@@ -713,7 +1074,7 @@ export class NetworkService {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
     const payload = raw as Partial<ForkImportPayload> & { targetCwd?: unknown }
     if (
-      payload.schemaVersion !== 1 ||
+      payload.schemaVersion !== NETWORK_SCHEMA_VERSION ||
       !Number.isSafeInteger(payload.atSeq) ||
       payload.atSeq! < 0 ||
       !Number.isSafeInteger(payload.inheritedEventCount) ||
@@ -746,6 +1107,33 @@ export class NetworkService {
     const key = forkImportKey(payload as Pick<ForkImportPayload, 'sourceNode' | 'sourceSession' | 'atSeq'>)
     const existing = this.forkImports.get(key)
     if (existing !== undefined) return existing
+    // Durable idempotency: after a Host restart the in-memory map is empty, so reuse the
+    // persisted target Session while its workspace still knows about it.
+    const persisted = this.options.store.getForkImport(key)
+    if (
+      persisted !== undefined &&
+      persisted.sourceNode === payload.sourceNode &&
+      persisted.sourceSession === payload.sourceSession &&
+      persisted.atSeq === payload.atSeq &&
+      persisted.sharedId === payload.sharedId
+    ) {
+      const workspace = this.sharedWorkspaceEntry(payload.sharedId)
+      const stillAttached = workspace?.sessionIds === undefined || workspace.sessionIds.includes(persisted.sessionId)
+      if (stillAttached) {
+        const result: ForkImportResult = {
+          nodeId: persisted.nodeId,
+          sessionId: persisted.sessionId,
+          cwd: persisted.cwd,
+        }
+        this.forkImports.set(key, result)
+        return result
+      }
+      try {
+        await this.options.store.removeForkImport(key)
+      } catch {
+        // Best-effort cleanup; the stale record will be checked again next time.
+      }
+    }
     const inFlight = this.forkImporting.get(key)
     if (inFlight !== undefined) return inFlight
     if (this.disposed) throw new NetworkError('unavailable')
@@ -820,10 +1208,28 @@ export class NetworkService {
       const oldest = this.forkImports.keys().next().value
       if (oldest !== undefined) this.forkImports.delete(oldest)
     }
+    try {
+      await this.options.store.recordForkImport({
+        sourceNode: payload.sourceNode!,
+        sourceSession: payload.sourceSession!,
+        atSeq: payload.atSeq!,
+        sharedId: payload.sharedId!,
+        nodeId: result.nodeId,
+        sessionId: result.sessionId,
+        cwd: result.cwd,
+        createdAt: this.now(),
+      })
+    } catch (error) {
+      this.log(`network fork import could not be persisted: ${errorMessageOf(error)}`)
+    }
     return result
   }
 
-  /** Release one imported fork Session (for example, after the host disposed that Session). */
+  /**
+   * Release one imported fork Session (for example, after the host disposed that Session).
+   * Durable idempotency records are intentionally kept: Host shutdown may emit the same
+   * event, and stale records are dropped lazily once their workspace no longer lists them.
+   */
   async releaseForkSession(sessionId: string): Promise<void> {
     const handle = this.forkHandles.get(sessionId)
     if (handle !== undefined) {
@@ -840,6 +1246,8 @@ export class NetworkService {
     this.disposed = true
     this.offSessionDisposed?.()
     this.offSessionDisposed = undefined
+    this.offWorkspaceShares?.()
+    this.offWorkspaceShares = undefined
     // Let in-flight imports settle so any Session they create is disposed below.
     await Promise.allSettled([...this.forkImporting.values()])
     this.forkImports.clear()
@@ -864,7 +1272,10 @@ export class NetworkService {
   linkedNodesFor(sharedId: string): Array<{ id: string; name: string }> {
     return this.runtimePeers()
       .filter(
-        (peer) => peer.status === 'online' && peer.workspaces.some((workspace) => workspace.sharedId === sharedId),
+        (peer) =>
+          peer.status === 'online' &&
+          peer.compatible &&
+          peer.workspaces.some((workspace) => workspace.sharedId === sharedId),
       )
       .map((peer) => ({ id: peer.id, name: peer.name }))
   }
@@ -873,25 +1284,56 @@ export class NetworkService {
     return this.options.workspaceShares?.list() ?? []
   }
 
+  /** Shared ids advertised by online compatible peers, with their node names, for settings suggestions. */
+  sharedIdOptions(): Array<{ sharedId: string; nodes: string[] }> {
+    const bySharedId = new Map<string, string[]>()
+    for (const peer of this.runtimePeers()) {
+      if (peer.status !== 'online' || !peer.compatible) continue
+      for (const workspace of peer.workspaces) {
+        const nodes = bySharedId.get(workspace.sharedId) ?? []
+        if (!nodes.includes(peer.name)) nodes.push(peer.name)
+        bySharedId.set(workspace.sharedId, nodes)
+      }
+    }
+    return [...bySharedId.entries()]
+      .map(([sharedId, nodes]) => ({ sharedId, nodes: nodes.sort((left, right) => left.localeCompare(right)) }))
+      .sort((left, right) => left.sharedId.localeCompare(right.sharedId))
+  }
+
+  /** Durable source-side fork records for one Session (oldest first). */
+  sourceForks(sessionId: string): SourceForkRecord[] {
+    try {
+      return this.options.store.listSourceForks(sessionId)
+    } catch {
+      return []
+    }
+  }
+
   health(): NetworkHealth {
     const { config } = this.normalized()
     return {
-      schemaVersion: 1,
+      schemaVersion: NETWORK_SCHEMA_VERSION,
       ok: true,
       nodeId: config.nodeId,
       displayName: config.displayName,
       workspaces: this.sharedWorkspaces(),
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
+      pluginVersion: NETWORK_PLUGIN_VERSION,
+      capabilities: [...NETWORK_CAPABILITIES],
     }
   }
 
   directory(): NetworkDirectory {
     const { config } = this.normalized()
     return {
-      schemaVersion: 1,
+      schemaVersion: NETWORK_SCHEMA_VERSION,
       nodeId: config.nodeId,
       displayName: config.displayName,
       advertiseUrl: config.advertiseUrl,
       peers: this.peerList(),
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
+      pluginVersion: NETWORK_PLUGIN_VERSION,
+      capabilities: [...NETWORK_CAPABILITIES],
     }
   }
 }

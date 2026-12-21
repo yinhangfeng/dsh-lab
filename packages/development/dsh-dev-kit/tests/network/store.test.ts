@@ -1,16 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 import { NetworkStore, NETWORK_STORE_LIMITS } from '../../src/network/store.js'
 
-function unit(seed?: { sessions?: unknown; calls?: unknown }) {
+function unit(seed?: { sessions?: unknown; calls?: unknown; imports?: unknown; sources?: unknown }) {
   const records = new Map<string, unknown>()
-  if (seed?.sessions !== undefined) records.set('sessions', seed.sessions)
-  if (seed?.calls !== undefined) records.set('calls', seed.calls)
+  if (seed?.sessions !== undefined) records.set('sessions:sessions', seed.sessions)
+  if (seed?.calls !== undefined) records.set('calls:calls', seed.calls)
+  if (seed?.imports !== undefined) records.set('forks:imports', seed.imports)
+  if (seed?.sources !== undefined) records.set('forks:sources', seed.sources)
   return {
     records,
     loadAll: async () => {
-      const tables: Record<string, Record<string, unknown>> = { sessions: {}, calls: {} }
+      const tables: Record<string, Record<string, unknown>> = { sessions: {}, calls: {}, forks: {} }
       if (seed?.sessions !== undefined) tables.sessions!.sessions = seed.sessions
       if (seed?.calls !== undefined) tables.calls!.calls = seed.calls
+      if (seed?.imports !== undefined) tables.forks!.imports = seed.imports
+      if (seed?.sources !== undefined) tables.forks!.sources = seed.sources
       return { tables }
     },
     putRecord: vi.fn(async (table: string, key: string, value: unknown) => {
@@ -125,5 +129,62 @@ describe('NetworkStore', () => {
     await store.load()
     expect(store.recovered).toBe(true)
     expect(store.listCalls('s1')).toHaveLength(1)
+  })
+  it('round-trips durable fork imports and source fork records', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    const imported = {
+      sourceNode: 'win11',
+      sourceSession: 's1',
+      atSeq: 1,
+      sharedId: 'dsh-lab',
+      nodeId: 'mac',
+      sessionId: 'child-1',
+      cwd: '/Users/yinhf/work/dsh-lab',
+      createdAt: 100,
+    }
+    const source = {
+      sourceSession: 's1',
+      targetNode: 'mac',
+      targetSessionId: 'child-1',
+      cwd: '/Users/yinhf/work/dsh-lab',
+      atSeq: 1,
+      sharedId: 'dsh-lab',
+      createdAt: 101,
+    }
+    await store.recordForkImport(imported)
+    await store.recordSourceFork(source)
+    expect(store.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
+    expect(store.listSourceForks('s1')).toEqual([source])
+    expect(store.listSourceForks('other')).toEqual([])
+
+    // Reload from the persisted records: idempotency survives a Host restart.
+    const reloaded = new NetworkStore(
+      unit({
+        sessions: u.records.get('sessions:sessions'),
+        calls: u.records.get('calls:calls'),
+        imports: u.records.get('forks:imports'),
+        sources: u.records.get('forks:sources'),
+      }) as never,
+    )
+    await reloaded.load()
+    expect(reloaded.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
+    expect(reloaded.listSourceForks('s1')).toEqual([source])
+
+    await reloaded.removeForkImport('win11\u0000s1\u00001')
+    expect(reloaded.getForkImport('win11\u0000s1\u00001')).toBeUndefined()
+  })
+
+  it('quarantines a malformed fork record without touching other sections', async () => {
+    const u = unit({
+      imports: { schemaVersion: 1, imports: { bad: { sourceNode: 1 } } },
+      sources: { schemaVersion: 1, sources: {} },
+    })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.recoveryReason).toMatch(/fork imports/i)
+    expect(store.listSourceForks()).toEqual([])
   })
 })

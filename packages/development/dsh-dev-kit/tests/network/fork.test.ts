@@ -32,6 +32,11 @@ function store() {
       return entry
     },
     listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
+    getForkImport: () => undefined,
+    recordForkImport: async (record: unknown) => record,
+    removeForkImport: async () => {},
+    listSourceForks: () => [],
+    recordSourceFork: async (record: unknown) => record,
   }
 }
 
@@ -42,6 +47,7 @@ function shares(entries: Record<string, string>): WorkspaceShareProvider {
     sharedIdFor: (workspaceId) => entries[workspaceId],
     hasSharedId: (sharedId, exceptWorkspaceId) =>
       records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
+    subscribe: () => () => {},
   }
 }
 
@@ -94,6 +100,9 @@ describe('cross-node fork', () => {
           JSON.stringify({
             schemaVersion: 1,
             ok: true,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
@@ -149,6 +158,9 @@ describe('cross-node fork', () => {
           JSON.stringify({
             schemaVersion: 1,
             ok: true,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
@@ -180,6 +192,9 @@ describe('cross-node fork', () => {
           JSON.stringify({
             schemaVersion: 1,
             ok: true,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'other-workspace', path: '/Users/yinhf/work/other' }],
@@ -292,8 +307,7 @@ describe('cross-node fork', () => {
     }
     const first = service.importFork(payload)
     const second = service.importFork(payload)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(create).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     release()
     const [a, b] = await Promise.all([first, second])
     expect(a).toEqual(b)
@@ -420,5 +434,144 @@ describe('cross-node fork', () => {
       code: 'workspace-share-missing',
     })
     await expect(service.importFork(base)).rejects.toMatchObject({ code: 'workspace-share-missing' })
+  })
+  it('reuses a persisted fork import after a Host restart and drops stale records', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
+    roots.push(root)
+    const imports = new Map<string, Record<string, unknown>>()
+    const sources: Record<string, unknown>[] = []
+    const enriched = {
+      ...store(),
+      getForkImport: (key: string) => imports.get(key) as never,
+      recordForkImport: async (record: Record<string, unknown>) => {
+        imports.set(`${record.sourceNode}\u0000${record.sourceSession}\u0000${record.atSeq}`, record)
+        return record
+      },
+      removeForkImport: async (key: string) => {
+        imports.delete(key)
+      },
+      listSourceForks: (sessionId?: string) =>
+        sources.filter((record) => sessionId === undefined || record.sourceSession === sessionId),
+      recordSourceFork: async (record: Record<string, unknown>) => {
+        sources.push(record)
+        return record
+      },
+    }
+    const payload = {
+      schemaVersion: 1,
+      atSeq: 1,
+      inheritedEventCount: 2,
+      sourceNode: 'win11',
+      sourceSession: 's1',
+      sharedId: 'dsh-lab',
+      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: { inherited: true } }],
+    }
+    const createFirst = vi.fn(async () => ({
+      agent: { session: { id: 'child-durable' } },
+      dispose: vi.fn(async () => {}),
+    }))
+    const first = new NetworkService(
+      context({
+        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
+        agents: { create: createFirst },
+      }),
+      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
+    )
+    const imported = await first.importFork(payload)
+    expect(imported).toMatchObject({ nodeId: 'win11', sessionId: 'child-durable', cwd: root })
+    expect(imports.size).toBe(1)
+    await first.dispose()
+    // Graceful unload keeps the durable idempotency record.
+    expect(imports.size).toBe(1)
+
+    const createSecond = vi.fn(async () => ({
+      agent: { session: { id: 'child-duplicate' } },
+      dispose: vi.fn(async () => {}),
+    }))
+    const second = new NetworkService(
+      context({
+        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab', sessionIds: ['s1', 'child-durable'] }],
+        agents: { create: createSecond },
+      }),
+      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
+    )
+    await expect(second.importFork(payload)).resolves.toEqual(imported)
+    expect(createSecond).not.toHaveBeenCalled()
+
+    // When the workspace no longer lists the imported Session, the stale record is removed
+    // and the fork is created again instead of returning a dead id.
+    const createThird = vi.fn(async () => ({
+      agent: { session: { id: 'child-fresh' } },
+      dispose: vi.fn(async () => {}),
+    }))
+    const third = new NetworkService(
+      context({
+        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab', sessionIds: ['s1'] }],
+        agents: { create: createThird },
+      }),
+      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
+    )
+    await expect(third.importFork(payload)).resolves.toMatchObject({ sessionId: 'child-fresh' })
+    expect(createThird).toHaveBeenCalledOnce()
+    expect(imports.get('win11\u0000s1\u00001')).toMatchObject({ sessionId: 'child-fresh' })
+  })
+
+  it('persists a source-side fork record and exposes it on the Session state', async () => {
+    const saved: Record<string, unknown>[] = []
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/health')) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            ok: true,
+            protocolVersion: 2,
+            pluginVersion: '0.4.3',
+            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            nodeId: 'mac',
+            displayName: 'MacBook Pro',
+            workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { nodeId: 'mac', sessionId: 'child-1', cwd: '/Users/yinhf/work/dsh-lab' } }),
+        { status: 200 },
+      )
+    })
+    const ctx = context({
+      workspaces: [{ id: 'ws-win', path: '/home/yinhf/work/dsh-lab', title: 'dsh-lab', sessionIds: ['s1'] }],
+      sessionQuery: { readSession: async () => ({ events }) },
+    })
+    const service = new NetworkService(ctx, {
+      readConfig: () => config,
+      store: {
+        ...store(),
+        listSourceForks: (sessionId?: string) =>
+          saved.filter((record) => sessionId === undefined || record.sourceSession === sessionId),
+        recordSourceFork: async (record: Record<string, unknown>) => {
+          saved.push(record)
+          return record
+        },
+      } as never,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      now: () => 500,
+    })
+    await service.refreshHealth()
+    await service.forkToNode('s1', 'mac')
+    expect(saved).toEqual([
+      {
+        sourceSession: 's1',
+        targetNode: 'mac',
+        targetSessionId: 'child-1',
+        cwd: '/Users/yinhf/work/dsh-lab',
+        atSeq: 1,
+        sharedId: 'dsh-lab',
+        createdAt: 500,
+      },
+    ])
+    expect(service.sourceForks('s1')).toHaveLength(1)
+    expect(service.sourceForks('s2')).toEqual([])
   })
 })

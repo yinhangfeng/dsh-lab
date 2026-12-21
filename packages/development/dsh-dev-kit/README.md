@@ -1763,7 +1763,22 @@ grants every peer-authenticated capability (status, directory, RPC, fork import 
 exec-host daemon on `execPort`). All traffic is plain HTTP/TCP on the trusted LAN; there is no
 per-node key, TLS or role scoping. Run the network only on a trusted LAN. A peer that has not
 answered for 3 consecutive probes is treated as offline and its stale health snapshot (name, shared
-workspaces) is discarded; only online peers are registered as native execution hosts.
+workspaces) is discarded; only online compatible peers are registered as native execution hosts.
+
+**Strict protocol handshake (unpublished stage).** There is no backward compatibility with older
+nodes, configurations or stored records: schema/protocol changes bump the version and reject
+mismatched nodes instead of adding fallback or migration paths. Every `/health`, `/directory` and
+hub directory response must include the complete handshake: `protocolVersion`, `pluginVersion` and
+`capabilities`. The receiver requires `schemaVersion: 1`, an exact `protocolVersion: 2`, a non-empty
+`pluginVersion` (shown for diagnostics; it does not have to equal the local plugin version), and
+every required capability (`health`, `directory`, `rpc.ping`, `tools.catalog`, `fork.import`,
+`diagnostics`, `events`); additional capabilities are allowed. Missing, malformed or mismatched
+handshake fields mark the peer incompatible (`handshake-missing`, `protocol-invalid`,
+`protocol-mismatch`, `plugin-version-invalid`, `capabilities-invalid` or `capabilities-mismatch`).
+An incompatible node may still display its self-reported online identity, but cannot be selected,
+used for execution, suggested for a shared id or forked to; the UI tells the user to align or
+upgrade both nodes. A hub whose directory handshake is incompatible is not adopted. The handshake
+itself is retained to identify runtime versions and reject interoperation.
 
 **Shared workspaces.** A workspace is associated across nodes by manually entering the same
 `sharedId` on each node (Workspace defaults dialog, stored locally per Workspace). Paths are resolved
@@ -1785,18 +1800,27 @@ is absent the node still serves state/fork routes but does not register remote e
 The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP; `tools.execute` is currently
 a `501` stub and `fork_session`/`switch_machine` control tools stay local.
 
-**Client.** One shared network store per page polls `GET dev-kit/api/network` (4 s while enabled,
-15 s while disabled, paused in hidden tabs, single in-flight request, stale responses dropped by
-generation) and is refreshed immediately after a workspace share is saved. A remote active node
-shows its resolved `targetCwd` on the selector, or "no workspace match" when the workspace is not
-shared. If the selected node goes offline, automatic routing falls back to the local node with a
-`node-offline`/`node-unknown` note. Fork and selection errors are shown as localized reasons rather
-than raw error codes.
+**Client.** One shared network store per page prefers Server-Sent Events from
+`GET dev-kit/api/network/events` (authenticated with the Session cookie); when `EventSource` is
+unavailable it falls back to polling `GET dev-kit/api/network` (4 s while enabled, 15 s while
+disabled, paused in hidden tabs, single in-flight request, stale responses dropped by generation).
+Readers are refreshed immediately after a workspace share is saved. A remote active node shows its
+resolved `targetCwd` on the selector, or "no workspace match" when the workspace is not shared; the
+selector also offers a one-click return to the local node. Incompatible peers show their reported
+identity but are disabled for selection and fork with an align/upgrade prompt. The diagnostics
+dialog reads `GET dev-kit/api/network/diagnostics` (hub status, peer attempts, exec-host state and
+notes). Workspace sharing offers shared-id suggestions aggregated from online compatible peers.
+The fork dialog shows the last fork recorded for the Session. If the selected node goes offline,
+automatic routing falls back to the local node with a `node-offline`/`node-unknown` note. Fork and
+selection errors are shown as localized reasons rather than raw error codes.
 
-**Persistence and recovery.** Selections/attribution use the `dev_kit_network` KV unit
-(`dev_kit_network_workspaces` holds shares). Both records are `schemaVersion: 1`. A corrupted or
-unsupported-version record is copied to `<key>-corrupt-<timestamp>` in the same table, the affected
-section starts empty, and a Host warning is logged instead of blocking the module on every restart.
+**Persistence and recovery.** Selections, call attribution, fork idempotency imports and
+source-side fork records use the `dev_kit_network` KV unit (`dev_kit_network_workspaces` holds
+shares). All records are `schemaVersion: 1`; there is no migration path from older unpublished
+schemas. A corrupted or unsupported-version record is copied to `<key>-corrupt-<timestamp>` in the
+same table, the affected section starts empty, and a Host warning is logged instead of blocking the
+module on every restart. The Session state response includes the source fork records (`forks`) and
+the workspace-sharing response always includes `sharedIdOptions`.
 
 ## 常用模型 (favorite models)
 

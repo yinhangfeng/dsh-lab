@@ -24,7 +24,18 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
     targetCwd: '/home/yinhf/work/dsh-lab',
     workspaceLinked: true,
     nodes: [
-      { id: 'win11', name: 'Win11 WSL', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
+      {
+        id: 'win11',
+        name: 'Win11 WSL',
+        url: null,
+        local: true,
+        status: 'self',
+        workspace: '/home/yinhf/work/dsh-lab',
+        protocolVersion: 2,
+        pluginVersion: '0.4.3',
+        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        compatible: true,
+      },
       {
         id: 'mac',
         name: 'MacBook',
@@ -32,6 +43,10 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         local: false,
         status: 'online',
         workspace: '/Users/yinhf/work/dsh-lab',
+        protocolVersion: 2,
+        pluginVersion: '0.4.3',
+        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        compatible: true,
       },
       {
         id: 'linux',
@@ -40,10 +55,15 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         local: false,
         status: 'online',
         workspace: null,
+        protocolVersion: 2,
+        pluginVersion: '0.4.3',
+        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        compatible: true,
       },
     ],
     notes: [],
     calls: [],
+    forks: [],
     ...overrides,
   }
 }
@@ -168,5 +188,169 @@ describe('NetworkSelector', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
+    const fetch = vi.fn(async () => json(view()))
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json({
+          schemaVersion: 1,
+          generatedAt: 100,
+          enabled: true,
+          nodeId: 'win11',
+          displayName: 'Win11 WSL',
+          advertiseUrl: 'http://192.168.1.10:3080',
+          notes: [],
+          peers: [
+            {
+              url: 'http://192.168.1.3:3080',
+              source: 'config',
+              nodeId: 'mac',
+              name: 'MacBook',
+              status: 'offline',
+              known: true,
+              lastAttemptAt: 100,
+              lastSuccessAt: null,
+              lastError: 'HTTP 503',
+              consecutiveFailures: 2,
+              execRegistered: false,
+              protocolVersion: 2,
+              pluginVersion: '0.4.3',
+              capabilities: [
+                'health',
+                'directory',
+                'rpc.ping',
+                'tools.catalog',
+                'fork.import',
+                'diagnostics',
+                'events',
+              ],
+              compatible: true,
+            },
+          ],
+          hub: {
+            url: null,
+            ttlMs: 30000,
+            lastAttemptAt: null,
+            lastSuccessAt: null,
+            lastError: null,
+            discoveredCount: 0,
+            snapshotExpiresAt: null,
+          },
+          execHost: {
+            available: false,
+            registeredIds: [],
+            lastError: 'registry-unavailable',
+            retryScheduled: true,
+          },
+        }),
+      ),
+    )
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Network diagnostics/ }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.textContent).toContain('last error: HTTP 503'))
+    expect(dialog.textContent).toContain('Node: Win11 WSL (win11)')
+    expect(dialog.textContent).toContain('Native execution')
+    expect(dialog.textContent).toContain('registry-unavailable')
+    expect(dialog.textContent).toContain('retry scheduled')
+    store.dispose()
+  })
+
+  it('shows the previous source fork record for the selected target', async () => {
+    const state = view({
+      forks: [
+        {
+          sourceSession: 's1',
+          targetNode: 'mac',
+          targetSessionId: 'child-old',
+          cwd: '/Users/yinhf/work/dsh-lab',
+          atSeq: 1,
+          sharedId: 'dsh-lab',
+          createdAt: 500,
+        },
+      ],
+    })
+    const fetch = vi.fn(async () => json(state))
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
+    fireEvent.click(screen.getAllByRole('option')[1]!)
+    const hint = await screen.findByText(/Previous fork to this node/)
+    expect(hint.textContent).toContain('child-old')
+    store.dispose()
+  })
+
+  it('observes only the chat flow root and rebinds when the session changes', async () => {
+    const observed: Array<{ target: Node; options: unknown }> = []
+    const disconnect = vi.fn()
+    class FakeMutationObserver {
+      constructor(private readonly callback: MutationCallback) {}
+      observe(target: Node, options: unknown): void {
+        const stack = new Error().stack ?? ''
+        if (stack.includes('network-selector.tsx')) observed.push({ target, options })
+      }
+      disconnect(): void {
+        disconnect()
+      }
+      takeRecords(): MutationRecord[] {
+        return []
+      }
+      trigger(): void {
+        this.callback([] as unknown as MutationRecord[], this as unknown as MutationObserver)
+      }
+    }
+    vi.stubGlobal('MutationObserver', FakeMutationObserver)
+    const root = document.createElement('div')
+    root.setAttribute('data-slot', 'conversation.chat.flow')
+    document.body.appendChild(root)
+    try {
+      const store = createNetworkStore({ fetch: vi.fn(async () => json(view())), pollMs: 60_000 })
+      const { rerender, unmount } = render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+      await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+      await waitFor(() => expect(observed).toHaveLength(1))
+      expect(observed[0]!.target).toBe(root)
+      expect(observed[0]!.target).not.toBe(document.body)
+      expect(observed[0]!.options).toMatchObject({ childList: true, subtree: true })
+
+      const before = observed.length
+      rerender(<NetworkSelector sessionId="s2" t={t} store={store} />)
+      await waitFor(() => expect(observed.length).toBeGreaterThan(before))
+      expect(observed.at(-1)!.target).toBe(root)
+      expect(disconnect).toHaveBeenCalled()
+      unmount()
+      store.dispose()
+    } finally {
+      root.remove()
+    }
+  })
+
+  it('returns to the local node in one click while a remote node is active', async () => {
+    const remote = view({ mode: 'fixed', activeNode: 'mac', targetCwd: '/Users/yinhf/work/dsh-lab' })
+    const local = view({ mode: 'fixed', activeNode: 'win11' })
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json(local)
+      return json(remote)
+    })
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    const back = await screen.findByRole('button', { name: 'Return to this machine (Win11 WSL)' })
+    fireEvent.click(back)
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.some(
+          (call) =>
+            call[1]?.method === 'POST' &&
+            String(call[1].body).includes('"activeNode":"win11"') &&
+            String(call[1].body).includes('"mode":"fixed"'),
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Return to this machine/ })).toBeNull())
+    store.dispose()
   })
 })

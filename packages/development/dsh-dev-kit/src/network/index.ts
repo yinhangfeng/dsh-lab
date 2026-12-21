@@ -7,7 +7,9 @@ import { NetworkStore } from './store.js'
 import { NetworkExecBridge, type NativeExecBridgeDeps } from './native-exec.js'
 import { WorkspaceShareStore } from './workspace-shares.js'
 import {
+  networkDiagnosticsRoute,
   networkDirectoryRoute,
+  networkEventsRoute,
   networkForkRoute,
   networkHealthRoute,
   networkRpcRoute,
@@ -15,7 +17,9 @@ import {
   networkWorkspacesRoute,
 } from './routes.js'
 import {
+  NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_DIRECTORY_ROUTE,
+  NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
@@ -181,6 +185,18 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         }),
         ctx.webServer.register({
           kind: 'exact',
+          path: NETWORK_DIAGNOSTICS_ROUTE,
+          auth: 'anonymous',
+          handler: networkDiagnosticsRoute(connection, active),
+        }),
+        ctx.webServer.register({
+          kind: 'exact',
+          path: NETWORK_EVENTS_ROUTE,
+          auth: 'anonymous',
+          handler: networkEventsRoute(connection, active),
+        }),
+        ctx.webServer.register({
+          kind: 'exact',
           path: NETWORK_RPC_ROUTE,
           auth: 'anonymous',
           handler: networkRpcRoute(connection, active),
@@ -272,7 +288,9 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
       )
       const bridge = new NetworkExecBridge(ctx, active, options.nativeExec)
       execBridge = bridge
+      active.setExecDiagnosticsProvider(() => bridge.diagnostics())
       releases.push(async () => {
+        active.setExecDiagnosticsProvider(undefined)
         if (execBridge === bridge) execBridge = undefined
         await bridge.close()
       })
@@ -327,7 +345,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
       const unit = await backend.kv.open({
         name: 'dev_kit_network',
         version: 1,
-        tables: ['sessions', 'calls'],
+        tables: ['sessions', 'calls', 'forks'],
         hasGlobal: false,
         layout: 'per-record',
       })

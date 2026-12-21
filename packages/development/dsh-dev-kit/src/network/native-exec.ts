@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
-import { DEFAULT_EXEC_PORT } from './types.js'
+import { DEFAULT_EXEC_PORT, type NetworkExecHostDiagnostics } from './types.js'
 import type { NetworkService } from './service.js'
 
 const AUTH_MAGIC = 'dev-kit-exec-host/1'
@@ -28,11 +28,15 @@ export interface DaemonLaunch {
   readonly env?: NodeJS.ProcessEnv
 }
 
+export const NATIVE_EXEC_RETRY_MS = 5_000
+
 export interface NativeExecBridgeDeps {
   loadRegistry?: (ctx: Context) => Promise<NativeExecHostRegistry | undefined>
   resolveDaemon?: () => DaemonLaunch | undefined
   log?: (message: string) => void
   setHosts?: (registry: ToolRegistry) => () => void
+  /** Delay before retrying a registry/listener/registration failure that may resolve later. */
+  retryMs?: number
 }
 
 function logDefault(ctx: Context, message: string): void {
@@ -305,13 +309,17 @@ export class NetworkExecBridge {
   private chain: Promise<void> = Promise.resolve()
   private disposed = false
   private warnedUnavailable = false
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  private lastError: string | null = null
   private readonly offPeersChanged: (() => void) | undefined
+  private readonly retryMs: number
 
   constructor(
     private readonly ctx: Context,
     private readonly service: NetworkService,
     private readonly deps: NativeExecBridgeDeps = {},
   ) {
+    this.retryMs = deps.retryMs ?? NATIVE_EXEC_RETRY_MS
     const observable = service as unknown as { onPeersChanged?: (listener: () => void) => () => void }
     this.offPeersChanged = observable.onPeersChanged?.(() => {
       void this.sync()
@@ -359,21 +367,41 @@ export class NetworkExecBridge {
     return this.registry
   }
 
-  private ensureHostRegistry(): void {
-    if (this.hostRegistryDispose) return
+  private ensureHostRegistry(): boolean {
+    if (this.hostRegistryDispose) return true
     const setHosts =
       this.deps.setHosts ??
       (this.ctx.tools as unknown as { setHosts?: (registry: ToolRegistry) => () => void }).setHosts?.bind(
         this.ctx.tools,
       )
-    if (typeof setHosts !== 'function') return
+    if (typeof setHosts !== 'function') {
+      this.lastError = 'tool-registry-unavailable'
+      return false
+    }
     try {
       this.hostRegistryDispose = setHosts(createNetworkHostRegistry(this.service))
+      return true
     } catch (error) {
-      this.log(
-        `network could not install the execution-host tool registry: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      const message = error instanceof Error ? error.message : String(error)
+      this.lastError = `tool-registry: ${message}`
+      this.log(`network could not install the execution-host tool registry: ${message}`)
+      return false
     }
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== undefined) clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+  }
+
+  /** Retry late-mounted host services (exec-host registry, tool.setHosts, exec port) with bounded backoff. */
+  private scheduleRetry(): void {
+    if (this.disposed || this.retryTimer !== undefined) return
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      void this.sync()
+    }, this.retryMs)
+    this.retryTimer.unref?.()
   }
 
   private async reconcile(): Promise<void> {
@@ -385,13 +413,21 @@ export class NetworkExecBridge {
     }
     const registry = await this.registryOrLoad()
     if (!registry) {
+      this.lastError = 'registry-unavailable'
       if (!this.warnedUnavailable) {
         this.warnedUnavailable = true
         this.log('network remote tool execution is unavailable: @deepseek-ai/dsh-exec-host is not installed')
       }
+      // A composition may mount @deepseek-ai/dsh-exec-host after this plugin; re-check later.
+      this.scheduleRetry()
       return
     }
-    this.ensureHostRegistry()
+    this.warnedUnavailable = false
+    if (!this.ensureHostRegistry()) {
+      this.scheduleRetry()
+      return
+    }
+    this.lastError = null
     const port = config.execPort ?? DEFAULT_EXEC_PORT
     const daemon = this.deps.resolveDaemon ? this.deps.resolveDaemon() : resolveNativeDaemon()
     if (daemon && this.server && this.serverPort !== port) {
@@ -410,9 +446,10 @@ export class NetworkExecBridge {
         this.serverPort = await server.listen()
         this.server = server
       } catch (error) {
-        this.log(
-          `network could not listen for execution hosts on port ${port}: ${error instanceof Error ? error.message : String(error)}`,
-        )
+        const message = error instanceof Error ? error.message : String(error)
+        this.lastError = `listen: ${message}`
+        this.log(`network could not listen for execution hosts on port ${port}: ${message}`)
+        this.scheduleRetry()
       }
     }
     const peerList = typeof this.service.execPeers === 'function' ? this.service.execPeers() : []
@@ -441,14 +478,30 @@ export class NetworkExecBridge {
         const dispose = registry.register({ handle: registry.handle(peer.id), displayName: peer.name }, transport)
         this.registrations.set(peer.id, { displayName: peer.name, url: peer.url, dispose })
       } catch (error) {
-        this.log(
-          `network could not register execution host "${peer.id}": ${error instanceof Error ? error.message : String(error)}`,
-        )
+        const message = error instanceof Error ? error.message : String(error)
+        this.lastError = `register ${peer.id}: ${message}`
+        this.log(`network could not register execution host "${peer.id}": ${message}`)
+        this.scheduleRetry()
       }
     }
   }
 
+  diagnostics(): NetworkExecHostDiagnostics {
+    return {
+      available:
+        !this.disposed &&
+        this.registry !== undefined &&
+        this.hostRegistryDispose !== undefined &&
+        this.lastError === null,
+      registeredIds: [...this.registrations.keys()].sort(),
+      lastError: this.lastError,
+      retryScheduled: this.retryTimer !== undefined,
+    }
+  }
+
   private async tearDown(): Promise<void> {
+    this.clearRetry()
+    this.lastError = null
     for (const registration of this.registrations.values()) registration.dispose()
     this.registrations.clear()
     const server = this.server
@@ -459,6 +512,7 @@ export class NetworkExecBridge {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.clearRetry()
     this.offPeersChanged?.()
     await this.chain.catch(() => undefined)
     await this.tearDown()
