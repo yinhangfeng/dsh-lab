@@ -48,18 +48,30 @@ function shares(entries: Record<string, string>): WorkspaceShareProvider {
 function context(options: {
   cwd?: string
   workspaces?: WorkspaceRegistryEntry[]
+  getWorkspace?: (id: string) => WorkspaceRegistryEntry | undefined
   agents?: unknown
   sessionQuery?: unknown
 }) {
   const workspaces = options.workspaces ?? []
-  const registry = { list: () => workspaces }
-  return {
+  const registry = {
+    list: () => workspaces,
+    ...(options.getWorkspace === undefined ? {} : { get: options.getWorkspace }),
+  }
+  const listeners = new Map<string, (payload: unknown) => void>()
+  const ctx = {
     get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
     workspaceRegistry: registry,
     sessions: { get: () => ({ header: { cwd: options.cwd ?? '/home/yinhf/work/dsh-lab' } }) },
     sessionQuery: options.sessionQuery,
     agents: options.agents,
-  } as unknown as Context
+    on: (event: string, listener: (payload: unknown) => void) => {
+      listeners.set(event, listener)
+      return () => listeners.delete(event)
+    },
+  }
+  return Object.assign(ctx as unknown as Context, {
+    emit: (event: string, payload: unknown) => listeners.get(event)?.(payload),
+  })
 }
 
 const events = [
@@ -211,7 +223,7 @@ describe('cross-node fork', () => {
       store: store() as never,
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
-    const result = await service.importFork({
+    const payload = {
       schemaVersion: 1,
       atSeq: 1,
       inheritedEventCount: 2,
@@ -220,15 +232,160 @@ describe('cross-node fork', () => {
       sharedId: 'dsh-lab',
       agentPreset: 'coding',
       seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: { inherited: true } }],
-    })
+    }
+    const result = await service.importFork(payload)
     expect(result).toMatchObject({ nodeId: 'win11', sessionId: 'child-session', cwd: root })
     expect(created).toHaveLength(1)
     expect(created[0]).toMatchObject({
       meta: { cwd: root, isSeeded: true, agentPreset: 'coding' },
       inheritedEventCount: 2,
     })
+    // Retrying the same fork boundary returns the existing Session instead of duplicating it.
+    await expect(service.importFork(payload)).resolves.toEqual(result)
+    expect(created).toHaveLength(1)
+    await service.releaseForkSession('child-session')
+    expect(dispose).toHaveBeenCalledOnce()
+    // Once the imported Session is gone, the same boundary can be imported again.
+    await service.importFork(payload)
+    expect(created).toHaveLength(2)
+    await service.dispose()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces concurrent imports for the same boundary and attaches the Session to its workspace', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
+    roots.push(root)
+    const dispose = vi.fn(async () => {})
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const create = vi.fn(async () => {
+      await gate
+      return { agent: { session: { id: 'child-concurrent' } }, dispose }
+    })
+    const attachSession = vi.fn(async () => {})
+    const workspace: WorkspaceRegistryEntry = {
+      id: 'ws-target',
+      path: root,
+      title: 'dsh-lab',
+      attachSession,
+    }
+    const ctx = context({
+      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
+      getWorkspace: (id) => (id === 'ws-target' ? workspace : undefined),
+      agents: { create },
+    })
+    const service = new NetworkService(ctx, {
+      readConfig: () => config,
+      store: store() as never,
+      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
+    })
+    const payload = {
+      schemaVersion: 1,
+      atSeq: 1,
+      inheritedEventCount: 2,
+      sourceNode: 'win11',
+      sourceSession: 's1',
+      sharedId: 'dsh-lab',
+      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
+    }
+    const first = service.importFork(payload)
+    const second = service.importFork(payload)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(create).toHaveBeenCalledOnce()
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(a).toEqual(b)
+    expect(a).toMatchObject({ nodeId: 'win11', sessionId: 'child-concurrent', cwd: root })
+    expect(create).toHaveBeenCalledOnce()
+    expect(attachSession).toHaveBeenCalledOnce()
+    expect(attachSession).toHaveBeenCalledWith('child-concurrent')
+    // Later retries still resolve the recorded import rather than creating another Session.
+    await expect(service.importFork(payload)).resolves.toEqual(a)
+    expect(create).toHaveBeenCalledOnce()
     await service.dispose()
     expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  it('disposes the created Session and stays retryable when workspace attach fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
+    roots.push(root)
+    const dispose = vi.fn(async () => {})
+    let failAttach = true
+    const create = vi.fn(async () => ({ agent: { session: { id: 'child-attach' } }, dispose }))
+    const attachSession = vi.fn(async () => {
+      if (failAttach) throw new Error('attach failed')
+    })
+    const workspace: WorkspaceRegistryEntry = {
+      id: 'ws-target',
+      path: root,
+      title: 'dsh-lab',
+      attachSession,
+    }
+    const ctx = context({
+      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
+      getWorkspace: (id) => (id === 'ws-target' ? workspace : undefined),
+      agents: { create },
+    })
+    const service = new NetworkService(ctx, {
+      readConfig: () => config,
+      store: store() as never,
+      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
+    })
+    const payload = {
+      schemaVersion: 1,
+      atSeq: 1,
+      inheritedEventCount: 2,
+      sourceNode: 'win11',
+      sourceSession: 's1',
+      sharedId: 'dsh-lab',
+      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
+    }
+    await expect(service.importFork(payload)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(attachSession).toHaveBeenCalledOnce()
+    failAttach = false
+    const result = await service.importFork(payload)
+    expect(result).toMatchObject({ nodeId: 'win11', sessionId: 'child-attach', cwd: root })
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(attachSession).toHaveBeenCalledTimes(2)
+    await service.dispose()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases an imported fork when the Host disposes its Session', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
+    roots.push(root)
+    const dispose = vi.fn(async () => {})
+    const create = vi.fn(async () => ({ agent: { session: { id: 'child-session' } }, dispose }))
+    const ctx = context({
+      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
+      agents: { create },
+    })
+    const service = new NetworkService(ctx, {
+      readConfig: () => config,
+      store: store() as never,
+      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
+    })
+    const payload = {
+      schemaVersion: 1,
+      atSeq: 1,
+      inheritedEventCount: 2,
+      sourceNode: 'win11',
+      sourceSession: 's1',
+      sharedId: 'dsh-lab',
+      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
+    }
+    await service.importFork(payload)
+    ;(ctx as unknown as { emit: (event: string, payload: unknown) => void }).emit('session/disposed', {
+      id: 'child-session',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(dispose).toHaveBeenCalledOnce()
+    await service.importFork(payload)
+    expect(create).toHaveBeenCalledTimes(2)
+    await service.dispose()
   })
 
   it('rejects malformed seeds and missing or nonexistent shared workspaces', async () => {

@@ -1,42 +1,40 @@
 import * as React from 'react'
 import { Button, IconChevronDownOutlineRegular, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from './locale.ts'
-import type { ForkResult, NetworkStateResponse, NetworkNodeView } from '../network/types.js'
-import { hostUrl } from './directory-store.ts'
+import type { ForkResult, NetworkNodeView } from '../network/types.js'
 import {
   canChooseNode,
   canForkNode,
-  networkForkUrl,
-  networkStateUrl,
   nodeOptionLabel,
   notesLabel,
-  parseForkResult,
-  parseNetworkState,
+  reasonLabel,
   selectedMenuId,
   selectionPayload,
   selectorLabel,
 } from './network-model.ts'
+import { sharedNetworkStore, useNetworkSession, type NetworkStore } from './network-store.ts'
 import { annotateNetworkCallRows } from './network-attribution.ts'
 import css from './NetworkSelector.module.css'
-
-const POLL_MS = 4000
 
 export interface NetworkSelectorProps {
   sessionId: string
   t: Translate
+  /** Shared node-state store; tests inject their own instance. */
+  store?: NetworkStore
 }
 
 /**
  * Session-level execution-node selector.
  *
- * It reads the Host's current selection and configured nodes, and posts one of two
- * explicit choices: automatic (the agent may call `switch_machine`) or a fixed node.
- * Offline peers stay visible with their status and cannot be picked. The same state
- * drives tool-call node badges and the cross-node fork dialog.
+ * State, polling and Host calls live in the shared `network-store`; this component
+ * renders the menu, the cross-node fork dialog and keeps tool-call node badges in
+ * sync with the same snapshot.
  */
-export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
-  const [view, setView] = React.useState<NetworkStateResponse>()
-  const [error, setError] = React.useState<string>()
+export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
+  const networkStore = store ?? sharedNetworkStore()
+  const snapshot = useNetworkSession(networkStore, sessionId)
+  const view = snapshot.view
+  const [selectError, setSelectError] = React.useState<string>()
   const [open, setOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [forkOpen, setForkOpen] = React.useState(false)
@@ -44,68 +42,20 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
   const [forkBusy, setForkBusy] = React.useState(false)
   const [forkError, setForkError] = React.useState<string>()
   const [forkResult, setForkResult] = React.useState<ForkResult>()
-  const latest = React.useRef(sessionId)
-  latest.current = sessionId
   const stateRef = React.useRef({ view, t })
   stateRef.current = { view, t }
 
-  const load = React.useCallback(
-    async (signal?: AbortSignal): Promise<void> => {
-      try {
-        const response = await window.fetch(networkStateUrl(sessionId), {
-          headers: { Accept: 'application/json' },
-          ...(signal === undefined ? {} : { signal }),
-        })
-        if (response.status === 404) {
-          if (latest.current === sessionId) {
-            setView(undefined)
-            setError(undefined)
-          }
-          return
-        }
-        if (!response.ok) throw new Error('load')
-        const parsed = parseNetworkState(await response.json())
-        if (!parsed) throw new Error('load')
-        if (latest.current !== sessionId) return
-        setView(parsed)
-        setError(undefined)
-      } catch {
-        if (signal?.aborted || latest.current !== sessionId) return
-        setError(t('networkLoadFailed'))
-      }
-    },
-    [sessionId, t],
-  )
-
   React.useEffect(() => {
-    const controller = new AbortController()
-    setView(undefined)
-    setError(undefined)
+    setSelectError(undefined)
     setForkOpen(false)
     setForkTarget(undefined)
     setForkError(undefined)
     setForkResult(undefined)
-    void load(controller.signal)
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load(controller.signal)
-    }, POLL_MS)
-    const onVisible = (): void => {
-      if (document.visibilityState === 'visible') void load(controller.signal)
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      controller.abort()
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [load])
+  }, [sessionId])
 
   // Keep per-call node badges in sync with the polled attribution and new rows.
   React.useEffect(() => {
-    const current = stateRef.current
-    if (current.view) {
-      annotateNetworkCallRows(document, current.view.calls, current.view.nodes, current.t, css.callNode)
-    }
+    if (view) annotateNetworkCallRows(document, view.calls, view.nodes, t, css.callNode)
   }, [view, t])
 
   React.useEffect(() => {
@@ -146,24 +96,12 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
       setOpen(false)
       if (view && payload.mode === 'fixed' && payload.activeNode === view.activeNode && view.mode === 'fixed') return
       setBusy(true)
-      setError(undefined)
-      try {
-        const response = await window.fetch(hostUrl('dev-kit/api/network'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ sessionId, ...payload }),
-        })
-        if (!response.ok) throw new Error('save')
-        const parsed = parseNetworkState(await response.json())
-        if (!parsed) throw new Error('save')
-        if (latest.current === sessionId) setView(parsed)
-      } catch {
-        if (latest.current === sessionId) setError(t('networkSelectFailed'))
-      } finally {
-        setBusy(false)
-      }
+      setSelectError(undefined)
+      const result = await networkStore.select(sessionId, payload)
+      setBusy(false)
+      if (!result.ok) setSelectError(t('networkSelectFailed'))
     },
-    [busy, sessionId, t, view],
+    [busy, networkStore, sessionId, t, view],
   )
 
   const submitFork = React.useCallback(async (): Promise<void> => {
@@ -171,39 +109,20 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
     setForkBusy(true)
     setForkError(undefined)
     setForkResult(undefined)
-    try {
-      const response = await window.fetch(networkForkUrl(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ sessionId, targetNode: forkTarget }),
-      })
-      const payload: unknown = await response.json().catch(() => undefined)
-      if (!response.ok) {
-        const reason =
-          typeof payload === 'object' && payload !== null && typeof (payload as { error?: unknown }).error === 'string'
-            ? String((payload as { error: string }).error)
-            : 'unavailable'
-        throw new Error(reason)
-      }
-      const parsed = parseForkResult(payload)
-      if (!parsed) throw new Error('invalid-response')
-      if (latest.current !== sessionId) return
-      setForkResult(parsed)
-    } catch (failure) {
-      if (latest.current !== sessionId) return
-      setForkError(
-        t('networkForkFailed').replace('{reason}', failure instanceof Error ? failure.message : 'unavailable'),
-      )
-    } finally {
-      setForkBusy(false)
+    const result = await networkStore.fork(sessionId, forkTarget)
+    setForkBusy(false)
+    if (!result.ok || result.result === undefined) {
+      setForkError(t('networkForkFailed').replace('{reason}', reasonLabel(result.error ?? 'unavailable', t)))
+      return
     }
-  }, [forkBusy, forkTarget, sessionId, t])
+    setForkResult(result.result)
+  }, [forkBusy, forkTarget, networkStore, sessionId, t])
 
   if (!view) {
-    if (!error) return null
+    if (snapshot.status !== 'failed') return null
     return (
       <span className={css.notice} role="alert">
-        {error}
+        {t('networkLoadFailed')}
       </span>
     )
   }
@@ -242,6 +161,8 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
     forkResult !== undefined
       ? (view.nodes.find((node) => node.id === forkResult.targetNode)?.name ?? forkResult.targetNode)
       : ''
+  const loadError = snapshot.status === 'failed' ? t('networkLoadFailed') : undefined
+  const error = selectError ?? loadError
 
   return (
     <>
@@ -311,8 +232,9 @@ export function NetworkSelector({ sessionId, t }: NetworkSelectorProps) {
                   <button
                     key={node.id}
                     type="button"
+                    role="option"
                     className={css.forkTarget}
-                    aria-pressed={forkTarget === node.id}
+                    aria-selected={forkTarget === node.id}
                     disabled={!enabled || forkBusy}
                     onClick={() => setForkTarget(node.id)}
                   >

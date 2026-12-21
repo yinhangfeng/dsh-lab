@@ -287,6 +287,84 @@ describe('NetworkService routing', () => {
     expect(view.notes).toContain('node-unknown')
   })
 
+  it('registers exec peers only while online, forgets stale snapshots after repeated failures and logs transitions', async () => {
+    let online = true
+    const logs: string[] = []
+    const service = new NetworkService(context(), {
+      readConfig: () => config(),
+      store: store() as never,
+      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
+      log: (message) => logs.push(message),
+      fetch: (async () => (online ? health() : new Response('down', { status: 503 }))) as never,
+    })
+    let changes = 0
+    service.onPeersChanged(() => {
+      changes += 1
+    })
+    await service.refreshHealth()
+    expect(service.execPeers()).toEqual([{ id: 'mac', name: 'MacBook Pro', url: MAC_URL }])
+    expect(changes).toBe(1)
+
+    online = false
+    await service.refreshHealth()
+    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.status).toBe('offline')
+    expect(service.execPeers()).toEqual([])
+    // Status transitions are visible to the exec bridge even though the identity is unchanged.
+    expect(changes).toBe(2)
+    await service.refreshHealth()
+    // Snapshot (name, workspaces) survives a short outage for display.
+    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.name).toBe('MacBook Pro')
+    await service.refreshHealth()
+    // After the threshold the stale identity/workspace snapshot is discarded.
+    expect(service.view('s1').nodes.find((node) => node.id === 'mac')).toBeUndefined()
+    expect(logs.filter((line) => line === `network peer probe failed: ${MAC_URL}`)).toHaveLength(1)
+
+    online = true
+    await service.refreshHealth()
+    expect(service.execPeers()).toHaveLength(1)
+    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.status).toBe('online')
+  })
+
+  it('coalesces overlapping refreshHealth rounds instead of double-probing a slow peer', async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    const service = new NetworkService(context(), {
+      readConfig: () => config(),
+      store: store() as never,
+      fetch: (async () => {
+        calls += 1
+        if (calls === 1) await gate
+        return health()
+      }) as never,
+    })
+    const first = service.refreshHealth()
+    const second = service.refreshHealth()
+    for (let index = 0; index < 20 && calls === 0; index += 1) await Promise.resolve()
+    expect(calls).toBe(1)
+    release?.()
+    await Promise.all([first, second])
+    await service.refreshHealth()
+    expect(calls).toBe(2)
+  })
+
+  it('keeps fork_session alongside other control tools out of the peer catalog', () => {
+    const service = new NetworkService(
+      context({
+        tools: [
+          { name: 'fork_session', description: 'fork', parameters: {} },
+          { name: 'switch_machine', description: 'switch', parameters: {} },
+          { name: 'dev_kit_network_state', description: 'state', parameters: {} },
+          { name: 'bash', description: 'run', parameters: { type: 'object' } },
+        ],
+      }),
+      { readConfig: () => config(), store: store() as never },
+    )
+    expect(service.toolCatalog().map((tool) => tool.name)).toEqual(['bash'])
+  })
+
   it('advertises only shared workspaces on /health and lists peer URLs on /directory', () => {
     const service = new NetworkService(
       context({

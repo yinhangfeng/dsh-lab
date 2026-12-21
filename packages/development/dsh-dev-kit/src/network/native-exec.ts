@@ -4,8 +4,9 @@ import { createServer, connect as netConnect, type Server, type Socket } from 'n
 import { createRequire } from 'node:module'
 import { resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { PassThrough, type Readable, type Writable } from 'node:stream'
+import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
 import { DEFAULT_EXEC_PORT } from './types.js'
 import type { NetworkService } from './service.js'
@@ -13,28 +14,13 @@ import type { NetworkService } from './service.js'
 const AUTH_MAGIC = 'dev-kit-exec-host/1'
 const MAX_AUTH_LINE = 16 * 1024
 
-export interface NativeExecChannel {
-  readonly input: Readable
-  readonly output: Writable
-  readonly security: { readonly kind: 'authenticated-transport' }
-  readonly ended: Promise<Error>
-  close(): void
-}
-
-export interface NativeExecTransport {
-  open(context: { readonly signal: AbortSignal }): Promise<NativeExecChannel>
-}
-
-export interface NativeExecHostInfo {
-  readonly handle: unknown
-  readonly displayName: string
-}
-
-export interface NativeExecHostRegistry {
-  handle(value: string): unknown
-  register(info: NativeExecHostInfo, transport: NativeExecTransport): () => void
-  list(): readonly { handle: unknown; displayName: string }[]
-}
+/** Channel opened to a remote execution host; matches `@deepseek-ai/dsh-exec-host`. */
+export type NativeExecChannel = ExecHostChannel
+/** Transport registered with the Host's `execHosts` registry. */
+export type NativeExecTransport = ExecHostTransport
+export type NativeExecHostInfo = ExecHostInfo
+/** Subset of the real `ExecHostRegistry` the bridge consumes. */
+export type NativeExecHostRegistry = Pick<ExecHostRegistry, 'handle' | 'register' | 'list'>
 
 export interface DaemonLaunch {
   readonly command: string

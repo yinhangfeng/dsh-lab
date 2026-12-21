@@ -90,12 +90,40 @@ describe('NetworkStore', () => {
     expect(store.listCalls('s2').map((call) => call.callId)).toEqual(['other'])
   })
 
-  it('rejects malformed persisted state instead of booting with partial data', async () => {
-    const store = new NetworkStore(
-      unit({
-        sessions: { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
-      }) as never,
-    )
-    await expect(store.load()).rejects.toThrow('Invalid Dev Kit network sessions')
+  it('quarantines a malformed sessions record and boots that section empty', async () => {
+    const broken = { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } }
+    const u = unit({ sessions: broken })
+    const store = new NetworkStore(u as never)
+    await expect(store.load()).resolves.toBeUndefined()
+    expect(store.recovered).toBe(true)
+    expect(store.recoveryReason).toMatch(/network sessions/i)
+    expect(store.getSession('s1')).toBeUndefined()
+    expect(u.putRecord).toHaveBeenCalledTimes(1)
+    const [table, key, value] = u.putRecord.mock.calls[0]!
+    expect(table).toBe('sessions')
+    expect(String(key)).toMatch(/^sessions-corrupt-\d+$/)
+    expect(value).toEqual(broken)
+    // The store stays usable after recovery.
+    await store.setSession('s1', { mode: 'auto', activeNode: 'win11', updatedAt: 5 })
+    expect(store.getSession('s1')?.activeNode).toBe('win11')
+  })
+
+  it('quarantines an unsupported schema version without throwing', async () => {
+    const future = { schemaVersion: 2, calls: { c1: attribution('c1', 's1', 1) } }
+    const u = unit({ calls: future })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.listCalls('s1')).toEqual([])
+    expect(u.putRecord).toHaveBeenCalledWith('calls', expect.stringMatching(/^calls-corrupt-\d+$/), future)
+  })
+
+  it('keeps a valid section when only the other section is corrupted', async () => {
+    const validCalls = { schemaVersion: 1, calls: { c1: attribution('c1', 's1', 1) } }
+    const u = unit({ sessions: null, calls: validCalls })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.listCalls('s1')).toHaveLength(1)
   })
 })

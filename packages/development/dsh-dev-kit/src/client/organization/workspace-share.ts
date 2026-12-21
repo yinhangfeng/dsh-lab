@@ -1,4 +1,5 @@
 import { hostUrl } from '../directory-store.ts'
+import { invalidateNetworkState } from '../network-store.ts'
 
 export const MAX_SHARED_ID = 64
 
@@ -88,6 +89,9 @@ export async function saveWorkspaceShare(input: {
     }
     const snapshot = parseWorkspaceShares(payload)
     if (!snapshot) return { ok: false, error: 'invalid-response' }
+    // Sharing changes which peers match this workspace, so readers of the node state
+    // refresh now instead of waiting for the next poll.
+    invalidateNetworkState()
     return { ok: true, snapshot }
   } catch {
     return { ok: false, error: 'unavailable' }

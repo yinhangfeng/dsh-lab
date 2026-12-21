@@ -41,7 +41,6 @@ export const NETWORK_NUMERIC_KEYS: ReadonlySet<NetworkSettingsKey> = new Set(['n
 const NETWORK_KEYS: ReadonlySet<string> = new Set(Object.keys(NETWORK_SETTING_PATHS))
 const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
 const MAX_NAME = 128
-const MAX_TOKEN = 512
 
 export function isNetworkSettingKey(key: string): key is NetworkSettingsKey {
   return NETWORK_KEYS.has(key)
@@ -82,13 +81,20 @@ export function canonicalNetworkUrl(value: string): string | undefined {
   }
 }
 
+/**
+ * Row validity mirrors the Host: a bare http(s) origin, unique within the list, and
+ * not the node's own advertise URL (the Host drops a peer pointing at this node).
+ */
 export function networkPeerRowValid(
   peer: NetworkPeerDraft,
   peers: readonly NetworkPeerDraft[],
   index: number,
+  advertiseUrl = '',
 ): boolean {
   const origin = canonicalNetworkUrl(peer.url)
   if (origin === undefined) return false
+  const own = canonicalNetworkUrl(advertiseUrl)
+  if (own !== undefined && origin === own) return false
   return peers.findIndex((candidate) => canonicalNetworkUrl(candidate.url) === origin) === index
 }
 
@@ -99,7 +105,7 @@ export function networkSettingValue(
 ): boolean | number | string | Array<Record<string, string>> {
   if (key === 'networkPeers') {
     return (value as readonly NetworkPeerDraft[]).map((peer) => ({
-      url: peer.url.trim(),
+      url: canonicalNetworkUrl(peer.url) ?? peer.url.trim(),
     }))
   }
   if (key === 'networkExecPort') return Number(value)
@@ -120,7 +126,7 @@ export function networkSettingsErrors(
     errors.networkDisplayName = 'invalidNetworkDisplayName'
   if (edited.has('networkToken') || (edited.has('networkEnabled') && value.networkEnabled)) {
     const token = value.networkToken.trim()
-    if (token === '' || token.length > MAX_TOKEN) errors.networkToken = 'invalidNetworkToken'
+    if (token === '') errors.networkToken = 'invalidNetworkToken'
   }
   if (
     edited.has('networkAdvertiseUrl') &&
@@ -135,7 +141,11 @@ export function networkSettingsErrors(
     if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) errors.networkExecPort = 'invalidNetworkPort'
   }
   if (edited.has('networkPeers')) {
-    if (!value.networkPeers.every((peer, index, peers) => networkPeerRowValid(peer, peers, index)))
+    if (
+      !value.networkPeers.every((peer, index, peers) =>
+        networkPeerRowValid(peer, peers, index, value.networkAdvertiseUrl),
+      )
+    )
       errors.networkPeers = 'invalidNetworkPeers'
   }
   return errors
