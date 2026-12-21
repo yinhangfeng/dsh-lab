@@ -47,6 +47,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
   let store: NetworkStore | undefined
   let service: NetworkService | undefined
   let workspaceShares: WorkspaceShareStore | undefined
+  let openingShares: Promise<void> | undefined
   let releaseWorkspaceShares: (() => void) | undefined
   let execBridge: NetworkExecBridge | undefined
   let release: (() => Promise<void>) | undefined
@@ -55,6 +56,13 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
   let generation = 0
 
   const enabled = (): boolean => options.readConfig()?.enabled === true
+  const warn = (message: string): void => {
+    try {
+      ctx.logger?.warn?.(`dev-kit: ${message}`)
+    } catch {
+      // Logging must never break network lifecycle.
+    }
+  }
 
   const workspaceExists = (workspaceId: string): boolean => {
     try {
@@ -75,32 +83,44 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
   // network switch is currently enabled; persist it and serve its owner route always.
   const openWorkspaceShares = async (): Promise<void> => {
     if (workspaceShares !== undefined) return
-    let backend: ReturnType<typeof ctx.storage.backend.get> | undefined
+    if (openingShares !== undefined) return openingShares
+    const opening = (async (): Promise<void> => {
+      let backend: ReturnType<typeof ctx.storage.backend.get> | undefined
+      try {
+        backend = ctx.storage?.backend?.get(options.storageBackend)
+      } catch {
+        return
+      }
+      if (!backend?.kv) return
+      const unit = await backend.kv.open({
+        name: 'dev_kit_network_workspaces',
+        version: 1,
+        tables: ['shares'],
+        hasGlobal: false,
+        layout: 'per-record',
+      })
+      const next = new WorkspaceShareStore(unit)
+      try {
+        await next.load()
+      } catch (error) {
+        await unit.close().catch(() => undefined)
+        throw error
+      }
+      if (next.recovered) {
+        warn(`workspace share store recovered from a corrupted record: ${next.recoveryReason ?? 'invalid record'}`)
+      }
+      if (disposed) {
+        await next.close()
+        return
+      }
+      workspaceShares = next
+    })()
+    openingShares = opening
     try {
-      backend = ctx.storage?.backend?.get(options.storageBackend)
-    } catch {
-      return
+      await opening
+    } finally {
+      if (openingShares === opening) openingShares = undefined
     }
-    if (!backend?.kv) return
-    const unit = await backend.kv.open({
-      name: 'dev_kit_network_workspaces',
-      version: 1,
-      tables: ['shares'],
-      hasGlobal: false,
-      layout: 'per-record',
-    })
-    const next = new WorkspaceShareStore(unit)
-    try {
-      await next.load()
-    } catch (error) {
-      await unit.close().catch(() => undefined)
-      throw error
-    }
-    if (disposed) {
-      await next.close()
-      return
-    }
-    workspaceShares = next
   }
 
   if (ctx.webServer && typeof ctx.webServer.register === 'function') {
@@ -259,7 +279,9 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
       void bridge.sync()
       const stopAttribution = ctx.on('tools/pre-execute', (exec, next) => {
         // Record attribution before dispatch without delaying the tool pipeline.
-        void active.attribute(exec).catch(() => undefined)
+        void active.attribute(exec).catch((error) => {
+          warn(`tool attribution could not be recorded: ${error instanceof Error ? error.message : String(error)}`)
+        })
         return next()
       })
       releases.push(() => {
@@ -267,12 +289,15 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
       })
       const interval = options.probeIntervalMs ?? NETWORK_PROBE_INTERVAL_MS
       if (interval > 0) {
-        const timer = setInterval(() => {
-          void active.refreshHealth().catch(() => undefined)
-        }, interval)
+        const refresh = (): void => {
+          void active.refreshHealth().catch((error) => {
+            warn(`peer health refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+          })
+        }
+        const timer = setInterval(refresh, interval)
         timer.unref?.()
         releases.push(() => clearInterval(timer))
-        void active.refreshHealth().catch(() => undefined)
+        refresh()
       }
       release = async () => {
         for (let index = releases.length - 1; index >= 0; index -= 1) await releases[index]!()
@@ -313,6 +338,9 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         await unit.close().catch(() => undefined)
         throw error
       }
+      if (nextStore.recovered) {
+        warn(`network store recovered from a corrupted record: ${nextStore.recoveryReason ?? 'invalid record'}`)
+      }
       if (disposed || generation !== expected || !enabled()) {
         await nextStore.close()
         return
@@ -322,6 +350,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         readConfig: options.readConfig,
         store: nextStore,
         workspaceShares,
+        log: warn,
       })
       mount()
     })().finally(() => {

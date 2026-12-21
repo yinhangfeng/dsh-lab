@@ -95,7 +95,9 @@
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "lib/agent-tree-client.js",
-    "lib/agent-tree-client.js.map"
+    "lib/agent-tree-client.js.map",
+    "lib/network",
+    "src/network"
   ],
   "engines": {
     "node": ">=24.9.0",
@@ -129,6 +131,7 @@
     "@deepseek-ai/dsh-agent": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/dsh-brand": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
+    "@deepseek-ai/dsh-exec-host": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/dsh-fs": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
@@ -153,8 +156,14 @@
     "@deepseek-ai/dsh-client-shortcuts": "0.3.0-rc.3",
     "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.3",
     "@deepseek-ai/dsh-client-ui-sidebar": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-exec-host": "0.3.0-rc.3",
     "clsx": "2.1.1",
     "dsh-better-sidebar": "0.33.0",
     "react-icons": "5.7.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-exec-host": {
+      "optional": true
+    }
   }
 }

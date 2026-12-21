@@ -5,6 +5,7 @@ import type { NetworkService } from './service.js'
 import { NetworkError } from './service.js'
 import { normalizeSharedId } from './config.js'
 import type { WorkspaceShareStore } from './workspace-shares.js'
+import { SharedIdConflictError } from './workspace-shares.js'
 import {
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_FORK_ROUTE,
@@ -264,7 +265,7 @@ export function networkForkRoute(connection: RequestAdmission, service: NetworkS
       const result = await service.forkToNode(sessionId, targetNode, atSeq as number | undefined)
       json(response, 200, result)
     } catch (error) {
-      json(response, 409, { error: error instanceof NetworkError ? error.code : 'unavailable' })
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
     }
   }
 }
@@ -357,7 +358,15 @@ export function networkWorkspacesRoute(
           json(response, 409, { error: 'shared-id-conflict' })
           return
         }
-        await store.set(workspaceId, sharedId)
+        try {
+          await store.set(workspaceId, sharedId)
+        } catch (error) {
+          if (error instanceof SharedIdConflictError) {
+            json(response, 409, { error: 'shared-id-conflict' })
+            return
+          }
+          throw error
+        }
       } else {
         await store.remove(workspaceId)
       }

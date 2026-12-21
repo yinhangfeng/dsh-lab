@@ -16,11 +16,12 @@ import {
   type NetworkConfig,
 } from '../../src/network/types.js'
 
-function fakeContext() {
-  const routes = new Map<string, unknown>()
+function fakeContext(options: { openDelayMs?: number; stored?: Record<string, Record<string, unknown>> } = {}) {
+  const routes = new Map<string, { handler: (request: unknown, response: unknown) => Promise<void> }>()
   const tools = new Map<string, unknown>()
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const releases: Array<() => void> = []
+  const warnings: string[] = []
   let opens = 0
   let closes = 0
   const ctx = {
@@ -38,7 +39,7 @@ function fakeContext() {
       releases.push(create())
     },
     webServer: {
-      register: (definition: { path: string }) => {
+      register: (definition: { path: string; handler: (request: unknown, response: unknown) => Promise<void> }) => {
         routes.set(definition.path, definition)
         return () => {
           routes.delete(definition.path)
@@ -46,6 +47,7 @@ function fakeContext() {
       },
     },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    logger: { warn: (message: string) => warnings.push(message) },
     tools: {
       register: (definition: { name: string }) => {
         tools.set(definition.name, definition)
@@ -60,10 +62,16 @@ function fakeContext() {
       backend: {
         get: () => ({
           kv: {
-            open: async () => {
+            open: async (descriptor: { name: string; tables: string[] }) => {
               opens += 1
+              if (options.openDelayMs) await new Promise((resolve) => setTimeout(resolve, options.openDelayMs))
+              const tables: Record<string, Record<string, unknown>> = {}
+              for (const table of descriptor.tables) {
+                const record = options.stored?.[descriptor.name]?.[table]
+                if (record !== undefined) tables[table] = { [table]: record }
+              }
               return {
-                loadAll: async () => ({ tables: {} }),
+                loadAll: async () => ({ tables }),
                 putRecord: async () => {},
                 close: async () => {
                   closes += 1
@@ -79,12 +87,34 @@ function fakeContext() {
     ctx,
     routes,
     tools,
+    warnings,
     opens: () => opens,
     closes: () => closes,
     emit: (name: string, ...args: unknown[]) => {
       for (const listener of listeners.get(name) ?? []) listener(...args)
     },
   }
+}
+
+function invokeRoute(
+  route: { handler: (request: unknown, response: unknown) => Promise<void> },
+  method = 'GET',
+): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
+  return new Promise((resolve) => {
+    const request = { method, headers: {}, url: '' }
+    const response = {
+      status: 0,
+      setHeader() {},
+      writeHead(status: number) {
+        this.status = status
+        return this
+      },
+      end(body?: string | Buffer) {
+        resolve({ status: this.status, body: body ? JSON.parse(String(body)) : undefined })
+      },
+    }
+    void route.handler(request, response)
+  })
 }
 
 const enabled: NetworkConfig = {
@@ -155,5 +185,39 @@ describe('integrateNetwork', () => {
     await dispose()
     expect(fake.routes.size).toBe(0)
     expect(fake.closes()).toBe(3)
+  })
+
+  it('opens the workspace share unit only once when routes race during the first open', async () => {
+    const fake = fakeContext({ openDelayMs: 20 })
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, enabled: false }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    const route = fake.routes.get(NETWORK_WORKSPACES_ROUTE)!
+    const [first, second] = await Promise.all([invokeRoute(route), invokeRoute(route)])
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(fake.opens()).toBe(1)
+    await dispose()
+    expect(fake.closes()).toBe(1)
+  })
+
+  it('quarantines a corrupted store on mount and logs a warning instead of failing to mount', async () => {
+    const fake = fakeContext({
+      stored: {
+        dev_kit_network: {
+          sessions: { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
+        },
+      },
+    })
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => enabled,
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect(fake.routes.size).toBe(6)
+    expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
+    await dispose()
   })
 })

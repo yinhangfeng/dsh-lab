@@ -127,6 +127,11 @@ export interface NetworkSharedWorkspace {
   title?: string
 }
 
+/** Identity used to deduplicate a repeated fork import on the target node. */
+export function forkImportKey(payload: Pick<ForkImportPayload, 'sourceNode' | 'sourceSession' | 'atSeq'>): string {
+  return `${payload.sourceNode}\u0000${payload.sourceSession}\u0000${payload.atSeq}`
+}
+
 /** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
 export interface NetworkHealth {
   schemaVersion: 1
@@ -153,6 +158,12 @@ export interface NetworkRpcResponse {
  * Cross-node fork payload: the source node runs DSH's native `buildForkSeed`, then
  * the target node resolves its own local path for the same shared workspace id and
  * creates a normal seeded child with that exact seed and inherited cut.
+ *
+ * Fork copies only the Session log (events up to `atSeq`). Workspace files are NOT
+ * transferred between nodes: both nodes must already have the shared workspace on
+ * their own disk (the sharedId only associates the two local paths). The target
+ * treats `sourceNode + sourceSession + atSeq` as an idempotency key, so retrying the
+ * same fork request returns the Session created by the first successful import.
  */
 export interface ForkImportPayload {
   schemaVersion: 1

@@ -13,14 +13,16 @@ const SESSIONS_KEY = 'sessions'
 const CALLS_KEY = 'calls'
 
 interface StoredSessions {
-  schemaVersion: 1
+  schemaVersion: number
   sessions: Record<string, NetworkSessionState>
 }
 
 interface StoredCalls {
-  schemaVersion: 1
+  schemaVersion: number
   calls: Record<string, ToolAttribution>
 }
+
+const STORE_SCHEMA_VERSION = 1
 
 function validMode(value: unknown): value is NetworkMode {
   return value === 'fixed' || value === 'auto'
@@ -70,45 +72,46 @@ export class NetworkStore {
   private sessions = new Map<string, NetworkSessionState>()
   private calls = new Map<string, ToolAttribution>()
   private loaded = false
+  /** Set when load() found a corrupted/unsupported record that was quarantined. */
+  recovered = false
+  /** Human-readable reason of the last quarantine, for a Host warning log. */
+  recoveryReason: string | undefined
 
   constructor(private readonly unit: KvUnit) {}
 
   async load(): Promise<void> {
     const snapshot = await this.unit.loadAll()
-    const sessionRecord = (snapshot.tables[SESSION_TABLE] ?? {})[SESSIONS_KEY]
-    if (sessionRecord !== undefined) {
-      if (typeof sessionRecord !== 'object' || sessionRecord === null)
-        throw new Error('Invalid Dev Kit network sessions')
-      const value = sessionRecord as Partial<StoredSessions>
-      if (
-        value.schemaVersion !== 1 ||
-        typeof value.sessions !== 'object' ||
-        value.sessions === null ||
-        Array.isArray(value.sessions)
-      )
-        throw new Error('Invalid Dev Kit network sessions')
-      const entries = Object.entries(value.sessions)
-      if (entries.length > NETWORK_STORE_LIMITS.sessions || entries.some(([, state]) => !validSessionState(state)))
-        throw new Error('Invalid Dev Kit network sessions')
-      this.sessions = new Map(entries)
-    }
-    const callRecord = (snapshot.tables[CALL_TABLE] ?? {})[CALLS_KEY]
-    if (callRecord !== undefined) {
-      if (typeof callRecord !== 'object' || callRecord === null) throw new Error('Invalid Dev Kit network calls')
-      const value = callRecord as Partial<StoredCalls>
-      if (
-        value.schemaVersion !== 1 ||
-        typeof value.calls !== 'object' ||
-        value.calls === null ||
-        Array.isArray(value.calls)
-      )
-        throw new Error('Invalid Dev Kit network calls')
-      const entries = Object.entries(value.calls)
-      if (entries.length > NETWORK_STORE_LIMITS.calls || entries.some(([, entry]) => !validAttribution(entry)))
-        throw new Error('Invalid Dev Kit network calls')
-      this.calls = new Map(entries)
-    }
+    this.sessions = await this.loadSection(
+      SESSION_TABLE,
+      SESSIONS_KEY,
+      snapshot.tables[SESSION_TABLE]?.[SESSIONS_KEY],
+      readSessions,
+    )
+    this.calls = await this.loadSection(CALL_TABLE, CALLS_KEY, snapshot.tables[CALL_TABLE]?.[CALLS_KEY], readCalls)
     this.loaded = true
+  }
+
+  private async loadSection<T>(
+    table: string,
+    key: string,
+    record: unknown,
+    read: (value: unknown) => Map<string, T>,
+  ): Promise<Map<string, T>> {
+    if (record === undefined) return new Map()
+    try {
+      return read(record)
+    } catch (error) {
+      // Quarantine the bad record under a sibling key and boot that section empty, so one
+      // corrupted entry cannot block the whole network module on every Host restart.
+      this.recovered = true
+      this.recoveryReason = error instanceof Error ? error.message : String(error)
+      try {
+        await this.unit.putRecord(table, `${key}-corrupt-${Date.now()}`, record)
+      } catch {
+        // Best-effort backup; an unwritable unit still boots with empty state.
+      }
+      return new Map()
+    }
   }
 
   getSession(sessionId: string): NetworkSessionState | undefined {
@@ -190,4 +193,38 @@ function pruneOldest(calls: Map<string, ToolAttribution>, target: number): void 
   )
   const excess = ordered.length - target
   for (let index = 0; index < excess; index += 1) calls.delete(ordered[index]!.callId)
+}
+
+/** Parse persisted Session selections; future schemaVersion upgrades belong here. */
+function readSessions(record: unknown): Map<string, NetworkSessionState> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network sessions')
+  const value = record as Partial<StoredSessions>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.sessions !== 'object' ||
+    value.sessions === null ||
+    Array.isArray(value.sessions)
+  )
+    throw new Error('Invalid Dev Kit network sessions')
+  const entries = Object.entries(value.sessions)
+  if (entries.length > NETWORK_STORE_LIMITS.sessions || entries.some(([, state]) => !validSessionState(state)))
+    throw new Error('Invalid Dev Kit network sessions')
+  return new Map(entries)
+}
+
+/** Parse persisted call attributions; future schemaVersion upgrades belong here. */
+function readCalls(record: unknown): Map<string, ToolAttribution> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network calls')
+  const value = record as Partial<StoredCalls>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.calls !== 'object' ||
+    value.calls === null ||
+    Array.isArray(value.calls)
+  )
+    throw new Error('Invalid Dev Kit network calls')
+  const entries = Object.entries(value.calls)
+  if (entries.length > NETWORK_STORE_LIMITS.calls || entries.some(([, entry]) => !validAttribution(entry)))
+    throw new Error('Invalid Dev Kit network calls')
+  return new Map(entries)
 }

@@ -4,10 +4,19 @@ import type { WorkspaceShareRecord } from './types.js'
 
 const TABLE = 'shares'
 const KEY = 'shares'
+const SCHEMA_VERSION = 1
 export const WORKSPACE_SHARE_LIMIT = 4096
 
+/** Raised when another workspace already owns the requested shared id. */
+export class SharedIdConflictError extends Error {
+  constructor(readonly sharedId: string) {
+    super(`Dev Kit workspace shared id is already in use: ${sharedId}`)
+    this.name = 'SharedIdConflictError'
+  }
+}
+
 interface StoredShares {
-  schemaVersion: 1
+  schemaVersion: number
   shares: Record<string, string>
 }
 
@@ -21,11 +30,18 @@ export interface WorkspaceShareProvider {
 /**
  * Durable workspace-sharing metadata keyed by DSH's stable Workspace.id.
  * The workshop's own title/path remain owned by the DSH workspace registry.
+ *
+ * A corrupted or unsupported-version record is quarantined under a sibling key and
+ * the store starts empty instead of blocking the whole network module.
  */
 export class WorkspaceShareStore implements WorkspaceShareProvider {
   private shares = new Map<string, string>()
   private loaded = false
   private writes: Promise<void> = Promise.resolve()
+  /** Set when load() found a corrupted/unsupported record that was quarantined. */
+  recovered = false
+  /** Human-readable reason of the last quarantine, for a Host warning log. */
+  recoveryReason: string | undefined
 
   constructor(private readonly unit: KvUnit) {}
 
@@ -36,25 +52,23 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
       this.loaded = true
       return
     }
-    if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit workspace shares')
-    const value = record as Partial<StoredShares>
-    if (
-      value.schemaVersion !== 1 ||
-      typeof value.shares !== 'object' ||
-      value.shares === null ||
-      Array.isArray(value.shares)
-    )
-      throw new Error('Invalid Dev Kit workspace shares')
-    const entries = Object.entries(value.shares)
-    if (entries.length > WORKSPACE_SHARE_LIMIT) throw new Error('Invalid Dev Kit workspace shares')
-    const next = new Map<string, string>()
-    for (const [workspaceId, sharedId] of entries) {
-      if (workspaceId === '' || workspaceId.length > 256 || !validSharedId(sharedId))
-        throw new Error('Invalid Dev Kit workspace shares')
-      next.set(workspaceId, sharedId)
+    try {
+      this.shares = readShares(record)
+    } catch (error) {
+      await this.quarantine(record, error)
     }
-    this.shares = next
     this.loaded = true
+  }
+
+  private async quarantine(record: unknown, error: unknown): Promise<void> {
+    this.shares = new Map()
+    this.recovered = true
+    this.recoveryReason = error instanceof Error ? error.message : String(error)
+    try {
+      await this.unit.putRecord(TABLE, `${KEY}-corrupt-${Date.now()}`, record)
+    } catch {
+      // Best-effort backup; an unwritable unit still boots with empty shares.
+    }
   }
 
   list(): WorkspaceShareRecord[] {
@@ -76,6 +90,9 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
     if (workspaceId === '' || workspaceId.length > 256 || !validSharedId(sharedId))
       throw new Error('Invalid Dev Kit workspace share')
     await this.mutate(async () => {
+      // Uniqueness is re-checked inside the serialized write so two concurrent requests
+      // cannot both claim the same shared id for different workspaces.
+      if (this.hasSharedId(sharedId, workspaceId)) throw new SharedIdConflictError(sharedId)
       if (!this.shares.has(workspaceId) && this.shares.size >= WORKSPACE_SHARE_LIMIT)
         throw new Error('Dev Kit workspace share capacity reached')
       const next = new Map(this.shares)
@@ -113,4 +130,29 @@ export class WorkspaceShareStore implements WorkspaceShareProvider {
     await this.writes
     await this.unit.close()
   }
+}
+
+/**
+ * Parse one persisted shares record. `schemaVersion` migrations belong here:
+ * add upgrade steps before the current-version validation when the format changes.
+ */
+function readShares(record: unknown): Map<string, string> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit workspace shares')
+  const value = record as Partial<StoredShares>
+  if (
+    value.schemaVersion !== SCHEMA_VERSION ||
+    typeof value.shares !== 'object' ||
+    value.shares === null ||
+    Array.isArray(value.shares)
+  )
+    throw new Error('Invalid Dev Kit workspace shares')
+  const entries = Object.entries(value.shares)
+  if (entries.length > WORKSPACE_SHARE_LIMIT) throw new Error('Invalid Dev Kit workspace shares')
+  const next = new Map<string, string>()
+  for (const [workspaceId, sharedId] of entries) {
+    if (workspaceId === '' || workspaceId.length > 256 || !validSharedId(sharedId))
+      throw new Error('Invalid Dev Kit workspace shares')
+    next.set(workspaceId, sharedId)
+  }
+  return next
 }

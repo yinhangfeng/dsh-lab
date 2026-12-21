@@ -16,6 +16,7 @@ import {
   NETWORK_DIRECTORY_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
+  forkImportKey,
   type NetworkConfig,
   type NetworkDirectory,
   type NetworkHealth,
@@ -54,6 +55,8 @@ export interface WorkspaceRegistryEntry {
   readonly path: string
   readonly title?: string
   readonly sessionIds?: readonly string[]
+  /** Account a newly created Session to this workspace (DSH Workspace entity method). */
+  attachSession?(sessionId: SessionId): Promise<void>
 }
 
 export interface WorkspaceRegistryFace {
@@ -78,7 +81,14 @@ export interface NetworkServiceOptions {
   fetch?: typeof fetch
   now?: () => number
   probeTimeoutMs?: number
+  log?: (message: string) => void
 }
+
+/** Consecutive failed probes after which a peer's stale health snapshot is dropped. */
+export const OFFLINE_FORGET_THRESHOLD = 3
+
+/** Upper bound of remembered fork imports (idempotency records). */
+const FORK_IMPORT_LIMIT = 256
 
 function sameWorkspacePath(left: string, right: string): boolean {
   const a = trimWorkspacePath(left)
@@ -93,13 +103,21 @@ function displayNameForUrl(url: string): string {
 export class NetworkService {
   private probes = new Map<string, NetworkNodeStatus>()
   private healths = new Map<string, NetworkHealth>()
+  private failures = new Map<string, number>()
   private duplicatePeerUrls = new Set<string>()
   private discovered = new Map<string, NetworkPeerConfig>()
   private readonly peerListeners = new Set<() => void>()
   private forkHandles = new Map<string, { dispose(): Promise<void> }>()
+  private forkImports = new Map<string, ForkImportResult>()
+  /** In-flight imports keyed by the same idempotency key as `forkImports`, so concurrent retries share one Session. */
+  private readonly forkImporting = new Map<string, Promise<ForkImportResult>>()
+  private disposed = false
+  private refreshing: Promise<NetworkNodeView[]> | undefined
+  private offSessionDisposed: (() => void) | undefined
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
   private readonly timeoutMs: number
+  private readonly log: (message: string) => void
 
   constructor(
     private readonly ctx: Context,
@@ -108,6 +126,19 @@ export class NetworkService {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
     this.now = options.now ?? (() => Date.now())
     this.timeoutMs = options.probeTimeoutMs ?? 800
+    this.log = options.log ?? (() => undefined)
+    const on = (ctx as unknown as { on?: (name: string, listener: (...args: unknown[]) => void) => unknown }).on
+    if (typeof on === 'function') {
+      try {
+        const handle = on.call(ctx, 'session/disposed', (session: unknown) => {
+          const id = (session as { id?: unknown } | undefined)?.id
+          if (id !== undefined) void this.releaseForkSession(String(id))
+        })
+        if (typeof handle === 'function') this.offSessionDisposed = handle as () => void
+      } catch {
+        // A host without session events still releases fork handles on module unload.
+      }
+    }
   }
 
   normalized(): NormalizedNetworkConfig {
@@ -145,7 +176,7 @@ export class NetworkService {
 
   private peerSignature(): string {
     return this.runtimePeers()
-      .map((peer) => `${peer.url}\u0000${peer.id}\u0000${peer.name}`)
+      .map((peer) => `${peer.url}\u0000${peer.id}\u0000${peer.name}\u0000${peer.status}`)
       .join('\u0001')
   }
 
@@ -181,9 +212,15 @@ export class NetworkService {
         headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/json' },
         signal: controller.signal,
       })
-      if (!response.ok) return
+      if (!response.ok) {
+        this.log(`network hub directory request failed: ${config.hubUrl} (HTTP ${response.status})`)
+        return
+      }
       const raw = (await response.json().catch(() => undefined)) as Partial<NetworkDirectory> | undefined
-      if (raw?.schemaVersion !== 1) return
+      if (raw?.schemaVersion !== 1) {
+        if (raw !== undefined) this.log(`network hub directory has unsupported schema: ${config.hubUrl}`)
+        return
+      }
       const next = new Map<string, NetworkPeerConfig>()
       const add = (url: unknown): void => {
         const peerUrl = normalizeBaseUrl(url)
@@ -194,8 +231,13 @@ export class NetworkService {
       add(raw.advertiseUrl ?? config.hubUrl)
       for (const peer of Array.isArray(raw.peers) ? raw.peers : []) add((peer as { url?: unknown } | undefined)?.url)
       this.discovered = next
-    } catch {
+    } catch (error) {
       // The previous directory snapshot stays until the hub answers again.
+      if (!controller.signal.aborted) {
+        this.log(
+          `network hub directory unreachable: ${config.hubUrl} (${error instanceof Error ? error.message : String(error)})`,
+        )
+      }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
@@ -204,11 +246,25 @@ export class NetworkService {
 
   /** Probe every configured or hub-discovered peer and publish the latest online set. */
   async refreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
+    // A scheduled poll that overlaps an unfinished round reuses that round instead of
+    // doubling probe traffic against a slow peer.
+    if (this.refreshing !== undefined) return this.refreshing
+    const round = this.runRefreshHealth(signal)
+    this.refreshing = round
+    try {
+      return await round
+    } finally {
+      if (this.refreshing === round) this.refreshing = undefined
+    }
+  }
+
+  private async runRefreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
     const { config } = this.normalized()
     const before = this.peerSignature()
     if (!config.enabled || config.token === '') {
       this.probes.clear()
       this.healths.clear()
+      this.failures.clear()
       this.discovered.clear()
       if (this.peerSignature() !== before) this.notifyPeersChanged()
       return this.nodes(undefined)
@@ -218,13 +274,23 @@ export class NetworkService {
     const urls = new Set(peers.map((peer) => peer.url))
     for (const url of [...this.probes.keys()]) if (!urls.has(url)) this.probes.delete(url)
     for (const url of [...this.healths.keys()]) if (!urls.has(url)) this.healths.delete(url)
+    for (const url of [...this.failures.keys()]) if (!urls.has(url)) this.failures.delete(url)
     await Promise.all(
       peers.map(async (peer) => {
         const health = await this.probePeer(peer.url, config.token, signal)
         if (health !== undefined) {
+          this.failures.delete(peer.url)
           this.healths.set(peer.url, health)
           this.probes.set(peer.url, 'online')
         } else {
+          const failures = (this.failures.get(peer.url) ?? 0) + 1
+          this.failures.set(peer.url, failures)
+          // Drop the stale snapshot (identity, name, shared workspaces) once a peer has been
+          // unreachable for several consecutive rounds, so it stops advertising old paths.
+          if (failures >= OFFLINE_FORGET_THRESHOLD) this.healths.delete(peer.url)
+          if (this.probes.get(peer.url) !== 'offline' && !signal?.aborted) {
+            this.log(`network peer probe failed: ${peer.url}`)
+          }
           this.probes.set(peer.url, 'offline')
         }
       }),
@@ -311,10 +377,10 @@ export class NetworkService {
     return rows
   }
 
-  /** Peers with a self-reported identity, suitable for registering native execution hosts. */
+  /** Peers that are currently online with a self-reported identity, suitable for registering native execution hosts. */
   execPeers(): Array<{ id: string; name: string; url: string }> {
     return this.runtimePeers()
-      .filter((peer) => peer.known)
+      .filter((peer) => peer.known && peer.status === 'online')
       .map((peer) => ({ id: peer.id, name: peer.name, url: peer.url }))
   }
 
@@ -362,20 +428,31 @@ export class NetworkService {
     return this.options.workspaceShares.sharedIdFor(workspace.id) ?? null
   }
 
+  /** Registry rows plus the workspace entity lookup used to attach imported Sessions. */
+  private workspaceRows(): readonly WorkspaceRegistryEntry[] {
+    try {
+      return this.workspaceRegistry()?.list() ?? []
+    } catch {
+      return []
+    }
+  }
+
+  /** Local workspace record sharing the given logical id, if any. */
+  private sharedWorkspaceEntry(sharedId: string): WorkspaceRegistryEntry | undefined {
+    const store = this.options.workspaceShares
+    if (store === undefined) return undefined
+    return this.workspaceRows().find(
+      (workspace) => store.sharedIdFor(workspace.id) === sharedId && isAbsoluteWorkspacePath(workspace.path),
+    )
+  }
+
   /** Workspaces this node shares with peers, resolved from its own registry and share metadata. */
   sharedWorkspaces(): NetworkSharedWorkspace[] {
     const store = this.options.workspaceShares
     if (store === undefined) return []
-    const registry = this.workspaceRegistry()
-    let rows: readonly WorkspaceRegistryEntry[] = []
-    try {
-      rows = registry?.list() ?? []
-    } catch {
-      rows = []
-    }
     const shared: NetworkSharedWorkspace[] = []
     const seen = new Set<string>()
-    for (const workspace of rows) {
+    for (const workspace of this.workspaceRows()) {
       const sharedId = store.sharedIdFor(workspace.id)
       if (sharedId === undefined || seen.has(sharedId) || !isAbsoluteWorkspacePath(workspace.path)) continue
       seen.add(sharedId)
@@ -480,8 +557,8 @@ export class NetworkService {
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
     if (target !== config.nodeId) {
       const peer = this.runtimePeers().find((node) => node.id === target)
-      if (config.enabled && peer?.status === 'offline') throw new NetworkError('node-offline')
       if (peer === undefined) throw new NetworkError('node-unknown')
+      if (peer.status === 'offline') throw new NetworkError('node-offline')
     }
     await this.options.store.setSession(sessionId, { mode: input.mode, activeNode: target, updatedAt: this.now() })
     return this.view(sessionId)
@@ -663,8 +740,32 @@ export class NetworkService {
       })
     )
       throw new NetworkError('invalid-request')
-    const cwd = this.resolveSharedWorkspace(payload.sharedId)
-    if (cwd === undefined) throw new NetworkError('workspace-share-missing')
+    // Idempotency: a repeated fork request for the same source session and boundary returns
+    // the Session created by the first successful import instead of creating a duplicate.
+    // Concurrent retries share the in-flight import so only one Session is ever created.
+    const key = forkImportKey(payload as Pick<ForkImportPayload, 'sourceNode' | 'sourceSession' | 'atSeq'>)
+    const existing = this.forkImports.get(key)
+    if (existing !== undefined) return existing
+    const inFlight = this.forkImporting.get(key)
+    if (inFlight !== undefined) return inFlight
+    if (this.disposed) throw new NetworkError('unavailable')
+    const importing = this.createForkImport(payload, seed, key)
+    this.forkImporting.set(key, importing)
+    try {
+      return await importing
+    } finally {
+      if (this.forkImporting.get(key) === importing) this.forkImporting.delete(key)
+    }
+  }
+
+  private async createForkImport(
+    payload: Partial<ForkImportPayload>,
+    seed: unknown[],
+    key: string,
+  ): Promise<ForkImportResult> {
+    const workspace = this.sharedWorkspaceEntry(payload.sharedId!)
+    const cwd = workspace === undefined ? undefined : trimWorkspacePath(workspace.path)
+    if (cwd === undefined || workspace === undefined) throw new NetworkError('workspace-share-missing')
     try {
       const info = await stat(cwd)
       if (!info.isDirectory()) throw new Error('not a directory')
@@ -697,12 +798,51 @@ export class NetworkService {
       inheritedEventCount: SessionLogOffset(payload.inheritedEventCount!),
       seed: seed as SessionEvent[],
     })
-    this.forkHandles.set(String(childId), handle)
-    return { nodeId: this.localNodeId, sessionId: String(handle.agent.session.id ?? childId), cwd }
+    const sessionId = String(handle.agent.session.id ?? childId)
+    // Account the imported Session to the target Workspace immediately so it is visible
+    // in the target node's workspace list just like DSH's native fork path.
+    const entity = this.workspaceRegistry()?.get?.(workspace.id)
+    if (typeof entity?.attachSession === 'function') {
+      try {
+        await entity.attachSession(SessionId(sessionId))
+      } catch (error) {
+        await handle.dispose().catch(() => undefined)
+        this.log(
+          `network fork import could not attach session ${sessionId} to workspace ${workspace.id}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        throw new NetworkError('unavailable')
+      }
+    }
+    const result: ForkImportResult = { nodeId: this.localNodeId, sessionId, cwd }
+    this.forkHandles.set(result.sessionId, handle)
+    this.forkImports.set(key, result)
+    if (this.forkImports.size > FORK_IMPORT_LIMIT) {
+      const oldest = this.forkImports.keys().next().value
+      if (oldest !== undefined) this.forkImports.delete(oldest)
+    }
+    return result
+  }
+
+  /** Release one imported fork Session (for example, after the host disposed that Session). */
+  async releaseForkSession(sessionId: string): Promise<void> {
+    const handle = this.forkHandles.get(sessionId)
+    if (handle !== undefined) {
+      this.forkHandles.delete(sessionId)
+      await handle.dispose().catch(() => undefined)
+    }
+    for (const [key, result] of [...this.forkImports]) {
+      if (result.sessionId === sessionId) this.forkImports.delete(key)
+    }
   }
 
   /** Dispose live agents created by fork imports before this module instance unloads. */
   async dispose(): Promise<void> {
+    this.disposed = true
+    this.offSessionDisposed?.()
+    this.offSessionDisposed = undefined
+    // Let in-flight imports settle so any Session they create is disposed below.
+    await Promise.allSettled([...this.forkImporting.values()])
+    this.forkImports.clear()
     const handles = [...this.forkHandles.values()]
     this.forkHandles.clear()
     await Promise.allSettled(handles.map((handle) => handle.dispose()))
@@ -710,7 +850,7 @@ export class NetworkService {
 
   /** Tool definitions exposed to an associated peer. Control-plane tools stay local. */
   toolCatalog(): Array<{ name: string; description: string; parameters: unknown }> {
-    const control = new Set(['switch_machine', 'dev_kit_network_state'])
+    const control = new Set(['switch_machine', 'fork_session', 'dev_kit_network_state'])
     const tools =
       (
         this.ctx.tools as { getAll?: () => readonly { name: string; description: string; parameters: unknown }[] }

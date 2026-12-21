@@ -822,6 +822,16 @@ describe('node network settings', () => {
     // Disabling or touching another module must not reject pre-existing invalid rows.
     expect(settingsErrors(invalid, new Set(['networkEnabled']))).toEqual({})
     expect(settingsErrors(invalid, new Set(['outline']))).toEqual({})
+    // A peer pointing at this node's own advertise URL is rejected on the client just like the Host drops it.
+    const selfPeer = {
+      ...values,
+      networkEnabled: true,
+      networkToken: 'secret',
+      networkAdvertiseUrl: 'http://192.168.1.20:3080/',
+      networkPeers: [{ url: 'http://192.168.1.20:3080' }],
+    }
+    expect(settingsErrors(selfPeer, new Set(['networkPeers']))).toEqual({ networkPeers: 'invalidNetworkPeers' })
+    expect(JSON.stringify(settingsOperations({ ...values, networkToken: ' secret ' }))).toContain('"secret"')
   })
 })
 

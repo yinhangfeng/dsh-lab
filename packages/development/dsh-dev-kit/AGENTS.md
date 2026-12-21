@@ -13,3 +13,13 @@
 - 区分显示设置与资源生命周期：隐藏入口仅改变可见性，已有终端、编辑器和其它任务仍由原所有者管理。只读连接配置不承接凭据或服务启动权限。
 
 **完成条件：**每个新增设置都能从 DevKit 统一入口找到，且其模块有一个能真正关闭该模块的开关；有限取值用选择控件而非自由文本；旧配置仍可读取，字段保存／拒绝／只读及生效行为有回归，必要的实际页面验证按[测试指南](../../../docs/testing.md)完成。安装、重启、提交和发布仍需各自授权。
+
+## 节点网络模块（多设备）
+
+- `network` 配置是 volatile 叶子：`loader/volatile-update` 触发 `reconcile()`；关闭时停止探测定时器、exec 桥和会话切换，只保留工作区共享的所有者路由与已保存数据；重新开启无需重启 Host。
+- 服务端分层保持 `config → store / workspace-shares → service → routes → native-exec`；宿主服务（`workspaceRegistry`、`sessionQuery`、`agents`、`execHosts`、`tools`）经 `ctx` 动态获取，缺失时降级为 note/不可用而非抛错。
+- 跨节点 Fork **只复制会话日志，不同步工作区文件**；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，导入句柄在目标 `session/disposed` 事件或模块卸载时释放（上限 256 条记录）。
+- 节点在线状态由 `/health` 探测维护：连续 3 次失败清除旧快照；只有 online 节点注册 exec-host。`/health`、`/directory`、hub 发现与协议校验当前只接受 `schemaVersion: 1`，升级协议需同步改探测、store 读取与客户端解析。
+- 存储损坏或版本不支持时隔离为 `<key>-corrupt-<timestamp>` 并以空态启动 + 警告日志，不得让损坏记录拖垮整个模块。
+- 客户端共享状态在 `src/client/network-store.ts`（`useNetworkSession` + `invalidateNetworkState`），组件不得自行轮询；写操作（保存工作区共享）后主动失效。
+- `@deepseek-ai/dsh-exec-host` 是可选 peer 依赖（仅 type 导入，运行时动态解析）；修改桥接接口须与真实 `ExecHostRegistry` 类型对齐。

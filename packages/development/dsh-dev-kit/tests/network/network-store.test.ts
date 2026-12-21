@@ -1,0 +1,199 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createNetworkStore } from '../../src/client/network-store.ts'
+import { saveWorkspaceShare } from '../../src/client/organization/workspace-share.ts'
+import type { NetworkStateResponse } from '../../src/network/types.js'
+
+function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
+  return {
+    schemaVersion: 1,
+    enabled: true,
+    sessionId: 's1',
+    mode: 'fixed',
+    activeNode: 'win11',
+    localNode: 'win11',
+    localCwd: '/home/yinhf/work/dsh-lab',
+    localWorkspaceId: 'ws-local',
+    sharedId: 'dsh-lab',
+    targetCwd: '/Users/yinhf/work/dsh-lab',
+    workspaceLinked: true,
+    nodes: [
+      { id: 'win11', name: 'Win11 WSL', url: null, local: true, status: 'self', workspace: '/home/yinhf/work/dsh-lab' },
+      {
+        id: 'mac',
+        name: 'MacBook',
+        url: 'http://192.168.1.3:3080',
+        local: false,
+        status: 'online',
+        workspace: '/Users/yinhf/work/dsh-lab',
+      },
+    ],
+    notes: [],
+    calls: [],
+    ...overrides,
+  }
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('shared client network store', () => {
+  it('polls once per lease, shares the snapshot and stops when the last seat is released', async () => {
+    let release: ((response: Response) => void) | undefined
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        }),
+    )
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    const seen: string[] = []
+    const unsubscribe = store.subscribe('s1', () => seen.push(store.getSnapshot('s1').status))
+    expect(store.getSnapshot('s1')).toEqual({ status: 'loading' })
+
+    const leaseA = store.retain('s1')
+    const leaseB = store.retain('s1')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    release?.(json(stateView()))
+    await vi.waitFor(() => expect(store.getSnapshot('s1').status).toBe('ready'))
+    expect(store.getSnapshot('s1').view?.activeNode).toBe('win11')
+    expect(seen).toContain('ready')
+
+    leaseA.dispose()
+    // Second seat keeps the poll loop alive and the snapshot shared.
+    expect(store.size()).toBe(1)
+    leaseB.dispose()
+    unsubscribe()
+    expect(store.getSnapshot('s1').status).toBe('ready')
+    store.dispose()
+    expect(store.size()).toBe(0)
+  })
+
+  it('drops a stale response after the last reader left and re-retained', async () => {
+    const pending: Array<(response: Response) => void> = []
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(resolve)
+        }),
+    )
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    const first = store.retain('s1')
+    first.dispose()
+    const second = store.retain('s1')
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    // The newer request resolves first with the fresh node.
+    pending[1]!(json(stateView({ activeNode: 'mac', mode: 'auto' })))
+    await vi.waitFor(() => expect(store.getSnapshot('s1').view?.activeNode).toBe('mac'))
+    // The stale response from the previous generation is ignored.
+    pending[0]!(json(stateView({ activeNode: 'win11' })))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.getSnapshot('s1').view?.activeNode).toBe('mac')
+    second.dispose()
+    store.dispose()
+  })
+
+  it('coalesces an invalidation that arrives while a poll is in flight and publishes selections immediately', async () => {
+    const pending: Array<(response: Response) => void> = []
+    const fetch = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Promise.resolve(json(stateView({ activeNode: 'mac', mode: 'fixed' })))
+      }
+      return new Promise<Response>((resolve) => {
+        pending.push(resolve)
+      })
+    })
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    const lease = store.retain('s1')
+    // An explicit invalidation during the first (pending) GET must not fire a second request
+    // until the first settles.
+    store.invalidateAll()
+    expect(pending).toHaveLength(1)
+    pending[0]!(json(stateView()))
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    pending[1]!(json(stateView()))
+    await vi.waitFor(() => expect(store.getSnapshot('s1').status).toBe('ready'))
+
+    const result = await store.select('s1', { mode: 'fixed', activeNode: 'mac' })
+    expect(result.ok).toBe(true)
+    expect(result.view?.activeNode).toBe('mac')
+    expect(store.getSnapshot('s1').view?.activeNode).toBe('mac')
+
+    const failed = createNetworkStore({
+      fetch: async () => json({ error: 'node-offline' }, 409),
+      pollMs: 60_000,
+    })
+    await expect(failed.select('s1', { mode: 'fixed', activeNode: 'mac' })).resolves.toEqual({
+      ok: false,
+      error: 'node-offline',
+    })
+    const forkFail = createNetworkStore({
+      fetch: async () => json({ error: 'workspace-share-missing' }, 409),
+      pollMs: 60_000,
+    })
+    await expect(forkFail.fork('s1', 'mac')).resolves.toEqual({ ok: false, error: 'workspace-share-missing' })
+    lease.dispose()
+    store.dispose()
+    failed.dispose()
+    forkFail.dispose()
+  })
+
+  it('hides on 404, keeps the last view on a transient failure and backs off while disabled', async () => {
+    vi.useFakeTimers()
+    let response = json({ error: 'not-found' }, 404)
+    const fetch = vi.fn(async () => response)
+    const store = createNetworkStore({ fetch, pollMs: 1000, disabledPollMs: 5000 })
+    const lease = store.retain('s1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.getSnapshot('s1')).toEqual({ status: 'hidden', view: undefined })
+
+    response = json(stateView({ enabled: false }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(store.getSnapshot('s1')).toMatchObject({ status: 'ready', view: { enabled: false } })
+    const calls = fetch.mock.calls.length
+
+    // Disabled networks poll at the slower cadence.
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(fetch).toHaveBeenCalledTimes(calls)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetch).toHaveBeenCalledTimes(calls + 1)
+
+    response = json({ error: 'boom' }, 503)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(store.getSnapshot('s1').status).toBe('failed')
+    expect(store.getSnapshot('s1').view?.enabled).toBe(false)
+    lease.dispose()
+    store.dispose()
+  })
+
+  it('refreshes active readers immediately after a workspace share is saved', async () => {
+    const urls: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url.includes('/networks') || url.includes('/workspaces')) {
+        return json({
+          schemaVersion: 1,
+          networkEnabled: true,
+          workspaces: [{ workspaceId: 'ws-1', sharedId: 'dsh-lab', linkedNodes: [] }],
+        })
+      }
+      return json(stateView())
+    })
+    vi.stubGlobal('fetch', fetch)
+    const { sharedNetworkStore } = await import('../../src/client/network-store.ts')
+    const shared = sharedNetworkStore()
+    const lease = shared.retain('s1')
+    await vi.waitFor(() => expect(urls.some((line) => line.startsWith('GET') && line.includes('/network'))).toBe(true))
+    const before = urls.filter((line) => line.startsWith('GET')).length
+    const saved = await saveWorkspaceShare({ workspaceId: 'ws-1', shared: true, sharedId: 'dsh-lab' })
+    expect(saved.ok).toBe(true)
+    await vi.waitFor(() => expect(urls.filter((line) => line.startsWith('GET')).length).toBeGreaterThan(before))
+    lease.dispose()
+  })
+})

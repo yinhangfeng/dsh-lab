@@ -1743,6 +1743,61 @@ The previous custom PTY registry/renderer implementation was never registered by
 been removed from the sources and tests; only the native launcher remains. Old preview Shells ended
 during the separately user-authorized HTTPS restart.
 
+## Multi-device node network
+
+Dev Kit can associate several DSH Hosts as *nodes* over the LAN. The feature is off by default and
+stored in the volatile `network` leaf of DevKit settings:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Master switch. Off keeps only the workspace-sharing owner route; no probing, exec bridge or session switching. |
+| `nodeId` / `displayName` | This node's identity. Identity is **self-reported** by each peer's `GET /health`; the local node id must differ from every peer. |
+| `advertiseUrl` | Optional base URL this node tells peers to call (defaults to the Host web server origin). |
+| `token` | Shared LAN secret. Empty disables all peer-authenticated endpoints. The same token authorizes health, directory, peer RPC and the native exec port. |
+| `execPort` | TCP port of the native execution bridge (default `39871`). |
+| `hubUrl` | Optional Hub base URL. A Hub is an ordinary node that also answers `/directory`; discovery is one hop. |
+| `peers[]` | Static peer list (`{ url }`). Peers pointing at the local advertise URL are dropped. |
+
+**Trust and exposure boundary.** Node identity is self-reported by `/health`, and one shared token
+grants every peer-authenticated capability (status, directory, RPC, fork import and spawning an
+exec-host daemon on `execPort`). All traffic is plain HTTP/TCP on the trusted LAN; there is no
+per-node key, TLS or role scoping. Run the network only on a trusted LAN. A peer that has not
+answered for 3 consecutive probes is treated as offline and its stale health snapshot (name, shared
+workspaces) is discarded; only online peers are registered as native execution hosts.
+
+**Shared workspaces.** A workspace is associated across nodes by manually entering the same
+`sharedId` on each node (Workspace defaults dialog, stored locally per Workspace). Paths are resolved
+by the node that owns the workspace; the peer never supplies a target path. There is no
+cross-node naming namespace or occupancy check.
+
+**Cross-node fork semantics.** Fork creates a new seeded DSH Session on a target node that shares
+the workspace, at the latest completed turn. **Only the Session log up to that boundary is copied;
+workspace files are never transferred or synchronized.** Both nodes must already have the workspace
+contents on their own disks. The target treats `sourceNode + sourceSession + atSeq` as an
+idempotency key, so retrying a timed-out fork returns the Session created by the first successful
+import; imported Sessions are disposed when the target Host disposes them or the module unloads.
+The new Session is visible only on the target node.
+
+**Native execution host.** When enabled, this node listens on `execPort` (all interfaces) and
+spawns `@deepseek-ai/dsh-exec-host`'s stdio daemon for authenticated peers; outgoing connections use
+the same daemon on the target. `@deepseek-ai/dsh-exec-host` is an optional peer dependency: when it
+is absent the node still serves state/fork routes but does not register remote execution transports.
+The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP; `tools.execute` is currently
+a `501` stub and `fork_session`/`switch_machine` control tools stay local.
+
+**Client.** One shared network store per page polls `GET dev-kit/api/network` (4 s while enabled,
+15 s while disabled, paused in hidden tabs, single in-flight request, stale responses dropped by
+generation) and is refreshed immediately after a workspace share is saved. A remote active node
+shows its resolved `targetCwd` on the selector, or "no workspace match" when the workspace is not
+shared. If the selected node goes offline, automatic routing falls back to the local node with a
+`node-offline`/`node-unknown` note. Fork and selection errors are shown as localized reasons rather
+than raw error codes.
+
+**Persistence and recovery.** Selections/attribution use the `dev_kit_network` KV unit
+(`dev_kit_network_workspaces` holds shares). Both records are `schemaVersion: 1`. A corrupted or
+unsupported-version record is copied to `<key>-corrupt-<timestamp>` in the same table, the affected
+section starts empty, and a Host warning is logged instead of blocking the module on every restart.
+
 ## 常用模型 (favorite models)
 
 The model menu (`/model` popup and the composer's model seat) opens on its root pane, where

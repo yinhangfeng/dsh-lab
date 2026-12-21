@@ -2,9 +2,17 @@ import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RequestAdmission } from '../../src/admission.js'
-import { networkHealthRoute, networkRpcRoute, networkStateRoute } from '../../src/network/routes.js'
-import { NetworkService } from '../../src/network/service.js'
 import {
+  networkDirectoryRoute,
+  networkForkRoute,
+  networkHealthRoute,
+  networkRpcRoute,
+  networkStateRoute,
+} from '../../src/network/routes.js'
+import { NetworkError, NetworkService } from '../../src/network/service.js'
+import {
+  NETWORK_DIRECTORY_ROUTE,
+  NETWORK_FORK_ROUTE,
   NETWORK_HEALTH_ROUTE,
   NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
@@ -73,7 +81,11 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
           ? networkHealthRoute(admission, service)
           : path === NETWORK_RPC_ROUTE
             ? networkRpcRoute(admission, service)
-            : undefined
+            : path === NETWORK_FORK_ROUTE
+              ? networkForkRoute(admission, service)
+              : path === NETWORK_DIRECTORY_ROUTE
+                ? networkDirectoryRoute(admission, service)
+                : undefined
     if (!handler) {
       response.writeHead(404)
       response.end()
@@ -174,5 +186,78 @@ describe('network routes', () => {
         })
       ).status,
     ).toBe(400)
+  })
+
+  it('gates the hub directory on the shared token and serves this node plus known peers', async () => {
+    const { base } = await start()
+    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`)).status).toBe(401)
+    expect(
+      (await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: { Authorization: 'Bearer wrong' } })).status,
+    ).toBe(401)
+    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: owner })).status).toBe(200)
+    const directory = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
+      headers: { Authorization: 'Bearer secret' },
+    })
+    expect(directory.status).toBe(200)
+    await expect(directory.json()).resolves.toEqual({
+      schemaVersion: 1,
+      nodeId: 'win11',
+      displayName: 'Win11 WSL',
+      advertiseUrl: '',
+      peers: [],
+    })
+    const post = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+    })
+    expect(post.status).toBe(405)
+  })
+
+  it('lets only the owner call the fork route and maps errors to 400/405/503', async () => {
+    const { base } = await start()
+    const post = (headers: Record<string, string>, body: unknown, method = 'POST') =>
+      fetch(`${base}${NETWORK_FORK_ROUTE}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...headers },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
+      })
+    expect((await post({}, { sessionId: 's1', targetNode: 'mac' })).status).toBe(401)
+    expect((await post({ Authorization: 'Bearer secret' }, { sessionId: 's1', targetNode: 'mac' })).status).toBe(401)
+    expect((await post(owner, undefined, 'GET')).status).toBe(405)
+    const invalid = await post(owner, { sessionId: 's1', targetNode: 'mac', extra: true })
+    expect(invalid.status).toBe(400)
+    await expect(invalid.json()).resolves.toEqual({ error: 'invalid-request' })
+    // Without a shared workspace the valid request is a domain conflict (409), while
+    // malformed requests above already mapped to 400 instead of a blanket 409.
+    const unshared = await post(owner, { sessionId: 's1', targetNode: 'mac' })
+    expect(unshared.status).toBe(409)
+    await expect(unshared.json()).resolves.toEqual({ error: 'workspace-share-missing' })
+    const malformedJson = await fetch(`${base}${NETWORK_FORK_ROUTE}`, {
+      method: 'POST',
+      headers: { ...owner, 'Content-Type': 'application/json' },
+      body: '{',
+    })
+    expect(malformedJson.status).toBe(400)
+  })
+
+  it('maps service unavailability on the fork route to 503', async () => {
+    const fake = {
+      forkToNode: async () => {
+        throw new NetworkError('unavailable')
+      },
+    }
+    server = createServer((request, response) => {
+      void networkForkRoute(admission, fake as unknown as NetworkService)(request, response)
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('test server did not bind')
+    const response = await fetch(`http://127.0.0.1:${address.port}${NETWORK_FORK_ROUTE}`, {
+      method: 'POST',
+      headers: { ...owner, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 's1', targetNode: 'mac' }),
+    })
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: 'unavailable' })
   })
 })
