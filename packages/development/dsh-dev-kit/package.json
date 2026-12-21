@@ -128,7 +128,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.1.0 || ~4.2.0-alpha.2 || ~4.2.0",
-"@deepseek-ai/dsh-agent": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-brand": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-exec-host": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4",
@@ -152,7 +152,7 @@
     "@vuact/gwm": "*"
   },
   "devDependencies": {
-"@deepseek-ai/dsh-client-product-analytics": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-product-analytics": "0.3.0-rc.4",
     "@deepseek-ai/dsh-client-shortcuts": "0.3.0-rc.4",
     "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.4",
     "@deepseek-ai/dsh-client-ui-sidebar": "0.3.0-rc.4",
