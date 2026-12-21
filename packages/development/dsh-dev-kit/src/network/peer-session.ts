@@ -357,9 +357,9 @@ export class PeerSession {
     }
     if (this.state === 'open') {
       if (envelope.ts <= this.lastInboundHelloTs) return
-      // Peer restarted or lost session state; replace with a fresh handshake.
-      this.close(false, 'replaced-by-peer')
-      this.state = 'connecting'
+      // Peer restarted or lost session state; replace the session in place so the engine
+      // keeps tracking this same instance instead of retaining an orphaned session.
+      this.resetForPeerRestart()
     } else if (this.state === 'connecting') {
       const localLower = this.options.local.nodeId < this.peer.nodeId
       if (localLower && this.handshakeStarted) {
@@ -441,6 +441,37 @@ export class PeerSession {
     for (const endpoint of this.endpoints) this.options.sendUdp(frame, endpoint)
   }
 
+  /** Tear down old session state without emitting close when the peer restarts. */
+  private resetForPeerRestart(): void {
+    const error = new Error('replaced-by-peer')
+    if (this.timer !== undefined) clearInterval(this.timer)
+    this.timer = undefined
+    for (const opening of this.opening.values()) {
+      clearTimeout(opening.timer)
+      opening.reject(error)
+    }
+    this.opening.clear()
+    for (const stream of this.streams.values()) stream.fail(error)
+    this.streams.clear()
+    this.unacked.clear()
+    this.outQueue = []
+    this.recvBuffer.clear()
+    this.sendCipher = undefined
+    this.recvCipher = undefined
+    this.udpEndpoint = undefined
+    this.punchAttempts = 0
+    this.nextPunchAt = 0
+    this.rttMs = undefined
+    this.lastError = undefined
+    this.handshakeStarted = false
+    this.handshakeStartedAt = 0
+    this.handshakeLastSentAt = 0
+    this.localEphemeral = undefined
+    this.localNonce = ''
+    this.helloFrame = undefined
+    this.state = 'connecting'
+  }
+
   private activate(keys: SessionKeys, initiator: boolean, via: WireVia): void {
     if (initiator) {
       this.sendCipher = keys.i2r
@@ -450,6 +481,7 @@ export class PeerSession {
       this.recvCipher = keys.i2r
     }
     this.state = 'open'
+    this.lastError = undefined
     this.establishedAt = this.now()
     this.lastRxAt = this.establishedAt
     this.sendSeq = 0

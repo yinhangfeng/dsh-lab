@@ -118,7 +118,7 @@ export class UdpTransport {
   async start(): Promise<void> {
     if (this.closed || this.socket4 !== undefined) return
     const socket4 = createSocket('udp4')
-    socket4.on('message', (msg, rinfo) => this.onMessage(msg, rinfo, 4))
+    socket4.on('message', (msg, rinfo) => this.onMessage(msg, rinfo))
     socket4.on('error', (error) => this.options.log?.(`dev-kit: udp socket error: ${error.message}`))
     await new Promise<void>((resolve, reject) => {
       socket4.once('error', reject)
@@ -139,7 +139,7 @@ export class UdpTransport {
     this.local4 = collectLocalIpv4()
     try {
       const socket6 = createSocket({ type: 'udp6', ipv6Only: true })
-      socket6.on('message', (msg, rinfo) => this.onMessage(msg, rinfo, 6))
+      socket6.on('message', (msg, rinfo) => this.onMessage(msg, rinfo))
       socket6.on('error', (error) => this.options.log?.(`dev-kit: udp6 socket error: ${error.message}`))
       await new Promise<void>((resolve, reject) => {
         socket6.once('error', reject)
@@ -211,20 +211,18 @@ export class UdpTransport {
     return this.public4
   }
 
-  private onMessage(message: Buffer, rinfo: RemoteInfo, family: 4 | 6): void {
+  private onMessage(message: Buffer, rinfo: RemoteInfo): void {
     if (this.closed) return
     if (message.length > 0 && message[0] === 0x7b) {
       try {
         const text = JSON.parse(message.toString('utf8')) as Record<string, unknown>
         if (text.type === 'stun-reply' && this.pendingStun !== undefined && text.nonce === this.pendingStun.nonce) {
-          const endpoint = parseEndpoint({ host: rinfo.address, port: rinfo.port })
-          if (endpoint !== undefined) {
-            this.pendingStun.replies.push(endpoint)
-            if (family === 6) {
-              this.public6 = endpoint
-              this.options.onMappingChanged?.()
-            }
-          }
+          const observed =
+            typeof text.observed === 'object' && text.observed !== null && !Array.isArray(text.observed)
+              ? (text.observed as Record<string, unknown>)
+              : undefined
+          const endpoint = parseEndpoint({ host: observed?.address, port: observed?.port })
+          if (endpoint !== undefined) this.pendingStun.replies.push(endpoint)
           return
         }
       } catch {

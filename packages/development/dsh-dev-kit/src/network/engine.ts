@@ -832,6 +832,7 @@ export class PeerEngine {
     for (const [nodeId, session] of [...this.sessions]) {
       if (!nextDesired.has(nodeId)) {
         this.sessions.delete(nodeId)
+        this.rejectWaiters(nodeId, new Error('peer-unavailable'))
         session.close(false, 'peer-unavailable')
         changed = true
       }
@@ -903,6 +904,7 @@ export class PeerEngine {
   }
 
   private handleSessionEvent(nodeId: string, session: PeerSession, event: PeerSessionEvent): void {
+    if (this.sessions.get(nodeId) !== session) return
     const runtime = this.runtimeState(nodeId)
     if (event.type === 'open') {
       runtime.lastSuccessAt = this.now()
@@ -922,7 +924,7 @@ export class PeerEngine {
       return
     }
     if (event.type === 'close') {
-      if (this.sessions.get(nodeId) === session) this.sessions.delete(nodeId)
+      this.sessions.delete(nodeId)
       const reason = event.reason ?? 'closed'
       if (reason !== 'peer-unavailable' && !reason.startsWith('engine-') && reason !== 'not-authorized') {
         runtime.consecutiveFailures += 1
@@ -1082,6 +1084,7 @@ export class PeerEngine {
       const session = this.sessions.get(normalized)
       if (session !== undefined) {
         this.sessions.delete(normalized)
+        this.rejectWaiters(normalized, new Error('trust-disabled'))
         session.close(false, 'trust-disabled')
       }
       this.reconcilePeers()
