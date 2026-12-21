@@ -1,9 +1,11 @@
 name: Release
 
 # 两种触发：
-# - push 到 main：版本提交随 MR 合入后，比较 HEAD 与父提交的可发布包版本，
-#   版本推进且 dist-tag 为 latest/next 时自动跑门禁并发布；
-# - push v* tag：手工/补发路径，校验 tag 与包版本一致后发布。
+# - push 到 main：
+#   - 可发布包版本推进（正式版本提交合入）时发布 latest；
+#   - 版本未推进且存在会影响产物的路径变化时，自动生成下一个 next 预发布版本，
+#     在运行器内创建临时 release 分支和 tag 后发布，不把版本提交写回 main；
+# - push v* tag：校验 tag 与所指提交中的包版本一致后按版本通道发布。
 on:
   push:
     branches:
@@ -17,7 +19,7 @@ permissions:
   id-token: write
 
 concurrency:
-  # 同一个发布渠道串行执行，避免 main 合并与手工 tag 同时发布同一版本。
+  # 串行执行发布，避免 main 推送与手工 tag 同时计算或发布同一版本。
   group: release-publish
   cancel-in-progress: false
 
@@ -32,8 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # main 自动发版需要读取父提交的版本，拿两段历史即可。
-          fetch-depth: 2
+          # main 推送需要读取父提交版本并比较完整推送范围。
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -43,12 +45,18 @@ jobs:
         env:
           GITHUB_REF_TYPE: ${{ github.ref_type }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
 
   publish:
     needs: plan
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      # 自动 next 发布需要推送临时 release 分支与 tag。
+      contents: write
+      # npm Trusted Publishing（OIDC）与 provenance。
+      id-token: write
     steps:
       # 用事件里的不可变 SHA 而不是 ref 名：tag 在排队期间被移动时，
       # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
@@ -70,11 +78,28 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Configure git identity for tests
+      - name: Configure git identity for tests and release commits
         run: |
           git config --global user.name "dsh-lab ci"
           git config --global user.email "ci@example.com"
           git config --global init.defaultBranch main
+
+      # 自动 next 的版本提交只存在于临时 release 分支，tag 指向该提交。
+      - name: Prepare next release commit
+        if: needs.plan.outputs.source == 'next'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BRANCH: release/next-${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import { writePublishableVersions } from "./scripts/release-plan.mjs";
+            await writePublishableVersions(process.cwd(), process.env.VERSION);
+          '
+          git checkout -b "$BRANCH"
+          git add -- packages/development
+          git commit --no-verify -m "chore(release): v$VERSION"
+          git tag "v$VERSION"
 
       - name: Check
         run: pnpm check
@@ -111,6 +136,18 @@ jobs:
             console.log(`validated ${count} publishable package(s) at ${version}`);
           '
 
+      - name: Push next release tag
+        id: push_next
+        if: needs.plan.outputs.source == 'next'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BRANCH: release/next-${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          git push --atomic origin \
+            "HEAD:refs/heads/$BRANCH" \
+            "refs/tags/v$VERSION:refs/tags/v$VERSION"
+
       - name: Publish packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -137,3 +174,10 @@ jobs:
               pnpm --filter "$name" publish --tag "$DIST_TAG" --no-git-checks
             fi
           done
+
+      # tag 已保留 release 提交；临时分支无论发布成功与否都可以删除，失败重试走 tag。
+      - name: Delete temporary next release branch
+        if: always() && steps.push_next.outcome == 'success'
+        env:
+          BRANCH: release/next-${{ needs.plan.outputs.version }}
+        run: git push origin --delete "refs/heads/$BRANCH" || true

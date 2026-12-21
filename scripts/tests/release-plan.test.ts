@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,10 +8,15 @@ const {
   MAIN_DIST_TAGS,
   compareVersions,
   distTagForVersion,
+  hasReleaseRelevantChanges,
   lockstepVersion,
   planMainRelease,
+  planPrereleaseVersion,
   planRelease,
   readPublishablePackages,
+  readRegistryMetadata,
+  readRemoteReleaseTags,
+  writePublishableVersions,
 } = releasePlan
 
 const scratch: string[] = []
@@ -59,21 +64,69 @@ describe('version planning', () => {
     expect(() => distTagForVersion('0.4.4-latest.0')).toThrow('lowercase channel')
   })
 
-  it('publishes only an advancing main version on a main-owned channel', () => {
-    expect(planMainRelease({ version: '0.4.4-next.0', previousVersion: '0.4.3' })).toEqual({
+  it('allows main pushes to publish only advancing stable versions', () => {
+    expect(planMainRelease({ version: '0.4.4', previousVersion: '0.4.3' })).toEqual({
       publish: true,
       reason: undefined,
-      distTag: 'next',
+      distTag: 'latest',
     })
-    expect(planMainRelease({ version: '0.4.4', previousVersion: '0.4.3' }).distTag).toBe('latest')
     expect(planMainRelease({ version: '0.4.4', previousVersion: '0.4.4' })).toEqual({
       publish: false,
       reason: 'unchanged',
       distTag: undefined,
     })
-    expect(MAIN_DIST_TAGS).toEqual(['latest', 'next'])
-    expect(() => planMainRelease({ version: '0.4.4-alpha.0', previousVersion: '0.4.3' })).toThrow('latest or next')
-    expect(() => planMainRelease({ version: '0.4.3', previousVersion: '0.4.4-next.0' })).toThrow('precedes')
+    expect(MAIN_DIST_TAGS).toEqual(['latest'])
+    expect(() => planMainRelease({ version: '0.4.4-next.0', previousVersion: '0.4.3' })).toThrow('latest only')
+    expect(() => planMainRelease({ version: '0.4.3', previousVersion: '0.4.4' })).toThrow('precedes')
+  })
+
+  it('computes prerelease versions from published versions and tags, not package.json', () => {
+    expect(
+      planPrereleaseVersion({
+        channel: 'alpha',
+        knownVersions: ['0.3.0-alpha.0', '0.4.4-alpha.0'],
+        latestStable: '0.3.0-alpha.0',
+      }),
+    ).toEqual({ version: '0.4.4-alpha.1', base: '0.4.4', channel: 'alpha', sequence: 1 })
+    expect(
+      planPrereleaseVersion({
+        channel: 'next',
+        knownVersions: ['0.4.4', '0.4.4-alpha.3', '0.4.6-next.4'],
+      }),
+    ).toEqual({ version: '0.4.6-next.5', base: '0.4.6', channel: 'next', sequence: 5 })
+    expect(
+      planPrereleaseVersion({ channel: 'next', knownVersions: ['0.4.4', '0.4.4-alpha.3'], latestStable: '0.4.4' }),
+    ).toEqual({ version: '0.4.5-next.0', base: '0.4.5', channel: 'next', sequence: 0 })
+  })
+
+  it('supports explicit base and bump choices and validates inputs', () => {
+    expect(
+      planPrereleaseVersion({
+        channel: 'alpha',
+        knownVersions: ['0.4.4-alpha.0'],
+        base: '0.5.0',
+      }),
+    ).toMatchObject({ version: '0.5.0-alpha.0', base: '0.5.0' })
+    expect(
+      planPrereleaseVersion({
+        channel: 'beta',
+        knownVersions: ['0.4.4-alpha.0'],
+        bump: 'minor',
+      }),
+    ).toMatchObject({ version: '0.5.0-beta.0', base: '0.5.0' })
+    expect(() => planPrereleaseVersion({ channel: 'alpha', knownVersions: ['0.4.4'], base: '0.4.4-alpha.0' })).toThrow(
+      'stable major.minor.patch',
+    )
+    expect(() => planPrereleaseVersion({ channel: 'alpha', knownVersions: [] })).toThrow('pass --base')
+    expect(() =>
+      planPrereleaseVersion({ channel: 'alpha', knownVersions: ['0.4.4'], base: '0.5.0', bump: 'minor' }),
+    ).toThrow('not both')
+  })
+
+  it('classifies release-relevant paths', () => {
+    expect(hasReleaseRelevantChanges(['packages/development/dsh-dev-kit/README.md'])).toBe(true)
+    expect(hasReleaseRelevantChanges(['docs/release.md', '.github/workflows/release.yml', 'README.md'])).toBe(false)
+    expect(hasReleaseRelevantChanges(['docs/release.md', 'package.json'])).toBe(true)
   })
 })
 
@@ -86,29 +139,81 @@ describe('workspace discovery and plans', () => {
       '@vuact/dsh-preset-manager',
     ])
     expect(lockstepVersion(packages)).toBe('0.4.4-next.0')
+    await writePublishableVersions(root, '0.5.0-alpha.0')
+    for (const directory of ['packages/development/dsh-dev-kit', 'packages/development/dsh-preset-manager']) {
+      expect(JSON.parse(readFileSync(join(root, directory, 'package.json'), 'utf8')).version).toBe('0.5.0-alpha.0')
+    }
+    expect(JSON.parse(readFileSync(join(root, 'packages/development/private-tool/package.json'), 'utf8')).version).toBe(
+      '9.9.9',
+    )
     packages[1].version = '0.4.4'
     expect(() => lockstepVersion(packages)).toThrow('disagree')
   })
 
-  it('plans main pushes from the parent version and rejects unchanged versions', async () => {
-    const root = workspace()
+  it('publishes latest only when a main push advances the stable version', async () => {
+    const root = workspace('0.4.4')
+    const packages = await readPublishablePackages(root)
+    let baseline: string | undefined
+    const plan = await planRelease({
+      root,
+      refType: 'branch',
+      refName: 'main',
+      before: 'abc123',
+      packages,
+      readParent: (_root: string, _packages: unknown, ref: string) => {
+        baseline = ref
+        return '0.4.3'
+      },
+    })
+    expect(baseline).toBe('abc123')
+    expect(plan).toMatchObject({ source: 'main', publish: true, version: '0.4.4', distTag: 'latest' })
+  })
+
+  it('plans an automatic next release for release-relevant main pushes', async () => {
+    const root = workspace('0.4.4')
     const packages = await readPublishablePackages(root)
     const plan = await planRelease({
       root,
       refType: 'branch',
       refName: 'main',
       packages,
-      readParent: () => '0.4.3',
+      readParent: () => '0.4.4',
+      changedPaths: ['packages/development/dsh-dev-kit/src/index.ts'],
+      readState: async () => ({
+        versions: ['0.4.4-alpha.2'],
+        tags: ['0.4.4-alpha.2'],
+        latestStable: '0.4.3',
+      }),
     })
-    expect(plan).toMatchObject({ source: 'main', publish: true, version: '0.4.4-next.0', distTag: 'next' })
-    const unchanged = await planRelease({
+    expect(plan).toMatchObject({
+      source: 'next',
+      publish: true,
+      version: '0.4.4-next.0',
+      distTag: 'next',
+      previousVersion: '0.4.4',
+    })
+  })
+
+  it('skips next for docs-only main pushes', async () => {
+    const root = workspace('0.4.4')
+    const packages = await readPublishablePackages(root)
+    const plan = await planRelease({
       root,
       refType: 'branch',
       refName: 'main',
       packages,
-      readParent: () => '0.4.4-next.0',
+      readParent: () => '0.4.4',
+      changedPaths: ['docs/release.md'],
+      readState: async () => {
+        throw new Error('docs-only pushes must not query release state')
+      },
     })
-    expect(unchanged).toMatchObject({ source: 'main', publish: false, reason: 'unchanged' })
+    expect(plan).toMatchObject({
+      source: 'main',
+      publish: false,
+      version: '0.4.4',
+      reason: 'no-release-changes',
+    })
   })
 
   it('plans a pushed tag only when it matches the workspace version', async () => {
@@ -120,5 +225,24 @@ describe('workspace discovery and plans', () => {
     await expect(planRelease({ root, refType: 'branch', refName: 'feature', packages })).rejects.toThrow(
       'Unsupported release ref',
     )
+  })
+
+  it('reads registry metadata and remote release tags defensively', async () => {
+    const seen: string[] = []
+    const metadata = await readRegistryMetadata('@vuact/dsh-dev-kit', async (url: string) => {
+      seen.push(url)
+      return new Response(
+        JSON.stringify({ versions: { '0.4.4-alpha.0': {}, '0.4.4': {} }, 'dist-tags': { latest: '0.4.4' } }),
+        { status: 200 },
+      )
+    })
+    expect(seen).toEqual(['https://registry.npmjs.org/@vuact%2Fdsh-dev-kit'])
+    expect(metadata).toEqual({ versions: ['0.4.4-alpha.0', '0.4.4'], latest: '0.4.4' })
+    const missing = await readRegistryMetadata('@vuact/missing', async () => new Response('', { status: 404 }))
+    expect(missing).toEqual({ versions: [], latest: null })
+    const tags = readRemoteReleaseTags('/tmp', (() => {
+      return 'abc\trefs/tags/v0.4.4-alpha.0\nabc\trefs/tags/v0.4.4-alpha.0^{}\nabc\trefs/tags/v0.4.4\nabc\trefs/tags/vnot-a-version\n'
+    }) as never)
+    expect(tags).toEqual(['0.4.4-alpha.0', '0.4.4'])
   })
 })

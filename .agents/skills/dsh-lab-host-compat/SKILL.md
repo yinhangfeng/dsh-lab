@@ -9,7 +9,7 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 
 定时会话的 cwd 是开源仓 checkout；本流程只动 dsh-lab 仓库。授权范围固定在
 [自动化设计与授权](<../../../docs/host-compat-automation.md#4-授权与边界>)：为适配在固定 slot 里新建适配分支、升级预览运行时并在 lease 内安装与重启、
-把适配改动（含版本提升）推成分支并建 MR。合入 `main` 由真人完成。命令与门禁以[根指南](<../../../AGENTS.md>)
+把适配改动推成分支并建 MR。合入 `main` 由真人完成。命令与门禁以[根指南](<../../../AGENTS.md>)
 和[发布契约](<../../../docs/release.md>)为准，本文不复述。
 
 ## 有限流程
@@ -34,10 +34,10 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 
 3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
    - 目标版本还要同步进 `pnpm-workspace.yaml` 的 `@deepseek-ai/dsh-*` overrides。
-   - 需要发布时，版本提升按仓库发布契约放在独立版本提交中；不要在适配提交里顺手改版本号。
+   - 适配提交不改包版本号；预发布 `next` 由合入 `main` 后 release workflow 自动计算版本并在临时 release 分支提交/tag 发布。正式版才按发布契约另开独立版本提升提交合入 main。
    - 完成条件：`pnpm host:compat` 对 `required` 全部为 yes；每条失败都归到具体包与契约依据；修复只针对目标版本适配。
 
-4. **打包与逐包 Host 证据。** 版本提交之后再打包，产物才带最终发布版本：`DSH_PACK_DESTINATION=artifacts/host-compat/<目标版本> pnpm run pack`。然后对受影响包分别给出结论：dev-kit 用 `pnpm verify:host artifacts/host-compat/<目标版本>/<tarball> <绝对安装目录>`；preset-manager 以 `pnpm pack` 和预览实例安装/浏览器检查为准。
+4. **打包与逐包 Host 证据。** 打包产物才对应发布内容：`DSH_PACK_DESTINATION=artifacts/host-compat/<目标版本> pnpm run pack`。然后对受影响包分别给出结论：dev-kit 用 `pnpm verify:host artifacts/host-compat/<目标版本>/<tarball> <绝对安装目录>`；preset-manager 以 `pnpm pack` 和预览实例安装/浏览器检查为准。
    - 完成条件：每个包都有 PASS／FAIL／NOT RUN 与理由；安装退出码不算兼容证据。
 
 5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，升级运行时并安装本分支构建的包，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据；退出码 0=全部通过，1=有失败，3=有 NOT RUN；`NOT RUN` 必须写明原因并阻塞本次资格结论）。
@@ -45,7 +45,7 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 
 6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
    - push 分支并用 `create-mr` 建 MR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。合入由真人完成。
-   - 定时会话不自己合入、不自己打 tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 的 main 推送事件检测版本推进并自动发布（例如 `0.4.4-next.0` → `next`），不需要手工打 tag。
+   - 定时会话不自己合入、不自己打 tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 检测产物相关变更并自动发布 `next`（例如计算为 `0.4.5-next.0`，版本提交只在临时 release 分支/tag 中），不需要手工打 tag。
    - 完成条件：MR 已建并说明证据；合入后用 registry 查询确认该版本已上架。
 
 7. **报告。** 写 `artifacts/host-compat/<日期>-<目标版本>.md`：被测源码／产物指纹、逐包结论、每层证据、发布结果、未验证场景与剩余缺口。`artifacts/` 被 gitignore，报告进不了 MR——把结论与证据摘要同时写进 MR 正文。
