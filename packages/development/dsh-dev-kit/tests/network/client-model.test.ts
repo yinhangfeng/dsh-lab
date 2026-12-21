@@ -15,7 +15,7 @@ import {
 import type { NetworkStateResponse } from '../../src/network/types.js'
 
 const view: NetworkStateResponse = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -33,10 +33,20 @@ const view: NetworkStateResponse = {
       url: null,
       local: true,
       status: 'self',
+      transport: 'local',
       workspace: '/home/yinhf/work/dsh-lab',
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: '0.4.3',
-      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+      capabilities: [
+        'health',
+        'directory',
+        'rpc.ping',
+        'tools.catalog',
+        'fork.import',
+        'exec.upgrade',
+        'relay.control',
+        'relay.data',
+      ],
       compatible: true,
     },
     {
@@ -45,10 +55,20 @@ const view: NetworkStateResponse = {
       url: 'http://192.168.1.3:3080',
       local: false,
       status: 'online',
+      transport: 'direct',
       workspace: '/Users/yinhf/work/dsh-lab',
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: '0.4.3',
-      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+      capabilities: [
+        'health',
+        'directory',
+        'rpc.ping',
+        'tools.catalog',
+        'fork.import',
+        'exec.upgrade',
+        'relay.control',
+        'relay.data',
+      ],
       compatible: true,
     },
   ],
@@ -60,7 +80,7 @@ const view: NetworkStateResponse = {
 describe('network selector model', () => {
   it('parses valid Host state and rejects malformed shapes', () => {
     expect(parseNetworkState(view)).toEqual(view)
-    expect(parseNetworkState({ ...view, schemaVersion: 2 })).toBeUndefined()
+    expect(parseNetworkState({ ...view, schemaVersion: 1 })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ id: 'x' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: undefined })).toBeUndefined()
     const { protocolVersion: _protocol, ...legacyNode } = view.nodes[1]!
@@ -132,17 +152,19 @@ describe('network selector model', () => {
   })
   it('parses diagnostics snapshots defensively', () => {
     const diagnostics = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
-      advertiseUrl: '',
+      advertiseUrl: 'http://192.0.2.20:39871',
       notes: [],
       peers: [
         {
+          key: 'direct:http://192.168.1.3:3080',
           url: 'http://192.168.1.3:3080',
           source: 'config',
+          transport: 'direct',
           nodeId: 'mac',
           name: 'MacBook Pro',
           status: 'online',
@@ -152,9 +174,18 @@ describe('network selector model', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 2,
+          protocolVersion: 3,
           pluginVersion: '0.4.3',
-          capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+          capabilities: [
+            'health',
+            'directory',
+            'rpc.ping',
+            'tools.catalog',
+            'fork.import',
+            'exec.upgrade',
+            'relay.control',
+            'relay.data',
+          ],
           compatible: true,
         },
       ],
@@ -167,9 +198,34 @@ describe('network selector model', () => {
         discoveredCount: 0,
         snapshotExpiresAt: null,
       },
+      listener: {
+        listening: true,
+        bindHost: '0.0.0.0',
+        port: 39871,
+        advertiseUrl: 'http://192.0.2.20:39871',
+        advertiseSource: 'manual',
+        advertiseCandidates: ['http://192.0.2.20:39871'],
+        lastError: null,
+      },
+      relayMembers: [
+        {
+          nodeId: 'mac',
+          displayName: 'MacBook Pro',
+          advertiseUrl: 'http://192.0.2.30:39871',
+          lastSeen: 100,
+          relayPort: 40000,
+        },
+      ],
+      relayClient: {
+        connected: false,
+        hubUrl: null,
+        lastError: null,
+        lastConnectedAt: null,
+        reconnectAttempt: 0,
+      },
     }
     expect(parseNetworkDiagnostics(diagnostics)).toMatchObject({ nodeId: 'win11', peers: [diagnostics.peers[0]] })
-    expect(parseNetworkDiagnostics({ ...diagnostics, schemaVersion: 2 })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...diagnostics, schemaVersion: 1 })).toBeUndefined()
     expect(parseNetworkDiagnostics({ ...diagnostics, peers: [null] })).toBeUndefined()
     const { compatible: _compatible, ...incompletePeer } = diagnostics.peers[0]!
     expect(parseNetworkDiagnostics({ ...diagnostics, peers: [incompletePeer] })).toBeUndefined()
@@ -183,6 +239,7 @@ describe('network selector model', () => {
       url: 'http://192.168.1.3:3080',
       local: false,
       status: 'online' as const,
+      transport: 'direct' as const,
       workspace: '/Users/yinhf/work/dsh-lab',
       compatible: false,
       incompatibleReason: 'protocol-mismatch',

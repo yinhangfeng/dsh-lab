@@ -1,18 +1,21 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { timingSafeEqual } from 'node:crypto'
-import { createServer, connect as netConnect, type Server, type Socket } from 'node:net'
+import { realpathSync, statSync } from 'node:fs'
+import { request as httpRequest, type ClientRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { createRequire } from 'node:module'
-import { resolve as resolvePath } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
+import { PassThrough, type Duplex } from 'node:stream'
 import { pathToFileURL } from 'node:url'
-import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
-import { DEFAULT_EXEC_PORT, type NetworkExecHostDiagnostics } from './types.js'
+import { NETWORK_EXEC_ROUTE, type NetworkExecHostDiagnostics } from './types.js'
 import type { NetworkService } from './service.js'
+import { writeHttpError } from './ws.js'
 
-const AUTH_MAGIC = 'dev-kit-exec-host/1'
-const MAX_AUTH_LINE = 16 * 1024
+const EXEC_UPGRADE = 'dev-kit-exec/1'
+const EXEC_HANDSHAKE_TIMEOUT_MS = 10_000
 
 /** Channel opened to a remote execution host; matches `@deepseek-ai/dsh-exec-host`. */
 export type NativeExecChannel = ExecHostChannel
@@ -35,7 +38,7 @@ export interface NativeExecBridgeDeps {
   resolveDaemon?: () => DaemonLaunch | undefined
   log?: (message: string) => void
   setHosts?: (registry: ToolRegistry) => () => void
-  /** Delay before retrying a registry/listener/registration failure that may resolve later. */
+  /** Delay before retrying a registry/daemon/registration failure that may resolve later. */
   retryMs?: number
 }
 
@@ -44,54 +47,20 @@ function logDefault(ctx: Context, message: string): void {
   if (typeof logger?.warn === 'function') logger.warn(message)
 }
 
-function tokenMatches(supplied: string, expected: string): boolean {
+function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
   if (expected === '') return false
-  const a = Buffer.from(supplied)
+  const value = Array.isArray(header) ? header[0] : header
+  if (typeof value !== 'string' || !value.startsWith('Bearer ')) return false
+  const a = Buffer.from(value.slice('Bearer '.length))
   const b = Buffer.from(expected)
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-function readLine(socket: Socket): Promise<{ line: string; rest: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let total = 0
-    const cleanup = (): void => {
-      socket.off('data', onData)
-      socket.off('error', onError)
-      socket.off('close', onClose)
-    }
-    const onData = (chunk: Buffer): void => {
-      chunks.push(chunk)
-      total += chunk.length
-      if (total > MAX_AUTH_LINE) {
-        cleanup()
-        socket.pause()
-        reject(new Error('dev-kit exec auth line is too large'))
-        return
-      }
-      const all = Buffer.concat(chunks)
-      const newline = all.indexOf(0x0a)
-      if (newline < 0) return
-      cleanup()
-      socket.pause()
-      resolve({ line: all.subarray(0, newline).toString('utf8').replace(/\r$/, ''), rest: all.subarray(newline + 1) })
-    }
-    const onError = (error: Error): void => {
-      cleanup()
-      reject(error)
-    }
-    const onClose = (): void => {
-      cleanup()
-      reject(new Error('dev-kit exec connection closed during authentication'))
-    }
-    socket.on('data', onData)
-    socket.on('error', onError)
-    socket.on('close', onClose)
-    socket.resume()
-  })
+function headerString(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? value.join(', ') : (value ?? '')
 }
 
-function describeSocketEnd(socket: Socket): Promise<Error> {
+function describeSocketEnd(socket: Duplex): Promise<Error> {
   return new Promise((resolve) => {
     const done = (error?: Error): void => resolve(error ?? new Error('execution host connection closed'))
     socket.once('error', (error) => done(error instanceof Error ? error : new Error(String(error))))
@@ -99,212 +68,126 @@ function describeSocketEnd(socket: Socket): Promise<Error> {
   })
 }
 
-function safeJson(line: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(line)
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>
-  } catch {
-    // Invalid authentication payloads are rejected below.
-  }
-  return undefined
-}
-
-/** Authenticated TCP endpoint on a target node that bridges each connection to a fresh exec-host daemon. */
-export class ExecBridgeServer {
-  private server: Server | undefined
-  private readonly sockets = new Set<Socket>()
-  private readonly children = new Set<ChildProcessWithoutNullStreams>()
-  private port = 0
-
-  constructor(
-    private readonly options: {
-      host: string
-      port: number
-      getToken: () => string
-      launch: DaemonLaunch
-      log: (message: string) => void
-    },
-  ) {}
-
-  get listeningPort(): number {
-    return this.port
-  }
-
-  async listen(): Promise<number> {
-    if (this.server) return this.port
-    const server = createServer((socket) => this.accept(socket))
-    this.server = server
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => {
-        server.off('listening', onListening)
-        reject(error)
-      }
-      const onListening = (): void => {
-        server.off('error', onError)
-        resolve()
-      }
-      server.once('error', onError)
-      server.once('listening', onListening)
-      server.listen(this.options.port, this.options.host)
-    })
-    const address = server.address()
-    this.port = typeof address === 'object' && address !== null ? address.port : this.options.port
-    server.on('error', (error) => this.options.log(`network exec host server error: ${error.message}`))
-    return this.port
-  }
-
-  private accept(socket: Socket): void {
-    socket.setNoDelay(true)
-    this.sockets.add(socket)
-    const drop = (): void => {
-      this.sockets.delete(socket)
+/**
+ * Open an authenticated exec-host channel through any origin (direct peer or Hub relay loopback)
+ * using an HTTP Upgrade on `/exec`. The first `head` bytes after 101 belong to the daemon's
+ * output stream; request payload flows through `input` into the upgraded socket.
+ */
+export function openExecChannel(origin: string, token: string, signal: AbortSignal): Promise<NativeExecChannel> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+      return
     }
-    socket.once('close', drop)
-    void (async () => {
-      try {
-        const header = await readLine(socket)
-        const parsed = safeJson(header.line)
-        const token = typeof parsed?.token === 'string' ? parsed.token : ''
-        if (parsed?.magic !== AUTH_MAGIC || !tokenMatches(token, this.options.getToken())) {
-          socket.end(`${JSON.stringify({ ok: false, error: 'unauthorized' })}\n`)
-          return
-        }
-        const child = spawn(this.options.launch.command, [...this.options.launch.args], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, ...this.options.launch.env },
-        })
-        this.children.add(child)
-        child.once('exit', () => {
-          this.children.delete(child)
-          if (!socket.destroyed) socket.end()
-        })
-        child.once('error', (error) => {
-          this.options.log(`network exec host daemon failed: ${error.message}`)
-          if (!socket.destroyed) socket.destroy()
-        })
-        child.stdin.on('error', () => {
-          // The daemon may exit before a pending write; close handling below reports it.
-        })
-        child.stderr.setEncoding('utf8')
-        child.stderr.on('data', (text: string) => {
-          const message = text.trim()
-          if (message !== '' && !/received SIGTERM/i.test(message)) {
-            this.options.log(`network exec host daemon: ${message}`)
-          }
-        })
-        child.stdout.pipe(socket)
-        socket.write(`${JSON.stringify({ ok: true })}\n`)
-        if (header.rest.length > 0) child.stdin.write(header.rest)
-        socket.pipe(child.stdin)
-        socket.once('close', () => {
-          if (!child.killed) child.kill('SIGTERM')
-        })
-      } catch (error) {
-        if (!socket.destroyed) {
-          this.options.log(`network exec host auth failed: ${error instanceof Error ? error.message : String(error)}`)
-          socket.destroy()
-        }
-      }
-    })()
-  }
-
-  async close(): Promise<void> {
-    const server = this.server
-    this.server = undefined
-    this.port = 0
-    for (const socket of this.sockets) socket.destroy()
-    this.sockets.clear()
-    for (const child of this.children) child.kill('SIGTERM')
-    this.children.clear()
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()))
-  }
-}
-
-async function connectChannel(
-  host: string,
-  port: number,
-  token: string,
-  signal: AbortSignal,
-): Promise<NativeExecChannel> {
-  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('aborted')
-  const socket = netConnect({ host, port })
-  socket.setNoDelay(true)
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup()
-      socket.destroy()
-      reject(new Error(`timed out connecting to execution host ${host}:${port}`))
-    }, 10_000)
-    const onConnect = (): void => {
-      cleanup()
-      resolve()
+    let parsed: URL
+    try {
+      parsed = new URL(origin)
+    } catch {
+      reject(new Error('invalid execution host origin'))
+      return
     }
-    const onError = (error: Error): void => {
-      cleanup()
-      socket.destroy()
+    const secure = parsed.protocol === 'https:'
+    let settled = false
+    let request: ClientRequest | undefined
+    let timer: NodeJS.Timeout | undefined
+    let upgradedSocket: Duplex | undefined
+    const cleanupHandshake = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      signal.removeEventListener('abort', onAbortHandshake)
+    }
+    const fail = (error: Error): void => {
+      if (settled) return
+      settled = true
+      cleanupHandshake()
+      if (request !== undefined && !request.destroyed) request.destroy()
+      if (upgradedSocket !== undefined && !upgradedSocket.destroyed) upgradedSocket.destroy()
       reject(error)
     }
-    const onAbort = (): void => {
-      cleanup()
-      socket.destroy()
-      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+    const onAbortHandshake = (): void => {
+      fail(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
     }
-    const cleanup = (): void => {
-      clearTimeout(timer)
-      socket.off('connect', onConnect)
-      socket.off('error', onError)
-      signal.removeEventListener('abort', onAbort)
-    }
-    socket.once('connect', onConnect)
-    socket.once('error', onError)
-    signal.addEventListener('abort', onAbort, { once: true })
+    signal.addEventListener('abort', onAbortHandshake, { once: true })
+    timer = setTimeout(() => {
+      fail(new Error('timed out opening execution host channel'))
+    }, EXEC_HANDSHAKE_TIMEOUT_MS)
+    timer.unref?.()
+    const req = (secure ? httpsRequest : httpRequest)({
+      hostname: parsed.hostname,
+      port: parsed.port !== '' ? Number(parsed.port) : secure ? 443 : 80,
+      path: NETWORK_EXEC_ROUTE,
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: EXEC_UPGRADE,
+        Authorization: `Bearer ${token}`,
+      },
+    })
+    request = req
+    req.once('upgrade', (response, socket, head) => {
+      upgradedSocket = socket
+      const upgrade = headerString(response.headers.upgrade).trim().toLowerCase()
+      if (settled) {
+        socket.destroy()
+        return
+      }
+      if (response.statusCode !== 101 || upgrade !== EXEC_UPGRADE) {
+        socket.destroy()
+        fail(new Error(`execution host upgrade rejected: HTTP ${response.statusCode ?? 0}`))
+        return
+      }
+      settled = true
+      cleanupHandshake()
+      const input = new PassThrough()
+      const output = new PassThrough()
+      const ended = describeSocketEnd(socket)
+      void ended.catch(() => undefined)
+      socket.on('error', () => {
+        // Consumers observe errors through `ended` and the protocol streams.
+      })
+      if (head.length > 0) output.write(head)
+      socket.pipe(output)
+      input.pipe(socket)
+      let closed = false
+      const close = (): void => {
+        if (closed) return
+        closed = true
+        signal.removeEventListener('abort', onAbortAfterUpgrade)
+        input.destroy()
+        output.destroy()
+        socket.destroy()
+      }
+      const onAbortAfterUpgrade = (): void => close()
+      if (signal.aborted) {
+        close()
+        reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+        return
+      }
+      signal.addEventListener('abort', onAbortAfterUpgrade, { once: true })
+      socket.once('close', () => {
+        signal.removeEventListener('abort', onAbortAfterUpgrade)
+      })
+      resolve({
+        input,
+        output,
+        security: { kind: 'authenticated-transport' },
+        ended,
+        close,
+      })
+    })
+    req.once('response', (response) => {
+      response.resume()
+      fail(new Error(`execution host upgrade rejected: HTTP ${response.statusCode ?? 0}`))
+    })
+    req.once('error', (error) => fail(error instanceof Error ? error : new Error(String(error))))
+    req.end()
   })
-  socket.pause()
-  const linePromise = readLine(socket)
-  socket.write(`${JSON.stringify({ magic: AUTH_MAGIC, token })}\n`)
-  let reply: { line: string; rest: Buffer }
-  try {
-    reply = await linePromise
-  } catch (error) {
-    socket.destroy()
-    throw error
-  }
-  if (reply.rest.length > 0) socket.unshift(reply.rest)
-  const parsed = safeJson(reply.line)
-  if (parsed?.ok !== true) {
-    socket.destroy()
-    throw new Error('execution host rejected the shared network token')
-  }
-  const input = new PassThrough()
-  const ended = describeSocketEnd(socket)
-  socket.on('error', () => {
-    // Consumers observe errors through `ended` and the protocol streams.
-  })
-  socket.pipe(input)
-  return {
-    input,
-    output: socket,
-    security: { kind: 'authenticated-transport' },
-    ended,
-    close: () => {
-      input.destroy()
-      socket.destroy()
-    },
-  }
 }
 
-function peerHost(peer: { url: string }): string {
-  let host = new URL(peer.url).hostname
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
-  return host
-}
-
-/** Register each configured peer as a native DSH execution host over the authenticated LAN channel. */
+/** Register each reachable peer as a native DSH execution host over direct or relayed `/exec`. */
 export class NetworkExecBridge {
-  private server: ExecBridgeServer | undefined
-  private serverPort = 0
+  private daemon: DaemonLaunch | undefined
   private registry: NativeExecHostRegistry | undefined
-  private readonly registrations = new Map<string, { displayName: string; url: string; dispose: () => void }>()
+  private readonly registrations = new Map<string, { displayName: string; origin: string; dispose: () => void }>()
   private hostRegistryDispose: (() => void) | undefined
   private chain: Promise<void> = Promise.resolve()
   private disposed = false
@@ -313,6 +196,8 @@ export class NetworkExecBridge {
   private lastError: string | null = null
   private readonly offPeersChanged: (() => void) | undefined
   private readonly retryMs: number
+  private readonly sockets = new Set<Duplex>()
+  private readonly children = new Set<ChildProcessWithoutNullStreams>()
 
   constructor(
     private readonly ctx: Context,
@@ -394,7 +279,7 @@ export class NetworkExecBridge {
     this.retryTimer = undefined
   }
 
-  /** Retry late-mounted host services (exec-host registry, tool.setHosts, exec port) with bounded backoff. */
+  /** Retry late-mounted host services (exec-host registry, tool.setHosts, daemon) with bounded backoff. */
   private scheduleRetry(): void {
     if (this.disposed || this.retryTimer !== undefined) return
     this.retryTimer = setTimeout(() => {
@@ -427,30 +312,13 @@ export class NetworkExecBridge {
       this.scheduleRetry()
       return
     }
-    this.lastError = null
-    const port = config.execPort ?? DEFAULT_EXEC_PORT
     const daemon = this.deps.resolveDaemon ? this.deps.resolveDaemon() : resolveNativeDaemon()
-    if (daemon && this.server && this.serverPort !== port) {
-      await this.server.close()
-      this.server = undefined
-    }
-    if (daemon && !this.server) {
-      const server = new ExecBridgeServer({
-        host: '0.0.0.0',
-        port,
-        getToken: () => this.service.config.token,
-        launch: daemon,
-        log: (message) => this.log(message),
-      })
-      try {
-        this.serverPort = await server.listen()
-        this.server = server
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        this.lastError = `listen: ${message}`
-        this.log(`network could not listen for execution hosts on port ${port}: ${message}`)
-        this.scheduleRetry()
-      }
+    this.daemon = daemon
+    if (daemon === undefined) {
+      this.lastError = 'daemon-unavailable'
+      this.scheduleRetry()
+    } else {
+      this.lastError = null
     }
     const peerList = typeof this.service.execPeers === 'function' ? this.service.execPeers() : []
     const wanted = new Map(peerList.map((peer) => [peer.id, peer]))
@@ -462,21 +330,16 @@ export class NetworkExecBridge {
     }
     for (const peer of peerList) {
       const existing = this.registrations.get(peer.id)
-      if (existing && existing.displayName === peer.name && existing.url === peer.url) continue
+      if (existing && existing.displayName === peer.name && existing.origin === peer.origin) continue
       existing?.dispose()
       this.registrations.delete(peer.id)
       const transport: NativeExecTransport = {
-        open: (context) =>
-          connectChannel(
-            peerHost(peer),
-            this.service.config.execPort ?? DEFAULT_EXEC_PORT,
-            this.service.config.token,
-            context.signal,
-          ),
+        open: (context: Parameters<ExecHostTransport['open']>[0]) =>
+          openExecChannel(peer.origin, this.service.config.token, context.signal),
       }
       try {
         const dispose = registry.register({ handle: registry.handle(peer.id), displayName: peer.name }, transport)
-        this.registrations.set(peer.id, { displayName: peer.name, url: peer.url, dispose })
+        this.registrations.set(peer.id, { displayName: peer.name, origin: peer.origin, dispose })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         this.lastError = `register ${peer.id}: ${message}`
@@ -486,12 +349,92 @@ export class NetworkExecBridge {
     }
   }
 
+  /**
+   * Handle an authenticated `/exec` HTTP Upgrade on the single PeerListener port.
+   * Spawns one exec-host daemon for the lifetime of the upgraded connection.
+   */
+  handleUpgrade(
+    request: { headers: Record<string, string | string[] | undefined> },
+    socket: Duplex,
+    head: Buffer,
+  ): void {
+    if (this.disposed) {
+      writeHttpError(socket, 503, 'exec-unavailable')
+      return
+    }
+    const config = this.service.config
+    if (!config.enabled || config.token === '') {
+      writeHttpError(socket, 503, 'exec-unavailable')
+      return
+    }
+    if (!tokenMatches(request.headers.authorization, config.token)) {
+      writeHttpError(socket, 401, 'unauthorized')
+      return
+    }
+    if (headerString(request.headers.upgrade).trim().toLowerCase() !== EXEC_UPGRADE) {
+      writeHttpError(socket, 426, 'upgrade-required')
+      return
+    }
+    const launch = this.daemon
+    if (launch === undefined) {
+      writeHttpError(socket, 503, 'exec-unavailable')
+      return
+    }
+    const child = spawn(launch.command, [...launch.args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...launch.env },
+    })
+    this.children.add(child)
+    this.sockets.add(socket)
+    const cleanupSocket = (): void => {
+      this.sockets.delete(socket)
+      if (!child.killed) child.kill('SIGTERM')
+    }
+    const cleanupChild = (): void => {
+      this.children.delete(child)
+      if (!socket.destroyed) socket.destroy()
+    }
+    socket.once('close', cleanupSocket)
+    socket.once('error', () => {
+      // Upgraded sockets can error after either side disconnects; close cleanup handles both.
+    })
+    child.once('exit', cleanupChild)
+    child.once('error', (error) => {
+      this.log(`network exec host daemon failed: ${error.message}`)
+      cleanupChild()
+      socket.destroy()
+    })
+    child.stdin.on('error', () => {
+      // The daemon may exit before a pending write; close handling reports it.
+    })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (text: string) => {
+      const message = text.trim()
+      if (message !== '' && !/received SIGTERM/i.test(message)) {
+        this.log(`network exec host daemon: ${message}`)
+      }
+    })
+    try {
+      socket.write(
+        ['HTTP/1.1 101 Switching Protocols', `Upgrade: ${EXEC_UPGRADE}`, 'Connection: Upgrade', '', ''].join('\r\n'),
+      )
+      child.stdout.pipe(socket)
+      if (head.length > 0) child.stdin.write(head)
+      socket.pipe(child.stdin)
+    } catch (error) {
+      this.log(`network exec host bridge failed: ${error instanceof Error ? error.message : String(error)}`)
+      socket.destroy()
+      if (!child.killed) child.kill('SIGTERM')
+    }
+  }
+
   diagnostics(): NetworkExecHostDiagnostics {
     return {
       available:
         !this.disposed &&
         this.registry !== undefined &&
         this.hostRegistryDispose !== undefined &&
+        this.daemon !== undefined &&
         this.lastError === null,
       registeredIds: [...this.registrations.keys()].sort(),
       lastError: this.lastError,
@@ -502,12 +445,15 @@ export class NetworkExecBridge {
   private async tearDown(): Promise<void> {
     this.clearRetry()
     this.lastError = null
+    this.daemon = undefined
     for (const registration of this.registrations.values()) registration.dispose()
     this.registrations.clear()
-    const server = this.server
-    this.server = undefined
-    this.serverPort = 0
-    if (server) await server.close()
+    for (const socket of [...this.sockets]) socket.destroy()
+    this.sockets.clear()
+    for (const child of [...this.children]) {
+      if (!child.killed) child.kill('SIGTERM')
+    }
+    this.children.clear()
   }
 
   async close(): Promise<void> {
@@ -599,12 +545,40 @@ export function createNetworkHostRegistry(
   }
 }
 
-/** Resolve an export of the DSH installation that hosts this plugin. */
+function realPathOrSelf(value: string): string {
+  try {
+    return realpathSync.native(value)
+  } catch {
+    return value
+  }
+}
+
+function packageAnchor(raw: string, allowDirectory: boolean): string | undefined {
+  const resolved = realPathOrSelf(resolvePath(raw))
+  if (!allowDirectory) return resolved
+  try {
+    if (statSync(resolved).isDirectory()) {
+      const pkg = resolvePath(resolved, 'package.json')
+      return statSync(pkg).isFile() ? realPathOrSelf(pkg) : undefined
+    }
+  } catch {
+    // Fall back to treating the path as a package.json anchor.
+  }
+  return resolved
+}
+
+/** Resolve an export of the DSH installation that hosts this plugin; anchors are realpath-resolved. */
 export function resolveDshPackage(specifier: string): string | undefined {
   const candidates: string[] = []
-  if (process.argv[1]) candidates.push(resolvePath(process.argv[1]))
-  if (process.env.DSH_INSTALL_PATH) candidates.push(resolvePath(process.env.DSH_INSTALL_PATH, 'package.json'))
-  candidates.push(resolvePath(process.cwd(), 'package.json'))
+  const pushCandidate = (value: string | undefined): void => {
+    if (value !== undefined && value !== '' && !candidates.includes(value)) candidates.push(value)
+  }
+  if (process.argv[1]) pushCandidate(packageAnchor(process.argv[1], false))
+  if (process.env.DSH_INSTALL_PATH) {
+    pushCandidate(packageAnchor(process.env.DSH_INSTALL_PATH, true))
+    pushCandidate(packageAnchor(join(process.env.DSH_INSTALL_PATH, 'package.json'), false))
+  }
+  pushCandidate(packageAnchor(resolvePath(process.cwd(), 'package.json'), false))
   for (const candidate of candidates) {
     try {
       return createRequire(candidate).resolve(specifier)
@@ -617,7 +591,11 @@ export function resolveDshPackage(specifier: string): string | undefined {
 
 /** Locate the standalone daemon bundle and Node executable used on this node. */
 export function resolveNativeDaemon(): DaemonLaunch | undefined {
-  const daemonPath = process.env.DEV_KIT_EXEC_DAEMON ?? resolveDshPackage('@deepseek-ai/dsh-exec-host/daemon.js')
+  const configured = process.env.DEV_KIT_EXEC_DAEMON
+  const daemonPath =
+    configured && configured !== ''
+      ? realPathOrSelf(configured)
+      : resolveDshPackage('@deepseek-ai/dsh-exec-host/daemon.js')
   if (!daemonPath) return undefined
   const command = process.env.DEV_KIT_EXEC_NODE ?? process.execPath
   const args = [daemonPath, 'serve', '--stdio']

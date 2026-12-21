@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RequestAdmission } from '../../src/admission.js'
 import {
-  networkDirectoryRoute,
+  networkDirectoryHandler,
   networkForkRoute,
-  networkHealthRoute,
-  networkRpcRoute,
+  networkHealthHandler,
+  networkRpcHandler,
   networkStateRoute,
 } from '../../src/network/routes.js'
 import { NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
@@ -119,10 +119,11 @@ describe('two-node network flow over real HTTP', () => {
       enabled: true,
       nodeId: 'mac',
       displayName: 'MacBook Pro',
-      token: 'secret',
+      token: '0123456789abcdef0123456789abcdef',
       advertiseUrl: '',
       hubUrl: '',
-      execPort: 39871,
+      bindHost: '0.0.0.0',
+      port: 39871,
       peers: [],
     }
     const serviceB = new NetworkService(bCtx, {
@@ -135,11 +136,11 @@ describe('two-node network flow over real HTTP', () => {
       const path = new URL(request.url ?? '/', 'http://node-b.invalid').pathname
       const handler =
         path === NETWORK_HEALTH_ROUTE
-          ? networkHealthRoute(peerAdmission, serviceB)
+          ? networkHealthHandler(serviceB)
           : path === NETWORK_DIRECTORY_ROUTE
-            ? networkDirectoryRoute(peerAdmission, serviceB)
+            ? networkDirectoryHandler(serviceB)
             : path === NETWORK_RPC_ROUTE
-              ? networkRpcRoute(peerAdmission, serviceB)
+              ? networkRpcHandler(serviceB)
               : path === NETWORK_FORK_ROUTE
                 ? networkForkRoute(peerAdmission, serviceB)
                 : path === NETWORK_STATE_ROUTE
@@ -164,10 +165,11 @@ describe('two-node network flow over real HTTP', () => {
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
-      token: 'secret',
+      token: '0123456789abcdef0123456789abcdef',
       advertiseUrl: '',
       hubUrl: baseB,
-      execPort: 39872,
+      bindHost: '0.0.0.0',
+      port: 39872,
       peers: [{ url: baseB }],
     }
     const serviceA = new NetworkService(

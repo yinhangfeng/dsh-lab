@@ -1,11 +1,10 @@
 import * as React from 'react'
 import { Button, IconChevronDownOutlineRegular, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from './locale.ts'
-import type { ForkResult, NetworkDiagnostics, NetworkNodeView } from '../network/types.js'
+import type { ForkResult, NetworkNodeView } from '../network/types.js'
 import {
   canChooseNode,
   canForkNode,
-  loadNetworkDiagnostics,
   nodeOptionLabel,
   notesLabel,
   reasonLabel,
@@ -14,7 +13,7 @@ import {
   selectorLabel,
   statusLabel,
 } from './network-model.ts'
-import { sharedNetworkStore, useNetworkSession, type NetworkStore } from './network-store.ts'
+import { sharedNetworkStore, useNetworkDiagnostics, useNetworkSession, type NetworkStore } from './network-store.ts'
 import { annotateNetworkCallRows } from './network-attribution.ts'
 import { findChatRoot } from './outline/dom-anchor.ts'
 import css from './NetworkSelector.module.css'
@@ -46,9 +45,11 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
   const [forkError, setForkError] = React.useState<string>()
   const [forkResult, setForkResult] = React.useState<ForkResult>()
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
-  const [diagnosticsLoading, setDiagnosticsLoading] = React.useState(false)
-  const [diagnosticsError, setDiagnosticsError] = React.useState<string>()
-  const [diagnostics, setDiagnostics] = React.useState<NetworkDiagnostics>()
+  const diagnosticsSnapshot = useNetworkDiagnostics(networkStore, diagnosticsOpen && view?.enabled === true)
+  const diagnostics = diagnosticsSnapshot.diagnostics
+  const diagnosticsLoading =
+    diagnosticsOpen && (diagnosticsSnapshot.status === 'idle' || diagnosticsSnapshot.status === 'loading')
+  const diagnosticsError = diagnosticsSnapshot.status === 'failed' ? diagnosticsSnapshot.error : undefined
   const stateRef = React.useRef({ view, t })
   stateRef.current = { view, t }
 
@@ -59,8 +60,6 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     setForkError(undefined)
     setForkResult(undefined)
     setDiagnosticsOpen(false)
-    setDiagnosticsError(undefined)
-    setDiagnostics(undefined)
   }, [sessionId])
 
   const observedRoot = React.useCallback((): HTMLElement | null => {
@@ -108,26 +107,12 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     }
   }, [hasView, observedRoot, sessionId, t])
 
-  const loadDiagnostics = React.useCallback(async (): Promise<void> => {
-    setDiagnosticsLoading(true)
-    setDiagnosticsError(undefined)
-    const result = await loadNetworkDiagnostics()
-    setDiagnosticsLoading(false)
-    if (!result.ok) {
-      setDiagnosticsError(result.error)
-      return
-    }
-    setDiagnostics(result.diagnostics)
-  }, [])
-
   const choose = React.useCallback(
     async (id: string): Promise<void> => {
       if (id === 'diagnostics') {
         setOpen(false)
         setDiagnosticsOpen(true)
-        setDiagnostics(undefined)
-        setDiagnosticsError(undefined)
-        void loadDiagnostics()
+        networkStore.refreshDiagnostics()
         return
       }
       if (id === 'fork') {
@@ -151,7 +136,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
       setBusy(false)
       if (!result.ok) setSelectError(t('networkSelectFailed'))
     },
-    [busy, loadDiagnostics, networkStore, sessionId, t, view],
+    [busy, networkStore, sessionId, t, view],
   )
 
   const returnToLocal = React.useCallback(async (): Promise<void> => {
@@ -394,6 +379,74 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
               <p>{t('networkDiagnosticsAdvertise').replace('{url}', diagnostics.advertiseUrl || '—')}</p>
               {notesLabel(diagnostics.notes, t) ? <p className={css.note}>{notesLabel(diagnostics.notes, t)}</p> : null}
               <section>
+                <h3>{t('networkDiagnosticsListener')}</h3>
+                <p>
+                  {t('networkDiagnosticsListenerState')
+                    .replace('{host}', diagnostics.listener.bindHost)
+                    .replace('{port}', String(diagnostics.listener.port))}
+                  {' · '}
+                  {diagnostics.listener.listening
+                    ? t('networkDiagnosticsListenerListening')
+                    : t('networkDiagnosticsListenerStopped')}
+                </p>
+                <p>
+                  {t('networkDiagnosticsListenerAdvertise').replace('{url}', diagnostics.listener.advertiseUrl || '—')}
+                </p>
+                <p className={css.note}>
+                  {t('networkDiagnosticsAdvertiseSource').replace(
+                    '{source}',
+                    t(`networkAdvertiseSource_${diagnostics.listener.advertiseSource}` as Parameters<Translate>[0]),
+                  )}
+                </p>
+                {diagnostics.listener.advertiseCandidates.length > 0 ? (
+                  <p className={css.note}>
+                    {t('networkDiagnosticsAdvertiseCandidates').replace(
+                      '{candidates}',
+                      diagnostics.listener.advertiseCandidates.join(', '),
+                    )}
+                  </p>
+                ) : null}
+                {diagnostics.listener.lastError ? (
+                  <p className={css.forkError}>
+                    {t('networkDiagnosticsListenerError').replace('{error}', diagnostics.listener.lastError)}
+                  </p>
+                ) : null}
+              </section>
+              <section>
+                <h3>{t('networkDiagnosticsRelayClient')}</h3>
+                <p data-dev-kit-network-diagnostics-relay>
+                  {diagnostics.relayClient.connected
+                    ? t('networkRelayStatusConnected')
+                    : diagnostics.relayClient.lastError?.startsWith('hub-incompatible:')
+                      ? t('networkRelayStatusIncompatible')
+                      : diagnostics.relayClient.reconnectAttempt > 0 || diagnostics.relayClient.lastError !== null
+                        ? t('networkRelayStatusReconnecting')
+                        : t('networkRelayStatusDisconnected')}
+                  {diagnostics.relayClient.hubUrl ? ` · ${diagnostics.relayClient.hubUrl}` : ''}
+                </p>
+                {diagnostics.relayClient.lastError ? (
+                  <p className={css.forkError}>
+                    {t('networkDiagnosticsRelayError').replace('{error}', diagnostics.relayClient.lastError)}
+                  </p>
+                ) : null}
+              </section>
+              <section>
+                <h3>{t('networkDiagnosticsRelayMembers')}</h3>
+                {diagnostics.relayMembers.length === 0 ? (
+                  <p className={css.note}>{t('networkDiagnosticsRelayMembersEmpty')}</p>
+                ) : (
+                  <ul className={css.diagnosticsList}>
+                    {diagnostics.relayMembers.map((member) => (
+                      <li key={member.nodeId}>
+                        <strong>{member.displayName || member.nodeId}</strong> ({member.nodeId}) ·{' '}
+                        {Date.now() - member.lastSeen <= 15_000 ? t('networkMemberOnline') : t('networkMemberOffline')}
+                        {member.advertiseUrl ? ` · ${member.advertiseUrl}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section>
                 <h3>Hub</h3>
                 <p>
                   {diagnostics.hub.url
@@ -418,10 +471,11 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                 ) : (
                   <ul className={css.diagnosticsList}>
                     {diagnostics.peers.map((peer) => (
-                      <li key={peer.url}>
+                      <li key={peer.key}>
                         <strong>{peer.name ?? peer.url}</strong>
                         {peer.name !== null && peer.name !== peer.url ? ` (${peer.nodeId ?? peer.url})` : ''} ·{' '}
-                        {statusLabel(peer.status, t)}
+                        {statusLabel(peer.status, t)} ·{' '}
+                        {t(`networkDiagnosticsTransport_${peer.transport}` as Parameters<Translate>[0])}
                         {peer.lastError ? (
                           <span className={css.forkError}>
                             {' '}
@@ -487,7 +541,12 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
             </>
           ) : null}
           <div className={css.forkActions}>
-            <Button variant="ghost" size="sm" disabled={diagnosticsLoading} onClick={() => void loadDiagnostics()}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={diagnosticsLoading}
+              onClick={() => networkStore.refreshDiagnostics()}
+            >
               {t('networkDiagnosticsRefresh')}
             </Button>
             <Button variant="primary" size="sm" onClick={() => setDiagnosticsOpen(false)}>

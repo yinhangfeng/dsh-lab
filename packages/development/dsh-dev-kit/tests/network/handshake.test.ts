@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest'
+import { currentHandshake, parseHandshake } from '../../src/network/handshake.js'
+import { NETWORK_CAPABILITIES, NETWORK_PROTOCOL_VERSION } from '../../src/network/types.js'
+
+const CAPS = [...NETWORK_CAPABILITIES]
+
+describe('strict network handshake', () => {
+  it('emits the current protocol and required capability set', () => {
+    const handshake = currentHandshake('0.4.4-next.0')
+    expect(handshake).toEqual({
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
+      pluginVersion: '0.4.4-next.0',
+      capabilities: CAPS,
+    })
+  })
+
+  it('accepts extra capabilities, deduplicates and trims the plugin version', () => {
+    const result = parseHandshake({
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
+      pluginVersion: ' 1.2.3 ',
+      capabilities: [...CAPS, 'future.feature', 'future.feature'],
+    })
+    expect(result).toEqual({
+      ok: true,
+      handshake: {
+        protocolVersion: NETWORK_PROTOCOL_VERSION,
+        pluginVersion: '1.2.3',
+        capabilities: [...CAPS, 'future.feature'],
+      },
+    })
+  })
+
+  it('rejects missing and invalid handshake fields with specific reasons', () => {
+    expect(parseHandshake(null)).toEqual({ ok: false, reason: 'handshake-missing' })
+    expect(parseHandshake({ protocolVersion: 3, pluginVersion: '1.0.0' })).toEqual({
+      ok: false,
+      reason: 'handshake-missing',
+    })
+    expect(parseHandshake({ protocolVersion: '3', pluginVersion: '1.0.0', capabilities: CAPS }).ok).toBe(false)
+    expect(parseHandshake({ protocolVersion: 2.5, pluginVersion: '1.0.0', capabilities: CAPS })).toEqual({
+      ok: false,
+      reason: 'protocol-invalid',
+    })
+    expect(parseHandshake({ protocolVersion: 3.5, pluginVersion: '1.0.0', capabilities: CAPS })).toEqual({
+      ok: false,
+      reason: 'protocol-invalid',
+    })
+    expect(
+      parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION, pluginVersion: ' ', capabilities: CAPS }),
+    ).toEqual({
+      ok: false,
+      reason: 'plugin-version-invalid',
+    })
+    expect(
+      parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION, pluginVersion: '1.0.0', capabilities: 'all' }),
+    ).toEqual({ ok: false, reason: 'capabilities-invalid' })
+    expect(
+      parseHandshake({
+        protocolVersion: NETWORK_PROTOCOL_VERSION,
+        pluginVersion: '1.0.0',
+        capabilities: ['health', ''],
+      }),
+    ).toEqual({ ok: false, reason: 'capabilities-invalid' })
+  })
+
+  it('rejects a different protocol version or a missing required capability', () => {
+    expect(
+      parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION - 1, pluginVersion: '1.0.0', capabilities: CAPS }),
+    ).toEqual({ ok: false, reason: 'protocol-mismatch' })
+    expect(
+      parseHandshake({
+        protocolVersion: NETWORK_PROTOCOL_VERSION,
+        pluginVersion: '1.0.0',
+        capabilities: CAPS.filter((capability) => capability !== 'relay.data'),
+      }),
+    ).toEqual({ ok: false, reason: 'capabilities-mismatch' })
+  })
+})

@@ -4,11 +4,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { RequestAdmission } from '../../src/admission.js'
 import {
   networkDiagnosticsRoute,
-  networkDirectoryRoute,
+  networkDirectoryHandler,
   networkEventsRoute,
   networkForkRoute,
-  networkHealthRoute,
-  networkRpcRoute,
+  networkHealthHandler,
+  networkRpcHandler,
   networkStateRoute,
 } from '../../src/network/routes.js'
 import { NetworkError, NetworkService } from '../../src/network/service.js'
@@ -29,9 +29,11 @@ const config: NetworkConfig = {
   enabled: true,
   nodeId: 'win11',
   displayName: 'Win11 WSL',
-  token: 'secret',
+  token: '0123456789abcdef0123456789abcdef',
   advertiseUrl: '',
   hubUrl: '',
+  bindHost: '0.0.0.0',
+  port: 39871,
   peers: [],
 }
 
@@ -87,13 +89,13 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
       path === NETWORK_STATE_ROUTE
         ? networkStateRoute(admission, service)
         : path === NETWORK_HEALTH_ROUTE
-          ? networkHealthRoute(admission, service)
+          ? networkHealthHandler(service)
           : path === NETWORK_RPC_ROUTE
-            ? networkRpcRoute(admission, service)
+            ? networkRpcHandler(service)
             : path === NETWORK_FORK_ROUTE
               ? networkForkRoute(admission, service)
               : path === NETWORK_DIRECTORY_ROUTE
-                ? networkDirectoryRoute(admission, service)
+                ? networkDirectoryHandler(service)
                 : path === NETWORK_DIAGNOSTICS_ROUTE
                   ? networkDiagnosticsRoute(admission, service)
                   : path === NETWORK_EVENTS_ROUTE
@@ -154,20 +156,22 @@ describe('network routes', () => {
       401,
     )
     const health = await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, {
-      headers: { Authorization: 'Bearer secret' },
+      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
     })
     expect(health.status).toBe(200)
     await expect(health.json()).resolves.toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       ok: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
       workspaces: [],
-      protocolVersion: 2,
-      capabilities: expect.arrayContaining(['health', 'fork.import', 'diagnostics', 'events']),
+      protocolVersion: 3,
+      capabilities: expect.arrayContaining(['health', 'fork.import', 'exec.upgrade', 'relay.control', 'relay.data']),
     })
     const healthBody = (await (
-      await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, { headers: { Authorization: 'Bearer secret' } })
+      await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, {
+        headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
+      })
     ).json()) as { pluginVersion?: unknown; capabilities?: unknown }
     expect(typeof healthBody.pluginVersion).toBe('string')
     expect(Array.isArray(healthBody.capabilities)).toBe(true)
@@ -178,7 +182,7 @@ describe('network routes', () => {
     const rpc = async (body: unknown) =>
       fetch(`${base}${NETWORK_RPC_ROUTE}`, {
         method: 'POST',
-        headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef', 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
 
@@ -201,7 +205,7 @@ describe('network routes', () => {
       (
         await fetch(`${base}${NETWORK_RPC_ROUTE}`, {
           method: 'POST',
-          headers: { Authorization: 'Bearer secret' },
+          headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
           body: JSON.stringify({ method: 'ping' }),
         })
       ).status,
@@ -214,24 +218,24 @@ describe('network routes', () => {
     expect(
       (await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: { Authorization: 'Bearer wrong' } })).status,
     ).toBe(401)
-    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: owner })).status).toBe(200)
+    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: owner })).status).toBe(401)
     const directory = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
-      headers: { Authorization: 'Bearer secret' },
+      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
     })
     expect(directory.status).toBe(200)
     await expect(directory.json()).resolves.toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
-      advertiseUrl: '',
+      advertiseUrl: expect.any(String),
       peers: [],
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: expect.any(String),
-      capabilities: expect.arrayContaining(['directory', 'events']),
+      capabilities: expect.arrayContaining(['directory', 'exec.upgrade', 'relay.control', 'relay.data']),
     })
     const post = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer secret' },
+      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
     })
     expect(post.status).toBe(405)
   })
@@ -245,7 +249,10 @@ describe('network routes', () => {
         ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
       })
     expect((await post({}, { sessionId: 's1', targetNode: 'mac' })).status).toBe(401)
-    expect((await post({ Authorization: 'Bearer secret' }, { sessionId: 's1', targetNode: 'mac' })).status).toBe(401)
+    expect(
+      (await post({ Authorization: 'Bearer 0123456789abcdef0123456789abcdef' }, { sessionId: 's1', targetNode: 'mac' }))
+        .status,
+    ).toBe(401)
     expect((await post(owner, undefined, 'GET')).status).toBe(405)
     const invalid = await post(owner, { sessionId: 's1', targetNode: 'mac', extra: true })
     expect(invalid.status).toBe(400)
@@ -297,17 +304,25 @@ describe('network routes', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as Record<string, unknown>
     expect(body).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
-      advertiseUrl: '',
+      advertiseUrl: expect.any(String),
       notes: [],
       peers: [],
       hub: { url: null, discoveredCount: 0, lastError: null },
+      listener: {
+        listening: false,
+        bindHost: '0.0.0.0',
+        port: 39871,
+        lastError: null,
+      },
+      relayMembers: [],
+      relayClient: { connected: false, hubUrl: null, lastError: null, reconnectAttempt: 0 },
       execHost: { available: false, lastError: 'registry-unavailable', retryScheduled: true },
     })
-    expect(JSON.stringify(body)).not.toContain('secret')
+    expect(JSON.stringify(body)).not.toContain('0123456789abcdef0123456789abcdef')
   })
 
   it('streams owner-only Session state events over SSE and pushes changes', async () => {

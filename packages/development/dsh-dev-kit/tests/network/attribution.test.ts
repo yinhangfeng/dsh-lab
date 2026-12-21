@@ -5,9 +5,18 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 2,
+  protocolVersion: 3,
   pluginVersion: '0.4.3',
-  capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+  capabilities: [
+    'health',
+    'directory',
+    'rpc.ping',
+    'tools.catalog',
+    'fork.import',
+    'exec.upgrade',
+    'relay.control',
+    'relay.data',
+  ],
   compatible: true,
 }
 const nodes: NetworkNodeView[] = [
@@ -17,6 +26,7 @@ const nodes: NetworkNodeView[] = [
     url: null,
     local: true,
     status: 'self',
+    transport: 'local',
     workspace: '/home/yinhf/work/dsh-lab',
     ...handshake,
   },
@@ -26,6 +36,7 @@ const nodes: NetworkNodeView[] = [
     url: 'http://192.168.1.3:3080',
     local: false,
     status: 'online',
+    transport: 'direct',
     workspace: '/Users/yinhf/work/dsh-lab',
     ...handshake,
   },

@@ -740,15 +740,17 @@ describe('Session organization model policy in unified Settings', () => {
 })
 
 describe('node network settings', () => {
+  const TOKEN = '0123456789abcdef0123456789abcdef'
   it('maps defaults and structured rows from the Host config', () => {
     expect(settingsValues(undefined, undefined)).toMatchObject({
       networkEnabled: false,
-      networkNodeId: 'local',
+      networkNodeId: '',
       networkDisplayName: '',
       networkToken: '',
       networkAdvertiseUrl: '',
       networkHubUrl: '',
-      networkExecPort: '39871',
+      networkBindHost: '0.0.0.0',
+      networkPort: '39871',
       networkPeers: [],
     })
     expect(
@@ -758,11 +760,12 @@ describe('node network settings', () => {
             enabled: true,
             nodeId: 'win11',
             displayName: 'Win11 WSL',
-            token: 'secret',
-            advertiseUrl: 'http://192.168.1.20:3080',
-            hubUrl: '',
-            execPort: 39872,
-            peers: [{ url: 'http://192.168.1.3:3080' }],
+            token: TOKEN,
+            advertiseUrl: 'http://192.0.2.20:39871',
+            hubUrl: 'http://hub.example:39871',
+            bindHost: '127.0.0.1',
+            port: 39872,
+            peers: [{ url: 'http://192.168.1.3:39871' }],
           },
         },
         undefined,
@@ -770,8 +773,13 @@ describe('node network settings', () => {
     ).toMatchObject({
       networkEnabled: true,
       networkNodeId: 'win11',
-      networkExecPort: '39872',
-      networkPeers: [{ url: 'http://192.168.1.3:3080' }],
+      networkDisplayName: 'Win11 WSL',
+      networkToken: TOKEN,
+      networkAdvertiseUrl: 'http://192.0.2.20:39871',
+      networkHubUrl: 'http://hub.example:39871',
+      networkBindHost: '127.0.0.1',
+      networkPort: '39872',
+      networkPeers: [{ url: 'http://192.168.1.3:39871' }],
     })
   })
   it('serializes trimmed network scalars and complete row arrays', () => {
@@ -779,59 +787,106 @@ describe('node network settings', () => {
       settingsOperations({
         networkEnabled: true,
         networkNodeId: ' win11 ',
-        networkToken: ' secret ',
-        networkExecPort: '39872',
-        networkPeers: [{ url: ' http://192.168.1.3:3080 ' }],
+        networkDisplayName: ' Win11 ',
+        networkToken: ` ${TOKEN} `,
+        networkAdvertiseUrl: ' http://192.0.2.20:39871 ',
+        networkBindHost: ' 127.0.0.1 ',
+        networkPort: '39872',
+        networkPeers: [{ url: ' http://192.168.1.3:39871/ ' }],
       }),
     ).toEqual([
       { op: 'set', path: ['network', 'enabled'], value: true },
       { op: 'set', path: ['network', 'nodeId'], value: 'win11' },
-      { op: 'set', path: ['network', 'token'], value: 'secret' },
-      { op: 'set', path: ['network', 'execPort'], value: 39872 },
+      { op: 'set', path: ['network', 'displayName'], value: 'Win11' },
+      { op: 'set', path: ['network', 'token'], value: TOKEN },
+      { op: 'set', path: ['network', 'advertiseUrl'], value: 'http://192.0.2.20:39871' },
+      { op: 'set', path: ['network', 'bindHost'], value: '127.0.0.1' },
+      { op: 'set', path: ['network', 'port'], value: 39872 },
       {
         op: 'set',
         path: ['network', 'peers'],
-        value: [{ url: 'http://192.168.1.3:3080' }],
+        value: [{ url: 'http://192.168.1.3:39871' }],
       },
     ])
     expect(settingsOperations({}, new Set(['networkPeers']))).toEqual([{ op: 'unset', path: ['network', 'peers'] }])
     expect(settingsOperations({ networkPeers: [] })).toEqual([{ op: 'set', path: ['network', 'peers'], value: [] }])
   })
-  it('validates only edited network leaves and rejects invalid or duplicate peer URLs', () => {
+  it('validates only edited network leaves and rejects invalid values', () => {
     const values = settingsValues(undefined, undefined)
-    expect(settingsErrors({ ...values, networkEnabled: true }, new Set(['networkEnabled']))).toEqual({
-      networkToken: 'invalidNetworkToken',
-    })
+    // An enabled but empty network is the unconfigured guide state, not an error.
+    expect(settingsErrors({ ...values, networkEnabled: true }, new Set(['networkEnabled']))).toEqual({})
+    // Joining a hub requires a token once the hub URL is known.
+    expect(
+      settingsErrors(
+        { ...values, networkEnabled: true, networkHubUrl: 'http://hub.example:39871' },
+        new Set(['networkToken', 'networkHubUrl']),
+      ),
+    ).toEqual({ networkToken: 'invalidNetworkTokenMissing' })
+    expect(
+      settingsErrors({ ...values, networkEnabled: true, networkToken: 'short' }, new Set(['networkToken'])),
+    ).toEqual({ networkToken: 'invalidNetworkTokenFormat' })
+
     const invalid = {
       ...values,
       networkEnabled: true,
-      networkToken: 'secret',
+      networkToken: 'short',
       networkNodeId: 'bad id',
-      networkAdvertiseUrl: 'http://192.168.1.20:3080/path',
-      networkExecPort: '70000',
-      networkPeers: [{ url: 'http://192.168.1.3:3080' }, { url: 'http://192.168.1.3:3080/' }],
+      networkDisplayName: 'x'.repeat(129),
+      networkAdvertiseUrl: 'http://192.0.2.20:39871/path',
+      networkHubUrl: 'http://hub.example:39871/path',
+      networkBindHost: 'localhost',
+      networkPort: '70000',
+      networkPeers: [{ url: 'http://192.168.1.3:39871' }, { url: 'http://192.168.1.3:39871/' }],
     }
-    expect(
-      settingsErrors(invalid, new Set(['networkNodeId', 'networkAdvertiseUrl', 'networkExecPort', 'networkPeers'])),
-    ).toEqual({
+    const edited = new Set([
+      'networkToken',
+      'networkNodeId',
+      'networkDisplayName',
+      'networkAdvertiseUrl',
+      'networkHubUrl',
+      'networkBindHost',
+      'networkPort',
+      'networkPeers',
+    ])
+    expect(settingsErrors(invalid, edited)).toEqual({
+      networkToken: 'invalidNetworkTokenFormat',
       networkNodeId: 'invalidNetworkNodeId',
-      networkAdvertiseUrl: 'invalidNetworkUrl',
-      networkExecPort: 'invalidNetworkPort',
+      networkDisplayName: 'invalidNetworkDisplayName',
+      networkAdvertiseUrl: 'invalidNetworkAdvertiseUrl',
+      networkHubUrl: 'invalidNetworkHubUrl',
+      networkBindHost: 'invalidNetworkBindHost',
+      networkPort: 'invalidNetworkPort',
       networkPeers: 'invalidNetworkPeers',
     })
-    // Disabling or touching another module must not reject pre-existing invalid rows.
-    expect(settingsErrors(invalid, new Set(['networkEnabled']))).toEqual({})
+    // Touching another module must not reject pre-existing invalid rows.
     expect(settingsErrors(invalid, new Set(['outline']))).toEqual({})
+    // A complete enabled configuration passes validation.
+    expect(
+      settingsErrors(
+        {
+          ...invalid,
+          networkToken: TOKEN,
+          networkNodeId: 'win11',
+          networkDisplayName: 'Win11',
+          networkAdvertiseUrl: 'http://192.0.2.20:39871',
+          networkHubUrl: 'http://hub.example:39871',
+          networkBindHost: '0.0.0.0',
+          networkPort: '39871',
+          networkPeers: [{ url: 'http://192.168.1.3:39871' }],
+        },
+        edited,
+      ),
+    ).toEqual({})
     // A peer pointing at this node's own advertise URL is rejected on the client just like the Host drops it.
     const selfPeer = {
       ...values,
       networkEnabled: true,
-      networkToken: 'secret',
-      networkAdvertiseUrl: 'http://192.168.1.20:3080/',
-      networkPeers: [{ url: 'http://192.168.1.20:3080' }],
+      networkToken: TOKEN,
+      networkAdvertiseUrl: 'http://192.0.2.20:39871/',
+      networkPeers: [{ url: 'http://192.0.2.20:39871' }],
     }
     expect(settingsErrors(selfPeer, new Set(['networkPeers']))).toEqual({ networkPeers: 'invalidNetworkPeers' })
-    expect(JSON.stringify(settingsOperations({ ...values, networkToken: ' secret ' }))).toContain('"secret"')
+    expect(JSON.stringify(settingsOperations({ ...values, networkToken: ` ${TOKEN} ` }))).toContain(`"${TOKEN}"`)
   })
 })
 
@@ -1521,81 +1576,350 @@ describe('DevKit settings group disclosure in nested sub-blocks', () => {
 })
 
 describe('node network settings DOM', () => {
+  const TOKEN = '0123456789abcdef0123456789abcdef'
   const networkConfig = (
     overrides: Partial<NonNullable<ViewConfig['network']>> = {},
   ): NonNullable<ViewConfig['network']> => ({
     enabled: false,
-    nodeId: 'win11',
-    displayName: 'Win11 WSL',
+    nodeId: '',
+    displayName: '',
     token: '',
     advertiseUrl: '',
     hubUrl: '',
-    execPort: 39871,
+    bindHost: '0.0.0.0',
+    port: 39871,
     peers: [],
     ...overrides,
   })
-  it('adds a node by URL, blocks an invalid draft, and saves only edited network leaves', async () => {
+  const diagnosticsPayload = (overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: 2,
+    generatedAt: 1,
+    enabled: true,
+    nodeId: 'win11',
+    displayName: 'Win11 WSL',
+    advertiseUrl: 'http://192.0.2.20:39871',
+    notes: [],
+    listener: {
+      listening: true,
+      bindHost: '0.0.0.0',
+      port: 39871,
+      advertiseUrl: 'http://192.0.2.20:39871',
+      advertiseSource: 'manual',
+      advertiseCandidates: ['http://192.0.2.20:39871'],
+      lastError: null,
+    },
+    hub: {
+      url: null,
+      ttlMs: 30000,
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      lastError: null,
+      discoveredCount: 0,
+      snapshotExpiresAt: null,
+    },
+    peers: [],
+    relayMembers: [],
+    relayClient: {
+      connected: false,
+      hubUrl: null,
+      lastError: null,
+      lastConnectedAt: null,
+      reconnectAttempt: 0,
+    },
+    execHost: { available: false, registeredIds: [], lastError: null, retryScheduled: false },
+    ...overrides,
+  })
+  const stubDiagnostics = (payload: unknown) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).includes('/dev-kit/api/network/diagnostics') ? Response.json(payload) : Response.json({}),
+      ),
+    )
+  }
+  const role = (section: HTMLElement) => section.querySelector('[data-dev-kit-network-role]') as HTMLElement
+
+  it('guides an unconfigured node: create generates node id and token and saves only those leaves', async () => {
     const f = fixture()
     f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
-    expect(within(section).getAllByRole('checkbox')[0]).toBe(box(section, en.moduleEnabled))
-    expect(field(section, en.networkNodeId).disabled).toBe(true)
-    fireEvent.click(box(section, en.moduleEnabled))
-    expect(field(section, en.networkNodeId).disabled).toBe(false)
-    // Enabling without a token is refused before saving.
-    expect(screen.getByText(en.invalidNetworkToken)).not.toBeNull()
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('unconfigured')
+    expect(within(section).getByText(en.networkUnconfiguredTitle)).toBeTruthy()
+    expect((within(section).getByRole('button', { name: en.networkJoinAction }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+    fireEvent.click(within(section).getByRole('button', { name: en.networkCreateAction }))
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    const mutate = vi.mocked(f.form.mutate)
+    const [ops, revision] = mutate.mock.calls[0] as unknown as [
+      readonly { op: string; path: string[]; value: unknown }[],
+      number,
+    ]
+    expect(revision).toBe(7)
+    expect(ops.map((op) => op.path.join('.'))).toEqual([
+      'network.enabled',
+      'network.nodeId',
+      'network.token',
+      'network.hubUrl',
+    ])
+    expect(ops[0]!.value).toBe(true)
+    expect(ops[1]!.value).toMatch(/^[A-Za-z0-9_.:@-]+-[0-9a-f]{4}$/)
+    expect(ops[2]!.value).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(ops[3]!.value).toBe('')
+  })
+
+  it('joins with a validated invite code and reports invalid invite or token', async () => {
+    const f = fixture()
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    const input = section.querySelector('[data-dev-kit-network-invite-input]') as HTMLInputElement
+    const submit = within(section).getByRole('button', { name: en.networkJoinAction }) as HTMLButtonElement
+
+    fireEvent.change(input, { target: { value: 'http://hub.example:39871' } })
+    fireEvent.click(submit)
+    expect(await within(section).findByText(en.networkInviteInvalid)).toBeTruthy()
+    expect(f.form.mutate).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: 'dsh-net://hub.example:39871#short' } })
+    fireEvent.click(submit)
+    expect(await within(section).findByText(en.networkInviteTokenInvalid)).toBeTruthy()
+    expect(f.form.mutate).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: `dsh-net://hub.example#${TOKEN}` } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    const mutate = vi.mocked(f.form.mutate)
+    const [ops] = mutate.mock.calls[0] as unknown as [readonly { path: string[]; value: unknown }[]]
+    const byPath = Object.fromEntries(ops.map((op) => [op.path.join('.'), op.value]))
+    expect(byPath).toMatchObject({
+      'network.enabled': true,
+      'network.token': TOKEN,
+      'network.hubUrl': 'http://hub.example:39871',
+    })
+    expect(String(byPath['network.nodeId'])).toMatch(/^[A-Za-z0-9_.:@-]+-[0-9a-f]{4}$/)
+  })
+
+  it('shows the Hub role with invite code, advertise status, member presence and copy action', async () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const now = Date.now()
+    stubDiagnostics(
+      diagnosticsPayload({
+        relayMembers: [
+          {
+            nodeId: 'mac',
+            displayName: 'MacBook',
+            advertiseUrl: 'http://192.0.2.21:39871',
+            lastSeen: now,
+            relayPort: 40001,
+          },
+          {
+            nodeId: 'old',
+            displayName: 'Old Node',
+            advertiseUrl: 'http://192.0.2.22:39871',
+            lastSeen: now - 30_000,
+            relayPort: 40002,
+          },
+        ],
+      }),
+    )
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({ enabled: true, nodeId: 'win11', displayName: 'Win11 WSL', token: TOKEN }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('hub')
+    const invite = section.querySelector('[data-dev-kit-network-invite]') as HTMLInputElement
+    await waitFor(() => expect(invite.value).toBe(`dsh-net://192.0.2.20#${TOKEN}`))
+    expect(section.textContent).toContain('Effective advertise URL: http://192.0.2.20:39871')
+    expect(section.textContent).toContain('Advertise source: manual override')
+    await waitFor(() => expect(section.querySelector('[data-dev-kit-network-member="mac"]')).not.toBeNull())
+    expect(
+      section.querySelector('[data-dev-kit-network-member="mac"] [data-online]')?.getAttribute('data-online'),
+    ).toBe('true')
+    expect(
+      section.querySelector('[data-dev-kit-network-member="old"] [data-online]')?.getAttribute('data-online'),
+    ).toBe('false')
+    fireEvent.click(section.querySelector('[data-dev-kit-network-copy-invite]')!)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`dsh-net://192.0.2.20#${TOKEN}`))
+    await within(section).findByText(en.networkInviteCopied)
+
+    // The Hub view hides the peer/Hub-URL fields until advanced settings are opened.
+    expect(section.querySelector('#dev-kit-networkHubUrl')).toBeNull()
+    expect(section.querySelector('[data-dev-kit-network-peers]')).toBeNull()
+    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
+    expect(field(section, en.networkHubUrl).value).toBe('')
+    expect(section.querySelector('[data-dev-kit-network-peers]')).not.toBeNull()
+  })
+
+  it('warns about loopback advertise and listener errors from diagnostics', async () => {
+    stubDiagnostics(
+      diagnosticsPayload({
+        listener: {
+          listening: false,
+          bindHost: '127.0.0.1',
+          port: 39871,
+          advertiseUrl: 'http://127.0.0.1:39871',
+          advertiseSource: 'loopback',
+          advertiseCandidates: ['http://127.0.0.1:39871'],
+          lastError: 'listen EADDRINUSE',
+        },
+      }),
+    )
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({ enabled: true, nodeId: 'win11', token: TOKEN }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    await within(section).findByText(en.networkAdvertiseLoopbackWarning)
+    expect(section.textContent).toContain('Listener error: listen EADDRINUSE')
+    expect(section.textContent).toContain('Advertise source: loopback')
+  })
+
+  it('shows the Node role, relay state and error, and leaves the network without clearing enabled', async () => {
+    stubDiagnostics(
+      diagnosticsPayload({
+        relayClient: {
+          connected: false,
+          hubUrl: 'http://hub.example:39871',
+          lastError: 'hub-incompatible:protocol-mismatch',
+          lastConnectedAt: null,
+          reconnectAttempt: 2,
+        },
+      }),
+    )
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({
+          enabled: true,
+          nodeId: 'win11',
+          token: TOKEN,
+          hubUrl: 'http://hub.example:39871',
+        }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('node')
+    expect(section.textContent).toContain('Hub: http://hub.example:39871')
+    await waitFor(() =>
+      expect(section.querySelector('[data-dev-kit-network-relay-status]')?.getAttribute('data-status')).toBe(
+        'networkRelayStatusIncompatible',
+      ),
+    )
+    expect(section.textContent).toContain(
+      'Hub version is incompatible: protocol-mismatch. Align or upgrade both nodes.',
+    )
+    expect(section.querySelector('[data-dev-kit-network-peers]')).toBeNull()
+    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
+    expect(field(section, en.networkHubUrl).value).toBe('http://hub.example:39871')
+    expect(section.querySelector('[data-dev-kit-network-peers]')).not.toBeNull()
+    fireEvent.click(section.querySelector('[data-dev-kit-network-leave]')!)
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    expect(f.form.mutate).toHaveBeenCalledWith(
+      [
+        { op: 'set', path: ['network', 'enabled'], value: true },
+        { op: 'set', path: ['network', 'token'], value: '' },
+        { op: 'set', path: ['network', 'hubUrl'], value: '' },
+      ],
+      7,
+    )
+  })
+
+  it('shows a warning when a Hub URL is set without a token', () => {
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({ enabled: true, nodeId: 'win11', hubUrl: 'http://hub.example:39871' }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('incomplete')
+    expect(within(section).getByText(en.networkTokenMissingWarning)).toBeTruthy()
+  })
+
+  it('opens advanced settings, validates edited leaves, adds a peer and saves only edited values', async () => {
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: networkConfig({
+          enabled: true,
+          nodeId: 'win11',
+          displayName: 'Win11 WSL',
+          token: TOKEN,
+          advertiseUrl: 'http://192.0.2.20:39871',
+        }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(section.querySelector('[data-dev-kit-network-advanced-toggle]')).not.toBeNull()
+    expect(section.querySelector('#dev-kit-networkBindHost')).toBeNull()
+    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
+    expect(field(section, en.networkBindHost).value).toBe('0.0.0.0')
+    expect(field(section, en.networkPort).value).toBe('39871')
+
+    fireEvent.change(field(section, en.networkPort), { target: { value: '70000' } })
+    expect(within(section).getByText(en.invalidNetworkPort)).toBeTruthy()
     expect(save().disabled).toBe(true)
-    fireEvent.change(field(section, en.networkToken), { target: { value: ' secret ' } })
-    fireEvent.change(field(section, en.networkExecPort), { target: { value: '39872' } })
+    fireEvent.change(field(section, en.networkPort), { target: { value: '39872' } })
+    fireEvent.change(field(section, en.networkBindHost), { target: { value: '127.0.0.1' } })
+    fireEvent.change(field(section, en.networkAdvertiseUrl), { target: { value: 'http://192.0.2.21:39872' } })
 
     fireEvent.click(within(section).getByRole('button', { name: en.networkPeerAdd }))
     const peer = section.querySelector('[data-dev-kit-network-peer="0"]') as HTMLElement
     expect(peer.getAttribute('data-invalid')).toBe('true')
     expect(save().disabled).toBe(true)
     fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` }), {
-      target: { value: ' http://192.168.1.3:3080 ' },
+      target: { value: ' http://192.168.1.3:39872/ ' },
     })
     expect(peer.getAttribute('data-invalid')).toBeNull()
     expect(save().disabled).toBe(false)
     fireEvent.click(save())
-    await waitFor(() =>
-      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
-        [
-          { op: 'set', path: ['network', 'enabled'], value: true },
-          { op: 'set', path: ['network', 'token'], value: 'secret' },
-          { op: 'set', path: ['network', 'execPort'], value: 39872 },
-          {
-            op: 'set',
-            path: ['network', 'peers'],
-            value: [{ url: 'http://192.168.1.3:3080' }],
-          },
-        ],
-        7,
-      ),
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
+      [
+        { op: 'set', path: ['network', 'advertiseUrl'], value: 'http://192.0.2.21:39872' },
+        { op: 'set', path: ['network', 'bindHost'], value: '127.0.0.1' },
+        { op: 'set', path: ['network', 'port'], value: 39872 },
+        { op: 'set', path: ['network', 'peers'], value: [{ url: 'http://192.168.1.3:39872' }] },
+      ],
+      7,
     )
   })
-  it('removes rows and resets overridden arrays to inherited config', async () => {
+
+  it('removes a peer row and saves the updated list', async () => {
     const f = fixture()
     f.replace({
-      user: {
-        network: {
-          peers: [{ url: 'http://192.168.1.3:3080' }],
-        },
-      },
-      base: { network: networkConfig({ peers: [] }) },
       value: {
         ...f.form.getSnapshot().value!,
         network: networkConfig({
           enabled: true,
-          token: 'secret',
-          peers: [{ url: 'http://192.168.1.3:3080' }],
+          nodeId: 'win11',
+          token: TOKEN,
+          peers: [{ url: 'http://192.168.1.3:39871' }],
         }),
       },
     })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
-    fireEvent.click(within(section).getAllByRole('button', { name: en.networkPeerRemove })[0]!)
+    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
+    fireEvent.click(section.querySelector('[data-dev-kit-network-remove-peer="0"]')!)
     expect(section.querySelector('[data-dev-kit-network-peer="0"]')).toBeNull()
     fireEvent.click(save())
     await waitFor(() =>

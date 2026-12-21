@@ -8,18 +8,27 @@ export const NETWORK_RPC_ROUTE = '/dev-kit/api/network/rpc'
 export const NETWORK_FORK_ROUTE = '/dev-kit/api/network/fork'
 export const NETWORK_DIAGNOSTICS_ROUTE = '/dev-kit/api/network/diagnostics'
 export const NETWORK_EVENTS_ROUTE = '/dev-kit/api/network/events'
+export const NETWORK_EXEC_ROUTE = '/dev-kit/api/network/exec'
+export const NETWORK_RELAY_CONTROL_ROUTE = '/dev-kit/api/network/relay/control'
+export const NETWORK_RELAY_DATA_ROUTE = '/dev-kit/api/network/relay/data'
+
+export const DEFAULT_NETWORK_PORT = 39871
+export const DEFAULT_BIND_HOST = '0.0.0.0'
+
 /**
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 1
-export const DEFAULT_EXEC_PORT = 39871
+export const NETWORK_SCHEMA_VERSION = 2
+export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
+
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible. Any protocol change
  * bumps this number instead of keeping compatibility branches.
  */
-export const NETWORK_PROTOCOL_VERSION = 2
+export const NETWORK_PROTOCOL_VERSION = 3
+
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'health',
@@ -27,8 +36,9 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'rpc.ping',
   'tools.catalog',
   'fork.import',
-  'diagnostics',
-  'events',
+  'exec.upgrade',
+  'relay.control',
+  'relay.data',
 ])
 
 /** Complete handshake carried by health, directory and node views. */
@@ -46,28 +56,32 @@ export interface NetworkPeerConfig {
 /** Public configuration row; the Host normalizes it before use. */
 export interface NetworkConfig {
   enabled: boolean
-  /** Stable identity of this DSH node, declared by this node itself. */
+  /** Stable identity of this DSH node; empty means not yet configured (runtime fallback is service-scoped). */
   nodeId: string
   displayName: string
-  /** Shared LAN secret; empty disables peer-authenticated endpoints. */
+  /** Shared network secret; empty means unconfigured and disables the peer listener. */
   token: string
-  /** Base URL peers use to reach this node, for example http://192.168.1.20:3080. */
+  /** Manual public origin override; empty means derived from bindHost / egress route / interfaces. */
   advertiseUrl: string
-  /** Optional coordinator node URL. Ordinary nodes remain directly callable. */
+  /** Hub origin for a member node; empty for a Hub or manually connected node. */
   hubUrl: string
-  /** LAN port serving the authenticated execution-host channel on this node. */
-  execPort?: number
+  /** Bind host: 0.0.0.0 or an IPv4 literal. */
+  bindHost: string
+  /** Single peer listener port (HTTP API, exec upgrade and relay). */
+  port: number
+  /** Manual direct peers; empty for ordinary Hub/Node flows. */
   peers: NetworkPeerConfig[]
 }
 
 export const DEFAULT_NETWORK_CONFIG: NetworkConfig = Object.freeze({
   enabled: false,
-  nodeId: 'local',
+  nodeId: '',
   displayName: '',
   token: '',
   advertiseUrl: '',
   hubUrl: '',
-  execPort: DEFAULT_EXEC_PORT,
+  bindHost: DEFAULT_BIND_HOST,
+  port: DEFAULT_NETWORK_PORT,
   peers: [],
 })
 
@@ -82,6 +96,8 @@ export interface NetworkSessionState {
 
 export type NetworkNodeStatus = 'self' | 'online' | 'offline' | 'unconfigured'
 
+export type NetworkNodeTransport = 'local' | 'direct' | 'relay'
+
 /** Node row consumed by the selector and by the model context. */
 export interface NetworkNodeView {
   id: string
@@ -89,6 +105,7 @@ export interface NetworkNodeView {
   url: string | null
   local: boolean
   status: NetworkNodeStatus
+  transport: NetworkNodeTransport
   /** Resolved target workspace path for this Session, only when both nodes share the same workspace sharedId. */
   workspace?: string | null
   /** Logical shared workspace id when this node has a matching shared workspace for the Session. */
@@ -104,7 +121,7 @@ export interface NetworkNodeView {
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
 export interface NetworkSessionView {
-  schemaVersion: 1
+  schemaVersion: 2
   enabled: boolean
   sessionId: string
   mode: NetworkMode
@@ -155,6 +172,12 @@ export interface NetworkStateResponse extends NetworkSessionView {
 export type NetworkNote =
   | 'disabled'
   | 'token-missing'
+  | 'token-invalid'
+  | 'node-id-invalid'
+  | 'bind-host-invalid'
+  | 'port-invalid'
+  | 'advertise-invalid'
+  | 'hub-invalid'
   | 'peer-invalid'
   | 'node-unknown'
   | 'node-offline'
@@ -174,7 +197,7 @@ export interface ToolAttribution {
 
 /** Optional hub directory: the hub itself plus the peer URLs it knows. Identity is still self-reported by each node. */
 export interface NetworkDirectory extends NetworkHandshake {
-  schemaVersion: 1
+  schemaVersion: 2
   nodeId: string
   displayName: string
   advertiseUrl: string
@@ -195,7 +218,7 @@ export function forkImportKey(payload: Pick<ForkImportPayload, 'sourceNode' | 's
 
 /** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
 export interface NetworkHealth extends NetworkHandshake {
-  schemaVersion: 1
+  schemaVersion: 2
   ok: true
   nodeId: string
   displayName: string
@@ -227,7 +250,7 @@ export interface NetworkRpcResponse {
  * same fork request returns the Session created by the first successful import.
  */
 export interface ForkImportPayload {
-  schemaVersion: 1
+  schemaVersion: 2
   atSeq: number
   inheritedEventCount: number
   sourceNode: string
@@ -290,10 +313,14 @@ export interface WorkspaceSharesResponse {
   sharedIdOptions: WorkspaceSharedIdOption[]
 }
 
+export type AdvertiseSource = 'manual' | 'bind' | 'hub-route' | 'default-route' | 'interface' | 'loopback'
+
 /** Owner-facing diagnostics for recent probe errors, hub directory freshness and native exec-host state. */
 export interface NetworkPeerDiagnostics {
+  key: string
   url: string
-  source: 'config' | 'hub'
+  source: 'config' | 'hub' | 'relay'
+  transport: 'direct' | 'relay'
   nodeId: string | null
   name: string | null
   status: NetworkNodeStatus
@@ -328,8 +355,34 @@ export interface NetworkExecHostDiagnostics {
   retryScheduled: boolean
 }
 
+export interface NetworkListenerDiagnostics {
+  listening: boolean
+  bindHost: string
+  port: number
+  advertiseUrl: string
+  advertiseSource: AdvertiseSource
+  advertiseCandidates: string[]
+  lastError: string | null
+}
+
+export interface NetworkRelayMemberDiagnostics {
+  nodeId: string
+  displayName: string
+  advertiseUrl: string
+  lastSeen: number
+  relayPort: number
+}
+
+export interface NetworkRelayClientDiagnostics {
+  connected: boolean
+  hubUrl: string | null
+  lastError: string | null
+  lastConnectedAt: number | null
+  reconnectAttempt: number
+}
+
 export interface NetworkDiagnostics {
-  schemaVersion: 1
+  schemaVersion: 2
   generatedAt: number
   enabled: boolean
   nodeId: string
@@ -338,5 +391,47 @@ export interface NetworkDiagnostics {
   notes: NetworkNote[]
   peers: NetworkPeerDiagnostics[]
   hub: NetworkHubDiagnostics
+  listener: NetworkListenerDiagnostics
+  relayMembers: NetworkRelayMemberDiagnostics[]
+  relayClient: NetworkRelayClientDiagnostics
   execHost?: NetworkExecHostDiagnostics
 }
+
+/** Relay control-plane messages (JSON over the WebSocket control channel). */
+export interface NetworkRelayHello {
+  type: 'hello'
+  nodeId: string
+  displayName: string
+  advertiseUrl: string
+  port: number
+  workspaces: NetworkSharedWorkspace[]
+  protocolVersion: number
+  pluginVersion: string
+  capabilities: string[]
+}
+
+export interface NetworkRelayWelcome extends NetworkHandshake {
+  type: 'welcome'
+  hubNodeId: string
+  hubDisplayName: string
+}
+
+export interface NetworkRelayHeartbeat {
+  type: 'heartbeat'
+  advertiseUrl: string
+  workspaces: NetworkSharedWorkspace[]
+  at: number
+}
+
+export interface NetworkRelayOpen {
+  type: 'open'
+  id: string
+}
+
+export interface NetworkRelayError {
+  type: 'error'
+  code: string
+}
+
+export type NetworkRelayClientMessage = NetworkRelayHello | NetworkRelayHeartbeat
+export type NetworkRelayHubMessage = NetworkRelayWelcome | NetworkRelayOpen | NetworkRelayError

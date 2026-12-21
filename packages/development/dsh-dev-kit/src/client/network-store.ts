@@ -10,18 +10,30 @@
 import * as React from 'react'
 import { hostUrl } from './directory-store.ts'
 import {
+  networkDiagnosticsUrl,
   networkEventsUrl,
   networkForkUrl,
   networkStateUrl,
   parseForkResult,
+  parseNetworkDiagnostics,
   parseNetworkState,
 } from './network-model.ts'
-import type { ForkResult, NetworkStateResponse } from '../network/types.js'
+import type { ForkResult, NetworkDiagnostics, NetworkStateResponse } from '../network/types.js'
 
 export const NETWORK_POLL_MS = 4000
 /** Slower cadence while the Host reports the peer network as disabled. */
 export const NETWORK_DISABLED_POLL_MS = 15000
+/** Owner diagnostics cadence while the settings page is visible and the network enabled. */
+export const NETWORK_DIAGNOSTICS_POLL_MS = 3000
 const MAX_SEATS = 32
+
+export type NetworkDiagnosticsStatus = 'idle' | 'loading' | 'ready' | 'failed'
+
+export interface NetworkDiagnosticsSnapshot {
+  status: NetworkDiagnosticsStatus
+  diagnostics?: NetworkDiagnostics | undefined
+  error?: string | undefined
+}
 
 export type NetworkSnapshotStatus = 'loading' | 'ready' | 'hidden' | 'failed'
 
@@ -54,6 +66,10 @@ export interface NetworkStore {
     payload: { mode: 'auto' } | { mode: 'fixed'; activeNode: string },
   ): Promise<NetworkSelectionResult>
   fork(sessionId: string, targetNode: string): Promise<NetworkForkOutcome>
+  getDiagnosticsSnapshot(): NetworkDiagnosticsSnapshot
+  subscribeDiagnostics(listener: () => void): () => void
+  retainDiagnostics(pollEnabled: boolean): { dispose(): void }
+  refreshDiagnostics(): void
   dispose(): void
   size(): number
 }
@@ -71,6 +87,7 @@ export interface NetworkStoreOptions {
   createEventSource?: ((url: string) => NetworkEventSource | undefined) | undefined
   pollMs?: number
   disabledPollMs?: number
+  diagnosticsPollMs?: number
   setTimeout?: typeof setTimeout
   clearTimeout?: typeof clearTimeout
   now?: () => number
@@ -91,6 +108,18 @@ interface Entry {
 }
 
 const EMPTY: NetworkSessionSnapshot = Object.freeze({ status: 'loading' })
+const EMPTY_DIAGNOSTICS: NetworkDiagnosticsSnapshot = Object.freeze({ status: 'idle' })
+
+interface DiagnosticsState {
+  users: number
+  pollers: number
+  listeners: Set<() => void>
+  value: NetworkDiagnosticsSnapshot
+  generation: number
+  timer?: ReturnType<typeof setTimeout> | undefined
+  request?: AbortController | undefined
+  pending: boolean
+}
 
 export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
   const entries = new Map<string, Entry>()
@@ -266,8 +295,104 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
       if (active(entry)) activate(entry)
       else if (!pageVisible()) stop(entry)
     }
+    if (!pageVisible()) stopDiag()
+    else activateDiag()
   }
   doc?.addEventListener('visibilitychange', visibility)
+
+  const diagPollMs = options.diagnosticsPollMs ?? NETWORK_DIAGNOSTICS_POLL_MS
+  const diag: DiagnosticsState = {
+    users: 0,
+    pollers: 0,
+    listeners: new Set(),
+    value: EMPTY_DIAGNOSTICS,
+    generation: 0,
+    pending: false,
+  }
+  const diagActive = (): boolean => !disposed && diag.users > 0 && diag.pollers > 0 && pageVisible()
+
+  const publishDiag = (value: NetworkDiagnosticsSnapshot): void => {
+    if (
+      diag.value.status === value.status &&
+      diag.value.diagnostics === value.diagnostics &&
+      diag.value.error === value.error
+    )
+      return
+    diag.value = value
+    for (const listener of diag.listeners) listener()
+  }
+
+  const stopDiag = (): void => {
+    diag.generation += 1
+    if (diag.timer !== undefined) clear(diag.timer)
+    diag.timer = undefined
+    diag.request?.abort()
+    diag.request = undefined
+    diag.pending = false
+  }
+
+  const scheduleDiag = (): void => {
+    if (!diagActive() || diag.pollers === 0 || diag.request !== undefined || diag.timer !== undefined) return
+    diag.timer = timer(() => {
+      diag.timer = undefined
+      void pollDiag()
+    }, diagPollMs)
+  }
+
+  const pollDiag = async (explicit = false): Promise<void> => {
+    if (!diagActive()) return
+    if (diag.request !== undefined) {
+      if (explicit) diag.pending = true
+      return
+    }
+    if (diag.timer !== undefined) clear(diag.timer)
+    diag.timer = undefined
+    const generation = diag.generation
+    if (diag.value.status === 'idle') publishDiag({ status: 'loading' })
+    const controller = new AbortController()
+    diag.request = controller
+    let errorCode = 'unavailable'
+    try {
+      const response = await options.fetch(networkDiagnosticsUrl(), {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!diagActive() || generation !== diag.generation) return
+      if (!response.ok) {
+        errorCode = response.status === 404 ? 'unavailable' : `HTTP ${response.status}`
+        throw new Error(errorCode)
+      }
+      const parsed = parseNetworkDiagnostics(await response.json())
+      if (!parsed) {
+        errorCode = 'invalid-response'
+        throw new Error(errorCode)
+      }
+      if (!diagActive() || generation !== diag.generation) return
+      publishDiag({ status: 'ready', diagnostics: parsed })
+    } catch {
+      if (!diagActive() || generation !== diag.generation || controller.signal.aborted) return
+      publishDiag({
+        status: 'failed',
+        ...(diag.value.diagnostics === undefined ? {} : { diagnostics: diag.value.diagnostics }),
+        error: errorCode,
+      })
+    } finally {
+      if (diag.request === controller) diag.request = undefined
+      if (diagActive() && generation === diag.generation) {
+        if (diag.pending) {
+          diag.pending = false
+          void pollDiag()
+        } else scheduleDiag()
+      }
+    }
+  }
+
+  const activateDiag = (): void => {
+    if (!diagActive()) return
+    if (diag.request === undefined) void pollDiag()
+  }
 
   const store: NetworkStore = {
     getSnapshot: (sessionId) => entries.get(sessionId)?.value ?? EMPTY,
@@ -343,15 +468,47 @@ export function createNetworkStore(options: NetworkStoreOptions): NetworkStore {
         return { ok: false, error: 'unavailable' }
       }
     },
+    getDiagnosticsSnapshot: () => diag.value,
+    subscribeDiagnostics(listener) {
+      diag.listeners.add(listener)
+      return () => {
+        diag.listeners.delete(listener)
+      }
+    },
+    retainDiagnostics(pollEnabled) {
+      diag.users += 1
+      if (pollEnabled) diag.pollers += 1
+      let released = false
+      if (pollEnabled) {
+        if (diag.pollers === 1 && pageVisible()) void pollDiag()
+        else scheduleDiag()
+      }
+      return {
+        dispose() {
+          if (released) return
+          released = true
+          diag.users -= 1
+          if (pollEnabled && diag.pollers > 0) diag.pollers -= 1
+          if (diag.users === 0 || diag.pollers === 0) stopDiag()
+          else scheduleDiag()
+        },
+      }
+    },
+    refreshDiagnostics() {
+      if (!diagActive()) return
+      void pollDiag(true)
+    },
     dispose() {
       if (disposed) return
       disposed = true
       doc?.removeEventListener('visibilitychange', visibility)
+      stopDiag()
       for (const entry of entries.values()) {
         stop(entry)
         entry.listeners.clear()
       }
       entries.clear()
+      diag.listeners.clear()
     },
     size: () => entries.size,
   }
@@ -375,6 +532,19 @@ export function useNetworkSession(store: NetworkStore, sessionId: string): Netwo
     const retained = store.retain(sessionId)
     return () => retained.dispose()
   }, [store, sessionId])
+  return snapshot
+}
+
+/** Subscribe to shared owner diagnostics; retain the lease while `poll` is true for 3s polling. */
+export function useNetworkDiagnostics(store: NetworkStore, poll: boolean): NetworkDiagnosticsSnapshot {
+  const snapshot = React.useSyncExternalStore(
+    React.useCallback((listener) => store.subscribeDiagnostics(listener), [store]),
+    React.useCallback(() => store.getDiagnosticsSnapshot(), [store]),
+  )
+  React.useEffect(() => {
+    const retained = store.retainDiagnostics(poll)
+    return () => retained.dispose()
+  }, [store, poll])
   return snapshot
 }
 

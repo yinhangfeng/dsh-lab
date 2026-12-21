@@ -1,3 +1,4 @@
+import { createServer } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -8,15 +9,28 @@ import {
 } from '../../src/network/index.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
-  NETWORK_DIRECTORY_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
-  NETWORK_HEALTH_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
-  NETWORK_RPC_ROUTE,
   NETWORK_STATE_ROUTE,
   type NetworkConfig,
 } from '../../src/network/types.js'
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        server.close(() => reject(new Error('no port')))
+        return
+      }
+      const port = address.port
+      server.close(() => resolve(port))
+    })
+  })
+}
 
 function fakeContext(options: { openDelayMs?: number; stored?: Record<string, Record<string, unknown>> } = {}) {
   const routes = new Map<string, { handler: (request: unknown, response: unknown) => Promise<void> }>()
@@ -123,9 +137,11 @@ const enabled: NetworkConfig = {
   enabled: true,
   nodeId: 'win11',
   displayName: 'Win11 WSL',
-  token: 'secret',
+  token: '0123456789abcdef0123456789abcdef',
   advertiseUrl: '',
   hubUrl: '',
+  bindHost: '127.0.0.1',
+  port: 39871,
   peers: [],
 }
 
@@ -146,7 +162,8 @@ describe('integrateNetwork', () => {
   })
 
   it('mounts on enable, withdraws and closes on disable, and reopens on enable', async () => {
-    let current: NetworkConfig = enabled
+    const port = await freePort()
+    let current: NetworkConfig = { ...enabled, port }
     const fake = fakeContext()
     const dispose = await integrateNetwork(fake.ctx, {
       readConfig: () => current,
@@ -157,11 +174,8 @@ describe('integrateNetwork', () => {
     expect([...fake.routes.keys()].sort()).toEqual(
       [
         NETWORK_DIAGNOSTICS_ROUTE,
-        NETWORK_DIRECTORY_ROUTE,
         NETWORK_EVENTS_ROUTE,
         NETWORK_FORK_ROUTE,
-        NETWORK_HEALTH_ROUTE,
-        NETWORK_RPC_ROUTE,
         NETWORK_STATE_ROUTE,
         NETWORK_WORKSPACES_ROUTE,
       ].sort(),
@@ -178,9 +192,9 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(false)
     expect(fake.closes()).toBe(1)
 
-    current = enabled
+    current = { ...enabled, port }
     fake.emit('loader/volatile-update', [['network', 'peers']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(8))
+    await vi.waitFor(() => expect(fake.routes.size).toBe(5))
     expect(fake.opens()).toBe(3)
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
@@ -208,6 +222,7 @@ describe('integrateNetwork', () => {
   })
 
   it('quarantines a corrupted store on mount and logs a warning instead of failing to mount', async () => {
+    const port = await freePort()
     const fake = fakeContext({
       stored: {
         dev_kit_network: {
@@ -216,11 +231,11 @@ describe('integrateNetwork', () => {
       },
     })
     const dispose = await integrateNetwork(fake.ctx, {
-      readConfig: () => enabled,
+      readConfig: () => ({ ...enabled, port }),
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.routes.size).toBe(8)
+    expect(fake.routes.size).toBe(5)
     expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
     await dispose()
   })

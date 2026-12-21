@@ -1,4 +1,4 @@
-import { NETWORK_SCHEMA_VERSION } from '../../network/types.js'
+import { WORKSPACE_SHARES_SCHEMA_VERSION } from '../../network/types.js'
 import { hostUrl } from '../directory-store.ts'
 import { invalidateNetworkState } from '../network-store.ts'
 
@@ -48,7 +48,7 @@ function record(value: unknown): value is Record<string, unknown> {
 export function parseWorkspaceShares(value: unknown): WorkspaceSharesSnapshot | undefined {
   if (
     !record(value) ||
-    value.schemaVersion !== NETWORK_SCHEMA_VERSION ||
+    value.schemaVersion !== WORKSPACE_SHARES_SCHEMA_VERSION ||
     typeof value.networkEnabled !== 'boolean' ||
     !Array.isArray(value.sharedIdOptions)
   )

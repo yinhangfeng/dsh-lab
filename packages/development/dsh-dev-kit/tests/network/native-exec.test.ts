@@ -1,25 +1,44 @@
-import { createServer, connect as netConnect } from 'node:net'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
+import type { Writable } from 'node:stream'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostHandle } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import {
   createNetworkHostRegistry,
-  ExecBridgeServer,
   NetworkExecBridge,
+  openExecChannel,
+  resolveDshPackage,
   type NativeExecTransport,
 } from '../../src/network/native-exec.js'
 import { NetworkService } from '../../src/network/service.js'
-import type { NetworkConfig } from '../../src/network/types.js'
+import { NETWORK_EXEC_ROUTE, type NetworkConfig } from '../../src/network/types.js'
+
+const TOKEN = '0123456789abcdef0123456789abcdef'
+const CAPS = [
+  'health',
+  'directory',
+  'rpc.ping',
+  'tools.catalog',
+  'fork.import',
+  'exec.upgrade',
+  'relay.control',
+  'relay.data',
+]
 
 const baseConfig: NetworkConfig = {
   enabled: true,
   nodeId: 'win11',
   displayName: 'Win11',
-  token: 'secret',
+  token: TOKEN,
   advertiseUrl: '',
   hubUrl: '',
-  execPort: 39871,
+  bindHost: '127.0.0.1',
+  port: 39871,
   peers: [{ url: 'http://192.168.1.3:3080' }],
 }
 
@@ -41,7 +60,7 @@ afterEach(async () => {
 })
 
 async function freePort(): Promise<number> {
-  const probe = createServer()
+  const probe = createNetServer()
   await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
   const address = probe.address()
   const port = typeof address === 'object' && address !== null ? address.port : 0
@@ -61,6 +80,22 @@ function tool(host: ToolDefinition['host']): ToolDefinition {
     },
     execute: async () => ({}),
   } as unknown as ToolDefinition
+}
+
+function healthResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      schemaVersion: 2,
+      ok: true,
+      nodeId: 'mac',
+      displayName: 'MacBook',
+      workspaces: [],
+      protocolVersion: 3,
+      pluginVersion: '0.4.3',
+      capabilities: CAPS,
+    }),
+    { status: 200 },
+  )
 }
 
 describe('network execution host registry', () => {
@@ -114,41 +149,21 @@ describe('network execution host registry', () => {
 })
 
 describe('authenticated exec host bridge', () => {
-  it('rejects a wrong shared token and echoes through an authenticated channel', async () => {
+  it('upgrades over HTTP, rejects bad auth/upgrade, preserves head output and unregisters offline peers', async () => {
     const port = await freePort()
+    const origin = `http://127.0.0.1:${port}`
     const config = {
       ...baseConfig,
-      execPort: port,
-      peers: [{ url: 'http://127.0.0.1:3080' }],
+      port,
+      advertiseUrl: 'http://192.0.2.20:39871',
+      peers: [{ url: origin }],
     }
     let online = true
     const service = new NetworkService({} as Context, {
       readConfig: () => config,
       store: dummyStore as never,
       fetch: (async () =>
-        online
-          ? new Response(
-              JSON.stringify({
-                schemaVersion: 1,
-                ok: true,
-                nodeId: 'mac',
-                displayName: 'MacBook',
-                workspaces: [],
-                protocolVersion: 2,
-                pluginVersion: '0.4.3',
-                capabilities: [
-                  'health',
-                  'directory',
-                  'rpc.ping',
-                  'tools.catalog',
-                  'fork.import',
-                  'diagnostics',
-                  'events',
-                ],
-              }),
-              { status: 200 },
-            )
-          : new Response('down', { status: 503 })) as typeof globalThis.fetch,
+        online ? healthResponse() : new Response('down', { status: 503 })) as typeof globalThis.fetch,
     })
     await service.refreshHealth()
     const transports = new Map<string, NativeExecTransport>()
@@ -170,7 +185,7 @@ describe('authenticated exec host bridge', () => {
       loadRegistry: async () => fakeRegistry,
       resolveDaemon: () => ({
         command: process.execPath,
-        args: ['-e', 'process.stdin.pipe(process.stdout)'],
+        args: ['-e', "process.stdout.write('ready-banner\\n'); process.stdin.pipe(process.stdout)"],
       }),
       setHosts: () => () => undefined,
       log: () => undefined,
@@ -179,73 +194,66 @@ describe('authenticated exec host bridge', () => {
     await bridge.sync()
     expect(registrations).toEqual(['mac'])
 
-    const raw = netConnect({ host: '127.0.0.1', port })
-    await new Promise<void>((resolve, reject) => {
-      raw.once('connect', () => resolve())
-      raw.once('error', reject)
+    const server: Server = createServer((_request, response) => {
+      response.writeHead(426)
+      response.end()
     })
-    raw.write(`${JSON.stringify({ magic: 'dev-kit-exec-host/1', token: 'wrong' })}\n`)
-    const denial = await new Promise<string>((resolve) => raw.once('data', (chunk) => resolve(chunk.toString('utf8'))))
-    expect(JSON.parse(denial)).toMatchObject({ ok: false, error: 'unauthorized' })
-    raw.destroy()
+    server.on('upgrade', (request, socket, head) => bridge.handleUpgrade(request, socket, head))
+    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
 
-    const channel = await transports.get('mac')!.open({ signal: new AbortController().signal, killGraceMs: 1000 })
-    const echoed = new Promise<string>((resolve) => {
-      channel.input.once('data', (chunk) => resolve(chunk.toString('utf8')))
+    const plain = await fetch(`${origin}${NETWORK_EXEC_ROUTE}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
     })
-    channel.output.write('hello-exec-host\n')
-    expect(await echoed).toBe('hello-exec-host\n')
-    channel.close()
+    expect(plain.status).toBe(426)
+
+    await expect(
+      openExecChannel(origin, 'ffffffffffffffffffffffffffffffff', new AbortController().signal),
+    ).rejects.toThrow()
+
+    const aborter = new AbortController()
+    const channel = await transports.get('mac')!.open({ signal: aborter.signal, killGraceMs: 1000 })
+    cleanups.push(() => channel.close())
+    let output = ''
+    const waitFor = (needle: string): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`timed out waiting for ${needle}: ${output}`)), 5000)
+        const onData = (chunk: Buffer | string): void => {
+          output += chunk.toString()
+          if (output.includes(needle)) {
+            clearTimeout(timer)
+            channel.output.off('data', onData)
+            resolve()
+          }
+        }
+        channel.output.on('data', onData)
+        onData('')
+      })
+    await waitFor('ready-banner')
+    const echo = waitFor('hello-exec-host')
+    channel.output.write('')
+    ;(channel.input as unknown as Writable).write('hello-exec-host\n')
+    await echo
+    expect(output).toContain('hello-exec-host')
 
     // An offline peer loses its execution-host registration on the next sync.
     online = false
     await service.refreshHealth()
     await bridge.sync()
     expect(registrations).toEqual([])
+    await bridge.close()
+    expect(registrations).toEqual([])
+    await service.dispose()
   })
 
-  it('closes its listener and unregisters peers on close', async () => {
-    const port = await freePort()
-    const server = new ExecBridgeServer({
-      host: '127.0.0.1',
-      port,
-      getToken: () => 'token',
-      launch: { command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)'] },
-      log: () => undefined,
-    })
-    expect(await server.listen()).toBe(port)
-    await server.close()
-    await expect(
-      new Promise<void>((resolve, reject) => {
-        const socket = netConnect({ host: '127.0.0.1', port })
-        socket.once('connect', () => {
-          socket.destroy()
-          reject(new Error('expected refused connection'))
-        })
-        socket.once('error', () => resolve())
-      }),
-    ).resolves.toBeUndefined()
-  })
   it('retries when the exec-host registry and tool host registry mount late', async () => {
     let registryAvailable = false
     let hostsAvailable = false
+    let daemonAvailable = false
     const service = new NetworkService({} as Context, {
-      readConfig: () => ({ ...baseConfig, execPort: 39871 }),
+      readConfig: () => baseConfig,
       store: dummyStore as never,
-      fetch: (async () =>
-        new Response(
-          JSON.stringify({
-            schemaVersion: 1,
-            ok: true,
-            nodeId: 'mac',
-            displayName: 'MacBook',
-            workspaces: [],
-            protocolVersion: 2,
-            pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
-          }),
-          { status: 200 },
-        )) as typeof globalThis.fetch,
+      fetch: (async () => healthResponse()) as typeof globalThis.fetch,
     })
     await service.refreshHealth()
     const registrations: string[] = []
@@ -270,7 +278,7 @@ describe('authenticated exec host bridge', () => {
     } as unknown as Context
     const bridge = new NetworkExecBridge(context, service, {
       loadRegistry: async () => (registryAvailable ? fakeRegistry : undefined),
-      resolveDaemon: () => undefined,
+      resolveDaemon: () => (daemonAvailable ? { command: process.execPath, args: ['-e', ''] } : undefined),
       retryMs: 10,
       log: (message) => logs.push(message),
     })
@@ -293,6 +301,13 @@ describe('authenticated exec host bridge', () => {
     expect(registrations).toEqual([])
 
     hostsAvailable = true
+    await vi.waitFor(() =>
+      expect(bridge.diagnostics()).toMatchObject({
+        lastError: 'daemon-unavailable',
+        retryScheduled: true,
+      }),
+    )
+    daemonAvailable = true
     await vi.waitFor(
       () =>
         expect(bridge.diagnostics()).toMatchObject({
@@ -305,5 +320,32 @@ describe('authenticated exec host bridge', () => {
     )
     expect(registrations).toEqual(['mac'])
     expect(logs.filter((line) => line.includes('unavailable: @deepseek-ai/dsh-exec-host'))).toHaveLength(1)
+    await service.dispose()
+  })
+
+  it('resolves DSH package exports through symlinked install paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-resolve-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const real = join(root, 'real-install')
+    await mkdir(join(real, 'node_modules', 'dev-kit-test-pkg'), { recursive: true })
+    await writeFile(join(real, 'package.json'), JSON.stringify({ name: 'root', private: true }))
+    await writeFile(
+      join(real, 'node_modules', 'dev-kit-test-pkg', 'package.json'),
+      JSON.stringify({ name: 'dev-kit-test-pkg', version: '1.0.0', main: 'index.js' }),
+    )
+    await writeFile(join(real, 'node_modules', 'dev-kit-test-pkg', 'index.js'), 'module.exports = 1\n')
+    const link = join(root, 'linked-install')
+    await symlink(real, link)
+    const previous = process.env.DSH_INSTALL_PATH
+    process.env.DSH_INSTALL_PATH = link
+    try {
+      const resolved = resolveDshPackage('dev-kit-test-pkg')
+      expect(resolved).toBeDefined()
+      expect(resolved).toContain('real-install')
+      expect(resolved).toContain('dev-kit-test-pkg')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_INSTALL_PATH
+      else process.env.DSH_INSTALL_PATH = previous
+    }
   })
 })

@@ -8,12 +8,9 @@ import type { WorkspaceShareStore } from './workspace-shares.js'
 import { SharedIdConflictError } from './workspace-shares.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
-  NETWORK_DIRECTORY_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
-  NETWORK_SCHEMA_VERSION,
-  NETWORK_HEALTH_ROUTE,
-  NETWORK_RPC_ROUTE,
+  WORKSPACE_SHARES_SCHEMA_VERSION,
   NETWORK_STATE_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
   type NetworkRpcResponse,
@@ -40,19 +37,13 @@ function ownerAdmitted(connection: RequestAdmission, request: IncomingMessage): 
   return !('rejection' in connection.admit(request))
 }
 
-function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
+export function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
   if (expected === '') return false
   const value = Array.isArray(header) ? header[0] : header
   if (typeof value !== 'string' || !value.startsWith('Bearer ')) return false
   const supplied = Buffer.from(value.slice('Bearer '.length))
   const actual = Buffer.from(expected)
   return supplied.length === actual.length && timingSafeEqual(supplied, actual)
-}
-
-/** An owner browser session or a peer presenting the shared LAN token may call. */
-function peerAdmitted(connection: RequestAdmission, request: IncomingMessage, token: string): boolean {
-  if (ownerAdmitted(connection, request)) return true
-  return tokenMatches(request.headers.authorization, token)
 }
 
 async function readJson(
@@ -178,12 +169,12 @@ export function networkDiagnosticsRoute(connection: RequestAdmission, service: N
   }
 }
 
-/** Peer health probe; both the owner and an associated token holder may call it. */
-export function networkHealthRoute(connection: RequestAdmission, service: NetworkService) {
+/** Peer health probe; served only on the dedicated PeerListener with the shared token. */
+export function networkHealthHandler(service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     headers(response)
     const token = service.config.token
-    if (!peerAdmitted(connection, request, token)) {
+    if (!tokenMatches(request.headers.authorization, token)) {
       response.writeHead(401)
       response.end()
       return
@@ -200,11 +191,11 @@ export function networkHealthRoute(connection: RequestAdmission, service: Networ
 }
 
 /** Hub directory endpoint: returns this node and the peers it knows for optional LAN discovery. */
-export function networkDirectoryRoute(connection: RequestAdmission, service: NetworkService) {
+export function networkDirectoryHandler(service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     headers(response)
     const token = service.config.token
-    if (!peerAdmitted(connection, request, token)) {
+    if (!tokenMatches(request.headers.authorization, token)) {
       response.writeHead(401)
       response.end()
       return
@@ -221,11 +212,11 @@ export function networkDirectoryRoute(connection: RequestAdmission, service: Net
 }
 
 /** Peer RPC endpoint. The first slice answers ping and the tool catalog; execution lands next. */
-export function networkRpcRoute(connection: RequestAdmission, service: NetworkService) {
+export function networkRpcHandler(service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     headers(response)
     const token = service.config.token
-    if (!peerAdmitted(connection, request, token)) {
+    if (!tokenMatches(request.headers.authorization, token)) {
       response.writeHead(401)
       response.end()
       return
@@ -368,12 +359,13 @@ export function networkEventsRoute(connection: RequestAdmission, service: Networ
   }
 }
 
+/**
+ * Owner-facing routes mounted on the DSH Web service. Peer routes (/health, /directory,
+ * /rpc, /exec, /relay/*) live exclusively on the dedicated PeerListener.
+ */
 export const networkRoutes = [
   NETWORK_STATE_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
-  NETWORK_HEALTH_ROUTE,
-  NETWORK_DIRECTORY_ROUTE,
-  NETWORK_RPC_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
@@ -394,7 +386,7 @@ function workspaceSharesResponse(
     }))
   const sharedIdOptions = service === undefined ? [] : service.sharedIdOptions()
   return {
-    schemaVersion: NETWORK_SCHEMA_VERSION,
+    schemaVersion: WORKSPACE_SHARES_SCHEMA_VERSION,
     networkEnabled: service?.config.enabled === true,
     workspaces,
     sharedIdOptions,

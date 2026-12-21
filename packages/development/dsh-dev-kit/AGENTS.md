@@ -12,16 +12,17 @@
 - Host 侧读取 `.volatile()` 字段必须取实时值（引用对象的 `get()`）；直接与 `false` 比较会让保存的开关永远不生效。可逆的 Host 状态（技能注册、PATH/shim）在 `loader/volatile-update` 上重放，使开关无需重启 Host。
 - 区分显示设置与资源生命周期：隐藏入口仅改变可见性，已有终端、编辑器和其它任务仍由原所有者管理。只读连接配置不承接凭据或服务启动权限。
 
-**完成条件：**每个新增设置都能从 DevKit 统一入口找到，且其模块有一个能真正关闭该模块的开关；有限取值用选择控件而非自由文本；旧配置仍可读取，字段保存／拒绝／只读及生效行为有回归，必要的实际页面验证按[测试指南](../../../docs/testing.md)完成。安装、重启、提交和发布仍需各自授权。
+**完成条件：**每个新增设置都能从 DevKit 统一入口找到，且其模块有一个能真正关闭该模块的开关；有限取值用选择控件而非自由文本；配置字段的保存／拒绝／只读及生效行为有回归，必要的实际页面验证按[测试指南](../../../docs/testing.md)完成。安装、重启、提交和发布仍需各自授权。
 
 ## 节点网络模块（多设备）
 
-- `network` 配置是 volatile 叶子：`loader/volatile-update` 触发 `reconcile()`；关闭时停止探测定时器、exec 桥和会话切换，只保留工作区共享的所有者路由与已保存数据；重新开启无需重启 Host。
+- 只保留单一 peer 端口：独立 `PeerListener` 监听 `bindHost:port`（默认 `0.0.0.0:39871`），承载 peer API、`/exec` HTTP Upgrade 与 Hub relay；DSH Web 只保留 owner 路由，不再在 Web 上注册 peer 路由，也不存在 `execPort`。`network` 配置是 volatile 叶子：`loader/volatile-update` 触发 `reconcile()`；关闭或切换 token/port/bindHost/hubUrl 时释放旧 listener、relay client/hub、全部 relay 隧道与 pending、exec 子进程和定时器，重新开启无需重启 Host；工作区共享与已保存数据保留。
 - 服务端分层保持 `config → store / workspace-shares → service → routes → native-exec`；宿主服务（`workspaceRegistry`、`sessionQuery`、`agents`、`execHosts`、`tools`）经 `ctx` 动态获取，缺失时降级为 note/不可用而非抛错。
+- **自动 advertise 与邀请码**：`advertiseUrl` 手动值优先，否则依次取具体 bindHost、朝 Hub 路由源 IP、默认路由源 IP、网卡候选、loopback；诊断必须保留 `advertiseSource/advertiseCandidates`。邀请码 `dsh-net://` 默认 39871、`dsh-nets://` 默认 443，token 只放 fragment，格式化省略默认端口；`src/network/invite.ts` 必须可被浏览器安全导入。
+- **未发布阶段不做向后兼容**：不保留旧节点、旧配置字段或旧存储迁移垫片。网络 wire/state/diagnostics 使用 `NETWORK_SCHEMA_VERSION=2`、`NETWORK_PROTOCOL_VERSION=3`，必需能力表为 `health/directory/rpc.ping/tools.catalog/fork.import/exec.upgrade/relay.control/relay.data`；配置移除 `execPort`，旧字段不读取不迁移。协议或能力不兼容时直接提升版本号并拒绝，需同步更新握手、探测、relay 状态、客户端解析与测试，不保留降级放行。
+- 节点必须发送完整握手（`protocolVersion`、`pluginVersion`、`capabilities`）：`protocolVersion` 严格等于当前版本，`capabilities` 必须包含全部当前必需能力（允许额外能力）；缺失、非法或不匹配统一判为不兼容（`handshake-missing`/`protocol-invalid`/`protocol-mismatch`/`plugin-version-invalid`/`capabilities-invalid`/`capabilities-mismatch`），保留在线自报身份供界面展示并提示对齐/升级两端版本，但禁止选择、执行、共享建议与 Fork。Hub 目录握手不兼容时拒绝采纳并记录 `incompatible-peer`。
+- **Relay 不变量**：Node 主动向 Hub `/relay/control` 发 `hello` 首帧，并用同一严格握手解析 Hub `welcome`（不兼容以 1008 关闭）。成员 TTL 15s，pending 上限 64、tunnels 上限 256、pending 超时 10s；pending socket 先 pause，配对后 pipe 且必须显式 resume；`/relay/data` 两端 `head` 必须转发；控制连接断开/替换、禁用、dispose、token 轮换必须 destroy 该成员全部 pending 与隧道。relay 成员探测/exec 使用 relay origin 与 relay 3s 超时；同 nodeId 去重时 relay 优先。同一显示 URL 的多个成员必须按 `key` 隔离 probes/health/errors，目录与诊断不得泄漏 relay 本地端口。
+- 节点在线状态由 `/health` 探测维护：连续 3 次失败清除旧快照；只有 online 且兼容的节点注册 exec-host。Native exec 通过同一 peer 端口的 `/exec` HTTP Upgrade 传输，握手超时 10s，收到 101 后不设空闲超时；`head` 提前数据不得丢；`@deepseek-ai/dsh-exec-host` 是可选 peer 依赖（仅 type 导入，运行时动态解析并 realpath 解析符号链接 bin）。
 - 跨节点 Fork **只复制会话日志，不同步工作区文件**；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，导入句柄在目标 `session/disposed` 事件或模块卸载时释放（上限 256 条记录）。
-- **未发布阶段不做向后兼容**：不保留旧节点、旧配置或旧存储的兼容分支与迁移垫片；`/health`、`/directory`、hub 目录与客户端响应只接受当前 `schemaVersion`（当前为 `1`）。协议或能力发生不兼容变化时直接提升 `protocolVersion`（当前为 `2`）并拒绝不匹配节点，需同步更新探测、store 读取、客户端解析与测试，不保留旧版本放行路径。
-- 节点必须发送完整握手（`protocolVersion`、`pluginVersion`、`capabilities`）：`protocolVersion` 必须严格等于当前版本，`capabilities` 必须包含全部当前必需能力（允许额外能力）；缺失、非法或不匹配统一判为不兼容，保留在线自报身份供界面展示并提示对齐/升级两端版本，但禁止选择、执行、共享建议与 Fork。握手本身用于识别运行版本并拒绝互操作，不得省略或降级。
-- 节点在线状态由 `/health` 探测维护：连续 3 次失败清除旧快照；只有 online 且兼容的节点注册 exec-host。`/directory` 或 hub 目录握手不兼容时拒绝采纳该目录并记录 `incompatible-peer` 失败。
-- 存储损坏或版本不支持时隔离为 `<key>-corrupt-<timestamp>` 并以空态启动 + 警告日志，不得让损坏记录拖垮整个模块。
-- 客户端共享状态在 `src/client/network-store.ts`（`useNetworkSession` + `invalidateNetworkState`），组件不得自行轮询；写操作（保存工作区共享）后主动失效。
-- `@deepseek-ai/dsh-exec-host` 是可选 peer 依赖（仅 type 导入，运行时动态解析）；修改桥接接口须与真实 `ExecHostRegistry` 类型对齐。
+- 存储记录与工作区共享响应保持 `schemaVersion: 1`，但未发布阶段不做迁移；存储损坏或版本不支持时隔离为 `<key>-corrupt-<timestamp>` 并以空态启动 + 警告日志，不得让损坏记录拖垮整个模块。Session 状态始终返回 `forks`，工作区共享响应始终返回 `sharedIdOptions`。
+- 客户端共享状态在 `src/client/network-store.ts`（`useNetworkSession`、`useNetworkDiagnostics` + `invalidateNetworkState`），组件不得自行轮询；写操作（保存工作区共享）后主动失效。diagnostics 仅在设置页可见且启用（或选择器诊断弹窗打开）时以 3s 共享轮询，页面隐藏、卸载或释放轮询 seat 时停止。设置页按 unconfigured/incomplete/hub/node 角色展示并提供创建/加入/离开与高级折叠区；Hub 视图不显示 hubUrl/peers，Node 视图不显示 peers，高级区展示全部字段。离开网络清 `token` 与 `hubUrl` 且保留 `enabled` 与工作区共享。

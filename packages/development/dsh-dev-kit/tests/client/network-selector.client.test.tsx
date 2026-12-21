@@ -12,7 +12,7 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -30,10 +30,20 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         url: null,
         local: true,
         status: 'self',
+        transport: 'local',
         workspace: '/home/yinhf/work/dsh-lab',
-        protocolVersion: 2,
+        protocolVersion: 3,
         pluginVersion: '0.4.3',
-        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        capabilities: [
+          'health',
+          'directory',
+          'rpc.ping',
+          'tools.catalog',
+          'fork.import',
+          'exec.upgrade',
+          'relay.control',
+          'relay.data',
+        ],
         compatible: true,
       },
       {
@@ -42,10 +52,20 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         url: 'http://192.168.1.3:3080',
         local: false,
         status: 'online',
+        transport: 'direct',
         workspace: '/Users/yinhf/work/dsh-lab',
-        protocolVersion: 2,
+        protocolVersion: 3,
         pluginVersion: '0.4.3',
-        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        capabilities: [
+          'health',
+          'directory',
+          'rpc.ping',
+          'tools.catalog',
+          'fork.import',
+          'exec.upgrade',
+          'relay.control',
+          'relay.data',
+        ],
         compatible: true,
       },
       {
@@ -54,10 +74,20 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         url: 'http://192.168.1.4:3080',
         local: false,
         status: 'online',
+        transport: 'direct',
         workspace: null,
-        protocolVersion: 2,
+        protocolVersion: 3,
         pluginVersion: '0.4.3',
-        capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+        capabilities: [
+          'health',
+          'directory',
+          'rpc.ping',
+          'tools.catalog',
+          'fork.import',
+          'exec.upgrade',
+          'relay.control',
+          'relay.data',
+        ],
         compatible: true,
       },
     ],
@@ -190,64 +220,117 @@ describe('NetworkSelector', () => {
     }
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
-    const fetch = vi.fn(async () => json(view()))
-    const store = createNetworkStore({ fetch, pollMs: 60_000 })
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        json({
-          schemaVersion: 1,
-          generatedAt: 100,
-          enabled: true,
-          nodeId: 'win11',
-          displayName: 'Win11 WSL',
-          advertiseUrl: 'http://192.168.1.10:3080',
-          notes: [],
-          peers: [
-            {
-              url: 'http://192.168.1.3:3080',
-              source: 'config',
-              nodeId: 'mac',
-              name: 'MacBook',
-              status: 'offline',
-              known: true,
-              lastAttemptAt: 100,
-              lastSuccessAt: null,
-              lastError: 'HTTP 503',
-              consecutiveFailures: 2,
-              execRegistered: false,
-              protocolVersion: 2,
-              pluginVersion: '0.4.3',
-              capabilities: [
-                'health',
-                'directory',
-                'rpc.ping',
-                'tools.catalog',
-                'fork.import',
-                'diagnostics',
-                'events',
-              ],
-              compatible: true,
-            },
+    const diagnostics = {
+      schemaVersion: 2,
+      generatedAt: 100,
+      enabled: true,
+      nodeId: 'win11',
+      displayName: 'Win11 WSL',
+      advertiseUrl: 'http://192.168.1.10:3080',
+      notes: [],
+      peers: [
+        {
+          key: 'direct:http://192.168.1.3:3080',
+          url: 'http://192.168.1.3:3080',
+          source: 'config',
+          transport: 'direct',
+          nodeId: 'mac',
+          name: 'MacBook',
+          status: 'offline',
+          known: true,
+          lastAttemptAt: 100,
+          lastSuccessAt: null,
+          lastError: 'HTTP 503',
+          consecutiveFailures: 2,
+          execRegistered: false,
+          protocolVersion: 3,
+          pluginVersion: '0.4.3',
+          capabilities: [
+            'health',
+            'directory',
+            'rpc.ping',
+            'tools.catalog',
+            'fork.import',
+            'exec.upgrade',
+            'relay.control',
+            'relay.data',
           ],
-          hub: {
-            url: null,
-            ttlMs: 30000,
-            lastAttemptAt: null,
-            lastSuccessAt: null,
-            lastError: null,
-            discoveredCount: 0,
-            snapshotExpiresAt: null,
-          },
-          execHost: {
-            available: false,
-            registeredIds: [],
-            lastError: 'registry-unavailable',
-            retryScheduled: true,
-          },
-        }),
-      ),
+          compatible: true,
+        },
+        {
+          key: 'relay:http://192.0.2.30:39871',
+          url: 'http://192.0.2.30:39871',
+          source: 'relay',
+          transport: 'relay',
+          nodeId: 'mac-relay',
+          name: 'Mac Relay',
+          status: 'online',
+          known: true,
+          lastAttemptAt: 100,
+          lastSuccessAt: 100,
+          lastError: null,
+          consecutiveFailures: 0,
+          execRegistered: true,
+          protocolVersion: 3,
+          pluginVersion: '0.4.3',
+          capabilities: [
+            'health',
+            'directory',
+            'rpc.ping',
+            'tools.catalog',
+            'fork.import',
+            'exec.upgrade',
+            'relay.control',
+            'relay.data',
+          ],
+          compatible: true,
+        },
+      ],
+      hub: {
+        url: null,
+        ttlMs: 30000,
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        discoveredCount: 0,
+        snapshotExpiresAt: null,
+      },
+      listener: {
+        listening: true,
+        bindHost: '0.0.0.0',
+        port: 39871,
+        advertiseUrl: 'http://192.168.1.10:39871',
+        advertiseSource: 'manual',
+        advertiseCandidates: ['http://192.168.1.10:39871'],
+        lastError: null,
+      },
+      relayMembers: [
+        {
+          nodeId: 'mac-relay',
+          displayName: 'Mac Relay',
+          advertiseUrl: 'http://192.0.2.30:39871',
+          lastSeen: Date.now(),
+          relayPort: 40000,
+        },
+      ],
+      relayClient: {
+        connected: true,
+        hubUrl: 'http://hub.example:39871',
+        lastError: null,
+        lastConnectedAt: 100,
+        reconnectAttempt: 0,
+      },
+      execHost: {
+        available: false,
+        registeredIds: [],
+        lastError: 'registry-unavailable',
+        retryScheduled: true,
+      },
+    }
+    const fetch = vi.fn(async (url: string) =>
+      String(url).includes('/diagnostics') ? json(diagnostics) : json(view()),
     )
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Network diagnostics/ }))
@@ -257,6 +340,11 @@ describe('NetworkSelector', () => {
     expect(dialog.textContent).toContain('Native execution')
     expect(dialog.textContent).toContain('registry-unavailable')
     expect(dialog.textContent).toContain('retry scheduled')
+    expect(dialog.textContent).toContain('Hub relay connection')
+    expect(dialog.textContent).toContain('connected · http://hub.example:39871')
+    expect(dialog.textContent).toContain('Relay members')
+    expect(dialog.textContent).toContain('Mac Relay (mac-relay)')
+    expect(dialog.textContent).toContain('online · relay')
     store.dispose()
   })
 

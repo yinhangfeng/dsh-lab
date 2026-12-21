@@ -32,16 +32,22 @@ import {
   type SessionOrganizationModelConfig,
 } from '../session-organization/config-policy.js'
 import type { NetworkConfig } from '../network/types.js'
+import { formatInvite, parseInvite, NetworkInviteError } from '../network/invite.js'
 import {
   NETWORK_SETTING_PATHS,
+  generateNetworkNodeId,
+  generateNetworkToken,
   isNetworkSettingKey,
   networkPeerRowValid,
   networkSettingValue,
   networkSettingsErrors,
   networkSettingsValues,
+  validNetworkNodeId,
+  validNetworkToken,
   type NetworkPeerDraft,
   type NetworkSettingsValues,
 } from './network-settings.ts'
+import { sharedNetworkStore, useNetworkDiagnostics } from './network-store.ts'
 
 /** Placeholder snapshot while the Host form is unavailable; never a fabricated value. */
 const EMPTY_FORM = Object.freeze({
@@ -752,7 +758,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
 }
 export const NUMERIC_SETTINGS = new Set<SettingsKey>([
   'codePort',
-  'networkExecPort',
+  'networkPort',
   'idleGrace',
   'idleInterval',
   'idleCooldown',
@@ -957,6 +963,12 @@ export function DevKitSettings({
   const edited = new Set([...Object.keys(draft), ...cleared])
   const errors = settingsErrors(value, edited, additionalModelChoices),
     disabled = saving || snapshot.status !== 'ready' || !snapshot.writable
+  const networkStore = React.useMemo(() => sharedNetworkStore(), [])
+  const networkDiagnosticsSnapshot = useNetworkDiagnostics(networkStore, value.networkEnabled)
+  const [networkActionError, setNetworkActionError] = React.useState<LocaleKey>()
+  const [networkInviteInput, setNetworkInviteInput] = React.useState('')
+  const [networkInviteCopied, setNetworkInviteCopied] = React.useState(false)
+  const [networkAdvancedOpen, setNetworkAdvancedOpen] = React.useState(false)
   /** Whether the user layer itself carries this leaf; that presence, not a value, marks it overridden. */
   const userCarries = (path: readonly string[]): boolean => {
     let node: unknown = snapshot.user
@@ -1460,7 +1472,8 @@ export function DevKitSettings({
     | 'networkToken'
     | 'networkAdvertiseUrl'
     | 'networkHubUrl'
-    | 'networkExecPort'
+    | 'networkBindHost'
+    | 'networkPort'
     | 'gwmGlobalExecutable'
     | 'rpxStateDirectory'
     | 'idleMethod'
@@ -1839,6 +1852,439 @@ export function DevKitSettings({
       ),
       errors.networkPeers ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkPeers)) : null,
     )
+  const networkToken = value.networkToken.trim()
+  const networkHubUrl = value.networkHubUrl.trim()
+  const networkUnconfigured = !value.networkEnabled || (networkToken === '' && networkHubUrl === '')
+  const networkHubView = value.networkEnabled && networkToken !== '' && networkHubUrl === ''
+  const networkNodeView = value.networkEnabled && networkToken !== '' && networkHubUrl !== ''
+  const networkIncomplete = value.networkEnabled && networkToken === '' && networkHubUrl !== ''
+  const networkDiagnostics = networkDiagnosticsSnapshot.diagnostics
+  const networkEffectiveAdvertise = networkDiagnostics?.listener.advertiseUrl ?? networkDiagnostics?.advertiseUrl ?? ''
+  const networkAdvertiseSource = networkDiagnostics?.listener.advertiseSource
+  const networkListenerError = networkDiagnostics?.listener.lastError ?? null
+  const networkMembers = networkDiagnostics?.relayMembers ?? []
+  const networkNow = Date.now()
+  const networkRelay = networkDiagnostics?.relayClient
+  let networkRelayStatusKey: LocaleKey = 'networkRelayStatusUnknown'
+  let networkRelayIncompatible = ''
+  if (networkRelay !== undefined) {
+    if (networkRelay.connected) networkRelayStatusKey = 'networkRelayStatusConnected'
+    else if (networkRelay.lastError?.startsWith('hub-incompatible:')) {
+      networkRelayStatusKey = 'networkRelayStatusIncompatible'
+      networkRelayIncompatible = networkRelay.lastError.slice('hub-incompatible:'.length)
+    } else if (networkRelay.reconnectAttempt > 0 || networkRelay.lastError !== null) {
+      networkRelayStatusKey = 'networkRelayStatusReconnecting'
+    } else {
+      networkRelayStatusKey = 'networkRelayStatusDisconnected'
+    }
+  }
+  let networkInvite = ''
+  if (networkHubView && networkEffectiveAdvertise !== '' && validNetworkToken(networkToken)) {
+    try {
+      networkInvite = formatInvite(networkEffectiveAdvertise, networkToken)
+    } catch {
+      networkInvite = ''
+    }
+  }
+  const networkApply = async (patch: Partial<SettingsValues>): Promise<void> => {
+    if (!form || disabled) return
+    setSaving(true)
+    setResult('')
+    setNetworkActionError(undefined)
+    try {
+      const accepted = await form.mutate(settingsOperations(patch), revision.current ?? snapshot.revision)
+      if (live.current) {
+        if (accepted) {
+          setDraft({})
+          setCleared(new Set())
+          revision.current = undefined
+          setResult('saved')
+          networkStore.refreshDiagnostics()
+        } else setResult('saveFailed')
+      }
+    } catch {
+      if (live.current) setResult('saveFailed')
+    } finally {
+      if (live.current) setSaving(false)
+    }
+  }
+  const networkCreate = (): void => {
+    if (disabled) return
+    const nodeId = validNetworkNodeId(value.networkNodeId) ? value.networkNodeId.trim() : generateNetworkNodeId()
+    const token = validNetworkToken(networkToken) ? networkToken : generateNetworkToken()
+    void networkApply({
+      networkEnabled: true,
+      networkNodeId: nodeId,
+      networkToken: token,
+      networkHubUrl: '',
+    })
+  }
+  const networkJoin = (): void => {
+    if (disabled) return
+    let parsed
+    try {
+      parsed = parseInvite(networkInviteInput)
+    } catch (error) {
+      setNetworkActionError(
+        error instanceof NetworkInviteError && error.code === 'invite-token-invalid'
+          ? 'networkInviteTokenInvalid'
+          : 'networkInviteInvalid',
+      )
+      return
+    }
+    const nodeId = validNetworkNodeId(value.networkNodeId) ? value.networkNodeId.trim() : generateNetworkNodeId()
+    void networkApply({
+      networkEnabled: true,
+      networkNodeId: nodeId,
+      networkToken: parsed.token,
+      networkHubUrl: parsed.hubUrl,
+    }).then(() => {
+      if (live.current) setNetworkInviteInput('')
+    })
+  }
+  const networkLeave = (): void => {
+    if (disabled) return
+    void networkApply({ networkEnabled: true, networkToken: '', networkHubUrl: '' })
+  }
+  const copyNetworkInvite = async (): Promise<void> => {
+    if (networkInvite === '') return
+    try {
+      await globalThis.navigator.clipboard.writeText(networkInvite)
+      if (live.current) setNetworkInviteCopied(true)
+    } catch {
+      if (live.current) setNetworkInviteCopied(false)
+    }
+  }
+  const networkTokenField = () =>
+    h(
+      'div',
+      { key: 'networkToken', className: css.settingsField, 'data-dev-kit-error-fields': 'networkToken' },
+      h('label', { htmlFor: 'dev-kit-networkToken' }, t('networkToken')),
+      h(Input, {
+        id: 'dev-kit-networkToken',
+        type: 'password',
+        autoComplete: 'new-password',
+        className: css.settingsInput,
+        value: value.networkToken,
+        disabled: networkInputDisabled,
+        'aria-invalid': !!errors.networkToken || undefined,
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => change('networkToken', event.currentTarget.value),
+      }),
+      h('small', null, t('networkTokenHelp')),
+      errors.networkToken ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkToken)) : null,
+      userCarries(SETTINGS_PATHS.networkToken)
+        ? h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled: networkInputDisabled,
+              onClick: () => clearField('networkToken'),
+            },
+            t('fieldReset'),
+          )
+        : null,
+    )
+  const networkAdvertiseSummary = () =>
+    h(
+      'div',
+      {
+        key: 'network-advertise-summary',
+        className: css.settingsSubgroup,
+        'data-dev-kit-network-advertise-summary': true,
+      },
+      h(
+        'p',
+        { 'data-dev-kit-network-effective-advertise': true },
+        t('networkEffectiveAdvertise').replace('{url}', networkEffectiveAdvertise || '—'),
+      ),
+      h(
+        'p',
+        {},
+        t('networkAdvertiseSource').replace(
+          '{source}',
+          networkAdvertiseSource ? t(`networkAdvertiseSource_${networkAdvertiseSource}` as LocaleKey) : '—',
+        ),
+      ),
+      networkAdvertiseSource === 'loopback'
+        ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseLoopbackWarning'))
+        : networkAdvertiseSource === 'interface'
+          ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseInterfaceWarning'))
+          : null,
+      networkListenerError
+        ? h(
+            'p',
+            { className: css.settingsError, role: 'alert', 'data-dev-kit-network-listener-error': true },
+            t('networkListenerError').replace('{error}', networkListenerError),
+          )
+        : null,
+    )
+  const networkJoinControls = () =>
+    h(
+      'div',
+      { key: 'network-join', className: css.settingsSubgroup, 'data-dev-kit-network-join': true },
+      h('h4', null, t('networkJoinTitle')),
+      h(
+        'label',
+        { className: css.settingsField },
+        h('span', null, t('networkInviteInput')),
+        h(Input, {
+          id: 'dev-kit-network-invite-input',
+          className: css.settingsInput,
+          value: networkInviteInput,
+          placeholder: 'dsh-net://hub.example:39871#TOKEN',
+          disabled: disabled,
+          'aria-label': t('networkInviteInput'),
+          'data-dev-kit-network-invite-input': true,
+          onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+            setNetworkInviteInput(event.currentTarget.value)
+            setNetworkActionError(undefined)
+          },
+        }),
+      ),
+      h(
+        'div',
+        { className: css.networkRowActions },
+        h(
+          Button,
+          {
+            variant: 'primary',
+            size: 'sm',
+            disabled: disabled || networkInviteInput.trim() === '',
+            'data-dev-kit-network-join-submit': true,
+            onClick: networkJoin,
+          },
+          t('networkJoinAction'),
+        ),
+      ),
+    )
+  const networkActionErrorNode = networkActionError
+    ? h(
+        'p',
+        { role: 'alert', className: css.settingsError, 'data-dev-kit-network-action-error': true },
+        t(networkActionError),
+      )
+    : null
+  const networkRoleSection = () => {
+    if (networkUnconfigured) {
+      return h(
+        'div',
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'unconfigured' },
+        h('h4', null, t('networkUnconfiguredTitle')),
+        h('p', null, t('networkUnconfiguredHelp')),
+        h(
+          'div',
+          { className: css.networkRowActions },
+          h(
+            Button,
+            {
+              variant: 'primary',
+              size: 'sm',
+              disabled,
+              'data-dev-kit-network-create': true,
+              onClick: networkCreate,
+            },
+            t('networkCreateAction'),
+          ),
+        ),
+        networkJoinControls(),
+        networkActionErrorNode,
+      )
+    }
+    if (networkIncomplete) {
+      return h(
+        'div',
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'incomplete' },
+        h('h4', null, t('networkIncompleteTitle')),
+        h(
+          'p',
+          { className: css.settingsWarning, role: 'alert', 'data-dev-kit-network-token-missing': true },
+          t('networkTokenMissingWarning'),
+        ),
+        networkJoinControls(),
+        networkActionErrorNode,
+      )
+    }
+    if (networkHubView) {
+      return h(
+        'div',
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'hub' },
+        h('h4', null, t('networkHubTitle')),
+        h('p', null, t('networkHubHelp')),
+        networkAdvertiseSummary(),
+        h(
+          'label',
+          { className: css.settingsField },
+          h('span', null, t('networkInvite')),
+          h(Input, {
+            id: 'dev-kit-network-invite',
+            className: css.settingsInput,
+            value: networkInvite,
+            readOnly: true,
+            placeholder: networkEffectiveAdvertise === '' ? t('networkInviteUnavailable') : '',
+            'aria-label': t('networkInvite'),
+            'data-dev-kit-network-invite': true,
+          }),
+        ),
+        h(
+          'div',
+          { className: css.networkRowActions },
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled: networkInvite === '',
+              'data-dev-kit-network-copy-invite': true,
+              onClick: () => void copyNetworkInvite(),
+            },
+            networkInviteCopied ? t('networkInviteCopied') : t('networkCopyInvite'),
+          ),
+        ),
+        h('h4', null, t('networkMembers')),
+        networkMembers.length === 0
+          ? h('small', null, t('networkMembersEmpty'))
+          : h(
+              'ul',
+              { className: css.diagnosticsList, 'data-dev-kit-network-members': true },
+              networkMembers.map((member) => {
+                const online = networkNow - member.lastSeen <= 15_000
+                return h(
+                  'li',
+                  { key: member.nodeId, 'data-dev-kit-network-member': member.nodeId },
+                  h('strong', null, member.displayName || member.nodeId),
+                  ` (${member.nodeId}) · `,
+                  h(
+                    'span',
+                    { 'data-online': online ? 'true' : 'false' },
+                    online ? t('networkMemberOnline') : t('networkMemberOffline'),
+                  ),
+                  member.advertiseUrl ? ` · ${member.advertiseUrl}` : '',
+                )
+              }),
+            ),
+        networkActionErrorNode,
+      )
+    }
+    if (networkNodeView) {
+      return h(
+        'div',
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'node' },
+        h('h4', null, t('networkNodeTitle')),
+        h('p', null, t('networkNodeHelp')),
+        h('p', { 'data-dev-kit-network-node-hub': true }, t('networkHubAddress').replace('{url}', networkHubUrl)),
+        h(
+          'p',
+          {
+            'data-dev-kit-network-relay-status': true,
+            'data-status': networkRelayStatusKey,
+          },
+          t('networkRelayStatus').replace('{status}', t(networkRelayStatusKey)),
+        ),
+        networkRelayIncompatible !== ''
+          ? h(
+              'p',
+              { className: css.settingsError, role: 'alert' },
+              t('networkRelayIncompatible').replace('{reason}', networkRelayIncompatible),
+            )
+          : null,
+        networkRelay?.lastError && networkRelayIncompatible === ''
+          ? h(
+              'p',
+              { className: css.settingsError, role: 'alert' },
+              t('networkRelayError').replace('{error}', networkRelay.lastError),
+            )
+          : null,
+        networkAdvertiseSummary(),
+        h(
+          'div',
+          { className: css.networkRowActions },
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled,
+              'data-dev-kit-network-leave': true,
+              onClick: networkLeave,
+            },
+            t('networkLeaveAction'),
+          ),
+        ),
+        networkActionErrorNode,
+      )
+    }
+    return null
+  }
+  const networkAdvancedFields = [
+    'networkNodeId',
+    'networkDisplayName',
+    'networkToken',
+    'networkHubUrl',
+    'networkBindHost',
+    'networkPort',
+    'networkAdvertiseUrl',
+    'networkPeers',
+  ]
+  const networkAdvancedVisible = networkAdvancedOpen || networkAdvancedFields.some((field) => field in errors)
+  const networkAdvancedSection = () =>
+    h(
+      'div',
+      {
+        key: 'network-advanced',
+        className: css.settingsSubgroup,
+        'data-dev-kit-network-advanced': true,
+        'data-dev-kit-error-fields': networkAdvancedFields.join(' '),
+      },
+      h(
+        Button,
+        {
+          variant: 'ghost',
+          size: 'sm',
+          'aria-expanded': networkAdvancedVisible,
+          'data-dev-kit-network-advanced-toggle': true,
+          onClick: () => setNetworkAdvancedOpen((open) => !open),
+        },
+        t('networkAdvancedSettings'),
+      ),
+      networkAdvancedVisible
+        ? h(
+            'div',
+            { className: css.settingsSubgroup },
+            h('h4', null, t('networkAdvancedTitle')),
+            field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', '', {}, !value.networkEnabled),
+            field('networkDisplayName', 'networkDisplayName', 'networkDisplayNameHelp', '', {}, !value.networkEnabled),
+            networkTokenField(),
+            field(
+              'networkHubUrl',
+              'networkHubUrl',
+              'networkHubUrlHelp',
+              'http://hub.example:39871',
+              {},
+              !value.networkEnabled,
+            ),
+            field('networkBindHost', 'networkBindHost', 'networkBindHostHelp', '0.0.0.0', {}, !value.networkEnabled),
+            field(
+              'networkPort',
+              'networkPort',
+              'networkPortHelp',
+              '39871',
+              { type: 'number', min: 1, max: 65535, step: 1 },
+              !value.networkEnabled,
+            ),
+            field(
+              'networkAdvertiseUrl',
+              'networkAdvertiseUrl',
+              'networkAdvertiseUrlHelp',
+              'http://192.0.2.20:39871',
+              {},
+              !value.networkEnabled,
+            ),
+            networkPeersEditor(),
+          )
+        : null,
+    )
+
   return h(
     'section',
     { className: css.settings },
@@ -1906,34 +2352,8 @@ export function DevKitSettings({
         ]),
         group('network', 'moduleNetwork', 'networkSettingsHelp', [
           check('networkEnabled', 'moduleEnabled'),
-          field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', 'local', {}, !value.networkEnabled),
-          field('networkDisplayName', 'networkDisplayName', 'networkDisplayNameHelp', '', {}, !value.networkEnabled),
-          field('networkToken', 'networkToken', 'networkTokenHelp', '', {}, !value.networkEnabled),
-          field(
-            'networkAdvertiseUrl',
-            'networkAdvertiseUrl',
-            'networkAdvertiseUrlHelp',
-            'http://192.168.1.20:3080',
-            {},
-            !value.networkEnabled,
-          ),
-          field(
-            'networkHubUrl',
-            'networkHubUrl',
-            'networkHubUrlHelp',
-            'http://192.168.1.10:3080',
-            {},
-            !value.networkEnabled,
-          ),
-          field(
-            'networkExecPort',
-            'networkExecPort',
-            'networkExecPortHelp',
-            '39871',
-            { type: 'number', min: 1, max: 65535, step: 1 },
-            !value.networkEnabled,
-          ),
-          networkPeersEditor(),
+          networkRoleSection(),
+          networkAdvancedSection(),
         ]),
         group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
           check('sessionOrganization', 'moduleEnabled'),

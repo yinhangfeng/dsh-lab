@@ -5,22 +5,35 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
+import type { RelayHub, RelayMemberInfo } from '../../src/network/relay-hub.js'
+import type { RelayClient } from '../../src/network/relay-client.js'
+import { currentHandshake } from '../../src/network/handshake.js'
 import type { NetworkConfig, NetworkSessionState, ToolAttribution } from '../../src/network/types.js'
 
 const MAC_URL = 'http://192.168.1.3:3080'
 const WIN_CWD = '/home/yinhf/work/dsh-lab'
 const MAC_CWD = '/Users/yinhf/work/dsh-lab'
-const CAPS = ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events']
+const CAPS = [
+  'health',
+  'directory',
+  'rpc.ping',
+  'tools.catalog',
+  'fork.import',
+  'exec.upgrade',
+  'relay.control',
+  'relay.data',
+]
 
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     nodeId: 'win11',
     displayName: 'Win11 WSL',
-    token: 'secret',
+    token: '0123456789abcdef0123456789abcdef',
     advertiseUrl: 'http://192.168.1.10:3080',
     hubUrl: '',
-    execPort: 39871,
+    bindHost: '0.0.0.0',
+    port: 39871,
     peers: [{ url: MAC_URL }],
     ...overrides,
   }
@@ -62,14 +75,14 @@ function shares(entries: Record<string, string>): WorkspaceShareProvider {
 function health(overrides: Record<string, unknown> = {}) {
   return new Response(
     JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       ok: true,
       nodeId: 'mac',
       displayName: 'MacBook Pro',
       workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: '0.4.3',
-      capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+      capabilities: [...CAPS],
       ...overrides,
     }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -245,13 +258,13 @@ describe('NetworkService routing', () => {
       if (url === `${hub}/dev-kit/api/network/directory`) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             nodeId: 'stale-hub-id',
             displayName: 'Stale Name',
             advertiseUrl: hub,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [...CAPS],
             peers: [{ url: MAC_URL }, { url: linux }, { url: 'http://192.168.1.10:3080' }],
           }),
           { status: 200 },
@@ -323,7 +336,7 @@ describe('NetworkService routing', () => {
       changes += 1
     })
     await service.refreshHealth()
-    expect(service.execPeers()).toEqual([{ id: 'mac', name: 'MacBook Pro', url: MAC_URL }])
+    expect(service.execPeers()).toEqual([{ id: 'mac', name: 'MacBook Pro', origin: MAC_URL }])
     expect(changes).toBe(1)
 
     online = false
@@ -415,13 +428,13 @@ describe('NetworkService routing', () => {
         if (!hubOnline) return new Response('down', { status: 503 })
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             nodeId: 'hub',
             displayName: 'Hub Node',
             advertiseUrl: hub,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [...CAPS],
             peers: [{ url: MAC_URL }],
           }),
           { status: 200 },
@@ -521,18 +534,18 @@ describe('NetworkService routing', () => {
     expect(service.runtimePeers()[0]).toMatchObject({
       id: 'mac',
       compatible: true,
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: '0.4.3',
-      capabilities: CAPS,
+      capabilities: [...CAPS],
     })
     expect(service.view('s1').nodes.find((node) => node.id === 'mac')).toMatchObject({
       compatible: true,
-      protocolVersion: 2,
+      protocolVersion: 3,
       pluginVersion: '0.4.3',
-      capabilities: CAPS,
+      capabilities: [...CAPS],
     })
-    expect(service.health()).toMatchObject({ protocolVersion: 2, capabilities: CAPS })
-    expect(service.directory()).toMatchObject({ protocolVersion: 2, pluginVersion: expect.any(String) })
+    expect(service.health()).toMatchObject({ protocolVersion: 3, capabilities: CAPS })
+    expect(service.directory()).toMatchObject({ protocolVersion: 3, pluginVersion: expect.any(String) })
     expect(service.sharedIdOptions()).toEqual([{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }])
 
     // Old/unpublished peers without the full handshake are not accepted at all.
@@ -565,7 +578,7 @@ describe('NetworkService routing', () => {
         incompatibleReason: 'protocol-mismatch',
         protocolVersion,
         pluginVersion: '9.9.9',
-        capabilities: CAPS,
+        capabilities: [...CAPS],
       })
       await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).rejects.toMatchObject({
         code: 'peer-incompatible',
@@ -575,7 +588,7 @@ describe('NetworkService routing', () => {
     expect(service.diagnostics().peers[0]).toMatchObject({
       protocolVersion: 99,
       pluginVersion: '9.9.9',
-      capabilities: CAPS,
+      capabilities: [...CAPS],
       compatible: false,
       incompatibleReason: 'protocol-mismatch',
     })
@@ -606,6 +619,397 @@ describe('NetworkService routing', () => {
     await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).resolves.toMatchObject({
       activeNode: 'mac',
       targetCwd: MAC_CWD,
+    })
+  })
+})
+
+function relayMember(overrides: Partial<RelayMemberInfo> = {}): RelayMemberInfo {
+  const nodeId = overrides.nodeId ?? 'phone'
+  return {
+    nodeId,
+    displayName: overrides.displayName ?? 'Phone',
+    advertiseUrl: overrides.advertiseUrl ?? 'http://192.0.2.99:39871',
+    port: 39871,
+    relayOrigin: overrides.relayOrigin ?? 'http://127.0.0.1:41001',
+    relayPort: overrides.relayPort ?? 41001,
+    lastSeen: 1,
+    workspaces: [],
+    handshake: currentHandshake('0.4.4-next.0'),
+    ...overrides,
+  }
+}
+
+function fakeRelayHub(members: RelayMemberInfo[]): RelayHub {
+  return {
+    membersInfo: () => members,
+    memberDiagnostics: () =>
+      members.map((member) => ({
+        nodeId: member.nodeId,
+        displayName: member.displayName,
+        advertiseUrl: member.advertiseUrl,
+        lastSeen: member.lastSeen,
+        relayPort: member.relayPort,
+      })),
+  } as unknown as RelayHub
+}
+
+function advertiseDeps() {
+  return {
+    networkInterfaces: () =>
+      ({
+        eth0: [{ address: '192.0.2.10', family: 'IPv4', internal: false }],
+      }) as never,
+    probeUdpSource: async () => '192.0.2.33',
+  }
+}
+
+describe('NetworkService relay routing', () => {
+  it('includes relay members in runtime peers, exec peers and diagnostics without exposing relay origins in directory', async () => {
+    const member = relayMember({
+      workspaces: [{ sharedId: 'dsh-lab', path: '/work/phone', title: 'dsh-lab' }],
+    })
+    const hub = fakeRelayHub([member])
+    const calls: Array<{ url: string; authorization: string }> = []
+    const relayClient = {
+      update: () => {},
+      diagnostics: () => ({
+        connected: true,
+        hubUrl: 'http://192.0.2.5:39871',
+        lastError: null,
+        lastConnectedAt: 123,
+        reconnectAttempt: 0,
+      }),
+    } as unknown as RelayClient
+    const service = new NetworkService(context(), {
+      readConfig: () => config({ peers: [], hubUrl: '' }),
+      store: store() as never,
+      advertiseDeps: advertiseDeps(),
+      fetch: (async (url: string, init: RequestInit) => {
+        calls.push({
+          url,
+          authorization: String((init.headers as Record<string, string>).Authorization ?? ''),
+        })
+        if (url.startsWith(member.relayOrigin)) {
+          return health({
+            nodeId: 'phone',
+            displayName: 'Phone',
+            workspaces: [{ sharedId: 'dsh-lab', path: '/work/phone', title: 'dsh-lab' }],
+          })
+        }
+        return new Response('missing', { status: 404 })
+      }) as never,
+    })
+    service.setRelayHub(hub)
+    service.setRelayClient(relayClient)
+    // Keep the local workspace mapping so the remote shared workspace is linkable.
+    await service.refreshHealth()
+
+    expect(calls).toEqual([
+      {
+        url: `${member.relayOrigin}/dev-kit/api/network/health`,
+        authorization: `Bearer ${config().token}`,
+      },
+    ])
+    expect(service.runtimePeers()).toEqual([
+      expect.objectContaining({
+        key: 'relay:phone',
+        url: 'http://192.0.2.99:39871',
+        endpointOrigin: member.relayOrigin,
+        transport: 'relay',
+        id: 'phone',
+        name: 'Phone',
+        status: 'online',
+        known: true,
+        compatible: true,
+      }),
+    ])
+    expect(service.execPeers()).toEqual([{ id: 'phone', name: 'Phone', origin: member.relayOrigin }])
+    expect(service.directory().peers).toEqual([{ url: 'http://192.0.2.99:39871' }])
+    const directoryText = JSON.stringify(service.directory())
+    expect(directoryText).not.toContain('127.0.0.1')
+    expect(directoryText).not.toContain('41001')
+
+    const diagnostics = service.diagnostics()
+    expect(diagnostics.listener).toMatchObject({
+      listening: false,
+      advertiseUrl: 'http://192.168.1.10:3080',
+      advertiseSource: 'manual',
+      advertiseCandidates: ['192.0.2.10'],
+      lastError: null,
+    })
+    expect(diagnostics.peers).toEqual([
+      expect.objectContaining({
+        key: 'relay:phone',
+        url: 'http://192.0.2.99:39871',
+        source: 'relay',
+        transport: 'relay',
+        nodeId: 'phone',
+        name: 'Phone',
+        status: 'online',
+        known: true,
+        lastError: null,
+        compatible: true,
+        protocolVersion: 3,
+        capabilities: [...CAPS],
+      }),
+    ])
+    expect(diagnostics.relayMembers).toEqual([
+      {
+        nodeId: 'phone',
+        displayName: 'Phone',
+        advertiseUrl: 'http://192.0.2.99:39871',
+        lastSeen: 1,
+        relayPort: 41001,
+      },
+    ])
+    expect(diagnostics.relayClient).toEqual({
+      connected: true,
+      hubUrl: 'http://192.0.2.5:39871',
+      lastError: null,
+      lastConnectedAt: 123,
+      reconnectAttempt: 0,
+    })
+  })
+
+  it('keeps probe state isolated per key even when relay members share a display URL', async () => {
+    const a = relayMember({
+      nodeId: 'node-a',
+      displayName: 'Node A',
+      advertiseUrl: 'http://192.0.2.40:39871',
+      relayOrigin: 'http://127.0.0.1:41001',
+      relayPort: 41001,
+    })
+    const b = relayMember({
+      nodeId: 'node-b',
+      displayName: 'Node B',
+      advertiseUrl: 'http://192.0.2.40:39871',
+      relayOrigin: 'http://127.0.0.1:41002',
+      relayPort: 41002,
+    })
+    const service = new NetworkService(context(), {
+      readConfig: () => config({ peers: [] }),
+      store: store() as never,
+      fetch: (async (url: string) => {
+        if (url.startsWith(a.relayOrigin)) {
+          return health({ nodeId: 'node-a', displayName: 'Node A', workspaces: [] })
+        }
+        if (url.startsWith(b.relayOrigin)) return new Response('down', { status: 503 })
+        return new Response('missing', { status: 404 })
+      }) as never,
+    })
+    service.setRelayHub(fakeRelayHub([a, b]))
+    await service.refreshHealth()
+    const diagnostics = service.diagnostics()
+    const rowA = diagnostics.peers.find((peer) => peer.key === 'relay:node-a')
+    const rowB = diagnostics.peers.find((peer) => peer.key === 'relay:node-b')
+    expect(rowA).toMatchObject({
+      url: 'http://192.0.2.40:39871',
+      nodeId: 'node-a',
+      status: 'online',
+      lastError: null,
+      consecutiveFailures: 0,
+      known: true,
+    })
+    expect(rowB).toMatchObject({
+      url: 'http://192.0.2.40:39871',
+      nodeId: 'node-b',
+      status: 'offline',
+      lastError: 'HTTP 503',
+      consecutiveFailures: 1,
+      known: true,
+    })
+    const peers = service.runtimePeers()
+    expect(peers.find((peer) => peer.id === 'node-a')?.status).toBe('online')
+    expect(peers.find((peer) => peer.id === 'node-b')?.status).toBe('offline')
+  })
+
+  it('dedupes by nodeId with relay preferred over direct and excludes the local node', async () => {
+    const phone = relayMember({ nodeId: 'phone', displayName: 'Phone', advertiseUrl: 'http://192.0.2.99:39871' })
+    const localRelay = relayMember({
+      nodeId: 'win11',
+      displayName: 'Self Relay',
+      advertiseUrl: 'http://192.0.2.77:39871',
+      relayOrigin: 'http://127.0.0.1:41003',
+      relayPort: 41003,
+    })
+    const fetched: string[] = []
+    const service = new NetworkService(context(), {
+      readConfig: () =>
+        config({
+          advertiseUrl: 'http://192.0.2.10:39871',
+          peers: [{ url: 'http://192.0.2.10:39871' }, { url: 'http://192.0.2.99:39871' }],
+        }),
+      store: store() as never,
+      fetch: (async (url: string) => {
+        fetched.push(url)
+        if (url.startsWith(phone.relayOrigin) || url.startsWith('http://192.0.2.99:39871')) {
+          return health({ nodeId: 'phone', displayName: 'Phone', workspaces: [] })
+        }
+        if (url.startsWith(localRelay.relayOrigin)) {
+          return health({ nodeId: 'win11', displayName: 'Self Relay', workspaces: [] })
+        }
+        return new Response('missing', { status: 404 })
+      }) as never,
+    })
+    service.setRelayHub(fakeRelayHub([localRelay, phone]))
+    await service.refreshHealth()
+    // Self direct and self relay candidates are never probed.
+    expect(fetched.some((url) => url.startsWith(localRelay.relayOrigin))).toBe(false)
+    expect(fetched.some((url) => url.startsWith('http://192.0.2.10:39871'))).toBe(false)
+    const peers = service.runtimePeers()
+    expect(peers.filter((peer) => peer.id === 'phone')).toEqual([
+      expect.objectContaining({
+        key: 'relay:phone',
+        transport: 'relay',
+        endpointOrigin: phone.relayOrigin,
+      }),
+    ])
+    expect(peers.some((peer) => peer.id === 'win11')).toBe(false)
+    expect(service.execPeers()).toEqual([{ id: 'phone', name: 'Phone', origin: phone.relayOrigin }])
+    expect(service.peerList().map((peer) => peer.url)).toEqual(['http://192.0.2.99:39871'])
+    expect(service.view('s1').notes).toContain('peer-invalid')
+    expect(service.diagnostics().peers.map((peer) => peer.key)).toEqual([
+      'relay:phone',
+      'direct:http://192.0.2.99:39871',
+    ])
+  })
+
+  it('uses config.hubUrl as the direct endpoint for the hub while keeping its advertise URL for display', async () => {
+    const hubUrl = 'http://192.0.2.20:39871'
+    const hubAdvertise = 'http://192.0.2.200:39871'
+    const fetched: string[] = []
+    const service = new NetworkService(context(), {
+      readConfig: () =>
+        config({
+          advertiseUrl: 'http://192.0.2.10:39871',
+          hubUrl,
+          peers: [],
+        }),
+      store: store() as never,
+      fetch: (async (url: string) => {
+        fetched.push(url)
+        if (url === `${hubUrl}/dev-kit/api/network/directory`) {
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 2,
+              nodeId: 'hub',
+              displayName: 'Hub Node',
+              advertiseUrl: hubAdvertise,
+              ...currentHandshake('0.4.4-next.0'),
+              peers: [{ url: 'http://192.0.2.10:39871' }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url === `${hubUrl}/dev-kit/api/network/health`) {
+          return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
+        }
+        return new Response('missing', { status: 404 })
+      }) as never,
+    })
+    await service.refreshHealth()
+    expect(fetched.filter((url) => url.endsWith('/health'))).toEqual([`${hubUrl}/dev-kit/api/network/health`])
+    expect(fetched.some((url) => url.startsWith(hubAdvertise))).toBe(false)
+    expect(service.runtimePeers()).toEqual([
+      expect.objectContaining({
+        key: `direct:${hubUrl}`,
+        url: hubAdvertise,
+        endpointOrigin: hubUrl,
+        transport: 'direct',
+        id: 'hub',
+        status: 'online',
+      }),
+    ])
+    expect(service.diagnostics().peers).toEqual([
+      expect.objectContaining({
+        key: `direct:${hubUrl}`,
+        url: hubAdvertise,
+        source: 'hub',
+        transport: 'direct',
+        nodeId: 'hub',
+        status: 'online',
+      }),
+    ])
+    expect(service.diagnostics().relayClient).toEqual({
+      connected: false,
+      hubUrl,
+      lastError: null,
+      lastConnectedAt: null,
+      reconnectAttempt: 0,
+    })
+  })
+
+  it('applies a relay-specific probe timeout instead of the direct probe timeout', async () => {
+    const member = relayMember({ workspaces: [] })
+    let aborted = 0
+    const service = new NetworkService(context(), {
+      readConfig: () => config({ peers: [], hubUrl: '' }),
+      store: store() as never,
+      probeTimeoutMs: 5_000,
+      relayTimeoutMs: 30,
+      fetch: ((_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            aborted += 1
+            reject(new Error('aborted'))
+          })
+        })) as never,
+    })
+    service.setRelayHub(fakeRelayHub([member]))
+    const started = Date.now()
+    await service.refreshHealth()
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(aborted).toBe(1)
+    expect(service.diagnostics().peers[0]).toMatchObject({
+      key: 'relay:phone',
+      status: 'offline',
+      lastError: 'timeout',
+      consecutiveFailures: 1,
+    })
+  })
+
+  it('refreshes auto advertise through the hub route and pushes updates to the relay client', async () => {
+    let updates = 0
+    const relayClient = {
+      update: () => {
+        updates += 1
+      },
+      diagnostics: () => ({
+        connected: false,
+        hubUrl: 'http://192.0.2.20:39871',
+        lastError: null,
+        lastConnectedAt: null,
+        reconnectAttempt: 0,
+      }),
+    } as unknown as RelayClient
+    const service = new NetworkService(context(), {
+      readConfig: () =>
+        config({
+          advertiseUrl: '',
+          hubUrl: 'http://192.0.2.20:39871',
+          peers: [],
+        }),
+      store: store() as never,
+      advertiseDeps: advertiseDeps(),
+    })
+    service.setRelayClient(relayClient)
+    expect(service.advertiseInfo()).toMatchObject({
+      url: 'http://127.0.0.1:39871',
+      source: 'loopback',
+      candidates: ['192.0.2.10'],
+    })
+    const info = await service.refreshAdvertise()
+    expect(info).toEqual({
+      url: 'http://192.0.2.33:39871',
+      host: '192.0.2.33',
+      source: 'hub-route',
+      candidates: ['192.0.2.10'],
+    })
+    expect(updates).toBe(1)
+    expect(service.diagnostics().listener).toMatchObject({
+      advertiseUrl: 'http://192.0.2.33:39871',
+      advertiseSource: 'hub-route',
+      advertiseCandidates: ['192.0.2.10'],
     })
   })
 })

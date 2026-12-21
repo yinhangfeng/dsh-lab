@@ -1745,82 +1745,95 @@ during the separately user-authorized HTTPS restart.
 
 ## Multi-device node network
 
-Dev Kit can associate several DSH Hosts as *nodes* over the LAN. The feature is off by default and
-stored in the volatile `network` leaf of DevKit settings:
+Dev Kit associates several DSH Hosts as *nodes* over a trusted LAN. The feature is off by default
+and stored in the volatile `network` leaf of DevKit settings:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Master switch. Off keeps only the workspace-sharing owner route; no probing, exec bridge or session switching. |
-| `nodeId` / `displayName` | This node's identity. Identity is **self-reported** by each peer's `GET /health`; the local node id must differ from every peer. |
-| `advertiseUrl` | Optional base URL this node tells peers to call (defaults to the Host web server origin). |
-| `token` | Shared LAN secret. Empty disables all peer-authenticated endpoints. The same token authorizes health, directory, peer RPC and the native exec port. |
-| `execPort` | TCP port of the native execution bridge (default `39871`). |
-| `hubUrl` | Optional Hub base URL. A Hub is an ordinary node that also answers `/directory`; discovery is one hop. |
-| `peers[]` | Static peer list (`{ url }`). Peers pointing at the local advertise URL are dropped. |
+| `enabled` | Master switch. Off stops the peer listener, relay client/hub, probes, exec bridge and session switching while keeping workspace-sharing owner routes and saved data; re-enabling needs no Host restart. |
+| `nodeId` / `displayName` | This node's identity. An empty `nodeId` is generated at runtime and cached as a stable value; `displayName` falls back to `nodeId`. Identity is self-reported in `/health`. |
+| `token` | Shared network secret, 32–128 base64url characters. Empty is valid while unconfigured; a non-empty `hubUrl` with an empty token reports `token-missing`. |
+| `bindHost` / `port` | Single peer listener address. Defaults are `0.0.0.0` and `39871`; the bind host must be IPv4. The old separate `execPort` no longer exists. |
+| `advertiseUrl` | Optional manual HTTP(S) origin peers call. When empty it is detected automatically (manual override, concrete bind host, route source IP toward the Hub, default-route source IP, interface candidates, then loopback). |
+| `hubUrl` | Optional Hub origin for a member node. The Hub is an ordinary node whose listener also serves relaying; discovery is one hop. |
+| `peers[]` | Static direct peers (`{ url }`). Entries resolving to this node's effective advertise URL are dropped. |
 
-**Trust and exposure boundary.** Node identity is self-reported by `/health`, and one shared token
-grants every peer-authenticated capability (status, directory, RPC, fork import and spawning an
-exec-host daemon on `execPort`). All traffic is plain HTTP/TCP on the trusted LAN; there is no
-per-node key, TLS or role scoping. Run the network only on a trusted LAN. A peer that has not
-answered for 3 consecutive probes is treated as offline and its stale health snapshot (name, shared
-workspaces) is discarded; only online compatible peers are registered as native execution hosts.
+**Single listener and trust boundary.** An independent `PeerListener` owns `bindHost:port` and
+serves the peer API (`/health`, `/directory`, `/rpc`), the `/exec` HTTP Upgrade and Hub relay
+(`/relay/control`, `/relay/data`). The DSH web server only keeps owner routes such as network
+state, workspace sharing, fork, diagnostics and SSE events. The listener authenticates every peer
+request with the shared token only; one token grants all node capabilities. Traffic is plain
+HTTP/WebSocket on a trusted LAN with no per-node keys or TLS; run the network only on trusted
+networks. A peer unanswered for 3 consecutive probes is offline and its stale health snapshot is
+discarded.
 
-**Strict protocol handshake (unpublished stage).** There is no backward compatibility with older
-nodes, configurations or stored records: schema/protocol changes bump the version and reject
-mismatched nodes instead of adding fallback or migration paths. Every `/health`, `/directory` and
-hub directory response must include the complete handshake: `protocolVersion`, `pluginVersion` and
-`capabilities`. The receiver requires `schemaVersion: 1`, an exact `protocolVersion: 2`, a non-empty
-`pluginVersion` (shown for diagnostics; it does not have to equal the local plugin version), and
-every required capability (`health`, `directory`, `rpc.ping`, `tools.catalog`, `fork.import`,
-`diagnostics`, `events`); additional capabilities are allowed. Missing, malformed or mismatched
-handshake fields mark the peer incompatible (`handshake-missing`, `protocol-invalid`,
-`protocol-mismatch`, `plugin-version-invalid`, `capabilities-invalid` or `capabilities-mismatch`).
-An incompatible node may still display its self-reported online identity, but cannot be selected,
-used for execution, suggested for a shared id or forked to; the UI tells the user to align or
-upgrade both nodes. A hub whose directory handshake is incompatible is not adopted. The handshake
-itself is retained to identify runtime versions and reject interoperation.
+**Invite codes.** A Hub formats an invite from its effective advertise URL as
+`dsh-net://host[:port]#token` (default port `39871`) or `dsh-nets://host[:port]#token` (default port
+`443`); the token lives only in the URL fragment and default ports are omitted. Joining parses and
+validates the invite, then saves enabled, token, `hubUrl` and a generated `nodeId` when empty in one
+settings edit.
 
-**Shared workspaces.** A workspace is associated across nodes by manually entering the same
-`sharedId` on each node (Workspace defaults dialog, stored locally per Workspace). Paths are resolved
-by the node that owns the workspace; the peer never supplies a target path. There is no
-cross-node naming namespace or occupancy check.
+**Strict protocol and versions (unpublished stage).** There is no backward compatibility with older
+nodes, old configuration fields or old stored schemas: incompatible versions are rejected rather
+than migrated or downgraded. Network wire/state/diagnostics responses use `schemaVersion: 2` and
+`protocolVersion: 3`; required capabilities are `health`, `directory`, `rpc.ping`, `tools.catalog`,
+`fork.import`, `exec.upgrade`, `relay.control` and `relay.data`. Every `/health`, `/directory` and
+Hub directory response carries the complete handshake (`protocolVersion`, non-empty `pluginVersion`,
+`capabilities`). Receivers require the exact protocol version and every required capability
+(additional capabilities are allowed). Missing, malformed or mismatched handshakes mark a peer
+incompatible (`handshake-missing`, `protocol-invalid`, `protocol-mismatch`,
+`plugin-version-invalid`, `capabilities-invalid`, `capabilities-mismatch`); the online identity is
+still shown, but selection, execution, shared-id suggestions and Fork are disabled with an
+align/upgrade prompt. An incompatible Hub directory is not adopted (`incompatible-peer`). An
+incompatible Hub handshake in relay control closes the connection with WebSocket code 1008 and a
+clear relay status.
 
-**Cross-node fork semantics.** Fork creates a new seeded DSH Session on a target node that shares
-the workspace, at the latest completed turn. **Only the Session log up to that boundary is copied;
-workspace files are never transferred or synchronized.** Both nodes must already have the workspace
-contents on their own disks. The target treats `sourceNode + sourceSession + atSeq` as an
-idempotency key, so retrying a timed-out fork returns the Session created by the first successful
-import; imported Sessions are disposed when the target Host disposes them or the module unloads.
-The new Session is visible only on the target node.
+**Hub relay.** A member node keeps an outbound control WebSocket to the Hub (`/relay/control`),
+sends a `hello` first frame and validates the Hub's `welcome` handshake with the same strict parser.
+Heartbeats refresh member presence (15 s TTL) and advertise URL changes. The Hub opens per-member
+loopback data listeners and established calls are paired to `/relay/data` upgrade tunnels; pending
+sockets are paused until paired and early bytes (`head`) on both ends are preserved. Limits are 64
+pending connections, 256 tunnels and a 10 s pending timeout; control disconnect/replacement, network
+disable, disposal and token rotation destroy the member's tunnels. The client reconnects with
+backoff and reconnects when token or configuration changes. Hub probes, Fork and exec calls route
+through the relay using a 3 s relay timeout; relay entries win node-id deduplication over direct
+entries, and Hub-side diagnostics never leak local relay ports.
 
-**Native execution host.** When enabled, this node listens on `execPort` (all interfaces) and
-spawns `@deepseek-ai/dsh-exec-host`'s stdio daemon for authenticated peers; outgoing connections use
-the same daemon on the target. `@deepseek-ai/dsh-exec-host` is an optional peer dependency: when it
-is absent the node still serves state/fork routes but does not register remote execution transports.
-The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP; `tools.execute` is currently
-a `501` stub and `fork_session`/`switch_machine` control tools stay local.
+**Shared workspaces and Fork.** A workspace is associated across nodes by the same locally stored
+`sharedId` (Workspace defaults dialog). Paths are resolved by the owning node; a peer never supplies
+a target path. Fork creates a seeded Session on another compatible online node sharing the
+workspace at the latest completed turn. **Only the Session log is copied; workspace files are never
+transferred or synchronized.** Imports are idempotent per `sourceNode + sourceSession + atSeq`,
+disposed on Host dispose/module unload, and capped at 256 handles.
+
+**Native execution host.** With the network enabled, host-bound tools use the `/exec` HTTP Upgrade
+on the same peer listener port; a 10 s handshake timeout bounds connection setup, while an
+established 101 upgrade has no idle timeout so long executions survive. Early upgraded bytes
+(`head`) are forwarded on both client and server. `@deepseek-ai/dsh-exec-host` remains an optional
+peer dependency resolved at runtime; package resolution follows symlinks (for example nvm's `bin/dsh`)
+to locate the nested daemon. The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP;
+`tools.execute` remains a `501` stub and `fork_session`/`switch_machine` stay local.
 
 **Client.** One shared network store per page prefers Server-Sent Events from
-`GET dev-kit/api/network/events` (authenticated with the Session cookie); when `EventSource` is
-unavailable it falls back to polling `GET dev-kit/api/network` (4 s while enabled, 15 s while
-disabled, paused in hidden tabs, single in-flight request, stale responses dropped by generation).
-Readers are refreshed immediately after a workspace share is saved. A remote active node shows its
-resolved `targetCwd` on the selector, or "no workspace match" when the workspace is not shared; the
-selector also offers a one-click return to the local node. Incompatible peers show their reported
-identity but are disabled for selection and fork with an align/upgrade prompt. The diagnostics
-dialog reads `GET dev-kit/api/network/diagnostics` (hub status, peer attempts, exec-host state and
-notes). Workspace sharing offers shared-id suggestions aggregated from online compatible peers.
-The fork dialog shows the last fork recorded for the Session. If the selected node goes offline,
-automatic routing falls back to the local node with a `node-offline`/`node-unknown` note. Fork and
-selection errors are shown as localized reasons rather than raw error codes.
+`GET dev-kit/api/network/events` (Session-cookie owner auth) and falls back to polling
+`GET dev-kit/api/network` (4 s enabled, 15 s disabled, paused in hidden tabs, one in-flight request,
+stale responses dropped by generation). The settings page renders role-specific views: an
+unconfigured guide with create/join actions, an incomplete state for a missing token, Hub view with
+invite copy and member presence, and Node view with Hub address and relay status; advanced settings
+hold every field. Owner diagnostics use the shared store at a 3 s cadence only while the settings
+page is visible and enabled (or the selector diagnostics dialog is open) and stop when hidden,
+unmounted or disabled. The selector shows direct/relay/local transport, offers cross-node Fork and
+one-click return to the local node, and disables incompatible nodes with align/upgrade text.
+Leaving a network clears `token` and `hubUrl` while keeping `enabled` and workspace shares.
+Diagnostics report listener/advertise source and candidates, Hub state, relay client/members, peer
+attempts and exec-host state. Selection and Fork errors are localized reasons rather than raw codes.
 
-**Persistence and recovery.** Selections, call attribution, fork idempotency imports and
-source-side fork records use the `dev_kit_network` KV unit (`dev_kit_network_workspaces` holds
-shares). All records are `schemaVersion: 1`; there is no migration path from older unpublished
-schemas. A corrupted or unsupported-version record is copied to `<key>-corrupt-<timestamp>` in the
-same table, the affected section starts empty, and a Host warning is logged instead of blocking the
-module on every restart. The Session state response includes the source fork records (`forks`) and
-the workspace-sharing response always includes `sharedIdOptions`.
+**Persistence and recovery.** Selections, call attribution, fork idempotency imports and source-side
+fork records use the `dev_kit_network` KV unit (`dev_kit_network_workspaces` holds shares). Stored KV
+records and workspace-share responses stay `schemaVersion: 1`, with no migration path from older
+unpublished records; a corrupted or unsupported record is copied to `<key>-corrupt-<timestamp>` in
+the same table, its section starts empty and a Host warning is logged. Session state always returns
+`forks` and workspace sharing always returns `sharedIdOptions`.
 
 ## 常用模型 (favorite models)
 

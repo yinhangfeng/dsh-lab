@@ -5,7 +5,7 @@
  * only so the settings page can explain an invalid draft before saving, and
  * serialize the edited rows back to the Host config path ops.
  */
-import { DEFAULT_EXEC_PORT, type NetworkConfig } from '../network/types.js'
+import { DEFAULT_BIND_HOST, DEFAULT_NETWORK_PORT, type NetworkConfig } from '../network/types.js'
 import type { LocaleKey } from './locale.ts'
 
 export interface NetworkPeerDraft {
@@ -19,7 +19,8 @@ export interface NetworkSettingsValues {
   networkToken: string
   networkAdvertiseUrl: string
   networkHubUrl: string
-  networkExecPort: string
+  networkBindHost: string
+  networkPort: string
   networkPeers: readonly NetworkPeerDraft[]
 }
 
@@ -32,14 +33,17 @@ export const NETWORK_SETTING_PATHS: Record<NetworkSettingsKey, string[]> = {
   networkToken: ['network', 'token'],
   networkAdvertiseUrl: ['network', 'advertiseUrl'],
   networkHubUrl: ['network', 'hubUrl'],
-  networkExecPort: ['network', 'execPort'],
+  networkBindHost: ['network', 'bindHost'],
+  networkPort: ['network', 'port'],
   networkPeers: ['network', 'peers'],
 }
 
-export const NETWORK_NUMERIC_KEYS: ReadonlySet<NetworkSettingsKey> = new Set(['networkExecPort'])
+export const NETWORK_NUMERIC_KEYS: ReadonlySet<NetworkSettingsKey> = new Set(['networkPort'])
 
 const NETWORK_KEYS: ReadonlySet<string> = new Set(Object.keys(NETWORK_SETTING_PATHS))
-const NODE_ID = /^[A-Za-z0-9_.:@-]{1,64}$/
+export const NETWORK_NODE_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,64}$/
+export const NETWORK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const MAX_NAME = 128
 
 export function isNetworkSettingKey(key: string): key is NetworkSettingsKey {
@@ -47,17 +51,42 @@ export function isNetworkSettingKey(key: string): key is NetworkSettingsKey {
 }
 
 export function networkSettingsValues(config: NetworkConfig | undefined): NetworkSettingsValues {
-  const port = config?.execPort ?? DEFAULT_EXEC_PORT
   return {
     networkEnabled: config?.enabled === true,
-    networkNodeId: config?.nodeId ?? 'local',
+    networkNodeId: config?.nodeId ?? '',
     networkDisplayName: config?.displayName ?? '',
     networkToken: config?.token ?? '',
     networkAdvertiseUrl: config?.advertiseUrl ?? '',
     networkHubUrl: config?.hubUrl ?? '',
-    networkExecPort: String(port),
+    networkBindHost: config?.bindHost ?? DEFAULT_BIND_HOST,
+    networkPort: String(config?.port ?? DEFAULT_NETWORK_PORT),
     networkPeers: (config?.peers ?? []).map((peer) => ({ url: peer.url })),
   }
+}
+
+export function validNetworkNodeId(value: string): boolean {
+  return NETWORK_NODE_ID_PATTERN.test(value.trim())
+}
+
+export function validNetworkToken(value: string): boolean {
+  return NETWORK_TOKEN_PATTERN.test(value.trim())
+}
+
+export function validNetworkBindHost(value: string): boolean {
+  const host = value.trim()
+  if (host === '0.0.0.0') return true
+  const match = IPV4_PATTERN.exec(host)
+  if (match === null) return false
+  return match.slice(1).every((part) => {
+    if (part.length > 1 && part.startsWith('0')) return false
+    const number = Number(part)
+    return number >= 0 && number <= 255
+  })
+}
+
+export function validNetworkPort(value: string): boolean {
+  const raw = value.trim()
+  return /^\d+$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 && Number.isInteger(Number(raw))
 }
 
 /** Accept only a bare http(s) origin, matching the Host's normalizeBaseUrl. */
@@ -74,7 +103,8 @@ export function canonicalNetworkUrl(value: string): string | undefined {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
     if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
     if (url.pathname !== '/' && url.pathname !== '') return undefined
-    if (url.hostname === '') return undefined
+    if (url.hostname === '' || url.hostname.includes(':') || url.hostname.startsWith('[')) return undefined
+    if (url.hostname === '0.0.0.0') return undefined
     return url.origin
   } catch {
     return undefined
@@ -108,7 +138,7 @@ export function networkSettingValue(
       url: canonicalNetworkUrl(peer.url) ?? peer.url.trim(),
     }))
   }
-  if (key === 'networkExecPort') return Number(value)
+  if (key === 'networkPort') return Number(String(value).trim())
   if (key === 'networkEnabled') return value === true
   return String(value).trim()
 }
@@ -119,27 +149,28 @@ export function networkSettingsErrors(
 ): Partial<Record<NetworkSettingsKey, LocaleKey>> {
   const errors: Partial<Record<NetworkSettingsKey, LocaleKey>> = {}
   const nodeId = value.networkNodeId.trim()
-  if (edited.has('networkNodeId')) {
-    if (!NODE_ID.test(nodeId)) errors.networkNodeId = 'invalidNetworkNodeId'
+  if (edited.has('networkNodeId') && nodeId !== '' && !validNetworkNodeId(nodeId)) {
+    errors.networkNodeId = 'invalidNetworkNodeId'
   }
   if (edited.has('networkDisplayName') && value.networkDisplayName.trim().length > MAX_NAME)
     errors.networkDisplayName = 'invalidNetworkDisplayName'
+  const token = value.networkToken.trim()
+  const hubUrl = value.networkHubUrl.trim()
   if (edited.has('networkToken') || (edited.has('networkEnabled') && value.networkEnabled)) {
-    const token = value.networkToken.trim()
-    if (token === '') errors.networkToken = 'invalidNetworkToken'
+    if (token !== '' && !validNetworkToken(token)) errors.networkToken = 'invalidNetworkTokenFormat'
+    else if (token === '' && hubUrl !== '') errors.networkToken = 'invalidNetworkTokenMissing'
   }
   if (
     edited.has('networkAdvertiseUrl') &&
     value.networkAdvertiseUrl.trim() !== '' &&
     !validNetworkBaseUrl(value.networkAdvertiseUrl)
   )
-    errors.networkAdvertiseUrl = 'invalidNetworkUrl'
-  if (edited.has('networkHubUrl') && value.networkHubUrl.trim() !== '' && !validNetworkBaseUrl(value.networkHubUrl))
-    errors.networkHubUrl = 'invalidNetworkUrl'
-  if (edited.has('networkExecPort')) {
-    const raw = value.networkExecPort
-    if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) errors.networkExecPort = 'invalidNetworkPort'
-  }
+    errors.networkAdvertiseUrl = 'invalidNetworkAdvertiseUrl'
+  if (edited.has('networkHubUrl') && hubUrl !== '' && !validNetworkBaseUrl(hubUrl))
+    errors.networkHubUrl = 'invalidNetworkHubUrl'
+  if (edited.has('networkBindHost') && !validNetworkBindHost(value.networkBindHost))
+    errors.networkBindHost = 'invalidNetworkBindHost'
+  if (edited.has('networkPort') && !validNetworkPort(value.networkPort)) errors.networkPort = 'invalidNetworkPort'
   if (edited.has('networkPeers')) {
     if (
       !value.networkPeers.every((peer, index, peers) =>
@@ -149,4 +180,31 @@ export function networkSettingsErrors(
       errors.networkPeers = 'invalidNetworkPeers'
   }
   return errors
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  const base64 = btoa(binary)
+  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/** Generate a 32-byte random base64url token accepted by the Host validation. */
+export function generateNetworkToken(): string {
+  const bytes = new Uint8Array(32)
+  globalThis.crypto.getRandomValues(bytes)
+  return bytesToBase64Url(bytes)
+}
+
+/** Generate `sanitize(hostname)-<4 hex>` for create/join actions when nodeId is empty. */
+export function generateNetworkNodeId(hostnameValue?: string): string {
+  const hostname =
+    hostnameValue ??
+    (typeof globalThis.location === 'object' && globalThis.location !== null ? globalThis.location.hostname : 'dsh')
+  const sanitized = (hostname || 'dsh').replace(/[^A-Za-z0-9_.:@-]/g, '-').replace(/^-+/, '') || 'dsh'
+  const random = new Uint8Array(2)
+  globalThis.crypto.getRandomValues(random)
+  const hex = [...random].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const suffix = `-${hex}`
+  return `${sanitized.slice(0, 64 - suffix.length)}${suffix}`
 }

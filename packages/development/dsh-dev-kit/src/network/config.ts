@@ -1,10 +1,12 @@
 import z from '@deepseek-ai/schemastery'
 import {
-  DEFAULT_EXEC_PORT,
+  DEFAULT_BIND_HOST,
   DEFAULT_NETWORK_CONFIG,
+  DEFAULT_NETWORK_PORT,
   type NetworkConfig,
   type NetworkNote,
   type NetworkPeerConfig,
+  type NetworkSharedWorkspace,
 } from './types.js'
 
 export const NetworkPeerConfigSchema: z<NetworkPeerConfig> = z.object({
@@ -13,12 +15,13 @@ export const NetworkPeerConfigSchema: z<NetworkPeerConfig> = z.object({
 
 export const NetworkConfigSchema: z<NetworkConfig> = z.object({
   enabled: z.boolean().default(false),
-  nodeId: z.string().default('local'),
+  nodeId: z.string().default(''),
   displayName: z.string().default(''),
   token: z.string().default(''),
   advertiseUrl: z.string().default(''),
   hubUrl: z.string().default(''),
-  execPort: z.number().step(1).min(1).max(65535).default(DEFAULT_EXEC_PORT),
+  bindHost: z.string().default(DEFAULT_BIND_HOST),
+  port: z.number().step(1).min(1).max(65535).default(DEFAULT_NETWORK_PORT),
   peers: z.array(NetworkPeerConfigSchema).default([]),
 })
 
@@ -28,13 +31,26 @@ export interface NormalizedNetworkConfig {
 }
 
 export const NODE_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,64}$/
+export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
 const NODE_ID = NODE_ID_PATTERN
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const MAX_PATH = 4096
 export const MAX_SHARED_ID = 64
 /** Shared workspace id: trimmed, 1..64 chars, no control characters. Chinese/space are allowed. */
 const SHARED_ID = /^[^\u0000-\u001f\u007f]{1,64}$/
 
-/** Accept only an http(s) base URL without credentials, query, hash or nested path. */
+/** Whether a string is an IPv4 literal in canonical dotted-quad form. */
+export function isIPv4Literal(value: string): boolean {
+  const match = IPV4_PATTERN.exec(value.trim())
+  if (match === null) return false
+  return match.slice(1).every((part) => {
+    if (part.length > 1 && part.startsWith('0')) return false
+    const number = Number(part)
+    return number >= 0 && number <= 255
+  })
+}
+
+/** Accept only an IPv4/domain http(s) base URL without credentials, query, hash or nested path. */
 export function normalizeBaseUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const raw = value.trim()
@@ -44,6 +60,8 @@ export function normalizeBaseUrl(value: unknown): string | undefined {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
     if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
     if (url.pathname !== '/' && url.pathname !== '') return undefined
+    if (url.hostname === '' || url.hostname.includes(':') || url.hostname.startsWith('[')) return undefined
+    if (url.hostname === '0.0.0.0') return undefined
     return url.origin
   } catch {
     return undefined
@@ -123,6 +141,70 @@ export function validSharedId(value: unknown): value is string {
   return normalizeSharedId(value) === value
 }
 
+/** Validate and normalize a list of shared workspaces reported by a peer. */
+export function normalizeSharedWorkspaces(value: unknown): NetworkSharedWorkspace[] {
+  const workspaces: NetworkSharedWorkspace[] = []
+  const seen = new Set<string>()
+  for (const candidate of Array.isArray(value) ? value : []) {
+    const item = candidate as { sharedId?: unknown; path?: unknown; title?: unknown } | undefined
+    const sharedId = normalizeSharedId(item?.sharedId)
+    if (sharedId === undefined || seen.has(sharedId) || !isAbsoluteWorkspacePath(item?.path)) continue
+    seen.add(sharedId)
+    workspaces.push({
+      sharedId,
+      path: trimWorkspacePath(item!.path),
+      ...(typeof item?.title === 'string' && item.title.trim() !== ''
+        ? { title: item.title.trim().slice(0, 128) }
+        : {}),
+    })
+  }
+  return workspaces
+}
+
+function randomBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length)
+  const source = (
+    globalThis as {
+      crypto?: { getRandomValues?: (target: Uint8Array) => Uint8Array }
+    }
+  ).crypto
+  if (typeof source?.getRandomValues === 'function') {
+    source.getRandomValues(bytes)
+    return bytes
+  }
+  for (let index = 0; index < length; index += 1) bytes[index] = Math.floor(Math.random() * 256)
+  return bytes
+}
+
+function base64url(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/** Generate a fresh shared network token: 32 random bytes encoded as base64url. */
+export function generateNetworkToken(): string {
+  return base64url(randomBytes(32))
+}
+
+/** Generate a stable-looking node id from hostname plus four random hex digits. */
+export function generateNodeId(hostnameValue: string, randomHex?: string): string {
+  const sanitized = hostnameValue
+    .trim()
+    .replace(/[^A-Za-z0-9_.:@-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const prefix = (sanitized === '' ? 'dsh' : sanitized).slice(0, 59)
+  const suffix =
+    randomHex !== undefined
+      ? randomHex
+          .replace(/[^0-9a-fA-F]/g, '')
+          .toLowerCase()
+          .padEnd(4, '0')
+          .slice(0, 4)
+      : Array.from(randomBytes(2), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${prefix}-${suffix}`.slice(0, 64)
+}
+
 /**
  * Normalize the row before the Host acts on it. Invalid peers are dropped
  * rather than partially applied; every drop leaves a stable note for the UI.
@@ -131,24 +213,63 @@ export function validSharedId(value: unknown): value is string {
 export function normalizeNetworkConfig(raw: NetworkConfig | undefined): NormalizedNetworkConfig {
   const notes: NetworkNote[] = []
   if (raw === undefined || raw === null) return { config: { ...DEFAULT_NETWORK_CONFIG, peers: [] }, notes }
+
   const rawId = typeof raw.nodeId === 'string' ? raw.nodeId.trim() : ''
-  const nodeId = NODE_ID.test(rawId) ? rawId : DEFAULT_NETWORK_CONFIG.nodeId
+  let nodeId = ''
+  if (rawId !== '') {
+    if (NODE_ID.test(rawId)) nodeId = rawId
+    else notes.push('node-id-invalid')
+  }
+
   const rawName = typeof raw.displayName === 'string' ? raw.displayName.trim() : ''
-  const displayName = rawName.slice(0, 128) || nodeId
-  const token = typeof raw.token === 'string' ? raw.token.trim() : ''
-  const advertiseUrl = normalizeBaseUrl(raw.advertiseUrl) ?? ''
-  const hubUrl = normalizeBaseUrl(raw.hubUrl) ?? ''
-  const rawPort = typeof raw.execPort === 'number' ? raw.execPort : DEFAULT_EXEC_PORT
-  const execPort = Number.isSafeInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : DEFAULT_EXEC_PORT
-  if (raw.execPort !== undefined && execPort !== raw.execPort) notes.push('peer-invalid')
-  if ((raw.advertiseUrl ?? '').trim() !== '' && advertiseUrl === '') notes.push('peer-invalid')
-  if ((raw.hubUrl ?? '').trim() !== '' && hubUrl === '') notes.push('peer-invalid')
+  const displayName = rawName.slice(0, 128)
+
+  const rawToken = typeof raw.token === 'string' ? raw.token.trim() : ''
+  let token = ''
+  if (rawToken !== '') {
+    if (TOKEN_PATTERN.test(rawToken)) token = rawToken
+    else notes.push('token-invalid')
+  }
+
+  let advertiseUrl = ''
+  const rawAdvertise = typeof raw.advertiseUrl === 'string' ? raw.advertiseUrl.trim() : ''
+  if (rawAdvertise !== '') {
+    const normalized = normalizeBaseUrl(rawAdvertise)
+    if (normalized === undefined) notes.push('advertise-invalid')
+    else advertiseUrl = normalized
+  }
+
+  let hubUrl = ''
+  const rawHubUrl = typeof raw.hubUrl === 'string' ? raw.hubUrl.trim() : ''
+  if (rawHubUrl !== '') {
+    const normalized = normalizeBaseUrl(rawHubUrl)
+    if (normalized === undefined) notes.push('hub-invalid')
+    else hubUrl = normalized
+  }
+
+  let bindHost = DEFAULT_BIND_HOST
+  const rawBindHost = typeof raw.bindHost === 'string' ? raw.bindHost.trim() : ''
+  if (rawBindHost !== '') {
+    if (isIPv4Literal(rawBindHost)) bindHost = rawBindHost
+    else notes.push('bind-host-invalid')
+  } else if (raw.bindHost !== undefined) {
+    notes.push('bind-host-invalid')
+  }
+
+  let port = DEFAULT_NETWORK_PORT
+  const rawPort = raw.port
+  if (typeof rawPort === 'number') {
+    if (Number.isSafeInteger(rawPort) && rawPort >= 1 && rawPort <= 65535) port = rawPort
+    else notes.push('port-invalid')
+  } else if (rawPort !== undefined) {
+    notes.push('port-invalid')
+  }
 
   const peers: NetworkPeerConfig[] = []
   const seen = new Set<string>()
   for (const candidate of Array.isArray(raw.peers) ? raw.peers : []) {
     const url = normalizeBaseUrl((candidate as { url?: unknown } | undefined)?.url)
-    if (url === undefined || url === advertiseUrl || seen.has(url)) {
+    if (url === undefined || (advertiseUrl !== '' && url === advertiseUrl) || seen.has(url)) {
       notes.push('peer-invalid')
       continue
     }
@@ -158,7 +279,7 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
 
   const enabled = raw.enabled === true
   if (!enabled) notes.push('disabled')
-  if (enabled && token === '') notes.push('token-missing')
+  if (enabled && hubUrl !== '' && token === '' && !notes.includes('token-invalid')) notes.push('token-missing')
 
   return {
     config: {
@@ -168,7 +289,8 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
       token,
       advertiseUrl,
       hubUrl,
-      execPort,
+      bindHost,
+      port,
       peers,
     },
     notes: [...new Set(notes)],

@@ -11,10 +11,11 @@ const config: NetworkConfig = {
   enabled: true,
   nodeId: 'win11',
   displayName: 'Win11 WSL',
-  token: 'secret',
+  token: '0123456789abcdef0123456789abcdef',
   advertiseUrl: '',
   hubUrl: '',
-  execPort: 39871,
+  bindHost: '0.0.0.0',
+  port: 39871,
   peers: [{ url: 'http://192.168.1.3:3080' }],
 }
 
@@ -98,11 +99,20 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             ok: true,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [
+              'health',
+              'directory',
+              'rpc.ping',
+              'tools.catalog',
+              'fork.import',
+              'exec.upgrade',
+              'relay.control',
+              'relay.data',
+            ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
@@ -137,7 +147,7 @@ describe('cross-node fork', () => {
     expect(JSON.parse(String(rpc.init.body))).toMatchObject({
       method: 'fork.import',
       payload: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         atSeq: 1,
         inheritedEventCount: 2,
         sourceNode: 'win11',
@@ -156,11 +166,20 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             ok: true,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [
+              'health',
+              'directory',
+              'rpc.ping',
+              'tools.catalog',
+              'fork.import',
+              'exec.upgrade',
+              'relay.control',
+              'relay.data',
+            ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
@@ -190,11 +209,20 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             ok: true,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [
+              'health',
+              'directory',
+              'rpc.ping',
+              'tools.catalog',
+              'fork.import',
+              'exec.upgrade',
+              'relay.control',
+              'relay.data',
+            ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'other-workspace', path: '/Users/yinhf/work/other' }],
@@ -239,7 +267,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -297,7 +325,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -348,7 +376,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -383,7 +411,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
     })
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -413,7 +441,7 @@ describe('cross-node fork', () => {
       workspaceShares: shares({ 'ws-missing': 'dsh-lab' }),
     })
     const base = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -458,7 +486,7 @@ describe('cross-node fork', () => {
       },
     }
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       atSeq: 1,
       inheritedEventCount: 2,
       sourceNode: 'win11',
@@ -522,11 +550,20 @@ describe('cross-node fork', () => {
       if (url.endsWith('/health')) {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             ok: true,
-            protocolVersion: 2,
+            protocolVersion: 3,
             pluginVersion: '0.4.3',
-            capabilities: ['health', 'directory', 'rpc.ping', 'tools.catalog', 'fork.import', 'diagnostics', 'events'],
+            capabilities: [
+              'health',
+              'directory',
+              'rpc.ping',
+              'tools.catalog',
+              'fork.import',
+              'exec.upgrade',
+              'relay.control',
+              'relay.data',
+            ],
             nodeId: 'mac',
             displayName: 'MacBook Pro',
             workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
