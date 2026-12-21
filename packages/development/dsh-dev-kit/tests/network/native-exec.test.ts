@@ -1,6 +1,7 @@
 import { createServer, connect as netConnect } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ExecHostHandle } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import {
   createNetworkHostRegistry,
@@ -115,21 +116,24 @@ describe('authenticated exec host bridge', () => {
       execPort: port,
       peers: [{ url: 'http://127.0.0.1:3080' }],
     }
+    let online = true
     const service = new NetworkService({} as Context, {
       readConfig: () => config,
       store: dummyStore as never,
       fetch: (async () =>
-        new Response(
-          JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook', workspaces: [] }),
-          { status: 200 },
-        )) as typeof globalThis.fetch,
+        online
+          ? new Response(
+              JSON.stringify({ schemaVersion: 1, ok: true, nodeId: 'mac', displayName: 'MacBook', workspaces: [] }),
+              { status: 200 },
+            )
+          : new Response('down', { status: 503 })) as typeof globalThis.fetch,
     })
     await service.refreshHealth()
     const transports = new Map<string, NativeExecTransport>()
     const registrations: string[] = []
     const fakeRegistry = {
-      handle: (value: string) => value,
-      register: (info: { handle: unknown; displayName: string }, transport: NativeExecTransport) => {
+      handle: (value: string) => value as unknown as ExecHostHandle,
+      register: (info: { handle: ExecHostHandle; displayName: string }, transport: NativeExecTransport) => {
         const id = String(info.handle)
         transports.set(id, transport)
         registrations.push(id)
@@ -163,13 +167,19 @@ describe('authenticated exec host bridge', () => {
     expect(JSON.parse(denial)).toMatchObject({ ok: false, error: 'unauthorized' })
     raw.destroy()
 
-    const channel = await transports.get('mac')!.open({ signal: new AbortController().signal })
+    const channel = await transports.get('mac')!.open({ signal: new AbortController().signal, killGraceMs: 1000 })
     const echoed = new Promise<string>((resolve) => {
       channel.input.once('data', (chunk) => resolve(chunk.toString('utf8')))
     })
     channel.output.write('hello-exec-host\n')
     expect(await echoed).toBe('hello-exec-host\n')
     channel.close()
+
+    // An offline peer loses its execution-host registration on the next sync.
+    online = false
+    await service.refreshHealth()
+    await bridge.sync()
+    expect(registrations).toEqual([])
   })
 
   it('closes its listener and unregisters peers on close', async () => {

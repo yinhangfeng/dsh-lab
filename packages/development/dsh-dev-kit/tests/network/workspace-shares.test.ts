@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { RequestAdmission } from '../../src/admission.js'
-import { WorkspaceShareStore } from '../../src/network/workspace-shares.js'
+import { SharedIdConflictError, WorkspaceShareStore } from '../../src/network/workspace-shares.js'
 import { networkWorkspacesRoute } from '../../src/network/routes.js'
 import { NETWORK_WORKSPACES_ROUTE, type WorkspaceSharesResponse } from '../../src/network/types.js'
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
@@ -49,15 +49,39 @@ describe('WorkspaceShareStore', () => {
     expect(reloaded.sharedIdFor('ws-2')).toBe('共享工作区')
   })
 
-  it('rejects corrupted stored shares and invalid ids', async () => {
-    const corrupted = new WorkspaceShareStore(
-      memoryUnit({ shares: { schemaVersion: 1, shares: { 'ws-1': 'bad\nid' } } }).unit,
-    )
-    await expect(corrupted.load()).rejects.toThrow(/workspace shares/i)
+  it('quarantines corrupted stored shares and still rejects invalid ids', async () => {
+    const corruptedRecord = { schemaVersion: 1, shares: { 'ws-1': 'bad\nid' } }
+    const fake = memoryUnit({ shares: corruptedRecord })
+    const corrupted = new WorkspaceShareStore(fake.unit)
+    await expect(corrupted.load()).resolves.toBeUndefined()
+    expect(corrupted.recovered).toBe(true)
+    expect(corrupted.list()).toEqual([])
+    expect(
+      Object.entries(fake.tables().shares ?? {}).some(
+        ([key, value]) => /^shares-corrupt-\d+$/.test(key) && value && typeof value === 'object',
+      ),
+    ).toBe(true)
     const store = new WorkspaceShareStore(memoryUnit().unit)
     await store.load()
     await expect(store.set('ws-1', '')).rejects.toThrow(/workspace share/i)
     await expect(store.set('', 'dsh-lab')).rejects.toThrow(/workspace share/i)
+  })
+
+  it('rejects claiming a shared id already owned by another workspace, also under concurrency', async () => {
+    const store = new WorkspaceShareStore(memoryUnit().unit)
+    await store.load()
+    await store.set('ws-1', 'dsh-lab')
+    await expect(store.set('ws-2', 'dsh-lab')).rejects.toBeInstanceOf(SharedIdConflictError)
+    // Re-setting the same workspace keeps working.
+    await store.set('ws-1', 'dsh-lab')
+
+    const race = new WorkspaceShareStore(memoryUnit().unit)
+    await race.load()
+    const results = await Promise.allSettled([race.set('ws-a', 'shared'), race.set('ws-b', 'shared')])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((result) => result.status === 'rejected')
+    expect(rejected?.status === 'rejected' && rejected.reason).toBeInstanceOf(SharedIdConflictError)
+    expect(race.list()).toHaveLength(1)
   })
 })
 
@@ -159,6 +183,18 @@ describe('workspace sharing owner route', () => {
       workspaces: [],
     } satisfies WorkspaceSharesResponse)
     expect(store.sharedIdFor('ws-1')).toBeUndefined()
+  })
+
+  it('lets only one of two concurrent requests claim the same shared id', async () => {
+    const { base, store } = await start()
+    const [first, second] = await Promise.all([
+      post(base, { workspaceId: 'ws-1', shared: true, sharedId: 'race' }),
+      post(base, { workspaceId: 'ws-2', shared: true, sharedId: 'race' }),
+    ])
+    expect([first.status, second.status].sort()).toEqual([200, 409])
+    const loser = first.status === 409 ? first : second
+    await expect(loser.json()).resolves.toEqual({ error: 'shared-id-conflict' })
+    expect(store.list()).toHaveLength(1)
   })
 
   it('ignores stale shares of deleted workspaces when checking uniqueness', async () => {

@@ -6,6 +6,7 @@ import {
   parseForkResult,
   notesLabel,
   parseNetworkState,
+  reasonLabel,
   selectedMenuId,
   selectionPayload,
   selectorLabel,
@@ -56,13 +57,30 @@ describe('network selector model', () => {
     expect(selectionPayload('other')).toBeUndefined()
   })
 
-  it('renders the current node, status and missing-mapping notes', () => {
+  it('enforces optional view and node field types', () => {
+    expect(parseNetworkState({ ...view, targetCwd: 42 })).toBeUndefined()
+    expect(parseNetworkState({ ...view, workspaceLinked: 'yes' })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, workspace: 7 }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, notes: ['node-offline', 'unknown-note', 3] })).toEqual({
+      ...view,
+      notes: ['node-offline'],
+    })
+  })
+
+  it('renders the current node, remote target path, status and localized notes', () => {
     expect(selectorLabel(view)).toBe('Fixed · Win11 WSL')
-    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook')
+    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe(
+      'Auto · MacBook · /home/yinhf/work/dsh-lab',
+    )
+    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac', workspaceLinked: false, targetCwd: null })).toBe(
+      'Auto · MacBook · no workspace match',
+    )
     expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online')
     expect(notesLabel(['node-offline', 'workspace-share-missing'])).toBe(
-      'Network notes: node-offline, workspace-share-missing',
+      'Network notes: selected node is offline, shared workspace missing',
     )
+    expect(reasonLabel('workspace-share-missing')).toBe('shared workspace missing')
+    expect(reasonLabel('something-new')).toBe('unknown error')
   })
 
   it('only allows the local node or an online peer', () => {
