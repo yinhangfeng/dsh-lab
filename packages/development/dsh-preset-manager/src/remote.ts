@@ -42,14 +42,26 @@ function localId(value: unknown): string {
     throw new TypeError('Invalid local id')
   return id
 }
+function variantsValue(value: unknown): { standard: boolean; ptc: boolean; opsPtc: boolean } {
+  const variants = plainObject(value, 'toolset variants')
+  exactKeys(variants, ['standard', 'ptc', 'opsPtc'], 'toolset variants')
+  if (typeof variants.standard !== 'boolean' || typeof variants.ptc !== 'boolean')
+    throw new TypeError('Invalid toolset variants')
+  if (variants.opsPtc !== undefined && typeof variants.opsPtc !== 'boolean')
+    throw new TypeError('Invalid toolset variants')
+  const opsPtc = variants.opsPtc === true
+  if (!variants.standard && !variants.ptc && !opsPtc)
+    throw new TypeError('At least one toolset variant must stay enabled')
+  return { standard: variants.standard, ptc: variants.ptc, opsPtc }
+}
 /** Strict wire inputs; no component trust, arbitrary plugin, or configuration override field is accepted. */
 export function parseManagerRequest(method: ManagerMethod, value: unknown): Record<string, unknown> {
   const object = plainObject(value, `${method} request`)
   const fields: Record<ManagerMethod, readonly string[]> = {
     setRepositorySelection: ['expectedRevision', 'ids', 'confirmed'],
-    createBlank: ['expectedRevision', 'name', 'description', 'prompt', 'skills'],
-    copyRepository: ['expectedRevision', 'repositoryId', 'name'],
-    updateLocal: ['expectedRevision', 'id', 'name', 'description', 'prompt', 'skills'],
+    createBlank: ['expectedRevision', 'name', 'description', 'prompt', 'skills', 'variants'],
+    copyRepository: ['expectedRevision', 'repositoryId', 'name', 'description', 'prompt', 'skills', 'variants'],
+    updateLocal: ['expectedRevision', 'id', 'name', 'description', 'prompt', 'skills', 'variants'],
     setLocalEnabled: ['expectedRevision', 'id', 'enabled', 'confirmed'],
     removeLocal: ['expectedRevision', 'id', 'confirmed'],
     confirmRepositoryUpdate: ['expectedRevision', 'repositoryId', 'confirmed'],
@@ -79,25 +91,15 @@ export function parseManagerRequest(method: ManagerMethod, value: unknown): Reco
     result.runtimeId = runtime
   }
   if (method === 'setExtraSkills') result.extraSkills = skillNames(object.extraSkills)
-  if (method === 'setVariants') {
-    const variants = plainObject(object.variants, 'toolset variants')
-    exactKeys(variants, ['standard', 'ptc', 'opsPtc'], 'toolset variants')
-    if (typeof variants.standard !== 'boolean' || typeof variants.ptc !== 'boolean')
-      throw new TypeError('Invalid toolset variants')
-    if (variants.opsPtc !== undefined && typeof variants.opsPtc !== 'boolean')
-      throw new TypeError('Invalid toolset variants')
-    const opsPtc = variants.opsPtc === true
-    if (!variants.standard && !variants.ptc && !opsPtc)
-      throw new TypeError('At least one toolset variant must stay enabled')
-    result.variants = { standard: variants.standard, ptc: variants.ptc, opsPtc }
-  }
+  if (method === 'setVariants') result.variants = variantsValue(object.variants)
   if (method === 'createBlank' || method === 'updateLocal') result.name = text(object.name, 'preset name', 256, false)
   if (method === 'copyRepository' && object.name !== undefined)
     result.name = text(object.name, 'preset name', 256, false)
-  if (method === 'createBlank' || method === 'updateLocal') {
+  if (method === 'createBlank' || method === 'copyRepository' || method === 'updateLocal') {
     if (object.description !== undefined) result.description = text(object.description, 'description', 4096)
     if (object.prompt !== undefined) result.prompt = text(object.prompt, 'prompt', 131072)
     if (object.skills !== undefined) result.skills = skillNames(object.skills)
+    if (object.variants !== undefined) result.variants = variantsValue(object.variants)
   }
   return result
 }
@@ -113,6 +115,12 @@ const skillsSchema = {
   maxItems: 256,
   uniqueItems: true,
 }
+const variantsSchema = {
+  type: 'object',
+  properties: { standard: { type: 'boolean' }, ptc: { type: 'boolean' }, opsPtc: { type: 'boolean' } },
+  required: ['standard', 'ptc'],
+  additionalProperties: false,
+}
 function requestJsonSchema(method: ManagerMethod): Readonly<Record<string, unknown>> {
   const properties: Record<string, unknown> = { expectedRevision: revisionSchema }
   const required = ['expectedRevision']
@@ -120,11 +128,10 @@ function requestJsonSchema(method: ManagerMethod): Readonly<Record<string, unkno
   if (local || method === 'copyRepository') {
     properties.name = nameSchema
     if (local) required.push('name')
-  }
-  if (local) {
     properties.description = { type: 'string', maxLength: 4096 }
     properties.prompt = { type: 'string', maxLength: 131072 }
     properties.skills = skillsSchema
+    properties.variants = variantsSchema
   }
   if (method === 'updateLocal' || method === 'setLocalEnabled' || method === 'removeLocal') {
     properties.id = {
@@ -147,12 +154,7 @@ function requestJsonSchema(method: ManagerMethod): Readonly<Record<string, unkno
   }
   if (method === 'setVariants') {
     properties.runtimeId = { type: 'string', maxLength: 160 }
-    properties.variants = {
-      type: 'object',
-      properties: { standard: { type: 'boolean' }, ptc: { type: 'boolean' }, opsPtc: { type: 'boolean' } },
-      required: ['standard', 'ptc'],
-      additionalProperties: false,
-    }
+    properties.variants = variantsSchema
     required.push('runtimeId', 'variants')
   }
   if (method === 'setExtraSkills') {

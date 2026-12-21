@@ -488,9 +488,30 @@ describe('Host services and exact Remote contracts', () => {
     const id = 'preset-local-11111111-1111-4111-8111-111111111111'
     const requests = {
       setRepositorySelection: { expectedRevision: 1, ids: ['development'], confirmed: true },
-      createBlank: { expectedRevision: 1, name: 'Blank', skills: [] },
-      copyRepository: { expectedRevision: 1, repositoryId: 'development', name: 'Copy' },
-      updateLocal: { expectedRevision: 1, id, name: 'Changed', description: '', prompt: '', skills: ['sample'] },
+      createBlank: {
+        expectedRevision: 1,
+        name: 'Blank',
+        skills: [],
+        variants: { standard: true, ptc: false, opsPtc: false },
+      },
+      copyRepository: {
+        expectedRevision: 1,
+        repositoryId: 'development',
+        name: 'Copy',
+        description: '',
+        prompt: '',
+        skills: [],
+        variants: { standard: true, ptc: false, opsPtc: false },
+      },
+      updateLocal: {
+        expectedRevision: 1,
+        id,
+        name: 'Changed',
+        description: '',
+        prompt: '',
+        skills: ['sample'],
+        variants: { standard: true, ptc: false, opsPtc: false },
+      },
       setLocalEnabled: { expectedRevision: 1, id, enabled: false, confirmed: true },
       removeLocal: { expectedRevision: 1, id, confirmed: true },
       confirmRepositoryUpdate: { expectedRevision: 1, repositoryId: 'development', confirmed: true },
@@ -502,6 +523,28 @@ describe('Host services and exact Remote contracts', () => {
       expect(() => parseManagerRequest(name, { ...request, expectedRevision: -1 })).toThrow()
     }
     expect(() => parseManagerRequest('createBlank', { expectedRevision: 0, name: 'A', plugins: [] })).toThrow()
+    expect(
+      parseManagerRequest('createBlank', {
+        expectedRevision: 0,
+        name: 'A',
+        variants: { standard: true, ptc: false },
+      }),
+    ).toEqual({ expectedRevision: 0, name: 'A', variants: { standard: true, ptc: false, opsPtc: false } })
+    expect(() =>
+      parseManagerRequest('createBlank', {
+        expectedRevision: 0,
+        name: 'A',
+        variants: { standard: false, ptc: false, opsPtc: false },
+      }),
+    ).toThrow()
+    expect(() =>
+      parseManagerRequest('updateLocal', {
+        expectedRevision: 0,
+        id,
+        name: 'A',
+        variants: { standard: true, ptc: false, extra: true },
+      }),
+    ).toThrow()
     expect(() =>
       parseManagerRequest('setRepositorySelection', { expectedRevision: 0, ids: ['a', 'a'], confirmed: true }),
     ).toThrow()
