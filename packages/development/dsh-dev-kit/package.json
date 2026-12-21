@@ -1,6 +1,6 @@
 {
   "name": "@vuact/dsh-dev-kit",
-  "version": "0.4.4-next.0",
+  "version": "0.4.4-alpha.3",
   "type": "module",
   "scripts": {
     "bundle": "tsdown --config-loader native",
