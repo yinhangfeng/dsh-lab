@@ -1,7 +1,9 @@
 import { createSocket } from 'node:dgram'
 import { networkInterfaces as osNetworkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { isIPv4Literal, normalizeBaseUrl } from './config.js'
-import { DEFAULT_BIND_HOST, type AdvertiseSource, type NetworkConfig } from './types.js'
+import { DEFAULT_BIND_HOST, type NetworkConfig } from './types.js'
+
+export type AdvertiseSource = 'manual' | 'bind' | 'default-route' | 'interface' | 'loopback'
 
 export interface AdvertiseInfo {
   /** Effective http(s) origin, no trailing slash. */
@@ -12,7 +14,7 @@ export interface AdvertiseInfo {
 }
 
 export interface AdvertiseDeps {
-  networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
+  networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]> | undefined
   /** UDP connect (no packet sent) route lookup; resolves the local source IPv4 address. */
   probeUdpSource?: (host: string, port: number) => Promise<string | undefined>
 }
@@ -85,66 +87,47 @@ export function collectAdvertiseCandidates(deps: AdvertiseDeps = {}): string[] {
   return [...new Set([...plain, ...virtual])]
 }
 
-function withUrl(
-  config: NetworkConfig,
-  url: string,
-  host: string,
-  source: AdvertiseSource,
-  candidates: string[],
-): AdvertiseInfo {
+function withUrl(url: string, host: string, source: AdvertiseSource, candidates: string[]): AdvertiseInfo {
   return { url: normalizeBaseUrl(url) ?? url.replace(/\/+$/, ''), host, source, candidates }
 }
 
 /**
- * Synchronous part of advertise resolution: manual override, explicit bind address, or a
- * loopback placeholder until the async route probe fills in the real address.
+ * Synchronous gateway origin resolution: manual `gatewayUrl` override, explicit bind address,
+ * or a loopback placeholder until the async route probe fills in the real address.
  */
 export function staticAdvertise(config: NetworkConfig, deps: AdvertiseDeps = {}): AdvertiseInfo {
   const candidates = collectAdvertiseCandidates(deps)
-  const manual = config.advertiseUrl.trim() === '' ? undefined : normalizeBaseUrl(config.advertiseUrl)
+  const manual = config.gatewayUrl.trim() === '' ? undefined : normalizeBaseUrl(config.gatewayUrl)
   if (manual !== undefined) {
     const host = new URL(manual).hostname
-    return withUrl(config, manual, host, 'manual', candidates)
+    return withUrl(manual, host, 'manual', candidates)
   }
-  const bindHost = config.bindHost.trim()
+  const bindHost = config.gatewayBindHost.trim()
   if (bindHost !== '' && bindHost !== DEFAULT_BIND_HOST && isIPv4Literal(bindHost)) {
-    return withUrl(config, `http://${bindHost}:${config.port}`, bindHost, 'bind', candidates)
+    return withUrl(`http://${bindHost}:${config.gatewayPort}`, bindHost, 'bind', candidates)
   }
-  return withUrl(config, `http://127.0.0.1:${config.port}`, '127.0.0.1', 'loopback', candidates)
+  return withUrl(`http://127.0.0.1:${config.gatewayPort}`, '127.0.0.1', 'loopback', candidates)
 }
 
-/** Resolve the effective advertise origin, probing the default/hub route without sending packets. */
+/** Resolve the effective gateway origin, probing the default route without sending packets. */
 export async function detectAdvertise(config: NetworkConfig, deps: AdvertiseDeps = {}): Promise<AdvertiseInfo> {
   const candidates = collectAdvertiseCandidates(deps)
-  const manual = config.advertiseUrl.trim() === '' ? undefined : normalizeBaseUrl(config.advertiseUrl)
+  const manual = config.gatewayUrl.trim() === '' ? undefined : normalizeBaseUrl(config.gatewayUrl)
   if (manual !== undefined) {
     const host = new URL(manual).hostname
-    return withUrl(config, manual, host, 'manual', candidates)
+    return withUrl(manual, host, 'manual', candidates)
   }
-  const bindHost = config.bindHost.trim()
+  const bindHost = config.gatewayBindHost.trim()
   if (bindHost !== '' && bindHost !== DEFAULT_BIND_HOST && isIPv4Literal(bindHost)) {
-    return withUrl(config, `http://${bindHost}:${config.port}`, bindHost, 'bind', candidates)
+    return withUrl(`http://${bindHost}:${config.gatewayPort}`, bindHost, 'bind', candidates)
   }
-
   const probe = deps.probeUdpSource ?? defaultProbeUdpSource
-  if (config.hubUrl.trim() !== '') {
-    const hub = normalizeBaseUrl(config.hubUrl)
-    if (hub !== undefined) {
-      const url = new URL(hub)
-      const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
-      const address = await probe(url.hostname, port).catch(() => undefined)
-      if (address !== undefined && isUsableHost(address)) {
-        return withUrl(config, `http://${address}:${config.port}`, address, 'hub-route', candidates)
-      }
-    }
-  }
-
   const routeAddress = await probe('192.0.2.1', 9).catch(() => undefined)
   if (routeAddress !== undefined && isUsableHost(routeAddress)) {
-    return withUrl(config, `http://${routeAddress}:${config.port}`, routeAddress, 'default-route', candidates)
+    return withUrl(`http://${routeAddress}:${config.gatewayPort}`, routeAddress, 'default-route', candidates)
   }
   if (candidates[0] !== undefined) {
-    return withUrl(config, `http://${candidates[0]}:${config.port}`, candidates[0], 'interface', candidates)
+    return withUrl(`http://${candidates[0]}:${config.gatewayPort}`, candidates[0], 'interface', candidates)
   }
-  return withUrl(config, `http://127.0.0.1:${config.port}`, '127.0.0.1', 'loopback', candidates)
+  return withUrl(`http://127.0.0.1:${config.gatewayPort}`, '127.0.0.1', 'loopback', candidates)
 }

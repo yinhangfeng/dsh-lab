@@ -11,6 +11,8 @@ import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_TRUST_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
   NETWORK_STATE_ROUTE,
   type NetworkConfig,
@@ -135,14 +137,14 @@ function invokeRoute(
 
 const enabled: NetworkConfig = {
   enabled: true,
-  nodeId: 'win11',
   displayName: 'Win11 WSL',
-  token: '0123456789abcdef0123456789abcdef',
-  advertiseUrl: '',
-  hubUrl: '',
-  bindHost: '127.0.0.1',
-  port: 39871,
-  peers: [],
+  role: 'gateway',
+  gatewayUrl: '',
+  networkId: 'a'.repeat(32),
+  joinKey: 'A'.repeat(43),
+  gatewayBindHost: '127.0.0.1',
+  gatewayPort: 39871,
+  pendingApproval: false,
 }
 
 describe('integrateNetwork', () => {
@@ -163,7 +165,7 @@ describe('integrateNetwork', () => {
 
   it('mounts on enable, withdraws and closes on disable, and reopens on enable', async () => {
     const port = await freePort()
-    let current: NetworkConfig = { ...enabled, port }
+    let current: NetworkConfig = { ...enabled, gatewayPort: port }
     const fake = fakeContext()
     const dispose = await integrateNetwork(fake.ctx, {
       readConfig: () => current,
@@ -176,7 +178,9 @@ describe('integrateNetwork', () => {
         NETWORK_DIAGNOSTICS_ROUTE,
         NETWORK_EVENTS_ROUTE,
         NETWORK_FORK_ROUTE,
+        NETWORK_GATEWAY_MEMBERS_ROUTE,
         NETWORK_STATE_ROUTE,
+        NETWORK_TRUST_ROUTE,
         NETWORK_WORKSPACES_ROUTE,
       ].sort(),
     )
@@ -192,9 +196,9 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(false)
     expect(fake.closes()).toBe(1)
 
-    current = { ...enabled, port }
+    current = { ...enabled, gatewayPort: port }
     fake.emit('loader/volatile-update', [['network', 'peers']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(5))
+    await vi.waitFor(() => expect(fake.routes.size).toBe(7))
     expect(fake.opens()).toBe(3)
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
@@ -226,16 +230,16 @@ describe('integrateNetwork', () => {
     const fake = fakeContext({
       stored: {
         dev_kit_network: {
-          sessions: { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
+          sessions: { schemaVersion: 2, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
         },
       },
     })
     const dispose = await integrateNetwork(fake.ctx, {
-      readConfig: () => ({ ...enabled, port }),
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.routes.size).toBe(5)
+    expect(fake.routes.size).toBe(7)
     expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
     await dispose()
   })

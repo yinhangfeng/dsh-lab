@@ -1,50 +1,51 @@
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { PeerEngine, EnginePeerSnapshot } from '../../src/network/engine.js'
+import type { PeerPresence } from '../../src/network/protocol.js'
+import { generateIdentity } from '../../src/network/crypto.js'
+import { PeerStream } from '../../src/network/peer-stream.js'
 import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
-import type { RelayHub, RelayMemberInfo } from '../../src/network/relay-hub.js'
-import type { RelayClient } from '../../src/network/relay-client.js'
-import type { RelayForwarderLike } from '../../src/network/relay-forwarder.js'
-import { currentHandshake } from '../../src/network/handshake.js'
-import type { NetworkConfig, NetworkSessionState, ToolAttribution } from '../../src/network/types.js'
+import {
+  NETWORK_CAPABILITIES,
+  NETWORK_PROTOCOL_VERSION,
+  type NetworkConfig,
+  type NetworkSessionState,
+  type NetworkSharedWorkspace,
+  type ToolAttribution,
+} from '../../src/network/types.js'
 
-const MAC_URL = 'http://192.168.1.3:3080'
-const WIN_CWD = '/home/yinhf/work/dsh-lab'
-const MAC_CWD = '/Users/yinhf/work/dsh-lab'
-const CAPS = [
-  'health',
-  'directory',
-  'rpc.ping',
-  'tools.catalog',
-  'fork.import',
-  'exec.upgrade',
-  'relay.control',
-  'relay.data',
-  'relay.forward',
-]
+const WIN_CWD = '/work/dsh-lab'
+const MAC_CWD = '/work/mac-dsh-lab'
+const MAC_ID = 'fedcba9876543210'
+const OFF_ID = '1111111111111111'
 
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    nodeId: 'win11',
     displayName: 'Win11 WSL',
-    token: '0123456789abcdef0123456789abcdef',
-    advertiseUrl: 'http://192.168.1.10:3080',
-    hubUrl: '',
-    bindHost: '0.0.0.0',
-    port: 39871,
-    peers: [{ url: MAC_URL }],
+    role: 'gateway',
+    gatewayUrl: '',
+    networkId: 'a'.repeat(32),
+    joinKey: 'A'.repeat(43),
+    gatewayBindHost: '0.0.0.0',
+    gatewayPort: 39871,
+    pendingApproval: false,
     ...overrides,
   }
 }
 
-function store(initial?: Record<string, NetworkSessionState>) {
+function memoryStore(initial?: Record<string, NetworkSessionState>) {
   const sessions = new Map(Object.entries(initial ?? {}))
   const calls: ToolAttribution[] = []
+  const sources: Array<Record<string, unknown>> = []
   return {
+    sessions,
+    calls,
+    sources,
     getSession: (sessionId: string) => sessions.get(sessionId),
     setSession: async (sessionId: string, state: NetworkSessionState) => {
       sessions.set(sessionId, state)
@@ -58,37 +59,172 @@ function store(initial?: Record<string, NetworkSessionState>) {
     getForkImport: () => undefined,
     recordForkImport: async (record: unknown) => record,
     removeForkImport: async () => {},
-    listSourceForks: () => [],
-    recordSourceFork: async (record: unknown) => record,
+    listSourceForks: (sessionId: string) => sources.filter((record) => record.sourceSession === sessionId) as never[],
+    recordSourceFork: async (record: unknown) => {
+      sources.push(record as Record<string, unknown>)
+      return record
+    },
+    setTrustPin: async (record: unknown) => record,
+    getTrustPin: () => undefined,
+    listTrustPins: () => [],
   }
 }
 
 function shares(entries: Record<string, string>): WorkspaceShareProvider {
+  const listeners = new Set<() => void>()
   const records = Object.entries(entries).map(([workspaceId, sharedId]) => ({ workspaceId, sharedId }))
   return {
     list: () => records,
     sharedIdFor: (workspaceId) => entries[workspaceId],
     hasSharedId: (sharedId, exceptWorkspaceId) =>
       records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
-    subscribe: () => () => {},
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
   }
 }
 
-function health(overrides: Record<string, unknown> = {}) {
-  return new Response(
-    JSON.stringify({
-      schemaVersion: 3,
-      ok: true,
-      nodeId: 'mac',
-      displayName: 'MacBook Pro',
-      workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
-      protocolVersion: 4,
-      pluginVersion: '0.4.3',
-      capabilities: [...CAPS],
-      ...overrides,
-    }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } },
+function png() {
+  return {
+    udp4: null,
+    udp6: null,
+    lan: [],
+  }
+}
+
+function presence(overrides: Partial<PeerPresence> = {}): PeerPresence {
+  return {
+    nodeId: MAC_ID,
+    displayName: 'MacBook Pro',
+    publicKeyHex: 'b'.repeat(64),
+    protocolVersion: NETWORK_PROTOCOL_VERSION,
+    pluginVersion: '0.4.3',
+    capabilities: [...NETWORK_CAPABILITIES],
+    workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
+    endpoints: png(),
+    natType: 'unknown',
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function peer(overrides: Partial<EnginePeerSnapshot> = {}): EnginePeerSnapshot {
+  const base: EnginePeerSnapshot = {
+    nodeId: MAC_ID,
+    displayName: 'MacBook Pro',
+    publicKeyHex: 'b'.repeat(64),
+    online: true,
+    compatible: true,
+    transport: 'lan',
+    sessionStatus: 'open',
+    rttMs: 7,
+    trustState: 'pinned',
+    lastError: null,
+    lastAttemptAt: 10,
+    lastSuccessAt: 11,
+    consecutiveFailures: 0,
+    presence: presence(),
+  }
+  const merged = { ...base, ...overrides }
+  if (overrides.presence !== undefined && overrides.presence !== null) {
+    merged.presence = { ...presence(), ...overrides.presence }
+  }
+  if (merged.presence !== null && merged.presence.nodeId !== merged.nodeId) {
+    merged.presence = { ...merged.presence, nodeId: merged.nodeId, displayName: merged.displayName }
+  }
+  return merged
+}
+
+function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
+  let peers = initialPeers
+  const requestRpc = vi.fn(async () => ({ ok: true }))
+  const openExecStream = vi.fn(
+    async () =>
+      new PeerStream(1, 'exec', {
+        sendData: () => undefined,
+        sendFin: () => undefined,
+        sendRst: () => undefined,
+        onClosed: () => undefined,
+      }),
   )
+  const gatewayAction = vi.fn(async () => undefined)
+  const trustPeer = vi.fn(async () => undefined)
+  const publishPresence = vi.fn()
+  let gatewayRunning = false
+  let gatewayLastError: string | null = null
+  const gatewayMembers = [
+    {
+      nodeId: MAC_ID,
+      displayName: 'MacBook Pro',
+      publicKeyHex: 'b'.repeat(64),
+      state: 'authorized' as const,
+      online: true,
+    },
+  ]
+  const engine = {
+    peers: () => peers,
+    peerDiagnostics: () =>
+      peers.map((item) => ({
+        nodeId: item.nodeId,
+        name: item.displayName,
+        transport: item.sessionStatus === 'open' ? item.transport : 'none',
+        status: item.online ? 'online' : 'offline',
+        lastAttemptAt: item.lastAttemptAt,
+        lastSuccessAt: item.lastSuccessAt,
+        lastError: item.lastError,
+        consecutiveFailures: item.consecutiveFailures,
+        execRegistered: false,
+        protocolVersion: item.presence?.protocolVersion ?? null,
+        pluginVersion: item.presence?.pluginVersion ?? null,
+        capabilities: item.presence?.capabilities ?? [],
+        compatible: item.presence === null ? null : item.compatible,
+        ...(item.incompatibleReason === undefined ? {} : { incompatibleReason: item.incompatibleReason }),
+        rttMs: item.rttMs,
+        publicKeyFingerprint: item.nodeId,
+        trustState: item.trustState,
+      })),
+    requestRpc,
+    openExecStream,
+    gatewayAction,
+    trustPeer,
+    publishPresence,
+    get gatewayRunning() {
+      return gatewayRunning
+    },
+    get gatewayLastError() {
+      return gatewayLastError
+    },
+    gatewayMemberDiagnostics: () => gatewayMembers,
+    clientDiagnostics: {
+      state: 'authorized' as const,
+      gatewayUrl: 'http://127.0.0.1:39871',
+      lastError: null,
+      lastConnectedAt: 20,
+      reconnectAttempt: 0,
+    },
+    transportSnapshot: () => ({
+      natType: 'cone',
+      localEndpoints: ['192.0.2.10:39871'],
+      publicEndpoint: '198.51.100.10:39871',
+      gatewayUdpPorts: [39871, 39872],
+    }),
+  } as unknown as PeerEngine
+  return {
+    engine,
+    requestRpc,
+    openExecStream,
+    gatewayAction,
+    trustPeer,
+    publishPresence,
+    setPeers(next: EnginePeerSnapshot[]) {
+      peers = next
+    },
+    setGatewayState(running: boolean, error: string | null) {
+      gatewayRunning = running
+      gatewayLastError = error
+    },
+  }
 }
 
 function context(
@@ -96,1038 +232,599 @@ function context(
     cwd?: string
     tools?: Array<{ name: string; description: string; parameters: unknown }>
     workspaces?: WorkspaceRegistryEntry[]
+    registry?: boolean
   } = {},
 ) {
   const workspaces = options.workspaces ?? [{ id: 'ws-win', path: WIN_CWD, title: 'dsh-lab', sessionIds: ['s1'] }]
   const registry = { list: () => workspaces }
-  return {
-    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
-    workspaceRegistry: registry,
+  const ctx: Record<string, unknown> = {
     sessions: {
       get: (id: string) => (id === 's1' ? { header: { cwd: options.cwd ?? WIN_CWD } } : undefined),
     },
     tools: { getAll: () => options.tools ?? [] },
-  } as unknown as Context
+  }
+  if (options.registry !== false) {
+    ctx.get = (name: string) => (name === 'workspaceRegistry' ? registry : undefined)
+  }
+  return ctx as unknown as Context
 }
 
+const identity = generateIdentity()
 const tempRoots: string[] = []
 afterEach(async () => {
   for (const root of tempRoots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-describe('NetworkService routing', () => {
-  it('defaults to the local fixed node and renders shared workspace state', () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-    })
-    const view = service.view('s1')
-    expect(view).toMatchObject({
-      enabled: true,
-      mode: 'fixed',
-      activeNode: 'win11',
-      localNode: 'win11',
-      localCwd: WIN_CWD,
-      localWorkspaceId: 'ws-win',
-      sharedId: 'dsh-lab',
-      targetCwd: WIN_CWD,
-      workspaceLinked: true,
-      notes: [],
-    })
-    expect(view.nodes.map((node) => [node.id, node.status, node.workspace, node.sharedId])).toEqual([
-      ['win11', 'self', WIN_CWD, 'dsh-lab'],
-      [MAC_URL, 'offline', null, null],
-    ])
+function make(
+  options: {
+    config?: Partial<NetworkConfig>
+    store?: ReturnType<typeof memoryStore>
+    identity?: typeof globalThis extends never ? never : ReturnType<typeof generateIdentity>
+    shares?: WorkspaceShareProvider
+    ctx?: Context
+    engine?: PeerEngine
+    hostname?: () => string
+    now?: () => number
+    log?: (message: string) => void
+    pluginVersion?: string
+  } = {},
+) {
+  const store = options.store ?? memoryStore()
+  const service = new NetworkService(options.ctx ?? context(), {
+    readConfig: () => config(options.config),
+    store: store as never,
+    identity: { ...identity, ...options.identity },
+    ...(options.shares === undefined ? {} : { workspaceShares: options.shares }),
+    ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.pluginVersion === undefined ? {} : { pluginVersion: options.pluginVersion }),
   })
+  if (options.engine !== undefined) service.setEngine(options.engine)
+  return { service, store }
+}
 
-  it('discovers a peer id and display name from /health and resolves its shared workspace', async () => {
-    const fetch = async (url: string) => {
-      if (url === `${MAC_URL}/dev-kit/api/network/health`) return health()
-      return new Response('no', { status: 404 })
-    }
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: fetch as never,
-    })
-    const nodes = await service.refreshHealth()
-    expect(nodes.map((node) => [node.id, node.name, node.status])).toEqual([
-      ['win11', 'Win11 WSL', 'self'],
-      ['mac', 'MacBook Pro', 'online'],
-    ])
-    const sessionNodes = service.view('s1').nodes
-    expect(sessionNodes.map((node) => [node.id, node.workspace, node.sharedId])).toEqual([
-      ['win11', WIN_CWD, 'dsh-lab'],
-      ['mac', MAC_CWD, 'dsh-lab'],
-    ])
-  })
+function fakeStream(payload: string | Error, options: { closed?: boolean } = {}) {
+  const written: string[] = []
+  let ended = false
+  const stream = {
+    isClosed: options.closed ?? false,
+    collect: async () => {
+      if (payload instanceof Error) throw payload
+      return Buffer.from(payload)
+    },
+    write: (data: string | Buffer) => {
+      written.push(String(data))
+      return true
+    },
+    end: () => {
+      ended = true
+      return true
+    },
+  }
+  return { stream: stream as unknown as PeerStream, written, isEnded: () => ended }
+}
 
-  it('ignores invalid or self-reported local identities and reports duplicate ids', async () => {
-    const badUrl = 'http://192.168.1.4:3080'
-    const selfUrl = 'http://192.168.1.6:3080'
-    const fetch = async (url: string) => {
-      // A second URL claiming mac collides with the first self-reported identity.
-      if (url.startsWith(MAC_URL) || url.startsWith('http://192.168.1.5:3080')) return health()
-      if (url.startsWith(selfUrl)) return health({ nodeId: 'win11' })
-      return new Response('no', { status: 404 })
-    }
-    const service = new NetworkService(context(), {
-      readConfig: () =>
-        config({
-          peers: [{ url: MAC_URL }, { url: 'http://192.168.1.5:3080' }, { url: selfUrl }, { url: badUrl }],
-        }),
-      store: store() as never,
-      fetch: fetch as never,
-    })
-    const nodes = await service.refreshHealth()
-    expect(nodes.find((node) => node.id === 'mac')?.status).toBe('online')
-    expect(nodes.filter((node) => node.id === 'win11')).toHaveLength(1)
-    expect(nodes.find((node) => node.id === badUrl)?.status).toBe('offline')
-    expect(service.view('s1').notes).toContain('peer-invalid')
-  })
-
-  it('switches node in automatic mode and resolves workspace by shared id', async () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: (async () => health()) as never,
-    })
-    await service.setSelection('s1', { mode: 'auto' })
-    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'node-unknown' })
-    await service.refreshHealth()
-    const view = await service.switchByAgent('s1', 'mac')
-    expect(view).toMatchObject({
-      activeNode: 'mac',
-      targetCwd: MAC_CWD,
-      workspaceLinked: true,
-      sharedId: 'dsh-lab',
-    })
-    await expect(service.switchByAgent('s1', 'mac')).resolves.toMatchObject({ activeNode: 'mac' })
-    expect(service.workspaceFor('s1', 'mac')).toBe(MAC_CWD)
-  })
-
-  it('reports missing shared workspace without blocking non-workspace use', async () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({}),
-      fetch: (async () => health()) as never,
-    })
-    await service.refreshHealth()
-    const view = await service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })
-    expect(view.targetCwd).toBeNull()
-    expect(view.workspaceLinked).toBe(false)
-    expect(view.sharedId).toBeNull()
-    expect(service.workspaceFor('s1', 'mac')).toBeNull()
-    await expect(service.switchByAgent('s1', 'win11')).rejects.toMatchObject({ code: 'fixed-node' })
-    await expect(service.switchByAgent('s1', 'mac')).rejects.toMatchObject({ code: 'fixed-node' })
-  })
-
-  it('keeps control-plane tools local and attributes tool calls to the active node', async () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      now: () => 42,
-      fetch: (async () => health()) as never,
-    })
-    await service.refreshHealth()
-    await service.setSelection('s1', { mode: 'auto' })
-    await service.switchByAgent('s1', 'mac')
-    const calls = [
-      await service.attribute({ callId: 'call-1', name: 'computer_use', agent: { session: { id: 's1' } } } as never),
-    ]
-    expect(calls).toEqual([
-      {
-        callId: 'call-1',
-        sessionId: 's1',
-        nodeId: 'mac',
-        toolName: 'computer_use',
-        cwd: MAC_CWD,
-        at: 42,
-      },
-    ])
-    expect(service.attribution('s1')).toEqual(calls)
-  })
-
-  it('discovers peers through an optional ordinary hub node by URL, without trusting directory identity', async () => {
-    const hub = 'http://192.168.1.20:3080'
-    const linux = 'http://192.168.1.30:3080'
-    const fetch = async (url: string) => {
-      if (url === `${hub}/dev-kit/api/network/directory`) {
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            nodeId: 'stale-hub-id',
-            displayName: 'Stale Name',
-            advertiseUrl: hub,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [...CAPS],
-            peers: [
-              { nodeId: 'mac', displayName: 'Directory Mac', url: MAC_URL, relay: false },
-              { nodeId: 'linux', displayName: 'Linux Box', url: linux, relay: false },
-              { nodeId: 'win11', displayName: 'Self', url: 'http://192.168.1.10:3080', relay: false },
-            ],
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.startsWith(hub)) return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
-      if (url.startsWith(linux)) return health({ nodeId: 'linux', displayName: 'Linux Box', workspaces: [] })
-      return health()
-    }
-    let changes = 0
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ hubUrl: hub }),
-      store: store() as never,
-      fetch: fetch as never,
-    })
-    service.onPeersChanged(() => {
-      changes += 1
-    })
-    const nodes = await service.refreshHealth()
+describe('NetworkService identity, config and advertise', () => {
+  it('requires a local node identity and normalizes display names', () => {
     expect(
-      service
-        .peerList()
-        .map((peer) => peer.url)
-        .sort(),
-    ).toEqual([hub, linux, MAC_URL].sort())
-    expect(nodes.find((node) => node.id === 'hub')?.name).toBe('Hub Node')
-    expect(nodes.find((node) => node.id === 'linux')?.status).toBe('online')
-    expect(nodes.find((node) => node.id === 'mac')?.name).toBe('MacBook Pro')
-    expect(nodes.find((node) => node.id === 'win11')?.local).toBe(true)
-    expect(changes).toBe(1)
-    expect(await service.setSelection('s1', { mode: 'fixed', activeNode: 'linux' })).toMatchObject({
-      activeNode: 'linux',
-      targetCwd: null,
-      workspaceLinked: false,
-    })
-  })
-
-  it('refuses switching while the network is disabled', async () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ enabled: false }),
-      store: store() as never,
-    })
-    expect(service.view('s1').notes).toContain('disabled')
-    await expect(service.switchByAgent('s1', 'mac')).rejects.toBeInstanceOf(NetworkError)
-  })
-
-  it('falls back to local when the stored node was removed from configuration', () => {
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store({ s1: { mode: 'auto', activeNode: 'gone', updatedAt: 1 } }) as never,
-    })
-    const view = service.view('s1')
-    expect(view).toMatchObject({ mode: 'auto', activeNode: 'win11' })
-    expect(view.notes).toContain('node-unknown')
-  })
-
-  it('registers exec peers only while online, forgets stale snapshots after repeated failures and logs transitions', async () => {
-    let online = true
-    const logs: string[] = []
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      log: (message) => logs.push(message),
-      fetch: (async () => (online ? health() : new Response('down', { status: 503 }))) as never,
-    })
-    let changes = 0
-    service.onPeersChanged(() => {
-      changes += 1
-    })
-    await service.refreshHealth()
-    expect(service.execPeers()).toEqual([{ id: 'mac', name: 'MacBook Pro', origin: MAC_URL }])
-    expect(changes).toBe(1)
-
-    online = false
-    await service.refreshHealth()
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.status).toBe('offline')
-    expect(service.execPeers()).toEqual([])
-    // Status transitions are visible to the exec bridge even though the identity is unchanged.
-    expect(changes).toBe(2)
-    await service.refreshHealth()
-    // Snapshot (name, workspaces) survives a short outage for display.
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.name).toBe('MacBook Pro')
-    await service.refreshHealth()
-    // After the threshold the stale identity/workspace snapshot is discarded.
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')).toBeUndefined()
-    expect(logs.filter((line) => line === `network peer probe failed: ${MAC_URL}`)).toHaveLength(1)
-
-    online = true
-    await service.refreshHealth()
-    expect(service.execPeers()).toHaveLength(1)
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')?.status).toBe('online')
-  })
-
-  it('coalesces overlapping refreshHealth rounds instead of double-probing a slow peer', async () => {
-    let release: (() => void) | undefined
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let calls = 0
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store() as never,
-      fetch: (async () => {
-        calls += 1
-        if (calls === 1) await gate
-        return health()
-      }) as never,
-    })
-    const first = service.refreshHealth()
-    const second = service.refreshHealth()
-    for (let index = 0; index < 20 && calls === 0; index += 1) await Promise.resolve()
-    expect(calls).toBe(1)
-    release?.()
-    await Promise.all([first, second])
-    await service.refreshHealth()
-    expect(calls).toBe(2)
-  })
-
-  it('keeps fork_session alongside other control tools out of the peer catalog', () => {
-    const service = new NetworkService(
-      context({
-        tools: [
-          { name: 'fork_session', description: 'fork', parameters: {} },
-          { name: 'switch_machine', description: 'switch', parameters: {} },
-          { name: 'dev_kit_network_state', description: 'state', parameters: {} },
-          { name: 'bash', description: 'run', parameters: { type: 'object' } },
-        ],
-      }),
-      { readConfig: () => config(), store: store() as never },
+      () =>
+        new NetworkService(context(), {
+          readConfig: () => config(),
+          store: memoryStore() as never,
+          identity: { ...identity, publicKeyHex: '', nodeId: '' },
+        }),
+    ).toThrow('requires a local node identity')
+    expect(make({ config: { displayName: '  ' }, hostname: () => '  my-host  ' }).service.config.displayName).toBe(
+      'my-host',
     )
-    expect(service.toolCatalog().map((tool) => tool.name)).toEqual(['bash'])
+    expect(make({ config: { displayName: '' }, hostname: () => '' }).service.config.displayName).toBe('dsh')
+    expect(
+      make({
+        config: { displayName: '' },
+        hostname: () => {
+          throw new Error('no host')
+        },
+      }).service.config.displayName,
+    ).toBe('dsh')
   })
 
-  it('advertises only shared workspaces on /health and lists discovered peer identities on /directory', async () => {
-    const service = new NetworkService(
-      context({
-        workspaces: [
-          { id: 'ws-shared', path: '/home/yinhf/work/shared/', title: 'Shared' },
-          { id: 'ws-private', path: '/home/yinhf/work/private', title: 'Private' },
-        ],
-      }),
-      {
-        readConfig: () => config(),
-        store: store() as never,
-        workspaceShares: shares({ 'ws-shared': 'dsh-lab' }),
-        fetch: (async () => health()) as never,
+  it('reports configuration notes and treats nodes as unconfigured until network is ready', () => {
+    const { service } = make({
+      config: { networkId: 'bad', joinKey: 'bad', role: 'member', gatewayUrl: 'ftp://bad' },
+      engine: mockEngine([peer()]).engine,
+    })
+    expect(service.configNotes).toEqual(
+      expect.arrayContaining(['network-id-invalid', 'join-key-invalid', 'gateway-invalid', 'network-incomplete']),
+    )
+    expect(service.nodes('s1').find((node) => node.id === MAC_ID)?.status).toBe('unconfigured')
+    const disabled = make({ config: { enabled: false } }).service
+    expect(disabled.view('s1').notes).toContain('disabled')
+    expect(disabled.nodes('s1').find((node) => node.id === identity.nodeId)?.status).toBe('self')
+  })
+
+  it('resolves static advertise info and refreshes detected gateway addresses', async () => {
+    const manual = make({ config: { gatewayUrl: 'https://gw.example:8443' } }).service
+    expect(manual.effectiveAdvertiseUrl()).toBe('https://gw.example:8443')
+    expect(await manual.refreshAdvertise()).toMatchObject({ source: 'manual', url: 'https://gw.example:8443' })
+    const bound = make({ config: { gatewayBindHost: '192.0.2.1' } }).service
+    expect(bound.effectiveAdvertiseUrl()).toBe('http://192.0.2.1:39871')
+    const detected = make({
+      config: { gatewayBindHost: '0.0.0.0' },
+      now: () => 5,
+    }).service
+    const changed = vi.fn()
+    detected.onPeersChanged(changed)
+    const info = await detected.refreshAdvertise()
+    expect(['default-route', 'interface', 'loopback']).toContain(info.source)
+    expect(detected.effectiveAdvertiseUrl()).toBe(info.url)
+    const member = make({ config: { role: 'member', gatewayUrl: 'http://gateway.example' } }).service
+    expect(await member.refreshAdvertise()).toMatchObject({ source: 'manual' })
+  })
+
+  it('wires workspace share subscriptions to presence and fork cleanup to session disposal', () => {
+    const listeners: Record<string, (...args: unknown[]) => void> = {}
+    const off = vi.fn()
+    const ctx = {
+      ...(context() as object),
+      on: (name: string, handler: (...args: unknown[]) => void) => {
+        listeners[name] = handler
+        return off
       },
-    )
-    await service.refreshHealth()
-    expect(service.health().workspaces).toEqual([
-      { sharedId: 'dsh-lab', path: '/home/yinhf/work/shared', title: 'Shared' },
-    ])
-    expect(service.directory().peers).toEqual([
-      { nodeId: 'mac', displayName: 'MacBook Pro', url: MAC_URL, relay: false },
-    ])
-  })
-  it('records probe errors and expires the hub directory snapshot after its TTL', async () => {
-    const hub = 'http://192.168.1.20:3080'
-    let now = 1000
-    let hubOnline = true
-    let macOnline = true
-    const fetch = async (url: string) => {
-      if (url === `${hub}/dev-kit/api/network/directory`) {
-        if (!hubOnline) return new Response('down', { status: 503 })
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            nodeId: 'hub',
-            displayName: 'Hub Node',
-            advertiseUrl: hub,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [...CAPS],
-            peers: [{ nodeId: 'mac', displayName: 'MacBook Pro', url: MAC_URL, relay: false }],
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.startsWith(hub)) return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
-      if (url.startsWith(MAC_URL)) return macOnline ? health() : new Response('down', { status: 503 })
-      return new Response('missing', { status: 404 })
+    } as unknown as Context
+    const mock = mockEngine()
+    const shareListeners = new Set<() => void>()
+    const provider: WorkspaceShareProvider = {
+      ...shares({ 'ws-win': 'dsh-lab' }),
+      subscribe: (listener) => {
+        shareListeners.add(listener)
+        return () => shareListeners.delete(listener)
+      },
     }
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ hubUrl: hub, peers: [] }),
-      store: store() as never,
-      fetch: fetch as never,
-      now: () => now,
-      hubTtlMs: 100,
-    })
-    await service.refreshHealth()
-    let diagnostics = service.diagnostics()
-    expect(diagnostics.hub).toMatchObject({
-      url: hub,
-      ttlMs: 100,
-      lastError: null,
-      discoveredCount: 2,
-      snapshotExpiresAt: 1100,
-    })
-    expect(diagnostics.peers.find((peer) => peer.url === MAC_URL)).toMatchObject({
-      source: 'hub',
-      nodeId: 'mac',
-      name: 'MacBook Pro',
-      status: 'online',
-      known: true,
-      lastError: null,
-      lastSuccessAt: 1000,
-      consecutiveFailures: 0,
-    })
+    const { service } = make({ ctx, shares: provider, engine: mock.engine })
+    for (const listener of shareListeners) listener()
+    expect(mock.publishPresence).toHaveBeenCalled()
+    listeners['session/disposed']?.({ id: 'unknown' })
+    expect(off).toBeDefined()
+    const change = vi.fn()
+    service.onStateChanged(change)
+    service.notifyPeersChanged()
+    expect(change).toHaveBeenCalledWith(undefined)
+  })
+})
 
-    // Hub and peer both fail before the TTL: the cached snapshot remains for a short outage
-    // and the diagnostics record the concrete probe error.
-    now = 1050
-    hubOnline = false
-    macOnline = false
-    await service.refreshHealth()
-    diagnostics = service.diagnostics()
-    expect(diagnostics.hub).toMatchObject({ lastError: 'HTTP 503', discoveredCount: 2, snapshotExpiresAt: 1100 })
-    expect(service.peerList().map((peer) => peer.url)).toContain(MAC_URL)
-    expect(diagnostics.peers.find((peer) => peer.url === MAC_URL)).toMatchObject({
-      status: 'offline',
-      lastError: 'HTTP 503',
-      consecutiveFailures: 1,
-      known: true,
+describe('NetworkService workspaces, nodes and selection', () => {
+  it('resolves local and shared workspaces and exposes only absolute unique entries', () => {
+    const ctx = context({
+      workspaces: [
+        { id: 'ws-win', path: `${WIN_CWD}/`, title: 'dsh-lab', sessionIds: ['s1'] },
+        { id: 'ws-dup', path: '/work/other', title: 'dup' },
+        { id: 'ws-rel', path: 'relative/path' },
+      ],
     })
+    const { service } = make({
+      ctx,
+      shares: shares({ 'ws-win': 'dsh-lab', 'ws-dup': 'dsh-lab', 'ws-rel': 'relative' }),
+    })
+    expect(service.sharedWorkspaces()).toEqual([{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }])
+    expect(service.resolveSharedWorkspace(' dsh-lab ')).toBe(WIN_CWD)
+    expect(service.resolveSharedWorkspace('bad id')).toBeUndefined()
+    expect(service.resolveSharedWorkspace('missing')).toBeUndefined()
+    expect(service.localWorkspace('s1')?.id).toBe('ws-win')
+    expect(service.sessionSharedId('s1')).toBe('dsh-lab')
+    expect(service.localCwd('missing')).toBeNull()
+    expect(service.sessionSharedId('missing')).toBeNull()
+    expect(service.workspaceShares()).toHaveLength(3)
 
-    // Once the TTL passes without a successful hub refresh, stale discovered peers are dropped.
-    now = 1101
-    await service.refreshHealth()
-    diagnostics = service.diagnostics()
-    expect(diagnostics.hub).toMatchObject({
-      lastError: 'HTTP 503',
-      discoveredCount: 0,
-      snapshotExpiresAt: null,
-      lastSuccessAt: 1000,
+    const lexical = make({
+      ctx: context({ workspaces: [{ id: 'ws-other', path: WIN_CWD }] }),
+      shares: shares({ 'ws-other': 'dsh-lab' }),
+    }).service
+    expect(lexical.localWorkspace('s1')?.id).toBe('ws-other')
+    const noRegistry = make({ ctx: context({ registry: false }), shares: shares({}) }).service
+    expect(noRegistry.workspaceRegistry()).toBeUndefined()
+    expect(noRegistry.sharedWorkspaces()).toEqual([])
+    expect(noRegistry.localWorkspace('s1')).toBeUndefined()
+    const throwing = make({ ctx: context({ registry: false }) }).service
+    Object.assign(throwing, {
+      workspaceRegistry: () => ({
+        list: () => {
+          throw new Error('bad')
+        },
+      }),
     })
-    expect(service.peerList()).toEqual([])
-    expect(diagnostics.peers).toEqual([])
+    expect(throwing.localWorkspace('s1')).toBeUndefined()
   })
 
-  it('matches workspace paths through lexical variants and symlinks', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'devkit-path-'))
-    tempRoots.push(root)
-    const real = join(root, 'real')
-    await mkdir(real)
-    const link = join(root, 'link')
-    await symlink(real, link)
-    const workspacePath = `${real}/nested/../`
-    const service = new NetworkService(context({ cwd: link, workspaces: [{ id: 'ws-path', path: workspacePath }] }), {
-      readConfig: () => config(),
-      store: store() as never,
-      workspaceShares: shares({ 'ws-path': 'dsh-lab' }),
+  it('builds node views from self and trusted compatible runtime peers', () => {
+    const { service } = make({
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+      engine: mockEngine([
+        peer(),
+        peer({ nodeId: '2222222222222222', displayName: 'Disabled', trustState: 'disabled' }),
+        peer({ nodeId: '3333333333333333', displayName: 'Mismatch', trustState: 'identity-mismatch' }),
+        peer({ nodeId: '4444444444444444', displayName: 'No presence', presence: null }),
+        peer({
+          nodeId: '5555555555555555',
+          displayName: 'Old',
+          compatible: false,
+          incompatibleReason: 'protocol-mismatch',
+          presence: presence({ protocolVersion: 1, capabilities: ['health'] }),
+        }),
+      ]).engine,
     })
-    expect(service.localWorkspace('s1')?.id).toBe('ws-path')
-    expect(service.view('s1')).toMatchObject({
-      localWorkspaceId: 'ws-path',
+    expect(service.nodes(undefined).map((node) => node.id)).toEqual([
+      identity.nodeId,
+      MAC_ID,
+      '4444444444444444',
+      '5555555555555555',
+    ])
+    expect(service.nodes('s1').find((node) => node.id === MAC_ID)).toMatchObject({
+      status: 'online',
+      transport: 'lan',
+      workspace: MAC_CWD,
       sharedId: 'dsh-lab',
-      localCwd: link,
-    })
-  })
-
-  it('requires the exact current protocol and complete required capabilities', async () => {
-    let response = health()
-    const service = new NetworkService(context(), {
-      readConfig: () => config(),
-      store: store({ s1: { mode: 'fixed', activeNode: 'mac', updatedAt: 1 } }) as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: (async () => response.clone()) as never,
-    })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({
-      id: 'mac',
       compatible: true,
-      protocolVersion: 4,
-      pluginVersion: '0.4.3',
-      capabilities: [...CAPS],
+      rttMs: 7,
     })
-    expect(service.view('s1').nodes.find((node) => node.id === 'mac')).toMatchObject({
-      compatible: true,
-      protocolVersion: 4,
-      pluginVersion: '0.4.3',
-      capabilities: [...CAPS],
-    })
-    expect(service.health()).toMatchObject({ protocolVersion: 4, capabilities: CAPS })
-    expect(service.directory()).toMatchObject({ protocolVersion: 4, pluginVersion: expect.any(String) })
-    expect(service.sharedIdOptions()).toEqual([{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }])
-
-    // Old/unpublished peers without the full handshake are not accepted at all.
-    response = health({ protocolVersion: undefined, pluginVersion: undefined, capabilities: undefined })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({
-      status: 'online',
+    expect(service.nodes('s1').find((node) => node.id === '4444444444444444')).toMatchObject({
       compatible: false,
       incompatibleReason: 'handshake-missing',
-      protocolVersion: 0,
-      pluginVersion: 'unknown',
-      capabilities: [],
+      transport: 'lan',
     })
-    expect(service.execPeers()).toEqual([])
-    expect(service.linkedNodesFor('dsh-lab')).toEqual([])
-    expect(service.sharedIdOptions()).toEqual([])
-    expect(service.workspaceFor('s1', 'mac')).toBeNull()
-    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).rejects.toMatchObject({
-      code: 'peer-incompatible',
-    })
-    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'peer-incompatible' })
-
-    // Any protocol version other than the exact current one is incompatible.
-    for (const protocolVersion of [1, 99]) {
-      response = health({ protocolVersion, pluginVersion: '9.9.9', capabilities: CAPS })
-      await service.refreshHealth()
-      expect(service.runtimePeers()[0]).toMatchObject({
-        status: 'online',
-        compatible: false,
-        incompatibleReason: 'protocol-mismatch',
-        protocolVersion,
-        pluginVersion: '9.9.9',
-        capabilities: [...CAPS],
-      })
-      await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).rejects.toMatchObject({
-        code: 'peer-incompatible',
-      })
-    }
-    expect(service.view('s1').notes).toContain('peer-incompatible')
-    expect(service.diagnostics().peers[0]).toMatchObject({
-      protocolVersion: 99,
-      pluginVersion: '9.9.9',
-      capabilities: [...CAPS],
+    expect(service.nodes('s1').find((node) => node.id === '5555555555555555')).toMatchObject({
       compatible: false,
       incompatibleReason: 'protocol-mismatch',
     })
-
-    // Malformed handshake fields are incompatible rather than silently repaired.
-    response = health({ protocolVersion: 'two', capabilities: CAPS })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'protocol-invalid' })
-    response = health({ pluginVersion: '' })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'plugin-version-invalid' })
-    response = health({ capabilities: 'health' })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({ compatible: false, incompatibleReason: 'capabilities-invalid' })
-    response = health({ capabilities: ['health', 'rpc.ping'] })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({
-      compatible: false,
-      incompatibleReason: 'capabilities-mismatch',
-      capabilities: ['health', 'rpc.ping'],
+    expect(service.nodes('missing').find((node) => node.id === identity.nodeId)).toMatchObject({
+      local: true,
+      status: 'self',
+      workspace: null,
+      sharedId: null,
     })
-    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'peer-incompatible' })
+  })
 
-    // Extra capabilities are fine once the protocol and all required capabilities match.
-    response = health({ capabilities: [...CAPS, 'future-cap'] })
-    await service.refreshHealth()
-    expect(service.runtimePeers()[0]).toMatchObject({ compatible: true, capabilities: [...CAPS, 'future-cap'] })
-    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'mac' })).resolves.toMatchObject({
-      activeNode: 'mac',
-      targetCwd: MAC_CWD,
+  it('renders selection notes for unknown, offline, incompatible and untrusted targets', () => {
+    const store = memoryStore({ s1: { mode: 'fixed', activeNode: OFF_ID, updatedAt: 1 } })
+    const mock = mockEngine([
+      peer({ nodeId: OFF_ID, displayName: 'Offline', online: false, sessionStatus: 'none', compatible: false }),
+      peer({ nodeId: '5555555555555555', displayName: 'Old', compatible: false }),
+      peer({ nodeId: '6666666666666666', displayName: 'Disabled', trustState: 'disabled' }),
+    ])
+    const { service } = make({ store, engine: mock.engine })
+    expect(service.view('s1').notes).toEqual(expect.arrayContaining(['node-offline', 'peer-incompatible']))
+    store.sessions.set('s1', { mode: 'fixed', activeNode: 'deadbeefdeadbeef', updatedAt: 1 })
+    expect(service.sessionState('s1').activeNode).toBe(identity.nodeId)
+    expect(service.view('s1').notes).toContain('node-unknown')
+    store.sessions.set('s1', { mode: 'fixed', activeNode: '6666666666666666', updatedAt: 1 })
+    expect(service.view('s1').notes).toContain('node-unknown')
+    mock.setPeers([])
+    store.sessions.set('s1', { mode: 'fixed', activeNode: MAC_ID, updatedAt: 1 })
+    expect(service.view('s1').notes).toContain('node-unknown')
+  })
+
+  it('selects only known, compatible, online nodes and validates modes', async () => {
+    const mock = mockEngine([
+      peer(),
+      peer({ nodeId: OFF_ID, displayName: 'Offline', online: false, sessionStatus: 'none' }),
+      peer({ nodeId: '5555555555555555', displayName: 'Old', compatible: false }),
+      peer({ nodeId: '6666666666666666', displayName: 'Trusted Off', trustState: 'disabled' }),
+    ])
+    const { service } = make({ shares: shares({ 'ws-win': 'dsh-lab' }), engine: mock.engine })
+    await expect(service.setSelection('s1', { mode: 'bad' as never })).rejects.toMatchObject({
+      code: 'invalid-request',
     })
+    await expect(service.setSelection('s1', { mode: 'fixed' })).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: 'deadbeefdeadbeef' })).rejects.toMatchObject({
+      code: 'node-unknown',
+    })
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: OFF_ID })).rejects.toMatchObject({
+      code: 'node-offline',
+    })
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: '5555555555555555' })).rejects.toMatchObject({
+      code: 'peer-incompatible',
+    })
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: '6666666666666666' })).rejects.toMatchObject({
+      code: 'node-unknown',
+    })
+    const selected = await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    expect(selected).toMatchObject({ activeNode: MAC_ID, targetCwd: MAC_CWD, workspaceLinked: true })
+    expect(service.workspaceFor('s1', MAC_ID)).toBe(MAC_CWD)
+    expect(service.workspaceFor('s1', identity.nodeId)).toBe(WIN_CWD)
+    expect(service.workspaceFor('s1', 'deadbeefdeadbeef')).toBeNull()
+    await expect(service.setSelection('s1', { mode: 'auto', activeNode: MAC_ID })).resolves.toMatchObject({
+      mode: 'auto',
+      activeNode: MAC_ID,
+    })
+  })
+
+  it('guards model-driven switching by mode and peer state', async () => {
+    const mock = mockEngine([
+      peer(),
+      peer({ nodeId: OFF_ID, displayName: 'Offline', online: false, sessionStatus: 'none' }),
+      peer({ nodeId: '5555555555555555', displayName: 'Old', compatible: false }),
+    ])
+    const { service } = make({ engine: mock.engine })
+    await expect(service.switchByAgent('s1', MAC_ID)).rejects.toMatchObject({ code: 'fixed-node' })
+    await service.setSelection('s1', { mode: 'auto' })
+    await expect(service.switchByAgent('s1', 'deadbeefdeadbeef')).rejects.toMatchObject({ code: 'node-unknown' })
+    await expect(service.switchByAgent('s1', OFF_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    await expect(service.switchByAgent('s1', '5555555555555555')).rejects.toMatchObject({
+      code: 'peer-incompatible',
+    })
+    expect((await service.switchByAgent('s1', MAC_ID)).activeNode).toBe(MAC_ID)
+    expect((await service.switchByAgent('s1', MAC_ID)).activeNode).toBe(MAC_ID)
+    const disabled = make({ config: { enabled: false } }).service
+    await expect(disabled.switchByAgent('s1', identity.nodeId)).rejects.toMatchObject({ code: 'disabled' })
+  })
+
+  it('resolves remote workspace only for shared compatible peers and attributes tool calls', async () => {
+    const sharedStore = memoryStore()
+    const mock = mockEngine([peer()])
+    const { service } = make({
+      store: sharedStore,
+      engine: mock.engine,
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+      now: () => 42,
+    })
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    expect(service.workspaceFor('s1', MAC_ID)).toBe(MAC_CWD)
+    const recorded = await service.attribute({
+      callId: 'call-1',
+      name: 'bash',
+      agent: { session: { id: 's1' } },
+    } as never)
+    expect(recorded).toEqual({
+      callId: 'call-1',
+      sessionId: 's1',
+      nodeId: MAC_ID,
+      toolName: 'bash',
+      cwd: MAC_CWD,
+      at: 42,
+    })
+    expect(await service.attribute({ callId: 'c2', name: 'bash' } as never)).toBeUndefined()
+    expect(service.attribution('s1')).toEqual([recorded])
+    mock.setPeers([peer({ compatible: false })])
+    expect(service.workspaceFor('s1', MAC_ID)).toBeNull()
+    const noShares = make({ engine: mockEngine([peer()]).engine }).service
+    expect(noShares.workspaceFor('missing', MAC_ID)).toBeNull()
+    expect(noShares.sessionSharedId('s1')).toBeNull()
+    expect(noShares.sharedWorkspaces()).toEqual([])
+    expect(noShares.workspaceShares()).toEqual([])
   })
 })
 
-function relayMember(overrides: Partial<RelayMemberInfo> = {}): RelayMemberInfo {
-  const nodeId = overrides.nodeId ?? 'phone'
-  return {
-    nodeId,
-    displayName: overrides.displayName ?? 'Phone',
-    advertiseUrl: overrides.advertiseUrl ?? 'http://192.0.2.99:39871',
-    port: 39871,
-    relayOrigin: overrides.relayOrigin ?? 'http://127.0.0.1:41001',
-    relayPort: overrides.relayPort ?? 41001,
-    lastSeen: 1,
-    workspaces: [],
-    handshake: currentHandshake('0.4.4-next.0'),
-    ...overrides,
-  }
-}
-
-function fakeRelayHub(members: RelayMemberInfo[]): RelayHub {
-  return {
-    membersInfo: () => members,
-    memberDiagnostics: () =>
-      members.map((member) => ({
-        nodeId: member.nodeId,
-        displayName: member.displayName,
-        advertiseUrl: member.advertiseUrl,
-        lastSeen: member.lastSeen,
-        relayPort: member.relayPort,
-      })),
-  } as unknown as RelayHub
-}
-
-function advertiseDeps() {
-  return {
-    networkInterfaces: () =>
-      ({
-        eth0: [{ address: '192.0.2.10', family: 'IPv4', internal: false }],
-      }) as never,
-    probeUdpSource: async () => '192.0.2.33',
-  }
-}
-
-describe('NetworkService relay routing', () => {
-  it('includes relay members in runtime peers, exec peers and diagnostics without exposing relay origins in directory', async () => {
-    const member = relayMember({
-      workspaces: [{ sharedId: 'dsh-lab', path: '/work/phone', title: 'dsh-lab' }],
+describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
+  it('answers health and directory with current handshake and shared workspaces', async () => {
+    const mock = mockEngine([
+      peer(),
+      peer({ nodeId: OFF_ID, displayName: 'Offline', online: false }),
+      peer({ nodeId: '5555555555555555', displayName: 'Old', compatible: false }),
+      peer({ nodeId: '6666666666666666', displayName: 'Disabled', trustState: 'disabled' }),
+    ])
+    const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
+    expect(service.health()).toMatchObject({
+      schemaVersion: 4,
+      ok: true,
+      nodeId: identity.nodeId,
+      displayName: 'Win11 WSL',
+      workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
+      protocolVersion: 5,
+      capabilities: [...NETWORK_CAPABILITIES],
     })
-    const hub = fakeRelayHub([member])
-    const calls: Array<{ url: string; authorization: string }> = []
-    const relayClient = {
-      update: () => {},
-      diagnostics: () => ({
-        connected: true,
-        hubUrl: 'http://192.0.2.5:39871',
-        lastError: null,
-        lastConnectedAt: 123,
-        reconnectAttempt: 0,
-      }),
-    } as unknown as RelayClient
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ peers: [], hubUrl: '' }),
-      store: store() as never,
-      advertiseDeps: advertiseDeps(),
-      fetch: (async (url: string, init: RequestInit) => {
-        calls.push({
-          url,
-          authorization: String((init.headers as Record<string, string>).Authorization ?? ''),
-        })
-        if (url.startsWith(member.relayOrigin)) {
-          return health({
-            nodeId: 'phone',
-            displayName: 'Phone',
-            workspaces: [{ sharedId: 'dsh-lab', path: '/work/phone', title: 'dsh-lab' }],
-          })
-        }
-        return new Response('missing', { status: 404 })
-      }) as never,
+    expect(service.directory()).toMatchObject({
+      schemaVersion: 4,
+      nodeId: identity.nodeId,
+      displayName: 'Win11 WSL',
+      peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
+      protocolVersion: 5,
     })
-    service.setRelayHub(hub)
-    service.setRelayClient(relayClient)
-    // Keep the local workspace mapping so the remote shared workspace is linkable.
-    await service.refreshHealth()
+    expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
+    expect(service.linkedNodesFor('other')).toEqual([])
+    expect(service.sharedIdOptions()).toEqual([{ sharedId: 'dsh-lab', nodes: ['MacBook Pro'] }])
+    expect(service.execPeers()).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
+    mock.setPeers([peer({ sessionStatus: 'connecting', transport: 'none' })])
+    expect(service.directory().peers[0]).toMatchObject({ nodeId: MAC_ID, path: 'none' })
+    await expect(make().service.refreshHealth()).resolves.toBeDefined()
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(make().service.refreshHealth(aborted.signal)).resolves.toHaveLength(1)
+  })
 
-    expect(calls).toEqual([
-      {
-        url: `${member.advertiseUrl}/dev-kit/api/network/health`,
-        authorization: `Bearer ${config().token}`,
-      },
-      {
-        url: `${member.relayOrigin}/dev-kit/api/network/health`,
-        authorization: `Bearer ${config().token}`,
-      },
-    ])
-    expect(service.runtimePeers()).toEqual([
-      expect.objectContaining({
-        key: 'relay:phone',
-        url: 'http://192.0.2.99:39871',
-        endpointOrigin: member.relayOrigin,
-        transport: 'relay',
-        id: 'phone',
-        name: 'Phone',
-        status: 'online',
-        known: true,
-        compatible: true,
-      }),
-    ])
-    expect(service.execPeers()).toEqual([{ id: 'phone', name: 'Phone', origin: member.relayOrigin }])
-    expect(service.directory().peers).toEqual([
-      { nodeId: 'phone', displayName: 'Phone', url: 'http://192.0.2.99:39871', relay: true },
-    ])
-    const directoryText = JSON.stringify(service.directory())
-    expect(directoryText).not.toContain('127.0.0.1')
-    expect(directoryText).not.toContain('41001')
+  it('catalog excludes control tools and RPC handles ping, catalog, execute and invalid requests', async () => {
+    const ctx = context({
+      tools: [
+        { name: 'bash', description: 'shell', parameters: { type: 'object' } },
+        { name: 'switch_machine', description: 'control', parameters: {} },
+        { name: 'fork_session', description: 'control', parameters: {} },
+        { name: 'dev_kit_network_state', description: 'control', parameters: {} },
+      ],
+    })
+    const { service } = make({ ctx })
+    expect(service.toolCatalog()).toEqual([{ name: 'bash', description: 'shell', parameters: { type: 'object' } }])
+    await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
+    await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
+      ok: true,
+      result: { nodeId: identity.nodeId, schemaVersion: 4 },
+    })
+    await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
+      ok: true,
+      result: [{ name: 'bash', description: 'shell', parameters: { type: 'object' } }],
+    })
+    await expect(service.handleRpcRequest({ method: 'tools.execute' })).resolves.toEqual({
+      ok: false,
+      error: 'invalid-request',
+    })
+    await expect(
+      service.handleRpcRequest({ method: 'tools.execute', toolName: 'bash', arguments: {}, cwd: null }),
+    ).resolves.toEqual({ ok: false, error: 'not-implemented' })
+    await expect(service.handleRpcRequest({ method: 'unknown' })).resolves.toEqual({
+      ok: false,
+      error: 'invalid-request',
+    })
+  })
 
+  it('handles peer RPC streams and writes safe error responses', async () => {
+    const { service } = make()
+    const ok = fakeStream(JSON.stringify({ method: 'ping' }))
+    expect(service.handleRpcStream(MAC_ID, ok.stream)).toBe(true)
+    await vi.waitFor(() => expect(ok.isEnded()).toBe(true))
+    expect(JSON.parse(ok.written[0]!)).toMatchObject({ ok: true, result: { nodeId: identity.nodeId } })
+
+    const badJson = fakeStream('{')
+    service.handleRpcStream(MAC_ID, badJson.stream)
+    await vi.waitFor(() => expect(badJson.isEnded()).toBe(true))
+    expect(JSON.parse(badJson.written[0]!)).toEqual({ ok: false, error: 'invalid-request' })
+
+    const failed = fakeStream(new Error('read-failed'))
+    service.handleRpcStream(MAC_ID, failed.stream)
+    await vi.waitFor(() => expect(failed.isEnded()).toBe(true))
+    expect(JSON.parse(failed.written[0]!)).toEqual({ ok: false, error: 'unavailable' })
+
+    const closed = fakeStream('{}', { closed: true })
+    service.handleRpcStream(MAC_ID, closed.stream)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(closed.written).toEqual([])
+    expect(closed.isEnded()).toBe(false)
+  })
+
+  it('opens peer exec streams with the same online/compatible/trust checks', async () => {
+    const mock = mockEngine([peer()])
+    const { service } = make({ engine: mock.engine })
+    await expect(service.openExecStream(identity.nodeId)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(service.openExecStream('deadbeefdeadbeef')).rejects.toMatchObject({ code: 'node-unknown' })
+    const stream = await service.openExecStream(MAC_ID, 500)
+    expect(mock.openExecStream).toHaveBeenCalledWith(MAC_ID, 500)
+    expect(stream).toBeInstanceOf(PeerStream)
+    mock.openExecStream.mockRejectedValueOnce(new Error('node-offline'))
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    mock.openExecStream.mockRejectedValueOnce(new Error('identity-mismatch'))
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'peer-untrusted' })
+    mock.openExecStream.mockRejectedValueOnce(new Error('boom'))
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(
+      make({ config: { enabled: false }, engine: mock.engine }).service.openExecStream(MAC_ID),
+    ).rejects.toMatchObject({ code: 'disabled' })
+    await expect(
+      make({ engine: mockEngine([]).engine }).service.openExecStream('deadbeefdeadbeef'),
+    ).rejects.toMatchObject({ code: 'node-unknown' })
+    mock.setPeers([peer({ online: false })])
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    mock.setPeers([peer({ compatible: false })])
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'peer-incompatible' })
+    mock.setPeers([peer({ trustState: 'disabled' })])
+    await expect(service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'peer-untrusted' })
+    await expect(make().service.openExecStream(MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('returns diagnostics with gateway, client, transport, exec host and peer rows', () => {
+    const mock = mockEngine([peer()])
+    mock.setGatewayState(true, 'stale')
+    const { service } = make({ engine: mock.engine, now: () => 77 })
+    service.setExecDiagnosticsProvider(() => ({
+      available: true,
+      registeredIds: [MAC_ID],
+      lastError: null,
+      retryScheduled: false,
+    }))
     const diagnostics = service.diagnostics()
-    expect(diagnostics.listener).toMatchObject({
-      listening: false,
-      advertiseUrl: 'http://192.168.1.10:3080',
-      advertiseSource: 'manual',
-      advertiseCandidates: ['192.0.2.10'],
-      lastError: null,
-    })
-    expect(diagnostics.peers).toEqual([
-      expect.objectContaining({
-        key: 'relay:phone',
-        url: 'http://192.0.2.99:39871',
-        source: 'relay',
-        transport: 'relay',
-        nodeId: 'phone',
-        name: 'Phone',
-        status: 'online',
-        known: true,
-        lastError: null,
-        compatible: true,
-        protocolVersion: 4,
-        capabilities: [...CAPS],
-      }),
-    ])
-    expect(diagnostics.relayMembers).toEqual([
-      {
-        nodeId: 'phone',
-        displayName: 'Phone',
-        advertiseUrl: 'http://192.0.2.99:39871',
-        lastSeen: 1,
-        relayPort: 41001,
+    expect(diagnostics).toMatchObject({
+      schemaVersion: 4,
+      generatedAt: 77,
+      enabled: true,
+      nodeId: identity.nodeId,
+      displayName: 'Win11 WSL',
+      role: 'gateway',
+      networkId: 'a'.repeat(32),
+      notes: [],
+      gateway: {
+        running: true,
+        bindHost: '0.0.0.0',
+        port: 39871,
+        url: expect.any(String),
+        invite: expect.stringContaining('dsh-net://'),
+        lastError: 'stale',
+        members: [{ nodeId: MAC_ID, state: 'authorized', online: true }],
       },
-    ])
-    expect(diagnostics.relayClient).toEqual({
-      connected: true,
-      hubUrl: 'http://192.0.2.5:39871',
-      lastError: null,
-      lastConnectedAt: 123,
-      reconnectAttempt: 0,
+      client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
+      transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
+      execHost: { available: true, registeredIds: [MAC_ID] },
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 5, compatible: true, rttMs: 7 }],
+    })
+    service.setExecDiagnosticsProvider(() => {
+      throw new Error('provider')
+    })
+    expect(service.diagnostics().execHost).toEqual({
+      available: false,
+      registeredIds: [],
+      lastError: 'diagnostics-failed',
+      retryScheduled: false,
+    })
+    service.setExecDiagnosticsProvider(undefined)
+    expect(service.diagnostics().execHost).toBeUndefined()
+    service.setEngine(undefined)
+    expect(service.diagnostics()).toMatchObject({
+      gateway: { running: false, url: null, invite: null, members: [] },
+      client: { state: 'offline' },
+      transport: { natType: 'unknown' },
     })
   })
 
-  it('keeps probe state isolated per key even when relay members share a display URL', async () => {
-    const a = relayMember({
-      nodeId: 'node-a',
-      displayName: 'Node A',
-      advertiseUrl: 'http://192.0.2.40:39871',
-      relayOrigin: 'http://127.0.0.1:41001',
-      relayPort: 41001,
-    })
-    const b = relayMember({
-      nodeId: 'node-b',
-      displayName: 'Node B',
-      advertiseUrl: 'http://192.0.2.40:39871',
-      relayOrigin: 'http://127.0.0.1:41002',
-      relayPort: 41002,
-    })
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ peers: [] }),
-      store: store() as never,
-      fetch: (async (url: string) => {
-        if (url.startsWith(a.relayOrigin)) {
-          return health({ nodeId: 'node-a', displayName: 'Node A', workspaces: [] })
-        }
-        if (url.startsWith(b.relayOrigin)) return new Response('down', { status: 503 })
-        return new Response('missing', { status: 404 })
-      }) as never,
-    })
-    service.setRelayHub(fakeRelayHub([a, b]))
-    await service.refreshHealth()
-    const diagnostics = service.diagnostics()
-    const rowA = diagnostics.peers.find((peer) => peer.key === 'relay:node-a')
-    const rowB = diagnostics.peers.find((peer) => peer.key === 'relay:node-b')
-    expect(rowA).toMatchObject({
-      url: 'http://192.0.2.40:39871',
-      nodeId: 'node-a',
-      status: 'online',
-      lastError: null,
-      consecutiveFailures: 0,
-      known: true,
-    })
-    expect(rowB).toMatchObject({
-      url: 'http://192.0.2.40:39871',
-      nodeId: 'node-b',
-      status: 'offline',
-      lastError: 'HTTP 503',
-      consecutiveFailures: 1,
-      known: true,
-    })
-    const peers = service.runtimePeers()
-    expect(peers.find((peer) => peer.id === 'node-a')?.status).toBe('online')
-    expect(peers.find((peer) => peer.id === 'node-b')?.status).toBe('offline')
+  it('maps gateway actions and trust changes through the engine', async () => {
+    const mock = mockEngine()
+    const { service } = make({ engine: mock.engine })
+    const notified = vi.fn()
+    service.onPeersChanged(notified)
+    const members = await service.gatewayAction('approve', MAC_ID)
+    expect(mock.gatewayAction).toHaveBeenCalledWith('approve', MAC_ID)
+    expect(members[0]).toMatchObject({ nodeId: MAC_ID, state: 'authorized' })
+    expect(notified).toHaveBeenCalled()
+    mock.gatewayAction.mockRejectedValueOnce(new Error('member-not-found'))
+    await expect(service.gatewayAction('remove', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.gatewayAction.mockRejectedValueOnce(new Error('cannot-change-self'))
+    await expect(service.gatewayAction('revoke', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.gatewayAction.mockRejectedValueOnce(new Error('boom'))
+    await expect(service.gatewayAction('pause', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(make().service.gatewayAction('approve', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+
+    await service.trustPeer('repin', MAC_ID)
+    expect(mock.trustPeer).toHaveBeenCalledWith(MAC_ID, 'repin')
+    mock.trustPeer.mockRejectedValueOnce(new Error('peer-unknown'))
+    await expect(service.trustPeer('repin', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.trustPeer.mockRejectedValueOnce(new Error('identity-invalid'))
+    await expect(service.trustPeer('repin', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.trustPeer.mockRejectedValueOnce(new Error('boom'))
+    await expect(service.trustPeer('disable', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(make().service.trustPeer('enable', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
   })
 
-  it('prefers direct when reachable, falls back to relay, dedupes by nodeId and excludes the local node', async () => {
-    const phone = relayMember({ nodeId: 'phone', displayName: 'Phone', advertiseUrl: 'http://192.0.2.99:39871' })
-    const localRelay = relayMember({
-      nodeId: 'win11',
-      displayName: 'Self Relay',
-      advertiseUrl: 'http://192.0.2.77:39871',
-      relayOrigin: 'http://127.0.0.1:41003',
-      relayPort: 41003,
+  it('exposes engine peer snapshots, fingerprints and tolerates source-listing failures', () => {
+    const mock = mockEngine([peer()])
+    const { service, store } = make({ engine: mock.engine })
+    expect(service.enginePeerSnapshot(MAC_ID)?.nodeId).toBe(MAC_ID)
+    expect(service.enginePeerSnapshot(OFF_ID)).toBeUndefined()
+    expect(service.peerPublicKeyFingerprint(MAC_ID)).toMatch(/^[0-9a-f]{16}$/)
+    expect(service.peerPublicKeyFingerprint(OFF_ID)).toBe('')
+    expect(make().service.enginePeerSnapshot(MAC_ID)).toBeUndefined()
+    expect(service.sourceForks('s1')).toEqual([])
+    store.sources.push({
+      sourceSession: 's1',
+      targetNode: MAC_ID,
+      targetSessionId: 'child',
+      cwd: MAC_CWD,
+      atSeq: 1,
+      sharedId: 'dsh-lab',
+      createdAt: 1,
     })
-    let phoneDirectOnline = true
-    const fetched: string[] = []
-    const service = new NetworkService(context(), {
-      readConfig: () =>
-        config({
-          advertiseUrl: 'http://192.0.2.10:39871',
-          peers: [{ url: 'http://192.0.2.10:39871' }, { url: 'http://192.0.2.99:39871' }],
-        }),
-      store: store() as never,
-      fetch: (async (url: string) => {
-        fetched.push(url)
-        if (url.startsWith('http://192.0.2.99:39871')) {
-          return phoneDirectOnline
-            ? health({ nodeId: 'phone', displayName: 'Phone', workspaces: [] })
-            : new Response('down', { status: 503 })
-        }
-        if (url.startsWith(phone.relayOrigin)) {
-          return health({ nodeId: 'phone', displayName: 'Phone', workspaces: [] })
-        }
-        if (url.startsWith(localRelay.relayOrigin)) {
-          return health({ nodeId: 'win11', displayName: 'Self Relay', workspaces: [] })
-        }
-        return new Response('missing', { status: 404 })
-      }) as never,
-    })
-    service.setRelayHub(fakeRelayHub([localRelay, phone]))
-    await service.refreshHealth()
-    // Direct is preferred; the relay origin is not touched when direct works.
-    expect(fetched.some((url) => url.startsWith(localRelay.relayOrigin))).toBe(false)
-    expect(fetched.some((url) => url.startsWith('http://192.0.2.10:39871'))).toBe(false)
-    expect(fetched.some((url) => url.startsWith(phone.relayOrigin))).toBe(false)
-    const directPeers = service.runtimePeers()
-    expect(directPeers.filter((peer) => peer.id === 'phone')).toEqual([
-      expect.objectContaining({
-        key: 'direct:http://192.0.2.99:39871',
-        transport: 'direct',
-        endpointOrigin: 'http://192.0.2.99:39871',
-      }),
-    ])
-    expect(directPeers.some((peer) => peer.id === 'win11')).toBe(false)
-    expect(service.execPeers()).toEqual([{ id: 'phone', name: 'Phone', origin: 'http://192.0.2.99:39871' }])
-    expect(service.peerList().map((peer) => peer.url)).toEqual(['http://192.0.2.99:39871'])
-    expect(service.diagnostics().peers.map((peer) => peer.key)).toEqual(['direct:http://192.0.2.99:39871'])
-
-    // Once direct fails, only then is the Hub relay tried and selected.
-    fetched.length = 0
-    phoneDirectOnline = false
-    await service.refreshHealth()
-    expect(fetched).toEqual([
-      'http://192.0.2.99:39871/dev-kit/api/network/health',
-      `${phone.relayOrigin}/dev-kit/api/network/health`,
-    ])
-    const relayedPeers = service.runtimePeers()
-    expect(relayedPeers.filter((peer) => peer.id === 'phone')).toEqual([
-      expect.objectContaining({
-        key: 'relay:phone',
-        transport: 'relay',
-        endpointOrigin: phone.relayOrigin,
-      }),
-    ])
-    expect(service.execPeers()).toEqual([{ id: 'phone', name: 'Phone', origin: phone.relayOrigin }])
-    expect(service.diagnostics().peers.map((peer) => peer.key)).toEqual(['relay:phone'])
-    expect(service.view('s1').notes).toContain('peer-invalid')
-  })
-
-  it('uses config.hubUrl as the direct endpoint for the hub while keeping its advertise URL for display', async () => {
-    const hubUrl = 'http://192.0.2.20:39871'
-    const hubAdvertise = 'http://192.0.2.200:39871'
-    const fetched: string[] = []
-    const service = new NetworkService(context(), {
-      readConfig: () =>
-        config({
-          advertiseUrl: 'http://192.0.2.10:39871',
-          hubUrl,
-          peers: [],
-        }),
-      store: store() as never,
-      fetch: (async (url: string) => {
-        fetched.push(url)
-        if (url === `${hubUrl}/dev-kit/api/network/directory`) {
-          return new Response(
-            JSON.stringify({
-              schemaVersion: 3,
-              nodeId: 'hub',
-              displayName: 'Hub Node',
-              advertiseUrl: hubAdvertise,
-              ...currentHandshake('0.4.4-next.0'),
-              peers: [],
-            }),
-            { status: 200 },
-          )
-        }
-        if (url === `${hubUrl}/dev-kit/api/network/health`) {
-          return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
-        }
-        return new Response('missing', { status: 404 })
-      }) as never,
-    })
-    await service.refreshHealth()
-    expect(fetched.filter((url) => url.endsWith('/health'))).toEqual([`${hubUrl}/dev-kit/api/network/health`])
-    expect(fetched.some((url) => url.startsWith(hubAdvertise))).toBe(false)
-    expect(service.runtimePeers()).toEqual([
-      expect.objectContaining({
-        key: `direct:${hubUrl}`,
-        url: hubAdvertise,
-        endpointOrigin: hubUrl,
-        transport: 'direct',
-        id: 'hub',
-        status: 'online',
-      }),
-    ])
-    expect(service.diagnostics().peers).toEqual([
-      expect.objectContaining({
-        key: `direct:${hubUrl}`,
-        url: hubAdvertise,
-        source: 'hub',
-        transport: 'direct',
-        nodeId: 'hub',
-        status: 'online',
-      }),
-    ])
-    expect(service.diagnostics().relayClient).toEqual({
-      connected: false,
-      hubUrl,
-      lastError: null,
-      lastConnectedAt: null,
-      reconnectAttempt: 0,
-    })
-  })
-
-  it('applies a relay-specific probe timeout instead of the direct probe timeout', async () => {
-    const member = relayMember({ workspaces: [] })
-    let aborted = 0
-    const service = new NetworkService(context(), {
-      readConfig: () => config({ peers: [], hubUrl: '' }),
-      store: store() as never,
-      probeTimeoutMs: 5_000,
-      relayTimeoutMs: 30,
-      fetch: ((url: string, init: RequestInit) => {
-        if (!url.startsWith(member.relayOrigin)) {
-          return Promise.resolve(new Response('down', { status: 503 }))
-        }
-        return new Promise((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => {
-            aborted += 1
-            reject(new Error('aborted'))
-          })
-        })
-      }) as never,
-    })
-    service.setRelayHub(fakeRelayHub([member]))
-    const started = Date.now()
-    await service.refreshHealth()
-    expect(Date.now() - started).toBeLessThan(1_000)
-    expect(aborted).toBe(1)
-    expect(service.diagnostics().peers[0]).toMatchObject({
-      key: 'relay:phone',
-      status: 'offline',
-      lastError: 'timeout',
-      consecutiveFailures: 1,
-    })
-  })
-
-  it('refreshes auto advertise through the hub route and pushes updates to the relay client', async () => {
-    let updates = 0
-    const relayClient = {
-      update: () => {
-        updates += 1
+    expect(service.sourceForks('s1')).toHaveLength(1)
+    Object.assign(service['options'].store, {
+      listSourceForks: () => {
+        throw new Error('bad')
       },
-      diagnostics: () => ({
-        connected: false,
-        hubUrl: 'http://192.0.2.20:39871',
-        lastError: null,
-        lastConnectedAt: null,
-        reconnectAttempt: 0,
-      }),
-    } as unknown as RelayClient
-    const service = new NetworkService(context(), {
-      readConfig: () =>
-        config({
-          advertiseUrl: '',
-          hubUrl: 'http://192.0.2.20:39871',
-          peers: [],
-        }),
-      store: store() as never,
-      advertiseDeps: advertiseDeps(),
     })
-    service.setRelayClient(relayClient)
-    expect(service.advertiseInfo()).toMatchObject({
-      url: 'http://127.0.0.1:39871',
-      source: 'loopback',
-      candidates: ['192.0.2.10'],
-    })
-    const info = await service.refreshAdvertise()
-    expect(info).toEqual({
-      url: 'http://192.0.2.33:39871',
-      host: '192.0.2.33',
-      source: 'hub-route',
-      candidates: ['192.0.2.10'],
-    })
-    expect(updates).toBe(1)
-    expect(service.diagnostics().listener).toMatchObject({
-      advertiseUrl: 'http://192.0.2.33:39871',
-      advertiseSource: 'hub-route',
-      advertiseCandidates: ['192.0.2.10'],
-    })
-  })
-
-  it('recreates leaf relay forwarders when the hub transport config changes', async () => {
-    const hubUrl = 'http://127.0.0.1:39871'
-    const nextToken = 'fedcba9876543210fedcba9876543210'
-    let current = config({ peers: [], hubUrl })
-    const ensureCalls: Array<{ target: string; hubUrl: string; token: string }> = []
-    const prunes: string[][] = []
-    let nextPort = 41010
-    const forwarder: RelayForwarderLike = {
-      ensure: async (target, url, token) => {
-        ensureCalls.push({ target, hubUrl: url, token })
-        return `http://127.0.0.1:${nextPort++}`
-      },
-      prune: async (active) => {
-        prunes.push([...active].sort())
-      },
-      close: async () => {},
-    }
-    const fetched: string[] = []
-    const service = new NetworkService(context(), {
-      readConfig: () => current,
-      store: store() as never,
-      relayForwarder: forwarder,
-      fetch: (async (url: string) => {
-        fetched.push(url)
-        if (url === `${hubUrl}/dev-kit/api/network/directory`) {
-          return new Response(
-            JSON.stringify({
-              schemaVersion: 3,
-              nodeId: 'hub',
-              displayName: 'Hub Node',
-              advertiseUrl: 'http://192.0.2.20:39871',
-              ...currentHandshake('0.4.4-next.0'),
-              peers: [{ nodeId: 'leaf-b', displayName: 'Leaf B', url: 'http://192.0.2.102:39871', relay: true }],
-            }),
-            { status: 200 },
-          )
-        }
-        if (url === `${hubUrl}/dev-kit/api/network/health`) {
-          return health({ nodeId: 'hub', displayName: 'Hub Node', workspaces: [] })
-        }
-        if (url.startsWith('http://192.0.2.102:39871')) return new Response('down', { status: 503 })
-        if (url.startsWith('http://127.0.0.1:410')) {
-          return health({ nodeId: 'leaf-b', displayName: 'Leaf B', workspaces: [] })
-        }
-        return new Response('missing', { status: 404 })
-      }) as never,
-    })
-
-    await service.refreshHealth()
-    expect(ensureCalls).toEqual([{ target: 'leaf-b', hubUrl, token: current.token }])
-    expect(service.runtimePeers().find((peer) => peer.id === 'leaf-b')).toMatchObject({
-      key: 'relay:leaf-b',
-      transport: 'relay',
-      endpointOrigin: 'http://127.0.0.1:41010',
-      status: 'online',
-    })
-
-    current = { ...current, token: nextToken }
-    fetched.length = 0
-    await service.refreshHealth()
-    expect(ensureCalls).toEqual([
-      { target: 'leaf-b', hubUrl, token: config().token },
-      { target: 'leaf-b', hubUrl, token: nextToken },
-    ])
-    expect(prunes.at(-1)).toEqual(['leaf-b'])
-    expect(service.runtimePeers().find((peer) => peer.id === 'leaf-b')).toMatchObject({
-      key: 'relay:leaf-b',
-      transport: 'relay',
-      endpointOrigin: 'http://127.0.0.1:41011',
-      status: 'online',
-    })
-    expect(fetched).toContain('http://127.0.0.1:41011/dev-kit/api/network/health')
-    expect(fetched.some((url) => url.startsWith('http://127.0.0.1:41010'))).toBe(false)
+    expect(service.sourceForks('s1')).toEqual([])
   })
 })
+
+// Keep an explicit reference so accidental edits cannot leave helpers unused.
+void (null as unknown as NetworkSharedWorkspace | undefined)

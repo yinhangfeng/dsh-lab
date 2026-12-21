@@ -1,41 +1,30 @@
 import { createServer, type Server } from 'node:http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RequestAdmission } from '../../src/admission.js'
 import {
   networkDiagnosticsRoute,
-  networkDirectoryHandler,
   networkEventsRoute,
   networkForkRoute,
-  networkHealthHandler,
-  networkRpcHandler,
+  networkGatewayMembersRoute,
   networkStateRoute,
+  networkTrustRoute,
 } from '../../src/network/routes.js'
+import { generateIdentity } from '../../src/network/crypto.js'
 import { NetworkError, NetworkService } from '../../src/network/service.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
-  NETWORK_DIRECTORY_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
-  NETWORK_HEALTH_ROUTE,
-  NETWORK_RPC_ROUTE,
+  NETWORK_GATEWAY_MEMBERS_ROUTE,
   NETWORK_STATE_ROUTE,
+  NETWORK_TRUST_ROUTE,
   type NetworkConfig,
   type NetworkSessionState,
   type ToolAttribution,
 } from '../../src/network/types.js'
 
-const config: NetworkConfig = {
-  enabled: true,
-  nodeId: 'win11',
-  displayName: 'Win11 WSL',
-  token: '0123456789abcdef0123456789abcdef',
-  advertiseUrl: '',
-  hubUrl: '',
-  bindHost: '0.0.0.0',
-  port: 39871,
-  peers: [],
-}
+const TARGET_NODE = 'fedcba9876543210'
 
 const admission: RequestAdmission = {
   admit(request) {
@@ -81,26 +70,41 @@ afterEach(async () => {
   server = undefined
 })
 
-async function start(tools: Context = ctx()): Promise<{ base: string; service: NetworkService }> {
-  const service = new NetworkService(tools, { readConfig: () => config, store: memoryStore() as never })
+async function start(tools: Context = ctx()): Promise<{ base: string; service: NetworkService; nodeId: string }> {
+  const identity = generateIdentity()
+  const config: NetworkConfig = {
+    enabled: true,
+    displayName: 'Win11 WSL',
+    role: 'gateway',
+    gatewayUrl: '',
+    networkId: 'a'.repeat(32),
+    joinKey: 'A'.repeat(43),
+    gatewayBindHost: '0.0.0.0',
+    gatewayPort: 39871,
+    pendingApproval: false,
+  }
+  const service = new NetworkService(tools, {
+    readConfig: () => config,
+    store: memoryStore() as never,
+    identity,
+    hostname: () => 'win11',
+  })
   server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://route.invalid').pathname
     const handler =
       path === NETWORK_STATE_ROUTE
         ? networkStateRoute(admission, service)
-        : path === NETWORK_HEALTH_ROUTE
-          ? networkHealthHandler(service)
-          : path === NETWORK_RPC_ROUTE
-            ? networkRpcHandler(service)
-            : path === NETWORK_FORK_ROUTE
-              ? networkForkRoute(admission, service)
-              : path === NETWORK_DIRECTORY_ROUTE
-                ? networkDirectoryHandler(service)
-                : path === NETWORK_DIAGNOSTICS_ROUTE
-                  ? networkDiagnosticsRoute(admission, service)
-                  : path === NETWORK_EVENTS_ROUTE
-                    ? networkEventsRoute(admission, service)
-                    : undefined
+        : path === NETWORK_FORK_ROUTE
+          ? networkForkRoute(admission, service)
+          : path === NETWORK_DIAGNOSTICS_ROUTE
+            ? networkDiagnosticsRoute(admission, service)
+            : path === NETWORK_EVENTS_ROUTE
+              ? networkEventsRoute(admission, service)
+              : path === NETWORK_GATEWAY_MEMBERS_ROUTE
+                ? networkGatewayMembersRoute(admission, service)
+                : path === NETWORK_TRUST_ROUTE
+                  ? networkTrustRoute(admission, service)
+                  : undefined
     if (!handler) {
       response.writeHead(404)
       response.end()
@@ -111,26 +115,35 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('test server did not bind')
-  return { base: `http://127.0.0.1:${address.port}`, service }
+  return { base: `http://127.0.0.1:${address.port}`, service, nodeId: identity.nodeId }
 }
 
 const owner = { 'x-owner': '1' }
 
 describe('network routes', () => {
   it('requires owner admission for Session state and round-trips a selection', async () => {
-    const { base } = await start()
+    const { base, nodeId } = await start()
     const denied = await fetch(`${base}${NETWORK_STATE_ROUTE}?sessionId=s1`)
     expect(denied.status).toBe(401)
 
     const initial = await fetch(`${base}${NETWORK_STATE_ROUTE}?sessionId=s1`, { headers: owner })
     expect(initial.status).toBe(200)
     await expect(initial.json()).resolves.toMatchObject({
+      schemaVersion: 4,
+      enabled: true,
       sessionId: 's1',
       mode: 'fixed',
-      activeNode: 'win11',
+      activeNode: nodeId,
+      localNode: nodeId,
       localCwd: '/work',
       calls: [],
+      forks: [],
     })
+    expect((await fetch(`${base}${NETWORK_STATE_ROUTE}`, { method: 'PUT', headers: owner })).status).toBe(405)
+    expect((await fetch(`${base}${NETWORK_STATE_ROUTE}`, { headers: owner })).status).toBe(400)
+    expect((await fetch(`${base}${NETWORK_STATE_ROUTE}?sessionId=s1&sessionId=s2`, { headers: owner })).status).toBe(
+      400,
+    )
 
     const saved = await fetch(`${base}${NETWORK_STATE_ROUTE}`, {
       method: 'POST',
@@ -138,7 +151,14 @@ describe('network routes', () => {
       body: JSON.stringify({ sessionId: 's1', mode: 'auto' }),
     })
     expect(saved.status).toBe(200)
-    await expect(saved.json()).resolves.toMatchObject({ sessionId: 's1', mode: 'auto', activeNode: 'win11' })
+    await expect(saved.json()).resolves.toMatchObject({ sessionId: 's1', mode: 'auto', activeNode: nodeId })
+
+    const fixedUnknown = await fetch(`${base}${NETWORK_STATE_ROUTE}`, {
+      method: 'POST',
+      headers: { ...owner, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 's1', mode: 'fixed', node: TARGET_NODE }),
+    })
+    expect(fixedUnknown.status).toBe(409)
 
     const invalid = await fetch(`${base}${NETWORK_STATE_ROUTE}`, {
       method: 'POST',
@@ -147,100 +167,22 @@ describe('network routes', () => {
     })
     expect(invalid.status).toBe(400)
     await expect(invalid.json()).resolves.toEqual({ error: 'invalid-request' })
-  })
 
-  it('checks the shared token for peer health and RPC', async () => {
-    const { base } = await start()
-    expect((await fetch(`${base}${NETWORK_HEALTH_ROUTE}`)).status).toBe(401)
-    expect((await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, { headers: { Authorization: 'Bearer wrong' } })).status).toBe(
-      401,
-    )
-    const health = await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, {
-      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
-    })
-    expect(health.status).toBe(200)
-    await expect(health.json()).resolves.toMatchObject({
-      schemaVersion: 3,
-      ok: true,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
-      workspaces: [],
-      protocolVersion: 4,
-      capabilities: expect.arrayContaining(['health', 'fork.import', 'exec.upgrade', 'relay.control', 'relay.data']),
-    })
-    const healthBody = (await (
-      await fetch(`${base}${NETWORK_HEALTH_ROUTE}`, {
-        headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
-      })
-    ).json()) as { pluginVersion?: unknown; capabilities?: unknown }
-    expect(typeof healthBody.pluginVersion).toBe('string')
-    expect(Array.isArray(healthBody.capabilities)).toBe(true)
-  })
-
-  it('answers ping/catalog and reports execution as not implemented yet', async () => {
-    const { base } = await start()
-    const rpc = async (body: unknown) =>
-      fetch(`${base}${NETWORK_RPC_ROUTE}`, {
+    for (const bad of [
+      { sessionId: 'bad id', mode: 'auto' },
+      { sessionId: 's1', mode: 'wrong' },
+      { sessionId: 's1', mode: 'fixed', activeNode: 'not-hex' },
+    ]) {
+      const response = await fetch(`${base}${NETWORK_STATE_ROUTE}`, {
         method: 'POST',
-        headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        headers: { ...owner, 'Content-Type': 'application/json' },
+        body: JSON.stringify(bad),
       })
-
-    const ping = await rpc({ method: 'ping' })
-    expect(ping.status).toBe(200)
-    await expect(ping.json()).resolves.toMatchObject({ ok: true, result: { nodeId: 'win11' } })
-
-    const catalog = await rpc({ method: 'tools.catalog' })
-    await expect(catalog.json()).resolves.toEqual({
-      ok: true,
-      result: [{ name: 'bash', description: 'shell', parameters: { type: 'object' } }],
-    })
-
-    const execute = await rpc({ method: 'tools.execute', toolName: 'bash', arguments: {}, cwd: null })
-    expect(execute.status).toBe(501)
-    await expect(execute.json()).resolves.toEqual({ ok: false, error: 'not-implemented' })
-
-    expect((await rpc({ method: 'unknown' })).status).toBe(400)
-    expect(
-      (
-        await fetch(`${base}${NETWORK_RPC_ROUTE}`, {
-          method: 'POST',
-          headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
-          body: JSON.stringify({ method: 'ping' }),
-        })
-      ).status,
-    ).toBe(400)
+      expect(response.status).toBe(400)
+    }
   })
 
-  it('gates the hub directory on the shared token and serves this node plus known peers', async () => {
-    const { base } = await start()
-    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`)).status).toBe(401)
-    expect(
-      (await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: { Authorization: 'Bearer wrong' } })).status,
-    ).toBe(401)
-    expect((await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, { headers: owner })).status).toBe(401)
-    const directory = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
-      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
-    })
-    expect(directory.status).toBe(200)
-    await expect(directory.json()).resolves.toMatchObject({
-      schemaVersion: 3,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
-      advertiseUrl: expect.any(String),
-      peers: [],
-      protocolVersion: 4,
-      pluginVersion: expect.any(String),
-      capabilities: expect.arrayContaining(['directory', 'exec.upgrade', 'relay.control', 'relay.data']),
-    })
-    const post = await fetch(`${base}${NETWORK_DIRECTORY_ROUTE}`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer 0123456789abcdef0123456789abcdef' },
-    })
-    expect(post.status).toBe(405)
-  })
-
-  it('lets only the owner call the fork route and maps errors to 400/405/503', async () => {
+  it('lets only the owner call the fork route and maps errors to 400/405/409/503', async () => {
     const { base } = await start()
     const post = (headers: Record<string, string>, body: unknown, method = 'POST') =>
       fetch(`${base}${NETWORK_FORK_ROUTE}`, {
@@ -248,50 +190,46 @@ describe('network routes', () => {
         headers: { 'Content-Type': 'application/json', ...headers },
         ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
       })
-    expect((await post({}, { sessionId: 's1', targetNode: 'mac' })).status).toBe(401)
-    expect(
-      (await post({ Authorization: 'Bearer 0123456789abcdef0123456789abcdef' }, { sessionId: 's1', targetNode: 'mac' }))
-        .status,
-    ).toBe(401)
+    expect((await post({}, { sessionId: 's1', targetNode: TARGET_NODE })).status).toBe(401)
     expect((await post(owner, undefined, 'GET')).status).toBe(405)
-    const invalid = await post(owner, { sessionId: 's1', targetNode: 'mac', extra: true })
+    const invalid = await post(owner, { sessionId: 's1', targetNode: TARGET_NODE, extra: true })
     expect(invalid.status).toBe(400)
     await expect(invalid.json()).resolves.toEqual({ error: 'invalid-request' })
-    // Without a shared workspace the valid request is a domain conflict (409), while
-    // malformed requests above already mapped to 400 instead of a blanket 409.
-    const unshared = await post(owner, { sessionId: 's1', targetNode: 'mac' })
-    expect(unshared.status).toBe(409)
-    await expect(unshared.json()).resolves.toEqual({ error: 'workspace-share-missing' })
+    expect((await post(owner, { sessionId: 's1', targetNode: 'win11' })).status).toBe(400)
+    expect((await post(owner, { sessionId: 's1', targetNode: TARGET_NODE, atSeq: -1 })).status).toBe(400)
     const malformedJson = await fetch(`${base}${NETWORK_FORK_ROUTE}`, {
       method: 'POST',
       headers: { ...owner, 'Content-Type': 'application/json' },
       body: '{',
     })
     expect(malformedJson.status).toBe(400)
-  })
+    const unshared = await post(owner, { sessionId: 's1', targetNode: TARGET_NODE })
+    expect(unshared.status).toBe(409)
+    await expect(unshared.json()).resolves.toEqual({ error: 'workspace-share-missing' })
 
-  it('maps service unavailability on the fork route to 503', async () => {
     const fake = {
       forkToNode: async () => {
         throw new NetworkError('unavailable')
       },
     }
-    server = createServer((request, response) => {
+    const fakeServer = createServer((request, response) => {
       void networkForkRoute(admission, fake as unknown as NetworkService)(request, response)
     })
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
+    await new Promise<void>((resolve) => fakeServer.listen(0, '127.0.0.1', resolve))
+    const address = fakeServer.address()
     if (address === null || typeof address === 'string') throw new Error('test server did not bind')
     const response = await fetch(`http://127.0.0.1:${address.port}${NETWORK_FORK_ROUTE}`, {
       method: 'POST',
       headers: { ...owner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: 's1', targetNode: 'mac' }),
+      body: JSON.stringify({ sessionId: 's1', targetNode: TARGET_NODE }),
     })
     expect(response.status).toBe(503)
     await expect(response.json()).resolves.toEqual({ error: 'unavailable' })
+    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
   })
-  it('serves owner-only diagnostics with probe errors and honors GET only', async () => {
-    const { base, service } = await start()
+
+  it('serves owner-only diagnostics with exec host state and no secrets', async () => {
+    const { base, service, nodeId } = await start()
     expect((await fetch(`${base}${NETWORK_DIAGNOSTICS_ROUTE}`)).status).toBe(401)
     expect((await fetch(`${base}${NETWORK_DIAGNOSTICS_ROUTE}`, { method: 'POST', headers: owner })).status).toBe(405)
     service.setExecDiagnosticsProvider(() => ({
@@ -304,25 +242,100 @@ describe('network routes', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as Record<string, unknown>
     expect(body).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       enabled: true,
-      nodeId: 'win11',
+      nodeId,
       displayName: 'Win11 WSL',
-      advertiseUrl: expect.any(String),
+      role: 'gateway',
+      networkId: 'a'.repeat(32),
       notes: [],
       peers: [],
-      hub: { url: null, discoveredCount: 0, lastError: null },
-      listener: {
-        listening: false,
+      gateway: {
+        running: false,
         bindHost: '0.0.0.0',
         port: 39871,
+        url: null,
+        invite: null,
         lastError: null,
+        members: [],
       },
-      relayMembers: [],
-      relayClient: { connected: false, hubUrl: null, lastError: null, reconnectAttempt: 0 },
-      execHost: { available: false, lastError: 'registry-unavailable', retryScheduled: true },
+      client: { state: 'offline', gatewayUrl: null, lastError: null, reconnectAttempt: 0 },
+      transport: { natType: 'unknown', localEndpoints: [], publicEndpoint: null, gatewayUdpPorts: [] },
+      execHost: { available: false, registeredIds: [], lastError: 'registry-unavailable', retryScheduled: true },
     })
-    expect(JSON.stringify(body)).not.toContain('0123456789abcdef0123456789abcdef')
+    expect(JSON.stringify(body)).not.toContain('A'.repeat(43))
+  })
+
+  it('administers gateway members through the owner-only route', async () => {
+    const members = [
+      {
+        nodeId: TARGET_NODE,
+        displayName: 'Mac',
+        publicKeyHex: 'b'.repeat(64),
+        state: 'authorized' as const,
+        online: true,
+      },
+    ]
+    const gatewayAction = vi.fn(async () => members)
+    const fake = { gatewayAction } as unknown as NetworkService
+    server = createServer((request, response) => {
+      void networkGatewayMembersRoute(admission, fake)(request, response)
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('test server did not bind')
+    const url = `http://127.0.0.1:${address.port}${NETWORK_GATEWAY_MEMBERS_ROUTE}`
+    expect((await fetch(url, { method: 'POST', body: '{}' })).status).toBe(401)
+    expect((await fetch(url, { headers: owner })).status).toBe(405)
+    const post = (body: unknown) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { ...owner, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    expect((await post({ action: 'approve', nodeId: 'bad' })).status).toBe(400)
+    expect((await post({ action: 'nope', nodeId: TARGET_NODE })).status).toBe(400)
+    expect((await post({ action: 'approve', nodeId: TARGET_NODE, extra: 1 })).status).toBe(400)
+    const ok = await post({ action: 'approve', nodeId: TARGET_NODE })
+    expect(ok.status).toBe(200)
+    await expect(ok.json()).resolves.toEqual({ members })
+    expect(gatewayAction).toHaveBeenCalledWith('approve', TARGET_NODE)
+
+    gatewayAction.mockRejectedValueOnce(new NetworkError('invalid-request'))
+    expect((await post({ action: 'revoke', nodeId: TARGET_NODE })).status).toBe(400)
+    gatewayAction.mockRejectedValueOnce(new Error('boom'))
+    expect((await post({ action: 'remove', nodeId: TARGET_NODE })).status).toBe(503)
+  })
+
+  it('updates TOFU trust pins through the owner-only route', async () => {
+    const trustPeer = vi.fn(async () => {})
+    const fake = { trustPeer } as unknown as NetworkService
+    server = createServer((request, response) => {
+      void networkTrustRoute(admission, fake)(request, response)
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('test server did not bind')
+    const url = `http://127.0.0.1:${address.port}${NETWORK_TRUST_ROUTE}`
+    expect((await fetch(url, { method: 'POST', body: '{}' })).status).toBe(401)
+    expect((await fetch(url, { headers: owner })).status).toBe(405)
+    const post = (body: unknown) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { ...owner, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    expect((await post({ action: 'repin', nodeId: 'win11' })).status).toBe(400)
+    expect((await post({ action: 'bad', nodeId: TARGET_NODE })).status).toBe(400)
+    expect((await post({ action: 'repin', nodeId: TARGET_NODE, extra: 1 })).status).toBe(400)
+    const ok = await post({ action: 'repin', nodeId: TARGET_NODE })
+    expect(ok.status).toBe(200)
+    await expect(ok.json()).resolves.toEqual({ ok: true })
+    expect(trustPeer).toHaveBeenCalledWith('repin', TARGET_NODE)
+    trustPeer.mockRejectedValueOnce(new NetworkError('invalid-request'))
+    expect((await post({ action: 'disable', nodeId: TARGET_NODE })).status).toBe(400)
+    trustPeer.mockRejectedValueOnce(new Error('boom'))
+    expect((await post({ action: 'enable', nodeId: TARGET_NODE })).status).toBe(503)
   })
 
   it('streams owner-only Session state events over SSE and pushes changes', async () => {
@@ -363,7 +376,6 @@ describe('network routes', () => {
     await service.setSelection('s1', { mode: 'auto' })
     await readUntil((text) => (text.match(/event: state/g) ?? []).length > initialCount)
     expect(buffer).toContain('"mode":"auto"')
-    // Unrelated Session changes do not push duplicate events to this stream.
     const beforeOther = (buffer.match(/event: state/g) ?? []).length
     await service.setSelection('s2', { mode: 'auto' })
     await new Promise((resolve) => setTimeout(resolve, 30))

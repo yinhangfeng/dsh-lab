@@ -1,22 +1,50 @@
 import { describe, expect, it, vi } from 'vitest'
-import { NetworkStore, NETWORK_STORE_LIMITS } from '../../src/network/store.js'
+import { deriveNodeId, generateIdentity } from '../../src/network/crypto.js'
+import {
+  NetworkStore,
+  NETWORK_STORE_LIMITS,
+  type GatewayMemberRecord,
+  type TrustPinRecord,
+} from '../../src/network/store.js'
 
-function unit(seed?: { sessions?: unknown; calls?: unknown; imports?: unknown; sources?: unknown }) {
+const NODE_ID = '0123456789abcdef'
+const PUB = 'a'.repeat(64)
+
+function unit(seed?: {
+  sessions?: unknown
+  calls?: unknown
+  imports?: unknown
+  sources?: unknown
+  identity?: unknown
+  members?: unknown
+  pins?: unknown
+}) {
   const records = new Map<string, unknown>()
-  if (seed?.sessions !== undefined) records.set('sessions:sessions', seed.sessions)
-  if (seed?.calls !== undefined) records.set('calls:calls', seed.calls)
-  if (seed?.imports !== undefined) records.set('forks:imports', seed.imports)
-  if (seed?.sources !== undefined) records.set('forks:sources', seed.sources)
+  const tables: Record<string, Record<string, unknown>> = {
+    sessions: {},
+    calls: {},
+    forks: {},
+    identity: {},
+    gateway: {},
+    trust: {},
+  }
+  const entries: Array<[string, string, string, unknown]> = [
+    ['sessions', 'sessions', 'sessions', seed?.sessions],
+    ['calls', 'calls', 'calls', seed?.calls],
+    ['forks', 'imports', 'imports', seed?.imports],
+    ['forks', 'sources', 'sources', seed?.sources],
+    ['identity', 'identity', 'identity', seed?.identity],
+    ['gateway', 'members', 'members', seed?.members],
+    ['trust', 'pins', 'pins', seed?.pins],
+  ]
+  for (const [table, key, recordKey, value] of entries) {
+    if (value === undefined) continue
+    records.set(`${table}:${key}`, value)
+    tables[table]![key] = value
+  }
   return {
     records,
-    loadAll: async () => {
-      const tables: Record<string, Record<string, unknown>> = { sessions: {}, calls: {}, forks: {} }
-      if (seed?.sessions !== undefined) tables.sessions!.sessions = seed.sessions
-      if (seed?.calls !== undefined) tables.calls!.calls = seed.calls
-      if (seed?.imports !== undefined) tables.forks!.imports = seed.imports
-      if (seed?.sources !== undefined) tables.forks!.sources = seed.sources
-      return { tables }
-    },
+    loadAll: async () => ({ tables }),
     putRecord: vi.fn(async (table: string, key: string, value: unknown) => {
       records.set(`${table}:${key}`, structuredClone(value))
     }),
@@ -28,31 +56,51 @@ function attribution(callId: string, sessionId: string, at = 1) {
   return { callId, sessionId, nodeId: 'win11', toolName: 'bash', cwd: '/work', at }
 }
 
+function member(overrides: Partial<GatewayMemberRecord> = {}): GatewayMemberRecord {
+  return {
+    nodeId: NODE_ID,
+    displayName: 'win11',
+    publicKeyHex: PUB,
+    state: 'authorized',
+    joinedAt: 1,
+    updatedAt: 2,
+    ...overrides,
+  }
+}
+
+function pin(overrides: Partial<TrustPinRecord> = {}): TrustPinRecord {
+  return {
+    nodeId: NODE_ID,
+    displayName: 'mac',
+    publicKeyHex: PUB,
+    pinnedAt: 1,
+    updatedAt: 2,
+    disabled: false,
+    trusted: true,
+    ...overrides,
+  }
+}
+
 describe('NetworkStore', () => {
   it('round-trips Session selection and call attribution', async () => {
     const u = unit()
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.getSession('s1')).toBeUndefined()
-
     await store.setSession('s1', { mode: 'auto', activeNode: 'mac', updatedAt: 10 })
     await store.recordCall(attribution('c1', 's1', 11))
     await store.recordCall(attribution('c2', 's1', 12))
     await store.recordCall(attribution('c3', 's2', 13))
-
     expect(store.getSession('s1')).toEqual({ mode: 'auto', activeNode: 'mac', updatedAt: 10 })
     expect(store.listCalls('s1').map((call) => call.callId)).toEqual(['c1', 'c2'])
     expect(store.listCalls('s2').map((call) => call.callId)).toEqual(['c3'])
-
     const reloaded = new NetworkStore(
-      unit({
-        sessions: u.records.get('sessions:sessions'),
-        calls: u.records.get('calls:calls'),
-      }) as never,
+      unit({ sessions: u.records.get('sessions:sessions'), calls: u.records.get('calls:calls') }) as never,
     )
     await reloaded.load()
     expect(reloaded.getSession('s1')).toEqual({ mode: 'auto', activeNode: 'mac', updatedAt: 10 })
     expect(reloaded.listCalls('s1')).toHaveLength(2)
+    expect(reloaded.recovered).toBe(false)
   })
 
   it('serializes concurrent writes so later operations see earlier ones', async () => {
@@ -67,6 +115,20 @@ describe('NetworkStore', () => {
     expect(store.getSession('s1')?.activeNode).toBe('win11')
     expect(store.getSession('s2')?.mode).toBe('auto')
     expect(store.listCalls('s1')).toHaveLength(1)
+  })
+
+  it('rejects mutation before load and keeps memory when a write fails', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await expect(store.setSession('s1', { mode: 'auto', activeNode: 'mac', updatedAt: 1 })).rejects.toThrow(
+      'not loaded',
+    )
+    await store.load()
+    u.putRecord.mockRejectedValueOnce(new Error('disk full'))
+    await expect(store.setSession('s1', { mode: 'auto', activeNode: 'mac', updatedAt: 1 })).rejects.toThrow('disk full')
+    expect(store.getSession('s1')).toBeUndefined()
+    await store.setSession('s1', { mode: 'auto', activeNode: 'mac', updatedAt: 2 })
+    expect(store.getSession('s1')?.updatedAt).toBe(2)
   })
 
   it('does not overwrite an attribution when the same call id is recorded twice', async () => {
@@ -94,42 +156,86 @@ describe('NetworkStore', () => {
     expect(store.listCalls('s2').map((call) => call.callId)).toEqual(['other'])
   })
 
-  it('quarantines a malformed sessions record and boots that section empty', async () => {
-    const broken = { schemaVersion: 1, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } }
-    const u = unit({ sessions: broken })
+  it('enforces global call and session capacity', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    const originalCalls = NETWORK_STORE_LIMITS.calls
+    const originalCallsPerSession = NETWORK_STORE_LIMITS.callsPerSession
+    const originalSessions = NETWORK_STORE_LIMITS.sessions
+    Object.assign(NETWORK_STORE_LIMITS, { calls: 2, callsPerSession: 10, sessions: 1 })
+    try {
+      await store.recordCall(attribution('a', 's1', 1))
+      await store.recordCall(attribution('b', 's1', 2))
+      await store.recordCall(attribution('c', 's1', 3))
+      expect(store.listCalls('s1').map((c) => c.callId)).toEqual(['b', 'c'])
+      await store.setSession('s1', { mode: 'auto', activeNode: 'a', updatedAt: 1 })
+      await store.setSession('s1', { mode: 'fixed', activeNode: 'b', updatedAt: 2 })
+      await expect(store.setSession('s2', { mode: 'auto', activeNode: 'a', updatedAt: 3 })).rejects.toThrow('capacity')
+    } finally {
+      Object.assign(NETWORK_STORE_LIMITS, {
+        calls: originalCalls,
+        callsPerSession: originalCallsPerSession,
+        sessions: originalSessions,
+      })
+    }
+  })
+
+  it('quarantines malformed and unsupported records without blocking other sections', async () => {
+    const broken = { schemaVersion: 2, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } }
+    const validCalls = { schemaVersion: 2, calls: { c1: attribution('c1', 's1', 1) } }
+    const u = unit({ sessions: broken, calls: validCalls })
     const store = new NetworkStore(u as never)
     await expect(store.load()).resolves.toBeUndefined()
     expect(store.recovered).toBe(true)
     expect(store.recoveryReason).toMatch(/network sessions/i)
     expect(store.getSession('s1')).toBeUndefined()
-    expect(u.putRecord).toHaveBeenCalledTimes(1)
+    expect(store.listCalls('s1')).toHaveLength(1)
     const [table, key, value] = u.putRecord.mock.calls[0]!
     expect(table).toBe('sessions')
     expect(String(key)).toMatch(/^sessions-corrupt-\d+$/)
     expect(value).toEqual(broken)
-    // The store stays usable after recovery.
     await store.setSession('s1', { mode: 'auto', activeNode: 'win11', updatedAt: 5 })
     expect(store.getSession('s1')?.activeNode).toBe('win11')
   })
 
-  it('quarantines an unsupported schema version without throwing', async () => {
-    const future = { schemaVersion: 3, calls: { c1: attribution('c1', 's1', 1) } }
-    const u = unit({ calls: future })
+  it('rejects pre-release schema 1 and malformed payload shapes', async () => {
+    const oldSessions = { schemaVersion: 1, sessions: {} }
+    const oldCalls = { schemaVersion: 2, calls: [] }
+    const oldImports = { schemaVersion: 2, imports: null }
+    const oldSources = { schemaVersion: 2, sources: { x: { sourceSession: '' } } }
+    const u = unit({ sessions: oldSessions, calls: oldCalls, imports: oldImports, sources: oldSources })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
     expect(store.listCalls('s1')).toEqual([])
-    expect(u.putRecord).toHaveBeenCalledWith('calls', expect.stringMatching(/^calls-corrupt-\d+$/), future)
+    expect(store.listSourceForks()).toEqual([])
+    expect(u.putRecord).toHaveBeenCalledWith('calls', expect.stringMatching(/^calls-corrupt-\d+$/), oldCalls)
+    expect(u.putRecord).toHaveBeenCalledWith('forks', expect.stringMatching(/^imports-corrupt-\d+$/), oldImports)
+    expect(u.putRecord).toHaveBeenCalledWith('forks', expect.stringMatching(/^sources-corrupt-\d+$/), oldSources)
   })
 
-  it('keeps a valid section when only the other section is corrupted', async () => {
-    const validCalls = { schemaVersion: 1, calls: { c1: attribution('c1', 's1', 1) } }
-    const u = unit({ sessions: null, calls: validCalls })
+  it('survives quarantine backup failures', async () => {
+    const u = unit({ calls: null })
+    u.putRecord.mockRejectedValue(new Error('read only'))
+    const store = new NetworkStore(u as never)
+    await expect(store.load()).resolves.toBeUndefined()
+    expect(store.recovered).toBe(true)
+  })
+
+  it('validates session and attribution field types on load', async () => {
+    const u = unit({
+      sessions: { schemaVersion: 2, sessions: { s1: { mode: 'auto', activeNode: 'a', updatedAt: -1 } } },
+    })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
-    expect(store.listCalls('s1')).toHaveLength(1)
+    const u2 = unit({ calls: { schemaVersion: 2, calls: { c1: { ...attribution('c1', 's1'), cwd: 1 } } } })
+    const store2 = new NetworkStore(u2 as never)
+    await store2.load()
+    expect(store2.recovered).toBe(true)
   })
+
   it('round-trips durable fork imports and source fork records', async () => {
     const u = unit()
     const store = new NetworkStore(u as never)
@@ -141,14 +247,14 @@ describe('NetworkStore', () => {
       sharedId: 'dsh-lab',
       nodeId: 'mac',
       sessionId: 'child-1',
-      cwd: '/Users/yinhf/work/dsh-lab',
+      cwd: '/work/dsh-lab',
       createdAt: 100,
     }
     const source = {
       sourceSession: 's1',
       targetNode: 'mac',
       targetSessionId: 'child-1',
-      cwd: '/Users/yinhf/work/dsh-lab',
+      cwd: '/work/dsh-lab',
       atSeq: 1,
       sharedId: 'dsh-lab',
       createdAt: 101,
@@ -158,12 +264,8 @@ describe('NetworkStore', () => {
     expect(store.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
     expect(store.listSourceForks('s1')).toEqual([source])
     expect(store.listSourceForks('other')).toEqual([])
-
-    // Reload from the persisted records: idempotency survives a Host restart.
     const reloaded = new NetworkStore(
       unit({
-        sessions: u.records.get('sessions:sessions'),
-        calls: u.records.get('calls:calls'),
         imports: u.records.get('forks:imports'),
         sources: u.records.get('forks:sources'),
       }) as never,
@@ -171,20 +273,102 @@ describe('NetworkStore', () => {
     await reloaded.load()
     expect(reloaded.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
     expect(reloaded.listSourceForks('s1')).toEqual([source])
-
     await reloaded.removeForkImport('win11\u0000s1\u00001')
     expect(reloaded.getForkImport('win11\u0000s1\u00001')).toBeUndefined()
+    await reloaded.removeForkImport('missing')
   })
 
   it('quarantines a malformed fork record without touching other sections', async () => {
     const u = unit({
-      imports: { schemaVersion: 1, imports: { bad: { sourceNode: 1 } } },
-      sources: { schemaVersion: 1, sources: {} },
+      imports: { schemaVersion: 2, imports: { bad: { sourceNode: 1 } } },
+      sources: { schemaVersion: 2, sources: {} },
     })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
     expect(store.recoveryReason).toMatch(/fork imports/i)
     expect(store.listSourceForks()).toEqual([])
+  })
+
+  it('generates and persists a first-use identity and loads it back', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await expect(store.ensureIdentity()).rejects.toThrow('not loaded')
+    await store.load()
+    expect(store.getIdentity()).toBeUndefined()
+    const identity = await store.ensureIdentity()
+    expect(identity.nodeId).toBe(deriveNodeId(identity.publicKeyHex))
+    expect(identity.nodeId).toMatch(/^[0-9a-f]{16}$/)
+    expect(await store.ensureIdentity()).toBe(identity)
+    await store.close()
+    expect(u.close).toHaveBeenCalled()
+    const reloaded = new NetworkStore(unit({ identity: u.records.get('identity:identity') }) as never)
+    await reloaded.load()
+    expect(reloaded.getIdentity()).toEqual(identity)
+  })
+
+  it('quarantines a corrupted or old-schema identity and generates a new one', async () => {
+    const bad = { schemaVersion: 1, identity: generateIdentity() }
+    const u = unit({ identity: bad })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.recoveryReason).toMatch(/identity/i)
+    expect(store.getIdentity()).toBeUndefined()
+    expect(u.putRecord).toHaveBeenCalledWith('identity', expect.stringMatching(/^identity-corrupt-\d+$/), bad)
+    const fresh = await store.ensureIdentity()
+    expect(fresh.publicKeyHex).toHaveLength(64)
+  })
+
+  it('persists and orders gateway members', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.listGatewayMembers()).toEqual([])
+    await store.upsertGatewayMember(member({ nodeId: 'ffffffffffffffff', joinedAt: 20, state: 'pending' }))
+    await store.upsertGatewayMember(member({ nodeId: NODE_ID, joinedAt: 10 }))
+    expect(store.listGatewayMembers().map((m) => m.nodeId)).toEqual([NODE_ID, 'ffffffffffffffff'])
+    await store.upsertGatewayMember(member({ state: 'paused', updatedAt: 5 }))
+    expect(store.getGatewayMember(NODE_ID)?.state).toBe('paused')
+    const reloaded = new NetworkStore(unit({ members: u.records.get('gateway:members') }) as never)
+    await reloaded.load()
+    expect(reloaded.listGatewayMembers()).toHaveLength(2)
+    await reloaded.removeGatewayMember(NODE_ID)
+    expect(reloaded.getGatewayMember(NODE_ID)).toBeUndefined()
+    await reloaded.removeGatewayMember('missing')
+  })
+
+  it('quarantines invalid gateway members and trust pins', async () => {
+    const u = unit({ members: { schemaVersion: 2, members: { bad: member({ nodeId: 'NOTHEX' }) } } })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.listGatewayMembers()).toEqual([])
+    const u2 = unit({ pins: { schemaVersion: 2, pins: { bad: pin({ publicKeyHex: 'zz' }) } } })
+    const store2 = new NetworkStore(u2 as never)
+    await store2.load()
+    expect(store2.listTrustPins()).toEqual([])
+    const u3 = unit({ pins: { schemaVersion: 2, pins: [] } })
+    const store3 = new NetworkStore(u3 as never)
+    await store3.load()
+    expect(store3.recovered).toBe(true)
+  })
+
+  it('persists and sorts TOFU trust pins', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.listTrustPins()).toEqual([])
+    await store.setTrustPin(pin({ nodeId: 'ffffffffffffffff' }))
+    await store.setTrustPin(pin({ nodeId: NODE_ID, displayName: 'win11' }))
+    expect(store.listTrustPins().map((p) => p.nodeId)).toEqual([NODE_ID, 'ffffffffffffffff'])
+    await store.setTrustPin(pin({ nodeId: NODE_ID, disabled: true, updatedAt: 9 }))
+    expect(store.getTrustPin(NODE_ID)).toMatchObject({ displayName: 'mac', disabled: true, updatedAt: 9 })
+    const reloaded = new NetworkStore(unit({ pins: u.records.get('trust:pins') }) as never)
+    await reloaded.load()
+    expect(reloaded.getTrustPin(NODE_ID)?.disabled).toBe(true)
+    await reloaded.removeTrustPin(NODE_ID)
+    expect(reloaded.getTrustPin(NODE_ID)).toBeUndefined()
+    await reloaded.removeTrustPin('missing')
   })
 })

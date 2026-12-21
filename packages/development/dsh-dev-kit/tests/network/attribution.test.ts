@@ -5,19 +5,19 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 4,
-  pluginVersion: '0.4.3',
+  protocolVersion: 5,
+  pluginVersion: '0.4.4',
   capabilities: [
     'health',
     'directory',
     'rpc.ping',
     'tools.catalog',
     'fork.import',
-    'exec.upgrade',
-    'relay.control',
-    'relay.data',
-    'relay.forward',
-    'relay.forward',
+    'exec.stream',
+    'gateway.relay',
+    'gateway.punch',
+    'e2ee.peer',
+    'mux.stream',
   ],
   compatible: true,
 }
@@ -29,7 +29,7 @@ const nodes: NetworkNodeView[] = [
     local: true,
     status: 'self',
     transport: 'local',
-    workspace: '/home/yinhf/work/dsh-lab',
+    workspace: '/work/dsh-lab',
     ...handshake,
   },
   {
@@ -38,15 +38,15 @@ const nodes: NetworkNodeView[] = [
     url: 'http://192.168.1.3:3080',
     local: false,
     status: 'online',
-    transport: 'direct',
-    workspace: '/Users/yinhf/work/dsh-lab',
+    transport: 'lan',
+    workspace: '/work/mac-dsh-lab',
     ...handshake,
   },
 ]
 
 const calls: ToolAttribution[] = [
-  { callId: 'call-1', sessionId: 's1', nodeId: 'win11', toolName: 'bash', cwd: '/home/yinhf/work/dsh-lab', at: 1 },
-  { callId: 'call-2', sessionId: 's1', nodeId: 'mac', toolName: 'read_file', cwd: '/Users/yinhf/work/dsh-lab', at: 2 },
+  { callId: 'call-1', sessionId: 's1', nodeId: 'win11', toolName: 'bash', cwd: '/work/dsh-lab', at: 1 },
+  { callId: 'call-2', sessionId: 's1', nodeId: 'mac', toolName: 'read_file', cwd: '/work/mac-dsh-lab', at: 2 },
 ]
 
 describe('tool-call node attribution badges', () => {

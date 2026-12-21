@@ -740,153 +740,134 @@ describe('Session organization model policy in unified Settings', () => {
 })
 
 describe('node network settings', () => {
-  const TOKEN = '0123456789abcdef0123456789abcdef'
-  it('maps defaults and structured rows from the Host config', () => {
+  const NETWORK_ID = 'a'.repeat(32)
+  const JOIN_KEY = 'A'.repeat(43)
+  it('maps defaults and fields from the Host config', () => {
     expect(settingsValues(undefined, undefined)).toMatchObject({
       networkEnabled: false,
-      networkNodeId: '',
       networkDisplayName: '',
-      networkToken: '',
-      networkAdvertiseUrl: '',
-      networkHubUrl: '',
-      networkBindHost: '0.0.0.0',
-      networkPort: '39871',
-      networkPeers: [],
+      networkRole: 'member',
+      networkGatewayUrl: '',
+      networkNetworkId: '',
+      networkJoinKey: '',
+      networkGatewayBindHost: '0.0.0.0',
+      networkGatewayPort: '39871',
+      networkPendingApproval: false,
     })
     expect(
       settingsValues(
         {
           network: {
             enabled: true,
-            nodeId: 'win11',
-            displayName: 'Win11 WSL',
-            token: TOKEN,
-            advertiseUrl: 'http://192.0.2.20:39871',
-            hubUrl: 'http://hub.example:39871',
-            bindHost: '127.0.0.1',
-            port: 39872,
-            peers: [{ url: 'http://192.168.1.3:39871' }],
+            displayName: 'Win11 Gateway',
+            role: 'gateway',
+            gatewayUrl: 'http://gateway.example:39871',
+            networkId: NETWORK_ID,
+            joinKey: JOIN_KEY,
+            gatewayBindHost: '127.0.0.1',
+            gatewayPort: 39872,
+            pendingApproval: true,
           },
         },
         undefined,
       ),
     ).toMatchObject({
       networkEnabled: true,
-      networkNodeId: 'win11',
-      networkDisplayName: 'Win11 WSL',
-      networkToken: TOKEN,
-      networkAdvertiseUrl: 'http://192.0.2.20:39871',
-      networkHubUrl: 'http://hub.example:39871',
-      networkBindHost: '127.0.0.1',
-      networkPort: '39872',
-      networkPeers: [{ url: 'http://192.168.1.3:39871' }],
+      networkDisplayName: 'Win11 Gateway',
+      networkRole: 'gateway',
+      networkGatewayUrl: 'http://gateway.example:39871',
+      networkNetworkId: NETWORK_ID,
+      networkJoinKey: JOIN_KEY,
+      networkGatewayBindHost: '127.0.0.1',
+      networkGatewayPort: '39872',
+      networkPendingApproval: true,
     })
   })
-  it('serializes trimmed network scalars and complete row arrays', () => {
+  it('serializes trimmed network scalars and canonical gateway URLs', () => {
     expect(
       settingsOperations({
         networkEnabled: true,
-        networkNodeId: ' win11 ',
         networkDisplayName: ' Win11 ',
-        networkToken: ` ${TOKEN} `,
-        networkAdvertiseUrl: ' http://192.0.2.20:39871 ',
-        networkBindHost: ' 127.0.0.1 ',
-        networkPort: '39872',
-        networkPeers: [{ url: ' http://192.168.1.3:39871/ ' }],
+        networkRole: 'gateway',
+        networkGatewayUrl: ' http://gateway.example:39871/ ',
+        networkNetworkId: ` ${NETWORK_ID} `,
+        networkJoinKey: ` ${JOIN_KEY} `,
+        networkGatewayBindHost: ' 127.0.0.1 ',
+        networkGatewayPort: '39872',
+        networkPendingApproval: true,
       }),
     ).toEqual([
       { op: 'set', path: ['network', 'enabled'], value: true },
-      { op: 'set', path: ['network', 'nodeId'], value: 'win11' },
       { op: 'set', path: ['network', 'displayName'], value: 'Win11' },
-      { op: 'set', path: ['network', 'token'], value: TOKEN },
-      { op: 'set', path: ['network', 'advertiseUrl'], value: 'http://192.0.2.20:39871' },
-      { op: 'set', path: ['network', 'bindHost'], value: '127.0.0.1' },
-      { op: 'set', path: ['network', 'port'], value: 39872 },
-      {
-        op: 'set',
-        path: ['network', 'peers'],
-        value: [{ url: 'http://192.168.1.3:39871' }],
-      },
+      { op: 'set', path: ['network', 'role'], value: 'gateway' },
+      { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://gateway.example:39871' },
+      { op: 'set', path: ['network', 'networkId'], value: NETWORK_ID },
+      { op: 'set', path: ['network', 'joinKey'], value: JOIN_KEY },
+      { op: 'set', path: ['network', 'gatewayBindHost'], value: '127.0.0.1' },
+      { op: 'set', path: ['network', 'gatewayPort'], value: 39872 },
+      { op: 'set', path: ['network', 'pendingApproval'], value: true },
     ])
-    expect(settingsOperations({}, new Set(['networkPeers']))).toEqual([{ op: 'unset', path: ['network', 'peers'] }])
-    expect(settingsOperations({ networkPeers: [] })).toEqual([{ op: 'set', path: ['network', 'peers'], value: [] }])
   })
   it('validates only edited network leaves and rejects invalid values', () => {
     const values = settingsValues(undefined, undefined)
     // An enabled but empty network is the unconfigured guide state, not an error.
     expect(settingsErrors({ ...values, networkEnabled: true }, new Set(['networkEnabled']))).toEqual({})
-    // Joining a hub requires a token once the hub URL is known.
+    // A member (and any enabled network) needs a gateway URL, network id and join key.
     expect(
       settingsErrors(
-        { ...values, networkEnabled: true, networkHubUrl: 'http://hub.example:39871' },
-        new Set(['networkToken', 'networkHubUrl']),
+        { ...values, networkEnabled: true, networkRole: 'member' },
+        new Set(['networkGatewayUrl', 'networkNetworkId', 'networkJoinKey', 'networkEnabled']),
       ),
-    ).toEqual({ networkToken: 'invalidNetworkTokenMissing' })
-    expect(
-      settingsErrors({ ...values, networkEnabled: true, networkToken: 'short' }, new Set(['networkToken'])),
-    ).toEqual({ networkToken: 'invalidNetworkTokenFormat' })
+    ).toEqual({
+      networkGatewayUrl: 'invalidNetworkGatewayUrlMissing',
+      networkNetworkId: 'invalidNetworkIdMissing',
+      networkJoinKey: 'invalidJoinKeyMissing',
+    })
+    expect(settingsErrors({ ...values, networkRole: 'gateway' }, new Set(['networkGatewayUrl']))).toEqual({})
 
     const invalid = {
       ...values,
       networkEnabled: true,
-      networkToken: 'short',
-      networkNodeId: 'bad id',
       networkDisplayName: 'x'.repeat(129),
-      networkAdvertiseUrl: 'http://192.0.2.20:39871/path',
-      networkHubUrl: 'http://hub.example:39871/path',
-      networkBindHost: 'localhost',
-      networkPort: '70000',
-      networkPeers: [{ url: 'http://192.168.1.3:39871' }, { url: 'http://192.168.1.3:39871/' }],
+      networkGatewayUrl: 'http://gateway.example:39871/path',
+      networkNetworkId: 'bad id',
+      networkJoinKey: 'short',
+      networkGatewayBindHost: 'localhost',
+      networkGatewayPort: '70000',
     }
     const edited = new Set([
-      'networkToken',
-      'networkNodeId',
       'networkDisplayName',
-      'networkAdvertiseUrl',
-      'networkHubUrl',
-      'networkBindHost',
-      'networkPort',
-      'networkPeers',
+      'networkGatewayUrl',
+      'networkNetworkId',
+      'networkJoinKey',
+      'networkGatewayBindHost',
+      'networkGatewayPort',
     ])
     expect(settingsErrors(invalid, edited)).toEqual({
-      networkToken: 'invalidNetworkTokenFormat',
-      networkNodeId: 'invalidNetworkNodeId',
       networkDisplayName: 'invalidNetworkDisplayName',
-      networkAdvertiseUrl: 'invalidNetworkAdvertiseUrl',
-      networkHubUrl: 'invalidNetworkHubUrl',
-      networkBindHost: 'invalidNetworkBindHost',
-      networkPort: 'invalidNetworkPort',
-      networkPeers: 'invalidNetworkPeers',
+      networkGatewayUrl: 'invalidNetworkGatewayUrl',
+      networkNetworkId: 'invalidNetworkIdFormat',
+      networkJoinKey: 'invalidJoinKeyFormat',
+      networkGatewayBindHost: 'invalidNetworkBindHost',
+      networkGatewayPort: 'invalidNetworkPort',
     })
-    // Touching another module must not reject pre-existing invalid rows.
+    // Touching another module must not reject pre-existing invalid values.
     expect(settingsErrors(invalid, new Set(['outline']))).toEqual({})
     // A complete enabled configuration passes validation.
     expect(
       settingsErrors(
         {
           ...invalid,
-          networkToken: TOKEN,
-          networkNodeId: 'win11',
-          networkDisplayName: 'Win11',
-          networkAdvertiseUrl: 'http://192.0.2.20:39871',
-          networkHubUrl: 'http://hub.example:39871',
-          networkBindHost: '0.0.0.0',
-          networkPort: '39871',
-          networkPeers: [{ url: 'http://192.168.1.3:39871' }],
+          networkDisplayName: 'Win11 Gateway',
+          networkGatewayUrl: 'http://gateway.example:39871',
+          networkNetworkId: NETWORK_ID,
+          networkJoinKey: JOIN_KEY,
+          networkGatewayBindHost: '0.0.0.0',
+          networkGatewayPort: '39871',
         },
         edited,
       ),
     ).toEqual({})
-    // A peer pointing at this node's own advertise URL is rejected on the client just like the Host drops it.
-    const selfPeer = {
-      ...values,
-      networkEnabled: true,
-      networkToken: TOKEN,
-      networkAdvertiseUrl: 'http://192.0.2.20:39871/',
-      networkPeers: [{ url: 'http://192.0.2.20:39871' }],
-    }
-    expect(settingsErrors(selfPeer, new Set(['networkPeers']))).toEqual({ networkPeers: 'invalidNetworkPeers' })
-    expect(JSON.stringify(settingsOperations({ ...values, networkToken: ` ${TOKEN} ` }))).toContain(`"${TOKEN}"`)
   })
 })
 
@@ -1576,77 +1557,85 @@ describe('DevKit settings group disclosure in nested sub-blocks', () => {
 })
 
 describe('node network settings DOM', () => {
-  const TOKEN = '0123456789abcdef0123456789abcdef'
+  const NETWORK_ID = 'a'.repeat(32)
+  const JOIN_KEY = 'A'.repeat(43)
+  const INVITE = `dsh-net://hub.example:39871/${NETWORK_ID}#${JOIN_KEY}`
   const networkConfig = (
     overrides: Partial<NonNullable<ViewConfig['network']>> = {},
   ): NonNullable<ViewConfig['network']> => ({
     enabled: false,
-    nodeId: '',
     displayName: '',
-    token: '',
-    advertiseUrl: '',
-    hubUrl: '',
-    bindHost: '0.0.0.0',
-    port: 39871,
-    peers: [],
+    role: 'member',
+    gatewayUrl: '',
+    networkId: '',
+    joinKey: '',
+    gatewayBindHost: '0.0.0.0',
+    gatewayPort: 39871,
+    pendingApproval: false,
     ...overrides,
   })
   const diagnosticsPayload = (overrides: Record<string, unknown> = {}) => ({
-    schemaVersion: 3,
+    schemaVersion: 4,
     generatedAt: 1,
     enabled: true,
     nodeId: 'win11',
     displayName: 'Win11 WSL',
-    advertiseUrl: 'http://192.0.2.20:39871',
+    role: 'gateway',
+    networkId: NETWORK_ID,
     notes: [],
-    listener: {
-      listening: true,
+    peers: [],
+    gateway: {
+      running: true,
       bindHost: '0.0.0.0',
       port: 39871,
-      advertiseUrl: 'http://192.0.2.20:39871',
-      advertiseSource: 'manual',
-      advertiseCandidates: ['http://192.0.2.20:39871'],
+      url: 'http://192.0.2.20:39871',
+      invite: `dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`,
       lastError: null,
+      members: [],
     },
-    hub: {
-      url: null,
-      ttlMs: 30000,
-      lastAttemptAt: null,
-      lastSuccessAt: null,
-      lastError: null,
-      discoveredCount: 0,
-      snapshotExpiresAt: null,
-    },
-    peers: [],
-    relayMembers: [],
-    relayClient: {
-      connected: false,
-      hubUrl: null,
+    client: {
+      state: 'offline',
+      gatewayUrl: null,
       lastError: null,
       lastConnectedAt: null,
       reconnectAttempt: 0,
     },
-    execHost: { available: false, registeredIds: [], lastError: null, retryScheduled: false },
+    transport: {
+      natType: 'open',
+      localEndpoints: ['192.0.2.20:39871'],
+      publicEndpoint: '192.0.2.20:39871',
+      gatewayUdpPorts: [39871],
+    },
+    execHost: { available: true, registeredIds: [], lastError: null, retryScheduled: false },
     ...overrides,
   })
-  const stubDiagnostics = (payload: unknown) => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) =>
-        String(url).includes('/dev-kit/api/network/diagnostics') ? Response.json(payload) : Response.json({}),
-      ),
+  const fetchMock = (payload: unknown) =>
+    vi.fn(async (url: string, init?: RequestInit) =>
+      String(url).includes('/dev-kit/api/network/diagnostics') ? Response.json(payload) : Response.json(init),
     )
+  const stubDiagnostics = (payload: unknown) => {
+    const mock = fetchMock(payload)
+    vi.stubGlobal('fetch', mock)
+    return mock
   }
   const role = (section: HTMLElement) => section.querySelector('[data-dev-kit-network-role]') as HTMLElement
+  const configured = (overrides: Partial<NonNullable<ViewConfig['network']>> = {}) =>
+    networkConfig({
+      enabled: true,
+      displayName: 'Win11 WSL',
+      networkId: NETWORK_ID,
+      joinKey: JOIN_KEY,
+      ...overrides,
+    })
 
-  it('guides an unconfigured node: create generates node id and token and saves only those leaves', async () => {
+  it('guides an unconfigured node: create generates network id and join key and saves those leaves', async () => {
     const disabled = fixture()
     disabled.replace({ value: { ...disabled.form.getSnapshot().value!, network: networkConfig() } })
     render(<DevKitSettings form={disabled.form} t={t} />)
     const disabledSection = region(en.moduleNetwork)
     expect(within(disabledSection).getAllByRole('checkbox')).toHaveLength(1)
     expect(disabledSection.querySelector('[data-dev-kit-network-role]')).toBeNull()
-    expect(disabledSection.querySelector('[data-dev-kit-network-advanced-toggle]')).toBeNull()
+    expect(disabledSection.querySelector('[data-dev-kit-network-advanced]')).toBeNull()
     expect(disabledSection.querySelector('[data-dev-kit-network-join]')).toBeNull()
     cleanup()
 
@@ -1656,9 +1645,6 @@ describe('node network settings DOM', () => {
     const section = region(en.moduleNetwork)
     expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('unconfigured')
     expect(within(section).getByText(en.networkUnconfiguredTitle)).toBeTruthy()
-    expect((within(section).getByRole('button', { name: en.networkJoinAction }) as HTMLButtonElement).disabled).toBe(
-      true,
-    )
     fireEvent.click(within(section).getByRole('button', { name: en.networkCreateAction }))
     await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
     const mutate = vi.mocked(f.form.mutate)
@@ -1667,50 +1653,53 @@ describe('node network settings DOM', () => {
       number,
     ]
     expect(revision).toBe(7)
-    expect(ops.map((op) => op.path.join('.'))).toEqual([
-      'network.enabled',
-      'network.nodeId',
-      'network.token',
-      'network.hubUrl',
-    ])
-    expect(ops[0]!.value).toBe(true)
-    expect(ops[1]!.value).toMatch(/^[A-Za-z0-9_.:@-]+-[0-9a-f]{4}$/)
-    expect(ops[2]!.value).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    expect(ops[3]!.value).toBe('')
+    const byPath = Object.fromEntries(ops.map((op) => [op.path.join('.'), op.value]))
+    expect(byPath).toMatchObject({
+      'network.enabled': true,
+      'network.role': 'gateway',
+      'network.gatewayUrl': '',
+    })
+    expect(String(byPath['network.networkId'])).toMatch(/^[0-9a-f]{32}$/)
+    expect(String(byPath['network.joinKey'])).toMatch(/^[A-Za-z0-9_-]{43}$/)
   })
 
-  it('joins with a validated invite code and reports invalid invite or token', async () => {
+  it('joins with a validated invite code and reports invalid invite, network id or join key', async () => {
     const f = fixture()
     f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig({ enabled: true }) } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     const input = section.querySelector('[data-dev-kit-network-invite-input]') as HTMLInputElement
     const submit = within(section).getByRole('button', { name: en.networkJoinAction }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
 
     fireEvent.change(input, { target: { value: 'http://hub.example:39871' } })
     fireEvent.click(submit)
     expect(await within(section).findByText(en.networkInviteInvalid)).toBeTruthy()
     expect(f.form.mutate).not.toHaveBeenCalled()
 
-    fireEvent.change(input, { target: { value: `dsh-net://0.0.0.0:39871#${TOKEN}` } })
+    fireEvent.change(input, { target: { value: `dsh-net://0.0.0.0:39871/${NETWORK_ID}#${JOIN_KEY}` } })
     fireEvent.click(submit)
     expect(await within(section).findByText(en.networkInviteInvalid)).toBeTruthy()
     expect(f.form.mutate).not.toHaveBeenCalled()
 
-    fireEvent.change(input, { target: { value: 'dsh-net://hub.example:39871#short' } })
+    fireEvent.change(input, { target: { value: `dsh-net://hub.example:39871/short#${JOIN_KEY}` } })
     fireEvent.click(submit)
-    expect(await within(section).findByText(en.networkInviteTokenInvalid)).toBeTruthy()
+    expect(await within(section).findByText(en.networkInviteNetworkInvalid)).toBeTruthy()
+    expect(f.form.mutate).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: `dsh-net://hub.example:39871/${NETWORK_ID}#short` } })
+    fireEvent.click(submit)
+    expect(await within(section).findByText(en.networkInviteJoinKeyInvalid)).toBeTruthy()
     expect(f.form.mutate).not.toHaveBeenCalled()
 
     vi.mocked(f.form.mutate).mockResolvedValueOnce(false)
-    fireEvent.change(input, { target: { value: `dsh-net://hub.example#${TOKEN}` } })
+    fireEvent.change(input, { target: { value: INVITE } })
     fireEvent.click(submit)
     await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
     await screen.findByText(en.saveFailed)
-    expect(input.value).toBe(`dsh-net://hub.example#${TOKEN}`)
+    expect(input.value).toBe(INVITE)
     vi.mocked(f.form.mutate).mockClear()
 
-    fireEvent.change(input, { target: { value: `dsh-net://hub.example#${TOKEN}` } })
     fireEvent.click(submit)
     await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
     const mutate = vi.mocked(f.form.mutate)
@@ -1718,270 +1707,294 @@ describe('node network settings DOM', () => {
     const byPath = Object.fromEntries(ops.map((op) => [op.path.join('.'), op.value]))
     expect(byPath).toMatchObject({
       'network.enabled': true,
-      'network.token': TOKEN,
-      'network.hubUrl': 'http://hub.example:39871',
+      'network.role': 'member',
+      'network.gatewayUrl': 'http://hub.example:39871',
+      'network.networkId': NETWORK_ID,
+      'network.joinKey': JOIN_KEY,
     })
-    expect(String(byPath['network.nodeId'])).toMatch(/^[A-Za-z0-9_.:@-]+-[0-9a-f]{4}$/)
+    await waitFor(() => expect(input.value).toBe(''))
   })
 
-  it('shows the Hub role with invite code, advertise status, member presence and copy action', async () => {
+  it('shows the Gateway role with invite code, member decisions and copy action', async () => {
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const now = Date.now()
-    stubDiagnostics(
+    const mock = stubDiagnostics(
       diagnosticsPayload({
-        relayMembers: [
-          {
-            nodeId: 'mac',
-            displayName: 'MacBook',
-            advertiseUrl: 'http://192.0.2.21:39871',
-            lastSeen: now,
-            relayPort: 40001,
-          },
-          {
-            nodeId: 'old',
-            displayName: 'Old Node',
-            advertiseUrl: 'http://192.0.2.22:39871',
-            lastSeen: now - 30_000,
-            relayPort: 40002,
-          },
-        ],
+        gateway: {
+          running: true,
+          bindHost: '0.0.0.0',
+          port: 39871,
+          url: 'http://192.0.2.20:39871',
+          invite: `dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`,
+          lastError: null,
+          members: [
+            { nodeId: 'mac', displayName: 'MacBook', publicKeyHex: 'b'.repeat(64), state: 'pending', online: true },
+            {
+              nodeId: 'win11',
+              displayName: 'Win11 WSL',
+              publicKeyHex: 'a'.repeat(64),
+              state: 'authorized',
+              online: true,
+            },
+            { nodeId: 'old', displayName: 'Old Node', publicKeyHex: 'c'.repeat(64), state: 'revoked', online: false },
+          ],
+        },
       }),
     )
     const f = fixture()
-    f.replace({
-      value: {
-        ...f.form.getSnapshot().value!,
-        network: networkConfig({ enabled: true, nodeId: 'win11', displayName: 'Win11 WSL', token: TOKEN }),
-      },
-    })
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: configured({ role: 'gateway' }) } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
-    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('hub')
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('gateway')
     const invite = section.querySelector('[data-dev-kit-network-invite]') as HTMLInputElement
-    await waitFor(() => expect(invite.value).toBe(`dsh-net://192.0.2.20#${TOKEN}`))
+    await waitFor(() => expect(invite.value).toBe(`dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`))
     expect(section.textContent).toContain('Effective advertise URL: http://192.0.2.20:39871')
-    expect(section.textContent).toContain('Advertise source: manual override')
     await waitFor(() => expect(section.querySelector('[data-dev-kit-network-member="mac"]')).not.toBeNull())
-    expect(
-      section.querySelector('[data-dev-kit-network-member="mac"] [data-online]')?.getAttribute('data-online'),
-    ).toBe('true')
+    expect(section.querySelector('[data-dev-kit-network-member="mac"] [data-state]')?.getAttribute('data-state')).toBe(
+      'pending',
+    )
     expect(
       section.querySelector('[data-dev-kit-network-member="old"] [data-online]')?.getAttribute('data-online'),
     ).toBe('false')
+    // The owner's own row has no member action buttons.
+    expect(
+      section.querySelector('[data-dev-kit-network-member="win11"] [data-dev-kit-network-member-action]'),
+    ).toBeNull()
     fireEvent.click(section.querySelector('[data-dev-kit-network-copy-invite]')!)
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`dsh-net://192.0.2.20#${TOKEN}`))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`))
     await within(section).findByText(en.networkInviteCopied)
 
-    // The Hub view hides the peer/Hub-URL fields until advanced settings are opened.
-    expect(section.querySelector('#dev-kit-networkHubUrl')).toBeNull()
-    expect(section.querySelector('[data-dev-kit-network-peers]')).toBeNull()
-    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
-    expect(field(section, en.networkHubUrl).value).toBe('')
-    expect(section.querySelector('[data-dev-kit-network-peers]')).not.toBeNull()
-  })
-
-  it('warns about loopback advertise and listener errors from diagnostics', async () => {
-    stubDiagnostics(
-      diagnosticsPayload({
-        listener: {
-          listening: false,
-          bindHost: '127.0.0.1',
-          port: 39871,
-          advertiseUrl: 'http://127.0.0.1:39871',
-          advertiseSource: 'loopback',
-          advertiseCandidates: ['http://127.0.0.1:39871'],
-          lastError: 'listen EADDRINUSE',
-        },
-      }),
+    fireEvent.click(section.querySelector('[data-dev-kit-network-member-action="approve:mac"]')!)
+    await waitFor(() =>
+      expect(mock.mock.calls.some(([url]) => String(url).endsWith('/dev-kit/api/network/gateway/members'))).toBe(true),
     )
-    const f = fixture()
-    f.replace({
-      value: {
-        ...f.form.getSnapshot().value!,
-        network: networkConfig({ enabled: true, nodeId: 'win11', token: TOKEN }),
-      },
-    })
-    render(<DevKitSettings form={f.form} t={t} />)
-    const section = region(en.moduleNetwork)
-    await within(section).findByText(en.networkAdvertiseLoopbackWarning)
-    expect(section.textContent).toContain('Listener error: listen EADDRINUSE')
-    expect(section.textContent).toContain('Advertise source: loopback')
+    const approval = mock.mock.calls.find(([url]) => String(url).endsWith('/dev-kit/api/network/gateway/members'))!
+    expect(JSON.parse(String(approval[1]?.body))).toEqual({ action: 'approve', nodeId: 'mac' })
   })
 
-  it('warns about an ambiguous default-route advertise and lets the user pick a candidate address', async () => {
+  it('shows a Gateway listener error from diagnostics', async () => {
     stubDiagnostics(
       diagnosticsPayload({
-        listener: {
-          listening: true,
+        gateway: {
+          running: false,
           bindHost: '0.0.0.0',
           port: 39871,
-          advertiseUrl: 'http://192.0.2.20:39871',
-          advertiseSource: 'default-route',
-          advertiseCandidates: ['192.0.2.20', '10.0.0.5', 'http://192.0.2.20:39871'],
-          lastError: null,
+          url: null,
+          invite: null,
+          lastError: 'listen EADDRINUSE',
+          members: [],
         },
       }),
     )
     const f = fixture()
-    f.replace({
-      value: {
-        ...f.form.getSnapshot().value!,
-        network: networkConfig({ enabled: true, nodeId: 'win11', token: TOKEN }),
-      },
-    })
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: configured({ role: 'gateway' }) } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
-    await within(section).findByText(en.networkAdvertiseDefaultRouteWarning)
-    const choices = section.querySelectorAll('[data-dev-kit-network-advertise-use]')
-    expect([...choices].map((choice) => choice.getAttribute('data-dev-kit-network-advertise-use'))).toEqual([
-      'http://192.0.2.20:39871',
-      'http://10.0.0.5:39871',
-    ])
-    expect(section.querySelector('#dev-kit-networkAdvertiseUrl')).toBeNull()
-    fireEvent.click(section.querySelector('[data-dev-kit-network-advertise-use="http://10.0.0.5:39871"]')!)
-    expect(field(section, en.networkAdvertiseUrl).value).toBe('http://10.0.0.5:39871')
+    expect(await within(section).findByText('Gateway error: listen EADDRINUSE')).toBeTruthy()
   })
 
-  it('shows the Node role, relay state and error, and leaves the network without clearing enabled', async () => {
-    stubDiagnostics(
+  it('shows the Member role, gateway state/error, transport summary and leaves the network', async () => {
+    const mock = stubDiagnostics(
       diagnosticsPayload({
-        relayClient: {
-          connected: false,
-          hubUrl: 'http://hub.example:39871',
-          lastError: 'hub-incompatible:protocol-mismatch',
+        role: 'member',
+        gateway: {
+          running: false,
+          bindHost: '0.0.0.0',
+          port: 39871,
+          url: null,
+          invite: null,
+          lastError: null,
+          members: [],
+        },
+        client: {
+          state: 'pending',
+          gatewayUrl: 'http://gateway.example:39871',
+          lastError: 'awaiting-approval',
           lastConnectedAt: null,
           reconnectAttempt: 2,
         },
+        transport: {
+          natType: 'cone',
+          localEndpoints: ['192.0.2.20:39871'],
+          publicEndpoint: '198.51.100.20:39871',
+          gatewayUdpPorts: [39871],
+        },
       }),
     )
+    const f = fixture()
+    f.replace({
+      value: {
+        ...f.form.getSnapshot().value!,
+        network: configured({ role: 'member', gatewayUrl: 'http://gateway.example:39871' }),
+      },
+    })
+    render(<DevKitSettings form={f.form} t={t} />)
+    const section = region(en.moduleNetwork)
+    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('member')
+    expect(section.textContent).toContain('Gateway: http://gateway.example:39871')
+    await waitFor(() =>
+      expect(section.querySelector('[data-dev-kit-network-client-status]')?.getAttribute('data-status')).toBe(
+        'pending',
+      ),
+    )
+    expect(section.textContent).toContain('Gateway connection: waiting for approval')
+    expect(section.textContent).toContain('Connection error: awaiting-approval')
+    await waitFor(() => expect(section.textContent).toContain('NAT: cone · public endpoint: 198.51.100.20:39871'))
+
+    fireEvent.click(section.querySelector('[data-dev-kit-network-leave]')!)
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    const [ops, revision] = vi.mocked(f.form.mutate).mock.calls[0] as unknown as [
+      readonly { op: string; path: string[]; value: unknown }[],
+      number,
+    ]
+    expect(revision).toBe(7)
+    const byPath = Object.fromEntries(ops.map((op) => [op.path.join('.'), op.value]))
+    expect(byPath).toMatchObject({
+      'network.enabled': false,
+      'network.gatewayUrl': '',
+      'network.networkId': '',
+      'network.joinKey': '',
+    })
+    expect(mock).toHaveBeenCalled()
+  })
+
+  it('shows an incomplete warning when enabled without full network configuration', () => {
     const f = fixture()
     f.replace({
       value: {
         ...f.form.getSnapshot().value!,
         network: networkConfig({
           enabled: true,
-          nodeId: 'win11',
-          token: TOKEN,
-          hubUrl: 'http://hub.example:39871',
+          role: 'member',
+          gatewayUrl: 'http://gateway.example:39871',
         }),
-      },
-    })
-    render(<DevKitSettings form={f.form} t={t} />)
-    const section = region(en.moduleNetwork)
-    expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('node')
-    expect(section.textContent).toContain('Hub: http://hub.example:39871')
-    await waitFor(() =>
-      expect(section.querySelector('[data-dev-kit-network-relay-status]')?.getAttribute('data-status')).toBe(
-        'networkRelayStatusIncompatible',
-      ),
-    )
-    expect(section.textContent).toContain(
-      'Hub version is incompatible: protocol-mismatch. Align or upgrade both nodes.',
-    )
-    expect(section.querySelector('[data-dev-kit-network-peers]')).toBeNull()
-    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
-    expect(field(section, en.networkHubUrl).value).toBe('http://hub.example:39871')
-    expect(section.querySelector('[data-dev-kit-network-peers]')).not.toBeNull()
-    fireEvent.click(section.querySelector('[data-dev-kit-network-leave]')!)
-    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
-    expect(f.form.mutate).toHaveBeenCalledWith(
-      [
-        { op: 'set', path: ['network', 'enabled'], value: true },
-        { op: 'set', path: ['network', 'token'], value: '' },
-        { op: 'set', path: ['network', 'hubUrl'], value: '' },
-      ],
-      7,
-    )
-  })
-
-  it('shows a warning when a Hub URL is set without a token', () => {
-    const f = fixture()
-    f.replace({
-      value: {
-        ...f.form.getSnapshot().value!,
-        network: networkConfig({ enabled: true, nodeId: 'win11', hubUrl: 'http://hub.example:39871' }),
       },
     })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('incomplete')
-    expect(within(section).getByText(en.networkTokenMissingWarning)).toBeTruthy()
+    expect(within(section).getByText(en.networkIncompleteWarning)).toBeTruthy()
   })
 
-  it('opens advanced settings, validates edited leaves, adds a peer and saves only edited values', async () => {
+  it('opens advanced settings, validates edited leaves and saves only edited values', async () => {
     const f = fixture()
     f.replace({
       value: {
         ...f.form.getSnapshot().value!,
-        network: networkConfig({
-          enabled: true,
-          nodeId: 'win11',
-          displayName: 'Win11 WSL',
-          token: TOKEN,
-          advertiseUrl: 'http://192.0.2.20:39871',
-        }),
+        network: configured({ role: 'gateway' }),
       },
     })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     expect(section.querySelector('[data-dev-kit-network-advanced-toggle]')).not.toBeNull()
-    expect(section.querySelector('#dev-kit-networkBindHost')).toBeNull()
+    expect(section.querySelector('#dev-kit-networkGatewayBindHost')).toBeNull()
     fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
-    expect(field(section, en.networkBindHost).value).toBe('0.0.0.0')
-    expect(field(section, en.networkPort).value).toBe('39871')
+    expect(field(section, en.networkDisplayName).value).toBe('Win11 WSL')
+    expect(select(section, en.networkRole).value).toBe('gateway')
+    expect(field(section, en.networkGatewayUrl).value).toBe('')
+    expect(field(section, en.networkNetworkId).value).toBe(NETWORK_ID)
+    expect(field(section, en.networkJoinKey).value).toBe(JOIN_KEY)
+    expect(field(section, en.networkGatewayBindHost).value).toBe('0.0.0.0')
+    expect(field(section, en.networkGatewayPort).value).toBe('39871')
 
-    fireEvent.change(field(section, en.networkPort), { target: { value: '70000' } })
+    fireEvent.change(field(section, en.networkDisplayName), { target: { value: 'x'.repeat(129) } })
+    expect(within(section).getByText(en.invalidNetworkDisplayName)).toBeTruthy()
+    fireEvent.change(field(section, en.networkDisplayName), { target: { value: ' Win11 Gateway ' } })
+    fireEvent.change(field(section, en.networkGatewayUrl), { target: { value: 'http://192.0.2.20:39871/path' } })
+    expect(within(section).getByText(en.invalidNetworkGatewayUrl)).toBeTruthy()
+    fireEvent.change(field(section, en.networkGatewayUrl), { target: { value: ' http://192.0.2.21:39872/ ' } })
+    fireEvent.change(field(section, en.networkGatewayBindHost), { target: { value: 'localhost' } })
+    expect(within(section).getByText(en.invalidNetworkBindHost)).toBeTruthy()
+    fireEvent.change(field(section, en.networkGatewayBindHost), { target: { value: '127.0.0.1' } })
+    fireEvent.change(field(section, en.networkGatewayPort), { target: { value: '70000' } })
     expect(within(section).getByText(en.invalidNetworkPort)).toBeTruthy()
     expect(save().disabled).toBe(true)
-    fireEvent.change(field(section, en.networkPort), { target: { value: '39872' } })
-    fireEvent.change(field(section, en.networkBindHost), { target: { value: '127.0.0.1' } })
-    fireEvent.change(field(section, en.networkAdvertiseUrl), { target: { value: 'http://192.0.2.21:39872' } })
-
-    fireEvent.click(within(section).getByRole('button', { name: en.networkPeerAdd }))
-    const peer = section.querySelector('[data-dev-kit-network-peer="0"]') as HTMLElement
-    expect(peer.getAttribute('data-invalid')).toBe('true')
-    expect(save().disabled).toBe(true)
-    const peerInput = within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` })
-    fireEvent.change(peerInput, { target: { value: 'http://192.0.2.21:39872' } })
-    expect(peer.getAttribute('data-invalid')).toBe('true')
-    fireEvent.change(peerInput, { target: { value: ' http://192.168.1.3:39872/ ' } })
-    expect(peer.getAttribute('data-invalid')).toBeNull()
+    fireEvent.change(field(section, en.networkGatewayPort), { target: { value: '39872' } })
     expect(save().disabled).toBe(false)
+
     fireEvent.click(save())
     await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
-    expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith(
-      [
-        { op: 'set', path: ['network', 'advertiseUrl'], value: 'http://192.0.2.21:39872' },
-        { op: 'set', path: ['network', 'bindHost'], value: '127.0.0.1' },
-        { op: 'set', path: ['network', 'port'], value: 39872 },
-        { op: 'set', path: ['network', 'peers'], value: [{ url: 'http://192.168.1.3:39872' }] },
-      ],
-      7,
-    )
+    const [ops, revision] = vi.mocked(f.form.mutate).mock.calls[0] as unknown as [
+      readonly { op: string; path: string[]; value: unknown }[],
+      number,
+    ]
+    expect(revision).toBe(7)
+    expect(ops).toEqual([
+      { op: 'set', path: ['network', 'displayName'], value: 'Win11 Gateway' },
+      { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://192.0.2.21:39872' },
+      { op: 'set', path: ['network', 'gatewayBindHost'], value: '127.0.0.1' },
+      { op: 'set', path: ['network', 'gatewayPort'], value: 39872 },
+    ])
   })
 
-  it('removes a peer row and saves the updated list', async () => {
+  it('shows peer trust states and posts trust actions', async () => {
+    const peer = (nodeId: string, trustState: string, extra: Record<string, unknown> = {}) => ({
+      nodeId,
+      name: nodeId,
+      transport: 'lan',
+      status: 'online',
+      lastAttemptAt: 1,
+      lastSuccessAt: 1,
+      lastError: null,
+      consecutiveFailures: 0,
+      execRegistered: true,
+      protocolVersion: 5,
+      pluginVersion: '0.4.4',
+      capabilities: [
+        'health',
+        'directory',
+        'rpc.ping',
+        'tools.catalog',
+        'fork.import',
+        'exec.stream',
+        'gateway.relay',
+        'gateway.punch',
+        'e2ee.peer',
+        'mux.stream',
+      ],
+      compatible: true,
+      rttMs: 5,
+      publicKeyFingerprint: 'aa:bb:cc:dd',
+      trustState,
+      ...extra,
+    })
+    const mock = stubDiagnostics(
+      diagnosticsPayload({
+        role: 'member',
+        gateway: {
+          running: false,
+          bindHost: '0.0.0.0',
+          port: 39871,
+          url: null,
+          invite: null,
+          lastError: null,
+          members: [],
+        },
+        peers: [peer('mac', 'identity-mismatch'), peer('old', 'disabled')],
+      }),
+    )
     const f = fixture()
     f.replace({
-      value: {
-        ...f.form.getSnapshot().value!,
-        network: networkConfig({
-          enabled: true,
-          nodeId: 'win11',
-          token: TOKEN,
-          peers: [{ url: 'http://192.168.1.3:39871' }],
-        }),
-      },
+      value: { ...f.form.getSnapshot().value!, network: configured({ gatewayUrl: 'http://gateway.example:39871' }) },
     })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
-    fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
-    fireEvent.click(section.querySelector('[data-dev-kit-network-remove-peer="0"]')!)
-    expect(section.querySelector('[data-dev-kit-network-peer="0"]')).toBeNull()
-    fireEvent.click(save())
+    await waitFor(() => expect(section.querySelector('[data-dev-kit-network-trust-peer="mac"]')).not.toBeNull())
+    expect(
+      section
+        .querySelector('[data-dev-kit-network-trust-peer="mac"] [data-trust-state]')
+        ?.getAttribute('data-trust-state'),
+    ).toBe('identity-mismatch')
+    expect(
+      section
+        .querySelector('[data-dev-kit-network-trust-peer="old"] [data-trust-state]')
+        ?.getAttribute('data-trust-state'),
+    ).toBe('disabled')
+    fireEvent.click(section.querySelector('[data-dev-kit-network-trust-action="repin:mac"]')!)
     await waitFor(() =>
-      expect(f.form.mutate).toHaveBeenCalledExactlyOnceWith([{ op: 'set', path: ['network', 'peers'], value: [] }], 7),
+      expect(mock.mock.calls.some(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))).toBe(true),
     )
+    const call = mock.mock.calls.find(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))!
+    expect(JSON.parse(String(call[1]?.body))).toEqual({ action: 'repin', nodeId: 'mac' })
   })
 })

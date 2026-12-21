@@ -8,6 +8,7 @@ import type {
   NetworkNodeView,
   NetworkSessionView,
   NetworkNote,
+  NetworkNodeTransport,
 } from '../network/types.js'
 
 export function networkStateUrl(sessionId: string): string {
@@ -42,9 +43,27 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
-const ADVERTISE_SOURCES = ['manual', 'bind', 'hub-route', 'default-route', 'interface', 'loopback'] as const
 const PEER_STATUSES = ['self', 'online', 'offline', 'unconfigured'] as const
-const NODE_TRANSPORTS = ['local', 'direct', 'relay'] as const
+const NODE_TRANSPORTS = ['local', 'lan', 'p2p', 'relay', 'none'] as const
+const TRUST_STATES = ['trusted', 'pinned', 'identity-mismatch', 'disabled'] as const
+const MEMBER_STATES = ['pending', 'authorized', 'paused', 'revoked'] as const
+const CLIENT_STATES = [
+  'offline',
+  'connecting',
+  'pending',
+  'authorized',
+  'paused',
+  'revoked',
+  'identity-mismatch',
+] as const
+
+function isInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value)
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return isInteger(value) && value >= 0
+}
 
 /** Parse the owner diagnostics snapshot strictly against the current schema. */
 export function parseNetworkDiagnostics(value: unknown): NetworkDiagnostics | undefined {
@@ -56,84 +75,75 @@ export function parseNetworkDiagnostics(value: unknown): NetworkDiagnostics | un
     typeof value.enabled !== 'boolean' ||
     typeof value.nodeId !== 'string' ||
     typeof value.displayName !== 'string' ||
-    typeof value.advertiseUrl !== 'string' ||
+    (value.role !== 'gateway' && value.role !== 'member') ||
+    typeof value.networkId !== 'string' ||
     !isStringArray(value.notes) ||
-    !Array.isArray(value.peers)
+    !Array.isArray(value.peers) ||
+    !isRecord(value.gateway) ||
+    !isRecord(value.client) ||
+    !isRecord(value.transport)
   )
     return undefined
-  if (!isRecord(value.hub) || !isRecord(value.listener) || !isRecord(value.relayClient)) return undefined
-  if (!Array.isArray(value.relayMembers)) return undefined
-  const hub = value.hub
+  const gateway = value.gateway
   if (
-    !isNullableString(hub.url) ||
-    typeof hub.ttlMs !== 'number' ||
-    !isNullableNumber(hub.lastAttemptAt) ||
-    !isNullableNumber(hub.lastSuccessAt) ||
-    !isNullableString(hub.lastError) ||
-    typeof hub.discoveredCount !== 'number' ||
-    !Number.isInteger(hub.discoveredCount) ||
-    hub.discoveredCount < 0 ||
-    !isNullableNumber(hub.snapshotExpiresAt)
+    typeof gateway.running !== 'boolean' ||
+    typeof gateway.bindHost !== 'string' ||
+    !isInteger(gateway.port) ||
+    !isNullableString(gateway.url) ||
+    !isNullableString(gateway.invite) ||
+    !isNullableString(gateway.lastError) ||
+    !Array.isArray(gateway.members)
   )
     return undefined
-  const listener = value.listener
-  if (
-    typeof listener.listening !== 'boolean' ||
-    typeof listener.bindHost !== 'string' ||
-    typeof listener.port !== 'number' ||
-    !Number.isInteger(listener.port) ||
-    typeof listener.advertiseUrl !== 'string' ||
-    !ADVERTISE_SOURCES.includes(listener.advertiseSource as (typeof ADVERTISE_SOURCES)[number]) ||
-    !isStringArray(listener.advertiseCandidates) ||
-    !isNullableString(listener.lastError)
-  )
-    return undefined
-  const relayClient = value.relayClient
-  if (
-    typeof relayClient.connected !== 'boolean' ||
-    !isNullableString(relayClient.hubUrl) ||
-    !isNullableString(relayClient.lastError) ||
-    !isNullableNumber(relayClient.lastConnectedAt) ||
-    typeof relayClient.reconnectAttempt !== 'number' ||
-    !Number.isInteger(relayClient.reconnectAttempt) ||
-    relayClient.reconnectAttempt < 0
-  )
-    return undefined
-  for (const row of value.relayMembers) {
+  for (const row of gateway.members) {
     if (!isRecord(row)) return undefined
     if (
       typeof row.nodeId !== 'string' ||
       typeof row.displayName !== 'string' ||
-      typeof row.advertiseUrl !== 'string' ||
-      typeof row.lastSeen !== 'number' ||
-      typeof row.relayPort !== 'number' ||
-      !Number.isInteger(row.relayPort)
+      typeof row.publicKeyHex !== 'string' ||
+      !MEMBER_STATES.includes(row.state as (typeof MEMBER_STATES)[number]) ||
+      typeof row.online !== 'boolean'
     )
       return undefined
   }
+  const client = value.client
+  if (
+    !CLIENT_STATES.includes(client.state as (typeof CLIENT_STATES)[number]) ||
+    !isNullableString(client.gatewayUrl) ||
+    !isNullableString(client.lastError) ||
+    !isNullableNumber(client.lastConnectedAt) ||
+    !isNonNegativeInteger(client.reconnectAttempt)
+  )
+    return undefined
+  const transport = value.transport
+  if (
+    typeof transport.natType !== 'string' ||
+    !isStringArray(transport.localEndpoints) ||
+    !isNullableString(transport.publicEndpoint) ||
+    !Array.isArray(transport.gatewayUdpPorts) ||
+    transport.gatewayUdpPorts.some((port) => !isInteger(port))
+  )
+    return undefined
   for (const row of value.peers) {
     if (!isRecord(row)) return undefined
     if (
-      typeof row.key !== 'string' ||
-      typeof row.url !== 'string' ||
-      (row.source !== 'config' && row.source !== 'hub' && row.source !== 'relay') ||
-      (row.transport !== 'direct' && row.transport !== 'relay') ||
-      !isNullableString(row.nodeId) ||
-      !isNullableString(row.name) ||
+      typeof row.nodeId !== 'string' ||
+      typeof row.name !== 'string' ||
+      !NODE_TRANSPORTS.includes(row.transport as (typeof NODE_TRANSPORTS)[number]) ||
       !PEER_STATUSES.includes(row.status as (typeof PEER_STATUSES)[number]) ||
-      typeof row.known !== 'boolean' ||
       !isNullableNumber(row.lastAttemptAt) ||
       !isNullableNumber(row.lastSuccessAt) ||
       !isNullableString(row.lastError) ||
-      typeof row.consecutiveFailures !== 'number' ||
-      !Number.isInteger(row.consecutiveFailures) ||
-      row.consecutiveFailures < 0 ||
+      !isNonNegativeInteger(row.consecutiveFailures) ||
       typeof row.execRegistered !== 'boolean' ||
-      !isNullableNumber(row.protocolVersion) ||
+      (row.protocolVersion !== null && !isInteger(row.protocolVersion)) ||
       !isNullableString(row.pluginVersion) ||
       !isStringArray(row.capabilities) ||
       (row.compatible !== null && typeof row.compatible !== 'boolean') ||
-      (row.incompatibleReason !== undefined && typeof row.incompatibleReason !== 'string')
+      (row.incompatibleReason !== undefined && typeof row.incompatibleReason !== 'string') ||
+      !isNullableNumber(row.rttMs) ||
+      typeof row.publicKeyFingerprint !== 'string' ||
+      !TRUST_STATES.includes(row.trustState as (typeof TRUST_STATES)[number])
     )
       return undefined
   }
@@ -193,19 +203,18 @@ export function parseForkResult(value: unknown): ForkResult | undefined {
 
 const NOTES: readonly NetworkNote[] = [
   'disabled',
-  'token-missing',
-  'token-invalid',
-  'node-id-invalid',
+  'network-id-invalid',
+  'join-key-invalid',
+  'gateway-invalid',
   'bind-host-invalid',
   'port-invalid',
-  'advertise-invalid',
-  'hub-invalid',
-  'peer-invalid',
+  'network-incomplete',
   'node-unknown',
   'node-offline',
   'fixed-node',
   'workspace-share-missing',
   'peer-incompatible',
+  'peer-untrusted',
 ]
 
 function isMode(value: unknown): value is 'fixed' | 'auto' {
@@ -240,6 +249,9 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
       typeof node.local !== 'boolean' ||
       !PEER_STATUSES.includes(node.status as (typeof PEER_STATUSES)[number]) ||
       !NODE_TRANSPORTS.includes(node.transport as (typeof NODE_TRANSPORTS)[number]) ||
+      (node.rttMs !== undefined &&
+        node.rttMs !== null &&
+        (typeof node.rttMs !== 'number' || !Number.isFinite(node.rttMs))) ||
       (node.workspace !== undefined && node.workspace !== null && typeof node.workspace !== 'string') ||
       (node.sharedId !== undefined && node.sharedId !== null && typeof node.sharedId !== 'string') ||
       typeof node.protocolVersion !== 'number' ||
@@ -329,26 +341,35 @@ export function statusLabel(status: NetworkNodeView['status'], t: Translate = fa
   return t('networkLocal')
 }
 
+export function transportLabel(transport: NetworkNodeTransport, t: Translate = fallbackText): string {
+  if (transport === 'local') return t('networkTransportLocal')
+  if (transport === 'lan') return t('networkTransportLan')
+  if (transport === 'p2p') return t('networkTransportP2p')
+  if (transport === 'relay') return t('networkTransportRelay')
+  return t('networkTransportNone')
+}
+
 export function nodeOptionLabel(node: NetworkNodeView, t: Translate = fallbackText): string {
   const base = `${node.name} · ${statusLabel(node.status, t)}`
-  return node.compatible ? base : `${base} · ${t('networkIncompatible')}`
+  const withTransport =
+    node.transport === 'local' || node.transport === 'none' ? base : `${base} · ${transportLabel(node.transport, t)}`
+  return node.compatible ? withTransport : `${withTransport} · ${t('networkIncompatible')}`
 }
 
 const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {
   disabled: 'networkNoteDisabled',
-  'token-missing': 'networkNoteTokenMissing',
-  'token-invalid': 'networkNoteTokenInvalid',
-  'node-id-invalid': 'networkNoteNodeIdInvalid',
+  'network-id-invalid': 'networkNoteNetworkIdInvalid',
+  'join-key-invalid': 'networkNoteJoinKeyInvalid',
+  'gateway-invalid': 'networkNoteGatewayInvalid',
   'bind-host-invalid': 'networkNoteBindHostInvalid',
   'port-invalid': 'networkNotePortInvalid',
-  'advertise-invalid': 'networkNoteAdvertiseInvalid',
-  'hub-invalid': 'networkNoteHubInvalid',
-  'peer-invalid': 'networkNotePeerInvalid',
+  'network-incomplete': 'networkNoteNetworkIncomplete',
   'node-unknown': 'networkNoteNodeUnknown',
   'node-offline': 'networkNoteNodeOffline',
   'fixed-node': 'networkNoteFixedNode',
   'workspace-share-missing': 'networkNoteWorkspaceShareMissing',
   'peer-incompatible': 'networkNotePeerIncompatible',
+  'peer-untrusted': 'networkNotePeerUntrusted',
 }
 
 export function notesLabel(notes: readonly NetworkNote[], t: Translate = fallbackText): string {
@@ -361,14 +382,19 @@ const REASON_KEYS: Record<string, LocaleKey> = {
   unavailable: 'networkReasonUnavailable',
   'invalid-response': 'networkReasonInvalidResponse',
   disabled: 'networkReasonDisabled',
-  'token-missing': 'networkReasonTokenMissing',
+  'network-id-invalid': 'networkReasonNetworkIdInvalid',
+  'join-key-invalid': 'networkReasonJoinKeyInvalid',
+  'gateway-invalid': 'networkReasonGatewayInvalid',
+  'network-incomplete': 'networkReasonNetworkIncomplete',
   'node-unknown': 'networkReasonNodeUnknown',
   'node-offline': 'networkReasonNodeOffline',
   'fixed-node': 'networkReasonFixedNode',
   'workspace-share-missing': 'networkReasonWorkspaceShareMissing',
   'peer-incompatible': 'networkReasonPeerIncompatible',
+  'peer-untrusted': 'networkReasonPeerUntrusted',
   'invite-invalid': 'networkInviteInvalid',
-  'invite-token-invalid': 'networkInviteTokenInvalid',
+  'invite-network-invalid': 'networkInviteNetworkInvalid',
+  'invite-join-key-invalid': 'networkInviteJoinKeyInvalid',
 }
 
 /** Translate one Host error code into user-facing text instead of showing the raw code. */

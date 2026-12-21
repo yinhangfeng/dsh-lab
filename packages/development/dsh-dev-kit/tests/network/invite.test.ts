@@ -1,69 +1,56 @@
 import { describe, expect, it } from 'vitest'
 import { formatInvite, NetworkInviteError, parseInvite } from '../../src/network/invite.js'
 
-const TOKEN = '0123456789abcdef0123456789abcdef'
+const NETWORK_ID = '0123456789abcdef0123456789abcdef'
+const JOIN_KEY = 'A'.repeat(43)
 
 describe('network invites', () => {
-  it('parses dsh-net and dsh-nets links with their own default ports', () => {
-    expect(parseInvite(`dsh-net://hub.example#${TOKEN}`)).toEqual({
-      hubUrl: 'http://hub.example:39871',
-      token: TOKEN,
+  it('formats and parses insecure, secure and custom-port invites', () => {
+    const plain = formatInvite('http://gateway.example:39871', NETWORK_ID, JOIN_KEY)
+    expect(plain).toBe(`dsh-net://gateway.example/${NETWORK_ID}#${JOIN_KEY}`)
+    expect(parseInvite(plain)).toEqual({
+      gatewayUrl: 'http://gateway.example:39871',
+      networkId: NETWORK_ID,
+      joinKey: JOIN_KEY,
       secure: false,
     })
-    expect(parseInvite(`dsh-net://hub.example:40000#${TOKEN}`)).toMatchObject({
-      hubUrl: 'http://hub.example:40000',
-    })
-    expect(parseInvite(`dsh-nets://hub.example#${TOKEN}`)).toEqual({
-      hubUrl: 'https://hub.example',
-      token: TOKEN,
-      secure: true,
-    })
-    expect(parseInvite(`dsh-nets://hub.example:8443#${TOKEN}`)).toMatchObject({
-      hubUrl: 'https://hub.example:8443',
-    })
+    expect(parseInvite(plain.toUpperCase().replace('DSH-NET', 'dsh-net'))).toMatchObject({ networkId: NETWORK_ID })
+    const secure = formatInvite('https://gateway.example', NETWORK_ID, JOIN_KEY)
+    expect(secure).toBe(`dsh-nets://gateway.example/${NETWORK_ID}#${JOIN_KEY}`)
+    expect(parseInvite(secure)).toMatchObject({ gatewayUrl: 'https://gateway.example', secure: true })
+    const custom = formatInvite('https://gateway.example:8443', NETWORK_ID, JOIN_KEY)
+    expect(custom).toContain(':8443')
+    expect(parseInvite(custom).gatewayUrl).toBe('https://gateway.example:8443')
+    const http80 = formatInvite('http://gateway.example:80', NETWORK_ID, JOIN_KEY)
+    expect(http80).toBe(`dsh-net://gateway.example:80/${NETWORK_ID}#${JOIN_KEY}`)
+    expect(parseInvite(`  ${plain}  `).gatewayUrl).toBe('http://gateway.example:39871')
+    expect(parseInvite(plain.replace('#', '#' + encodeURIComponent(JOIN_KEY).slice(0, 0))).joinKey).toBe(JOIN_KEY)
   })
 
-  it('formats invites from the effective advertise origin without duplicating default ports', () => {
-    expect(formatInvite('http://hub.example:39871', TOKEN)).toBe(`dsh-net://hub.example#${TOKEN}`)
-    expect(formatInvite('http://hub.example:40000/', TOKEN)).toBe(`dsh-net://hub.example:40000#${TOKEN}`)
-    expect(formatInvite('https://hub.example:443', TOKEN)).toBe(`dsh-nets://hub.example#${TOKEN}`)
-    expect(formatInvite('https://hub.example:8443', TOKEN)).toBe(`dsh-nets://hub.example:8443#${TOKEN}`)
-    expect(formatInvite('http://hub.example', TOKEN)).toBe(`dsh-net://hub.example:80#${TOKEN}`)
-    const formatted = formatInvite('https://192.0.2.10:9443', TOKEN)
-    expect(parseInvite(formatted)).toMatchObject({ hubUrl: 'https://192.0.2.10:9443', token: TOKEN })
-  })
-
-  it('decodes the token fragment and rejects malformed invites', () => {
-    expect(parseInvite(`  dsh-net://hub.example#${encodeURIComponent(TOKEN)}  `).token).toBe(TOKEN)
-    const invalid = [
+  it('rejects malformed invite strings and invalid parts', () => {
+    for (const bad of [
       '',
-      'http://hub.example#token',
-      `dsh-net://hub.example/path#${TOKEN}`,
-      `dsh-net://hub.example?x=1#${TOKEN}`,
-      `dsh-net://user:pass@hub.example#${TOKEN}`,
-      'dsh-net://hub.example',
-      `dsh-net://[::1]:39871#${TOKEN}`,
-      `dsh-net://hub.example:70000#${TOKEN}`,
-      `dsh-net://0.0.0.0#${TOKEN}`,
-      `dsh-nets://0.0.0.0#${TOKEN}`,
-      `dsh-net://999.999.999.999:39871#${TOKEN}`,
-      `dsh-net://hub.example#%E0%A4%A`,
-      `dsh-net://hub.example#short`,
-    ]
-    for (const value of invalid) {
-      expect(() => parseInvite(value), value).toThrow(NetworkInviteError)
+      'http://x',
+      'dsh-net://',
+      'dsh-net://host',
+      'dsh-net://host/a/b#x',
+      'dsh-net://user@host/abc#x',
+    ]) {
+      expect(() => parseInvite(bad)).toThrow(NetworkInviteError)
     }
-    expect(() => parseInvite(`dsh-net://hub.example#short`)).toThrowError(
-      expect.objectContaining({ code: 'invite-token-invalid' }),
-    )
-  })
-
-  it('refuses to format invalid advertise origins or tokens', () => {
-    expect(() => formatInvite('http://hub.example/path', TOKEN)).toThrowError(
-      expect.objectContaining({ code: 'invite-invalid' }),
-    )
-    expect(() => formatInvite('http://[::1]:39871', TOKEN)).toThrow(NetworkInviteError)
-    expect(() => formatInvite('http://0.0.0.0:39871', TOKEN)).toThrow(NetworkInviteError)
-    expect(() => formatInvite('http://hub.example:39871', 'weak')).toThrow(NetworkInviteError)
+    expect(() => parseInvite(`dsh-net://host/${NETWORK_ID}`)).toThrow('invite-join-key-invalid')
+    expect(() => parseInvite(`dsh-net://host/nothex#${JOIN_KEY}`)).toThrow('invite-network-invalid')
+    expect(() => parseInvite(`dsh-net://host/${NETWORK_ID}#short`)).toThrow('invite-join-key-invalid')
+    expect(() => parseInvite('dsh-net://h ost/abc#x')).toThrow('invite-invalid')
+    expect(() => parseInvite('dsh-net://host:99999/abc#x')).toThrow('invite-invalid')
+    expect(() => formatInvite('ftp://host', NETWORK_ID, JOIN_KEY)).toThrow('invite-invalid')
+    expect(() => formatInvite('http://host', 'bad', JOIN_KEY)).toThrow('invite-invalid')
+    expect(() => formatInvite('http://host', NETWORK_ID, 'bad')).toThrow('invite-invalid')
+    try {
+      parseInvite('dsh-net://host/nothex#x')
+    } catch (error) {
+      expect(error).toBeInstanceOf(NetworkInviteError)
+      expect((error as NetworkInviteError).code).toBe('invite-network-invalid')
+    }
   })
 })

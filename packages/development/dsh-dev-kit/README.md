@@ -1745,114 +1745,110 @@ during the separately user-authorized HTTPS restart.
 
 ## Multi-device node network
 
-Dev Kit associates several DSH Hosts as *nodes* over a trusted LAN. The feature is off by default
-and stored in the volatile `network` leaf of DevKit settings:
+Dev Kit joins several DSH Hosts as *nodes* through an embedded encrypted gateway. The feature is
+off by default and stored in the volatile `network` leaf of DevKit settings:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Master switch. Off stops the peer listener, relay client/hub, probes, exec bridge and session switching while keeping workspace-sharing owner routes and saved data; re-enabling needs no Host restart. |
-| `nodeId` / `displayName` | This node's identity. An empty `nodeId` is generated at runtime and cached as a stable value; `displayName` falls back to `nodeId`. Identity is self-reported in `/health`. |
-| `token` | Shared network secret, 32–128 base64url characters. Empty is valid while unconfigured; a non-empty `hubUrl` with an empty token reports `token-missing`. |
-| `bindHost` / `port` | Single peer listener address. Defaults are `0.0.0.0` and `39871`; the bind host must be IPv4. The old separate `execPort` no longer exists. |
-| `advertiseUrl` | Optional manual HTTP(S) origin peers call. When empty it is detected automatically (manual override, concrete bind host, route source IP toward the Hub, default-route source IP, interface candidates, then loopback). If auto-detection picks the default route while multiple interface candidates exist (common with VPNs or multiple adapters), the settings view warns and lists the candidate addresses with a Use action to fill this field. |
-| `hubUrl` | Optional Hub origin for a member node. The Hub is an ordinary node whose listener also serves relaying; discovery is one hop. |
-| `peers[]` | Static direct peers (`{ url }`). Entries resolving to this node's effective advertise URL are dropped. |
+| `enabled` | Master switch. Off stops the gateway listener/relay, gateway client, UDP transport, peer sessions, probes and exec bridge while keeping workspace-sharing owner routes and saved data; re-enabling does not require a Host restart. |
+| `displayName` | Self-reported display name (falls back to the node id). |
+| `role` | `gateway` hosts the embedded encrypted gateway and UDP STUN endpoints; `member` connects outbound to a gateway. |
+| `gatewayUrl` | Gateway HTTP(S) origin for members; optional public origin override for a gateway. |
+| `networkId` / `joinKey` | 32 lowercase hex network id and 43-character base64url enrollment secret. The join key lives only in the invite fragment and is used for gateway join proof; it is not a symmetric traffic key. |
+| `gatewayBindHost` / `gatewayPort` | Gateway TCP listener address (default `0.0.0.0:39871`). The same port and the next one are used for UDP STUN when available. |
+| `pendingApproval` | When true, new joiners stay `pending` until the gateway owner approves them. |
 
-**Single listener and trust boundary.** An independent `PeerListener` owns `bindHost:port` and
-serves the peer API (`/health`, `/directory`, `/rpc`), the `/exec` HTTP Upgrade and Hub relay
-(`/relay/control`, `/relay/data`, `/relay/forward`). The DSH web server only keeps owner routes such as network
-state, workspace sharing, fork, diagnostics and SSE events. The listener authenticates every peer
-request with the shared token only; one token grants all node capabilities. Traffic is plain
-HTTP/WebSocket on a trusted LAN with no per-node keys or TLS; run the network only on trusted
-networks. A peer unanswered for 3 consecutive probes is offline and its stale health snapshot is
-discarded.
+**Node identity, TOFU and end-to-end encryption.** Each node generates and persists an Ed25519
+identity in the `dev_kit_network` KV store. Its stable `nodeId` is derived from the public key
+(16 lowercase hex characters), so an id cannot be claimed without the matching key. First contact
+pins the peer's public key (TOFU); a changed key becomes `identity-mismatch` and the peer is
+blocked until the owner explicitly re-trusts or disables it (`POST dev-kit/api/network/trust`).
+Peer sessions perform an Ed25519-signed X25519 handshake, derive directional AES-256-GCM keys
+and seal every frame with monotonic per-direction counters and the routing header as AAD. The
+gateway only authenticates members and forwards opaque encrypted frames; it never holds peer
+session keys and cannot decrypt peer traffic.
 
-**Invite codes.** A Hub formats an invite from its effective advertise URL as
-`dsh-net://host[:port]#token` (default port `39871`) or `dsh-nets://host[:port]#token` (default port
-`443`); the token lives only in the URL fragment and default ports are omitted. Joining parses and
-validates the invite, then saves enabled, token, `hubUrl` and a generated `nodeId` when empty in one
-settings edit.
+**Embedded gateway and membership.** A gateway serves WebSocket control upgrades at
+`/dev-kit/api/network/gateway/ws` plus UDP STUN on `gatewayPort` and `gatewayPort + 1`.
+Members authenticate with their Ed25519 identity and a join-key proof, then enter `pending`,
+`authorized`, `paused` or `revoked` state; the owner approves, pauses, resumes, revokes or removes
+members through `POST dev-kit/api/network/gateway/members`. The gateway tracks online presence,
+LAN/public UDP endpoints and NAT observations, and relays opaque peer frames between authorized
+members. Revocation closes the member connection and prevents further joins unless removed from
+the member table.
 
-**Strict protocol and versions (unpublished stage).** There is no backward compatibility with older
-nodes, old configuration fields or old stored schemas: incompatible versions are rejected rather
-than migrated or downgraded. Network wire/state/diagnostics responses use `schemaVersion: 3` and
-`protocolVersion: 4`; required capabilities are `health`, `directory`, `rpc.ping`, `tools.catalog`,
-`fork.import`, `exec.upgrade`, `relay.control`, `relay.data` and `relay.forward`. Every `/health`, `/directory` and
-Hub directory response carries the complete handshake (`protocolVersion`, non-empty `pluginVersion`,
-`capabilities`). The Host and Client bundles inject `pluginVersion` from `package.json` at build
-time so the reported version cannot drift or fall back to `unknown`. Receivers require the exact
-protocol version and every required capability
-(additional capabilities are allowed). Missing, malformed or mismatched handshakes mark a peer
-incompatible (`handshake-missing`, `protocol-invalid`, `protocol-mismatch`,
-`plugin-version-invalid`, `capabilities-invalid`, `capabilities-mismatch`); the online identity is
-still shown, but selection, execution, shared-id suggestions and Fork are disabled with an
-align/upgrade prompt. An incompatible Hub directory is not adopted (`incompatible-peer`). An
-incompatible Hub handshake in relay control closes the connection with WebSocket code 1008 and a
-clear relay status.
+**Direct-first transport with relay fallback.** Every logical peer prefers a direct path first:
+same-host/local, then LAN UDP, then P2P UDP discovered through STUN and hole punching
+(`gateway.punch`), and only falls back to gateway relay when no direct path is usable. Active UDP
+paths carry ARQ frames directly; if the UDP path goes idle or fails, the peer session demotes to
+gateway relay without dropping streams. Inside one authenticated PeerSession, a cumulative-ACK
+sliding-window ARQ retransmits unacked frames across path switches, and stream multiplexing
+carries independent RPC and exec streams (up to 128 streams per session, 64 KiB wire frames,
+1000-byte mux payloads). Nodes remain reachable behind NAT because both sides dial outbound to
+the gateway and can relay through it.
 
-**Hub relay.** A member node keeps an outbound control WebSocket to the Hub (`/relay/control`),
-sends a `hello` first frame and validates the Hub's `welcome` handshake with the same strict parser.
-Heartbeats refresh member presence (15 s TTL) and advertise URL changes. The Hub opens per-member
-loopback data listeners and previously established Hub→member calls are paired to `/relay/data`
-upgrade tunnels; pending sockets are paused until paired and early bytes (`head`) on both ends are
-preserved. Limits are 64 pending connections, 256 tunnels and a 10 s pending timeout; control
-disconnect/replacement, network disable, disposal and token rotation destroy the member's tunnels.
-The client reconnects with backoff and reconnects when token or configuration changes.
+**Invite codes.** A gateway formats an invite as
+`dsh-net://host[:port]/<networkId>#<joinKey>` (default port `39871`) or
+`dsh-nets://host[:port]/<networkId>#<joinKey>` (default port `443`), omitting default ports.
+Joining validates the invite, saves enabled, role `member`, gateway URL, network id and join key
+in one settings edit, and leaves the node waiting in the gateway client state machine until
+approved (or immediately authorized when approval is not required).
 
-Members are also relay targets for other leaves. A leaf with `hubUrl` opens an authenticated
-`dev-kit-relay/1` Upgrade to `GET /relay/forward?target=<nodeId>`; the Hub accepts the caller stream
-as pending, sends `{type:'open', id}` on the target member's control socket and pairs the stream
-when the target dials `/relay/data?id=<id>` back. Both sides dial outward to the Hub, so leaves
-behind NAT stay reachable without inbound ports. `/directory` lists every relayable peer as
-`{nodeId, displayName, url, relay}` and never exposes loopback relay ports. Each leaf's
-`RelayForwarder` creates a loopback proxy per relay target during refresh, but only opens a
-`/relay/forward` tunnel when a request actually uses that proxy; changing `hubUrl`/token, pruning,
-disabling or disposing closes stale proxies.
-
-Routing is direct-first for every logical peer: health refresh tries direct routes first and only
-falls back to the Hub relay route when direct probing fails, then uses the selected route's
-endpoint for health, RPC/Fork and exec until the next refresh. Direct probes use the normal timeout
-(800 ms by default), relay probes use a 3 s relay timeout. Same-node-id entries merge into one
-logical target with direct preferred when online and relay available as fallback. Hub-side
-diagnostics and member `/directory` output never leak relay loopback ports.
+**Strict protocol and versions (unpublished stage).** There is no backward compatibility with
+older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 4`
+and `protocolVersion: 5`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and
+`mux.stream`. Every health, directory and node view carries the complete handshake
+(`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
+`pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
+and every required capability (additional capabilities are allowed). Missing, malformed or
+mismatched handshakes mark a peer incompatible (`handshake-missing`, `protocol-invalid`,
+`protocol-mismatch`, `plugin-version-invalid`, `capabilities-invalid`, `capabilities-mismatch`);
+the online identity is still shown, but selection, execution, shared-id suggestions and Fork are
+disabled with an align/upgrade prompt. An incompatible gateway directory is not adopted.
 
 **Shared workspaces and Fork.** A workspace is associated across nodes by the same locally stored
-`sharedId` (Workspace defaults dialog). Paths are resolved by the owning node; a peer never supplies
-a target path. Fork creates a seeded Session on another compatible online node sharing the
-workspace at the latest completed turn. **Only the Session log is copied; workspace files are never
-transferred or synchronized.** Imports are idempotent per `sourceNode + sourceSession + atSeq`,
+`sharedId` (Workspace defaults dialog). Paths are resolved by the owning node; a peer never
+supplies a target path. Fork creates a seeded Session on another compatible online node sharing
+the workspace at the latest completed turn. **Only the Session log is copied; workspace files are
+never transferred or synchronized.** Imports are idempotent per `sourceNode + sourceSession + atSeq`,
 disposed on Host dispose/module unload, and capped at 256 handles.
 
-**Native execution host.** With the network enabled, host-bound tools use the `/exec` HTTP Upgrade
-on the same peer listener port; a 10 s handshake timeout bounds connection setup, while an
-established 101 upgrade has no idle timeout so long executions survive. Up to 16 concurrent
-authenticated `/exec` upgrades are accepted (further attempts receive HTTP 503); closing an upgraded
-socket sends SIGTERM to its daemon and escalates to SIGKILL after 5 s. Early upgraded bytes
-(`head`) are forwarded on both client and server. `@deepseek-ai/dsh-exec-host` remains an optional
-peer dependency resolved at runtime; package resolution follows symlinks (for example nvm's `bin/dsh`)
-to locate the nested daemon. The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP;
+**Native execution host.** With the network enabled, host-bound tools open an encrypted
+`exec` stream over the peer's PeerSession (`exec.stream`) rather than a separate HTTP upgrade
+listener; a 10-second handshake timeout bounds connection setup while an established stream has no
+idle timeout so long executions survive. Up to 16 concurrent authenticated exec streams are
+accepted; closing a stream sends SIGTERM to its daemon and escalates to SIGKILL after 5 seconds.
+`@deepseek-ai/dsh-exec-host` remains an optional peer dependency resolved at runtime; package
+resolution follows symlinks (for example nvm's `bin/dsh`) to locate the nested daemon. The Host
+RPC surface (`tools.catalog`, `ping`, `fork.import`) uses the same encrypted stream transport;
 `tools.execute` remains a `501` stub and `fork_session`/`switch_machine` stay local.
 
 **Client.** One shared network store per page prefers Server-Sent Events from
 `GET dev-kit/api/network/events` (Session-cookie owner auth) and falls back to polling
 `GET dev-kit/api/network` (4 s enabled, 15 s disabled, paused in hidden tabs, one in-flight request,
 stale responses dropped by generation). The settings page renders role-specific views: an
-unconfigured guide with create/join actions, an incomplete state for a missing token, Hub view with
-invite copy and member presence, and Node view with Hub address and relay status; ambiguous
-default-route or interface advertise choices show candidate addresses with a Use action that fills
-the advanced `advertiseUrl` field, while advanced settings hold every field. Owner diagnostics use the shared store at a 3 s cadence only while the settings
-page is visible and enabled (or the selector diagnostics dialog is open) and stop when hidden,
-unmounted or disabled. The selector shows direct/relay/local transport, offers cross-node Fork and
-one-click return to the local node, and disables incompatible nodes with align/upgrade text.
-Leaving a network clears `token` and `hubUrl` while keeping `enabled` and workspace shares.
-Diagnostics report listener/advertise source and candidates, Hub state, relay client/members, peer
-attempts and exec-host state. Selection and Fork errors are localized reasons rather than raw codes.
+unconfigured guide with create/join actions, an incomplete state, Gateway view with invite copy,
+member states and approve/pause/revoke/remove actions, pending-approval toggle and peer trust
+actions, and Member view with gateway address, connection state, transport/NAT summary, trust
+actions and leave action; advanced settings hold every raw field. Diagnostics use the shared
+store at a 3 s cadence only while the settings page is visible and enabled (or the selector
+diagnostics dialog is open) and stop when hidden, unmounted or disabled. The selector shows
+local/LAN/P2P/relay/no-path transport, peer trust state, RTT and key fingerprint, offers
+cross-node Fork for compatible online peers and one-click return to the local node, and disables
+incompatible or untrusted nodes. Leaving a network clears role to `member`, gateway URL, network
+id and join key while keeping `enabled` and workspace shares. Owner diagnostics report gateway
+listener state, invite, members, gateway client state, transport/NAT endpoints, associated nodes
+with trust/protocol/error details and exec-host state. Selection and Fork errors are localized
+reasons rather than raw codes.
 
-**Persistence and recovery.** Selections, call attribution, fork idempotency imports and source-side
-fork records use the `dev_kit_network` KV unit (`dev_kit_network_workspaces` holds shares). Stored KV
-records and workspace-share responses stay `schemaVersion: 1`, with no migration path from older
-unpublished records; a corrupted or unsupported record is copied to `<key>-corrupt-<timestamp>` in
-the same table, its section starts empty and a Host warning is logged. Session state always returns
+**Persistence and recovery.** Selections, call attribution, fork idempotency imports, source-side
+fork records, node identity, gateway members and trust pins use the `dev_kit_network` KV unit
+(`dev_kit_network_workspaces` holds shares). Stored network records use `schemaVersion: 2` and
+workspace-share responses stay `schemaVersion: 1`, with no migration path from older unpublished
+records; a corrupted or unsupported record is copied to `<key>-corrupt-<timestamp>` in the same
+table, its section starts empty and a Host warning is logged. Session state always returns
 `forks` and workspace sharing always returns `sharedIdOptions`.
 
 ## 常用模型 (favorite models)

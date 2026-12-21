@@ -1,153 +1,163 @@
 import { describe, expect, it } from 'vitest'
 import {
   canonicalWorkspacePath,
+  generateJoinKey,
+  generateNetworkId,
   isAbsoluteWorkspacePath,
+  isIPv4Literal,
   normalizeBaseUrl,
   normalizeNetworkConfig,
   normalizeSharedId,
+  normalizeSharedWorkspaces,
   sameWorkspacePath,
   trimWorkspacePath,
+  validSharedId,
 } from '../../src/network/config.js'
+import { DEFAULT_NETWORK_CONFIG, type NetworkConfig } from '../../src/network/types.js'
+
+const NETWORK_ID = '0123456789abcdef0123456789abcdef'
+const JOIN_KEY = 'A'.repeat(43)
+
+function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
+  return {
+    enabled: true,
+    displayName: '  Win11  ',
+    role: 'gateway',
+    gatewayUrl: 'https://Gateway.Example:39871/',
+    networkId: NETWORK_ID.toUpperCase(),
+    joinKey: JOIN_KEY,
+    gatewayBindHost: '0.0.0.0',
+    gatewayPort: 39871,
+    pendingApproval: true,
+    ...overrides,
+  }
+}
 
 describe('network config normalization', () => {
-  const TOKEN = '0123456789abcdef0123456789abcdef'
+  it('handles missing config and disabled defaults', () => {
+    expect(normalizeNetworkConfig(undefined)).toEqual({ config: { ...DEFAULT_NETWORK_CONFIG }, notes: ['disabled'] })
+    const result = normalizeNetworkConfig({ ...config(), enabled: false })
+    expect(result.config.enabled).toBe(false)
+    expect(result.notes).toContain('disabled')
+  })
 
-  it('fills defaults and accepts URL-only peers', () => {
-    const { config, notes } = normalizeNetworkConfig({
+  it('normalizes a complete gateway and member config', () => {
+    const gateway = normalizeNetworkConfig(config())
+    expect(gateway.notes).toEqual([])
+    expect(gateway.config).toMatchObject({
       enabled: true,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
-      token: TOKEN,
-      advertiseUrl: 'http://192.168.1.10:3080/',
-      hubUrl: 'http://192.168.1.2:3080',
-      peers: [{ url: 'http://192.168.1.3:3080/' }],
-    } as never)
-    expect(notes).toEqual([])
-    expect(config).toEqual({
-      enabled: true,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
-      token: TOKEN,
-      advertiseUrl: 'http://192.168.1.10:3080',
-      hubUrl: 'http://192.168.1.2:3080',
-      bindHost: '0.0.0.0',
-      port: 39871,
-      peers: [{ url: 'http://192.168.1.3:3080' }],
+      displayName: 'Win11',
+      role: 'gateway',
+      gatewayUrl: 'https://gateway.example:39871',
+      networkId: NETWORK_ID,
+      joinKey: JOIN_KEY,
+      gatewayBindHost: '0.0.0.0',
+      gatewayPort: 39871,
+      pendingApproval: true,
     })
-    expect('execPort' in config).toBe(false)
+    expect(normalizeNetworkConfig(config({ role: 'unknown' as never })).config.role).toBe('member')
+    expect(normalizeNetworkConfig(config({ displayName: 12 as never })).config.displayName).toBe('')
   })
 
-  it('does not report token-missing while unconfigured', () => {
-    const { config, notes } = normalizeNetworkConfig({
-      enabled: true,
-      nodeId: '',
-      displayName: '',
-      token: '',
-      advertiseUrl: '',
-      hubUrl: '',
-      bindHost: '0.0.0.0',
-      port: 39871,
-      peers: [],
+  it('reports invalid fields and keeps safe defaults', () => {
+    const result = normalizeNetworkConfig({
+      ...config(),
+      networkId: 'bad',
+      joinKey: 'bad',
+      gatewayUrl: 'ftp://x',
+      gatewayBindHost: 'host',
+      gatewayPort: 99_999,
     })
-    expect(config.token).toBe('')
-    expect(notes).toEqual([])
+    expect(result.notes).toEqual([
+      'network-id-invalid',
+      'join-key-invalid',
+      'gateway-invalid',
+      'bind-host-invalid',
+      'port-invalid',
+      'network-incomplete',
+    ])
+    expect(result.config.networkId).toBe('')
+    expect(result.config.joinKey).toBe('')
+    expect(result.config.gatewayUrl).toBe('')
+    expect(result.config.gatewayBindHost).toBe('0.0.0.0')
+    expect(result.config.gatewayPort).toBe(39871)
+    const empty = normalizeNetworkConfig({ ...config(), gatewayBindHost: '', gatewayPort: 'x' as never })
+    expect(empty.notes).toContain('bind-host-invalid')
+    expect(empty.notes).toContain('port-invalid')
+    const memberMissingUrl = normalizeNetworkConfig(config({ role: 'member', gatewayUrl: '' }))
+    expect(memberMissingUrl.notes).toEqual(['network-incomplete'])
+    const gatewayNoUrl = normalizeNetworkConfig({ ...config({ role: 'gateway' }), gatewayUrl: '' })
+    expect(gatewayNoUrl.notes).toEqual([])
   })
 
-  it('reports token-missing when hubUrl is set and rejects invalid bind/port/token/nodeId/advertise/hub', () => {
-    const { config, notes } = normalizeNetworkConfig({
-      enabled: true,
-      nodeId: 'bad id',
-      displayName: '',
-      token: 'short',
-      advertiseUrl: 'http://192.168.1.10:3080/path',
-      hubUrl: 'http://192.168.1.2:3080',
-      bindHost: '::',
-      port: 70000,
-      peers: [],
-    } as never)
-    expect(notes).toEqual(
-      expect.arrayContaining([
-        'node-id-invalid',
-        'token-invalid',
-        'advertise-invalid',
-        'bind-host-invalid',
-        'port-invalid',
-      ]),
-    )
-    expect(config.bindHost).toBe('0.0.0.0')
-    expect(config.port).toBe(39871)
-    const missing = normalizeNetworkConfig({
-      enabled: true,
-      nodeId: '',
-      displayName: '',
-      token: '',
-      advertiseUrl: '',
-      hubUrl: 'http://192.168.1.2:3080',
-      bindHost: '127.0.0.1',
-      port: 39872,
-      peers: [],
-    })
-    expect(missing.notes).toContain('token-missing')
-    expect(missing.config.bindHost).toBe('127.0.0.1')
-    expect(missing.config.port).toBe(39872)
+  it('generates valid random identifiers', () => {
+    for (let i = 0; i < 5; i += 1) {
+      expect(generateNetworkId()).toMatch(/^[0-9a-f]{32}$/)
+      expect(generateJoinKey()).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    }
+  })
+})
+
+describe('URL, IPv4 and workspace helpers', () => {
+  it('validates IPv4 literals and bare base URLs', () => {
+    expect(isIPv4Literal('192.168.1.1')).toBe(true)
+    expect(isIPv4Literal('0.0.0.0')).toBe(true)
+    expect(isIPv4Literal('01.2.3.4')).toBe(false)
+    expect(isIPv4Literal('256.1.1.1')).toBe(false)
+    expect(isIPv4Literal('host')).toBe(false)
+    expect(normalizeBaseUrl('https://Example.com:8080/')).toBe('https://example.com:8080')
+    expect(normalizeBaseUrl('http://user@example.com')).toBeUndefined()
+    expect(normalizeBaseUrl('http://example.com:80/path')).toBeUndefined()
+    expect(normalizeBaseUrl('http://example.com:80?x=1')).toBeUndefined()
+    expect(normalizeBaseUrl('http://example.com:80#x')).toBeUndefined()
+    expect(normalizeBaseUrl('ftp://example.com')).toBeUndefined()
+    expect(normalizeBaseUrl('http://[::1]:80')).toBeUndefined()
+    expect(normalizeBaseUrl('http://0.0.0.0:80')).toBeUndefined()
+    expect(normalizeBaseUrl('http://')).toBeUndefined()
+    expect(normalizeBaseUrl(1)).toBeUndefined()
+    expect(normalizeBaseUrl('')).toBeUndefined()
   })
 
-  it('drops invalid and duplicate peers instead of partially applying them', () => {
-    const { config, notes } = normalizeNetworkConfig({
-      enabled: true,
-      nodeId: 'win11',
-      displayName: '',
-      token: '',
-      advertiseUrl: 'ftp://192.168.1.10:3080',
-      hubUrl: 'not a url',
-      bindHost: '0.0.0.0',
-      port: 39871,
-      peers: [
-        { id: 'mac', name: 'Legacy fields are ignored', url: 'http://mac.local:3080' },
-        { url: 'http://mac.local:3080/' },
-        { url: 'http://bad.local:3080/path' },
-      ],
-    } as never)
-    expect(config.displayName).toBe('')
-    expect(config.peers).toEqual([{ url: 'http://mac.local:3080' }])
-    expect(notes).toContain('peer-invalid')
-    expect(notes).toContain('advertise-invalid')
-    expect(notes).toContain('hub-invalid')
-    expect(notes).not.toContain('token-missing')
-    expect('mappings' in config).toBe(false)
-  })
-
-  it('validates only bare http(s) base URLs and absolute workspace paths', () => {
-    expect(normalizeBaseUrl('http://127.0.0.1:3080')).toBe('http://127.0.0.1:3080')
-    expect(normalizeBaseUrl('https://node.local/base/')).toBeUndefined()
-    expect(normalizeBaseUrl('http://user:pass@node.local')).toBeUndefined()
-    expect(normalizeBaseUrl('http://node.local?x=1')).toBeUndefined()
-    expect(normalizeBaseUrl('http://[::1]:3080')).toBeUndefined()
-    expect(normalizeBaseUrl('http://0.0.0.0:3080')).toBeUndefined()
-    expect(isAbsoluteWorkspacePath('/work/a')).toBe(true)
-    expect(isAbsoluteWorkspacePath('C:\\work\\a')).toBe(true)
-    expect(isAbsoluteWorkspacePath('relative/a')).toBe(false)
+  it('recognizes absolute and canonical workspace paths', () => {
+    expect(isAbsoluteWorkspacePath('/a')).toBe(true)
+    expect(isAbsoluteWorkspacePath('C:\\a')).toBe(true)
+    expect(isAbsoluteWorkspacePath('\\\\server\\share')).toBe(true)
+    expect(isAbsoluteWorkspacePath('relative')).toBe(false)
+    expect(isAbsoluteWorkspacePath('')).toBe(false)
+    expect(isAbsoluteWorkspacePath('/a\u0000b')).toBe(false)
     expect(trimWorkspacePath('/')).toBe('/')
     expect(trimWorkspacePath('C:\\')).toBe('C:\\')
-    expect(trimWorkspacePath('/work/a///')).toBe('/work/a')
+    expect(trimWorkspacePath('/a/b///')).toBe('/a/b')
+    expect(trimWorkspacePath('C:\\a\\')).toBe('C:\\a')
+    expect(canonicalWorkspacePath('C:\\A\\b\\..\\c/')).toBe('c:/a/c')
+    expect(canonicalWorkspacePath('\\\\Server\\Share\\Dir\\')).toBe('//server/share/dir')
+    expect(canonicalWorkspacePath('/a//b/./c/../d')).toBe('/a/b/d')
+    expect(canonicalWorkspacePath('/../x')).toBe('/x')
+    expect(sameWorkspacePath('/a/b', '/a/./b/')).toBe(true)
+    expect(sameWorkspacePath('C:\\A', 'c:/a')).toBe(true)
+    expect(sameWorkspacePath('/A', '/a')).toBe(false)
   })
 
-  it('normalizes workspace paths for cross-platform comparison', () => {
-    expect(canonicalWorkspacePath('/work/a/../b//./c/')).toBe('/work/b/c')
-    expect(sameWorkspacePath('/work/a/../b/', '/work/b')).toBe(true)
-    expect(sameWorkspacePath('/Work/b', '/work/b')).toBe(false)
-    expect(canonicalWorkspacePath('C:\\Work\\Dsh\\..\\Lab\\')).toBe('c:/work/lab')
-    expect(sameWorkspacePath('c:/work/lab/', 'C:\\Work\\Lab')).toBe(true)
-    expect(canonicalWorkspacePath('\\\\Server\\Share\\Dir\\..\\Other')).toBe('//server/share/other')
-  })
-
-  it('validates shared workspace ids: trimmed, 1..64 chars, no control characters', () => {
-    expect(normalizeSharedId('dsh-lab')).toBe('dsh-lab')
-    expect(normalizeSharedId(' 共享工作区 ')).toBe('共享工作区')
+  it('normalizes shared ids and shared workspace lists', () => {
+    expect(normalizeSharedId(' dsh-lab ')).toBe('dsh-lab')
+    expect(normalizeSharedId('  dsh  ')).toBe('dsh')
     expect(normalizeSharedId('')).toBeUndefined()
-    expect(normalizeSharedId('   ')).toBeUndefined()
-    expect(normalizeSharedId('x'.repeat(65))).toBeUndefined()
-    expect(normalizeSharedId('bad\nid')).toBeUndefined()
-    expect(normalizeSharedId(42)).toBeUndefined()
+    expect(normalizeSharedId('a'.repeat(65))).toBeUndefined()
+    expect(normalizeSharedId('bad\u0001')).toBeUndefined()
+    expect(normalizeSharedId(1)).toBeUndefined()
+    expect(validSharedId('ok')).toBe(true)
+    expect(validSharedId(' bad ')).toBe(false)
+    const rows = normalizeSharedWorkspaces([
+      { sharedId: 'a', path: '/x/', title: '  Title  ' },
+      { sharedId: 'a', path: '/dup' },
+      { sharedId: 'b', path: 'relative' },
+      { sharedId: 'c', path: 'C:\\work', title: '' },
+      null,
+    ])
+    expect(rows).toEqual([
+      { sharedId: 'a', path: '/x', title: 'Title' },
+      { sharedId: 'c', path: 'C:\\work' },
+    ])
+    expect(normalizeSharedWorkspaces('bad')).toEqual([])
   })
 })

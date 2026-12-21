@@ -12,16 +12,16 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
     activeNode: 'win11',
     localNode: 'win11',
-    localCwd: '/home/yinhf/work/dsh-lab',
+    localCwd: '/work/dsh-lab',
     localWorkspaceId: 'ws-local',
     sharedId: 'dsh-lab',
-    targetCwd: '/home/yinhf/work/dsh-lab',
+    targetCwd: '/work/dsh-lab',
     workspaceLinked: true,
     nodes: [
       {
@@ -31,8 +31,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         local: true,
         status: 'self',
         transport: 'local',
-        workspace: '/home/yinhf/work/dsh-lab',
-        protocolVersion: 4,
+        workspace: '/work/dsh-lab',
+        protocolVersion: 5,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -40,11 +40,11 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'fork.import',
-          'exec.upgrade',
-          'relay.control',
-          'relay.data',
-          'relay.forward',
-          'relay.forward',
+          'exec.stream',
+          'gateway.relay',
+          'gateway.punch',
+          'e2ee.peer',
+          'mux.stream',
         ],
         compatible: true,
       },
@@ -54,9 +54,9 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         url: 'http://192.168.1.3:3080',
         local: false,
         status: 'online',
-        transport: 'direct',
-        workspace: '/Users/yinhf/work/dsh-lab',
-        protocolVersion: 4,
+        transport: 'lan',
+        workspace: '/work/dsh-lab',
+        protocolVersion: 5,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -64,11 +64,11 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'fork.import',
-          'exec.upgrade',
-          'relay.control',
-          'relay.data',
-          'relay.forward',
-          'relay.forward',
+          'exec.stream',
+          'gateway.relay',
+          'gateway.punch',
+          'e2ee.peer',
+          'mux.stream',
         ],
         compatible: true,
       },
@@ -78,9 +78,9 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         url: 'http://192.168.1.4:3080',
         local: false,
         status: 'online',
-        transport: 'direct',
+        transport: 'lan',
         workspace: null,
-        protocolVersion: 4,
+        protocolVersion: 5,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -88,11 +88,11 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'fork.import',
-          'exec.upgrade',
-          'relay.control',
-          'relay.data',
-          'relay.forward',
-          'relay.forward',
+          'exec.stream',
+          'gateway.relay',
+          'gateway.punch',
+          'e2ee.peer',
+          'mux.stream',
         ],
         compatible: true,
       },
@@ -138,7 +138,7 @@ afterEach(() => {
 
 describe('NetworkSelector', () => {
   it('renders nothing while loading, then shows the remote target path and the menu', async () => {
-    const state = view({ mode: 'auto', activeNode: 'mac', targetCwd: '/Users/yinhf/work/dsh-lab' })
+    const state = view({ mode: 'auto', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
     const calls: Array<{ url: string; init?: RequestInit | undefined }> = []
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init })
@@ -150,11 +150,11 @@ describe('NetworkSelector', () => {
     expect(container.querySelector('[data-dev-kit="network-selector"]')).toBeNull()
 
     const trigger = await screen.findByRole('button', { name: /MacBook/ })
-    expect(trigger.textContent).toContain('Auto · MacBook · /Users/yinhf/work/dsh-lab')
+    expect(trigger.textContent).toContain('Auto · MacBook · /work/dsh-lab')
 
     fireEvent.click(trigger)
     const target = await screen.findByRole('menuitem', { name: /MacBook/ })
-    expect(target.textContent).toContain('/Users/yinhf/work/dsh-lab')
+    expect(target.textContent).toContain('/work/dsh-lab')
     fireEvent.click(target)
     await waitFor(() =>
       expect(calls.some((call) => call.init?.method === 'POST' && String(call.init.body).includes('"mac"'))).toBe(true),
@@ -191,7 +191,7 @@ describe('NetworkSelector', () => {
         return json({
           targetNode: 'mac',
           targetSessionId: 'child-1',
-          cwd: '/Users/yinhf/work/dsh-lab',
+          cwd: '/work/dsh-lab',
           atSeq: 2,
         })
       }
@@ -227,29 +227,26 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
-      advertiseUrl: 'http://192.168.1.10:3080',
+      role: 'member',
+      networkId: 'a'.repeat(32),
       notes: [],
       peers: [
         {
-          key: 'direct:http://192.168.1.3:3080',
-          url: 'http://192.168.1.3:3080',
-          source: 'config',
-          transport: 'direct',
           nodeId: 'mac',
           name: 'MacBook',
+          transport: 'lan',
           status: 'offline',
-          known: true,
           lastAttemptAt: 100,
           lastSuccessAt: null,
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 4,
+          protocolVersion: 5,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -257,29 +254,28 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'fork.import',
-            'exec.upgrade',
-            'relay.control',
-            'relay.data',
-            'relay.forward',
-            'relay.forward',
+            'exec.stream',
+            'gateway.relay',
+            'gateway.punch',
+            'e2ee.peer',
+            'mux.stream',
           ],
           compatible: true,
+          rttMs: null,
+          publicKeyFingerprint: 'aa:bb:cc:dd:ee:ff:00:11',
+          trustState: 'pinned',
         },
         {
-          key: 'relay:http://192.0.2.30:39871',
-          url: 'http://192.0.2.30:39871',
-          source: 'relay',
-          transport: 'relay',
           nodeId: 'mac-relay',
           name: 'Mac Relay',
+          transport: 'relay',
           status: 'online',
-          known: true,
           lastAttemptAt: 100,
           lastSuccessAt: 100,
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 4,
+          protocolVersion: 5,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -287,48 +283,47 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'fork.import',
-            'exec.upgrade',
-            'relay.control',
-            'relay.data',
-            'relay.forward',
-            'relay.forward',
+            'exec.stream',
+            'gateway.relay',
+            'gateway.punch',
+            'e2ee.peer',
+            'mux.stream',
           ],
           compatible: true,
+          rttMs: 12,
+          publicKeyFingerprint: '11:22:33:44:55:66:77:88',
+          trustState: 'trusted',
         },
       ],
-      hub: {
-        url: null,
-        ttlMs: 30000,
-        lastAttemptAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        discoveredCount: 0,
-        snapshotExpiresAt: null,
-      },
-      listener: {
-        listening: true,
+      gateway: {
+        running: true,
         bindHost: '0.0.0.0',
         port: 39871,
-        advertiseUrl: 'http://192.168.1.10:39871',
-        advertiseSource: 'manual',
-        advertiseCandidates: ['http://192.168.1.10:39871'],
+        url: 'http://192.168.1.10:39871',
+        invite: `dsh-net://192.168.1.10/${'a'.repeat(32)}#${'A'.repeat(43)}`,
         lastError: null,
+        members: [
+          {
+            nodeId: 'mac-relay',
+            displayName: 'Mac Relay',
+            publicKeyHex: 'c'.repeat(64),
+            state: 'authorized',
+            online: true,
+          },
+        ],
       },
-      relayMembers: [
-        {
-          nodeId: 'mac-relay',
-          displayName: 'Mac Relay',
-          advertiseUrl: 'http://192.0.2.30:39871',
-          lastSeen: Date.now(),
-          relayPort: 40000,
-        },
-      ],
-      relayClient: {
-        connected: true,
-        hubUrl: 'http://hub.example:39871',
+      client: {
+        state: 'authorized',
+        gatewayUrl: 'http://gateway.example:39871',
         lastError: null,
         lastConnectedAt: 100,
         reconnectAttempt: 0,
+      },
+      transport: {
+        natType: 'cone',
+        localEndpoints: ['192.168.1.10:39871'],
+        publicEndpoint: '198.51.100.10:39871',
+        gatewayUdpPorts: [39871, 39872],
       },
       execHost: {
         available: false,
@@ -347,14 +342,22 @@ describe('NetworkSelector', () => {
     const dialog = await screen.findByRole('dialog')
     await waitFor(() => expect(dialog.textContent).toContain('last error: HTTP 503'))
     expect(dialog.textContent).toContain('Node: Win11 WSL (win11)')
+    expect(dialog.textContent).toContain('Role: Member')
+    expect(dialog.textContent).toContain('Gateway listener 0.0.0.0:39871 · running')
+    expect(dialog.textContent).toContain('Invite: dsh-net://')
+    expect(dialog.textContent).toContain('Mac Relay (mac-relay) · authorized · online')
+    expect(dialog.textContent).toContain('connected · http://gateway.example:39871')
+    expect(dialog.textContent).toContain('NAT: cone · public endpoint: 198.51.100.10:39871')
+    expect(dialog.textContent).toContain('Gateway UDP ports: 39871, 39872')
+    expect(dialog.textContent).toContain('MacBook (mac) · offline · LAN · pinned')
+    expect(dialog.textContent).toContain('last error: HTTP 503')
+    expect(dialog.textContent).toContain('Mac Relay (mac-relay) · online · relay · trusted')
+    expect(dialog.textContent).toContain('RTT 12 ms')
+    expect(dialog.textContent).toContain('key 11:22:33:44:55:66:77:88')
     expect(dialog.textContent).toContain('Native execution')
+    expect(dialog.textContent).toContain('unavailable')
     expect(dialog.textContent).toContain('registry-unavailable')
     expect(dialog.textContent).toContain('retry scheduled')
-    expect(dialog.textContent).toContain('Hub relay connection')
-    expect(dialog.textContent).toContain('connected · http://hub.example:39871')
-    expect(dialog.textContent).toContain('Relay members')
-    expect(dialog.textContent).toContain('Mac Relay (mac-relay)')
-    expect(dialog.textContent).toContain('online · relay')
     store.dispose()
   })
 
@@ -365,7 +368,7 @@ describe('NetworkSelector', () => {
           sourceSession: 's1',
           targetNode: 'mac',
           targetSessionId: 'child-old',
-          cwd: '/Users/yinhf/work/dsh-lab',
+          cwd: '/work/dsh-lab',
           atSeq: 1,
           sharedId: 'dsh-lab',
           createdAt: 500,
@@ -428,7 +431,7 @@ describe('NetworkSelector', () => {
   })
 
   it('returns to the local node in one click while a remote node is active', async () => {
-    const remote = view({ mode: 'fixed', activeNode: 'mac', targetCwd: '/Users/yinhf/work/dsh-lab' })
+    const remote = view({ mode: 'fixed', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
     const local = view({ mode: 'fixed', activeNode: 'win11' })
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') return json(local)

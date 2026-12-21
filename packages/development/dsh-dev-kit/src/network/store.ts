@@ -1,4 +1,5 @@
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
+import { validIdentity, type IdentityKeyPair } from './crypto.js'
 import type { ForkImportRecord, NetworkMode, NetworkSessionState, SourceForkRecord, ToolAttribution } from './types.js'
 
 export const NETWORK_STORE_LIMITS = {
@@ -11,10 +12,16 @@ export const NETWORK_STORE_LIMITS = {
 const SESSION_TABLE = 'sessions'
 const CALL_TABLE = 'calls'
 const FORK_TABLE = 'forks'
+const IDENTITY_TABLE = 'identity'
+const GATEWAY_TABLE = 'gateway'
+const TRUST_TABLE = 'trust'
 const SESSIONS_KEY = 'sessions'
 const CALLS_KEY = 'calls'
 const FORK_IMPORTS_KEY = 'imports'
 const SOURCE_FORKS_KEY = 'sources'
+const IDENTITY_KEY = 'identity'
+const GATEWAY_MEMBERS_KEY = 'members'
+const TRUST_PINS_KEY = 'pins'
 
 interface StoredSessions {
   schemaVersion: number
@@ -40,7 +47,45 @@ function sourceForkKey(record: Pick<SourceForkRecord, 'sourceSession' | 'targetN
   return `${record.sourceSession}\u0000${record.targetNode}\u0000${record.atSeq}`
 }
 
-const STORE_SCHEMA_VERSION = 1
+export const NETWORK_STORE_SCHEMA_VERSION = 2
+
+/** Durable gateway membership row. */
+export interface GatewayMemberRecord {
+  nodeId: string
+  displayName: string
+  publicKeyHex: string
+  state: 'pending' | 'authorized' | 'paused' | 'revoked'
+  joinedAt: number
+  updatedAt: number
+}
+
+/** Durable TOFU pin for one peer node. */
+export interface TrustPinRecord {
+  nodeId: string
+  displayName: string
+  publicKeyHex: string
+  pinnedAt: number
+  updatedAt: number
+  disabled: boolean
+  trusted: boolean
+}
+
+interface StoredIdentity {
+  schemaVersion: number
+  identity: IdentityKeyPair
+}
+
+interface StoredGatewayMembers {
+  schemaVersion: number
+  members: Record<string, GatewayMemberRecord>
+}
+
+interface StoredTrustPins {
+  schemaVersion: number
+  pins: Record<string, TrustPinRecord>
+}
+
+const STORE_SCHEMA_VERSION = NETWORK_STORE_SCHEMA_VERSION
 
 function validMode(value: unknown): value is NetworkMode {
   return value === 'fixed' || value === 'auto'
@@ -91,6 +136,9 @@ export class NetworkStore {
   private calls = new Map<string, ToolAttribution>()
   private forkImports = new Map<string, ForkImportRecord>()
   private sourceForks = new Map<string, SourceForkRecord>()
+  private identity: IdentityKeyPair | undefined
+  private gatewayMembers = new Map<string, GatewayMemberRecord>()
+  private trustPins = new Map<string, TrustPinRecord>()
   private loaded = false
   /** Set when load() found a corrupted/unsupported record that was quarantined. */
   recovered = false
@@ -120,6 +168,33 @@ export class NetworkStore {
       snapshot.tables[FORK_TABLE]?.[SOURCE_FORKS_KEY],
       readSourceForks,
     )
+    const identityRecord = snapshot.tables[IDENTITY_TABLE]?.[IDENTITY_KEY]
+    if (identityRecord !== undefined) {
+      try {
+        this.identity = readIdentity(identityRecord)
+      } catch (error) {
+        this.recovered = true
+        this.recoveryReason = error instanceof Error ? error.message : String(error)
+        try {
+          await this.unit.putRecord(IDENTITY_TABLE, `${IDENTITY_KEY}-corrupt-${Date.now()}`, identityRecord)
+        } catch {
+          // Best-effort backup.
+        }
+        this.identity = undefined
+      }
+    }
+    this.gatewayMembers = await this.loadSection(
+      GATEWAY_TABLE,
+      GATEWAY_MEMBERS_KEY,
+      snapshot.tables[GATEWAY_TABLE]?.[GATEWAY_MEMBERS_KEY],
+      readGatewayMembers,
+    )
+    this.trustPins = await this.loadSection(
+      TRUST_TABLE,
+      TRUST_PINS_KEY,
+      snapshot.tables[TRUST_TABLE]?.[TRUST_PINS_KEY],
+      readTrustPins,
+    )
     this.loaded = true
   }
 
@@ -146,6 +221,77 @@ export class NetworkStore {
     }
   }
 
+  getIdentity(): IdentityKeyPair | undefined {
+    return this.identity
+  }
+
+  /** Load the local identity, generating and persisting one on first use. */
+  async ensureIdentity(): Promise<IdentityKeyPair> {
+    if (this.identity !== undefined) return this.identity
+    const { generateIdentity } = await import('./crypto.js')
+    const identity = generateIdentity()
+    await this.mutate(async () => {
+      if (this.identity !== undefined) return
+      if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+      const payload: StoredIdentity = { schemaVersion: STORE_SCHEMA_VERSION, identity }
+      await this.unit.putRecord(IDENTITY_TABLE, IDENTITY_KEY, payload)
+      this.identity = identity
+    })
+    return this.identity!
+  }
+
+  listGatewayMembers(): GatewayMemberRecord[] {
+    return [...this.gatewayMembers.values()].sort((left, right) => left.joinedAt - right.joinedAt)
+  }
+
+  getGatewayMember(nodeId: string): GatewayMemberRecord | undefined {
+    return this.gatewayMembers.get(nodeId)
+  }
+
+  async upsertGatewayMember(record: GatewayMemberRecord): Promise<GatewayMemberRecord> {
+    return this.mutate(async () => {
+      const next = new Map(this.gatewayMembers)
+      next.set(record.nodeId, record)
+      await this.commitGatewayMembers(next)
+      return record
+    })
+  }
+
+  async removeGatewayMember(nodeId: string): Promise<void> {
+    if (!this.gatewayMembers.has(nodeId)) return
+    await this.mutate(async () => {
+      const next = new Map(this.gatewayMembers)
+      next.delete(nodeId)
+      await this.commitGatewayMembers(next)
+    })
+  }
+
+  listTrustPins(): TrustPinRecord[] {
+    return [...this.trustPins.values()].sort((left, right) => left.nodeId.localeCompare(right.nodeId))
+  }
+
+  getTrustPin(nodeId: string): TrustPinRecord | undefined {
+    return this.trustPins.get(nodeId)
+  }
+
+  async setTrustPin(record: TrustPinRecord): Promise<TrustPinRecord> {
+    return this.mutate(async () => {
+      const next = new Map(this.trustPins)
+      next.set(record.nodeId, record)
+      await this.commitTrustPins(next)
+      return record
+    })
+  }
+
+  async removeTrustPin(nodeId: string): Promise<void> {
+    if (!this.trustPins.has(nodeId)) return
+    await this.mutate(async () => {
+      const next = new Map(this.trustPins)
+      next.delete(nodeId)
+      await this.commitTrustPins(next)
+    })
+  }
+
   getSession(sessionId: string): NetworkSessionState | undefined {
     return this.sessions.get(sessionId)
   }
@@ -170,7 +316,7 @@ export class NetworkStore {
       for (const entry of next.values()) if (entry.sessionId === attribution.sessionId) inSession += 1
       if (inSession > NETWORK_STORE_LIMITS.callsPerSession)
         pruneSession(next, attribution.sessionId, NETWORK_STORE_LIMITS.callsPerSession)
-      if (next.size > NETWORK_STORE_LIMITS.calls) pruneOldest(next, next.size)
+      if (next.size > NETWORK_STORE_LIMITS.calls) pruneOldest(next, NETWORK_STORE_LIMITS.calls)
       await this.commitCalls(next)
       return attribution
     })
@@ -232,30 +378,44 @@ export class NetworkStore {
     return operation
   }
 
+  private async commitGatewayMembers(next: Map<string, GatewayMemberRecord>): Promise<void> {
+    if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+    const payload: StoredGatewayMembers = { schemaVersion: STORE_SCHEMA_VERSION, members: Object.fromEntries(next) }
+    await this.unit.putRecord(GATEWAY_TABLE, GATEWAY_MEMBERS_KEY, payload)
+    this.gatewayMembers = next
+  }
+
+  private async commitTrustPins(next: Map<string, TrustPinRecord>): Promise<void> {
+    if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+    const payload: StoredTrustPins = { schemaVersion: STORE_SCHEMA_VERSION, pins: Object.fromEntries(next) }
+    await this.unit.putRecord(TRUST_TABLE, TRUST_PINS_KEY, payload)
+    this.trustPins = next
+  }
+
   private async commitSessions(next: Map<string, NetworkSessionState>): Promise<void> {
     if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
-    const payload: StoredSessions = { schemaVersion: 1, sessions: Object.fromEntries(next) }
+    const payload: StoredSessions = { schemaVersion: STORE_SCHEMA_VERSION, sessions: Object.fromEntries(next) }
     await this.unit.putRecord(SESSION_TABLE, SESSIONS_KEY, payload)
     this.sessions = next
   }
 
   private async commitCalls(next: Map<string, ToolAttribution>): Promise<void> {
     if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
-    const payload: StoredCalls = { schemaVersion: 1, calls: Object.fromEntries(next) }
+    const payload: StoredCalls = { schemaVersion: STORE_SCHEMA_VERSION, calls: Object.fromEntries(next) }
     await this.unit.putRecord(CALL_TABLE, CALLS_KEY, payload)
     this.calls = next
   }
 
   private async commitForkImports(next: Map<string, ForkImportRecord>): Promise<void> {
     if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
-    const payload: StoredForkImports = { schemaVersion: 1, imports: Object.fromEntries(next) }
+    const payload: StoredForkImports = { schemaVersion: STORE_SCHEMA_VERSION, imports: Object.fromEntries(next) }
     await this.unit.putRecord(FORK_TABLE, FORK_IMPORTS_KEY, payload)
     this.forkImports = next
   }
 
   private async commitSourceForks(next: Map<string, SourceForkRecord>): Promise<void> {
     if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
-    const payload: StoredSourceForks = { schemaVersion: 1, sources: Object.fromEntries(next) }
+    const payload: StoredSourceForks = { schemaVersion: STORE_SCHEMA_VERSION, sources: Object.fromEntries(next) }
     await this.unit.putRecord(FORK_TABLE, SOURCE_FORKS_KEY, payload)
     this.sourceForks = next
   }
@@ -408,5 +568,90 @@ function readSourceForks(record: unknown): Map<string, SourceForkRecord> {
   const entries = Object.entries(value.sources)
   if (entries.length > NETWORK_STORE_LIMITS.forkRecords || entries.some(([, entry]) => !validSourceFork(entry)))
     throw new Error('Invalid Dev Kit network source forks')
+  return new Map(entries)
+}
+
+function readIdentity(record: unknown): IdentityKeyPair {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network identity')
+  const value = record as Partial<StoredIdentity>
+  if (value.schemaVersion !== STORE_SCHEMA_VERSION || !validIdentity(value.identity)) {
+    throw new Error('Invalid Dev Kit network identity')
+  }
+  return value.identity
+}
+
+function validGatewayMember(candidate: unknown): candidate is GatewayMemberRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  return (
+    typeof value.nodeId === 'string' &&
+    /^[0-9a-f]{16}$/.test(value.nodeId) &&
+    typeof value.displayName === 'string' &&
+    typeof value.publicKeyHex === 'string' &&
+    /^[0-9a-f]{64}$/.test(value.publicKeyHex) &&
+    (value.state === 'pending' ||
+      value.state === 'authorized' ||
+      value.state === 'paused' ||
+      value.state === 'revoked') &&
+    typeof value.joinedAt === 'number' &&
+    Number.isSafeInteger(value.joinedAt) &&
+    value.joinedAt >= 0 &&
+    typeof value.updatedAt === 'number' &&
+    Number.isSafeInteger(value.updatedAt) &&
+    value.updatedAt >= 0
+  )
+}
+
+function readGatewayMembers(record: unknown): Map<string, GatewayMemberRecord> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network gateway members')
+  const value = record as Partial<StoredGatewayMembers>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.members !== 'object' ||
+    value.members === null ||
+    Array.isArray(value.members)
+  )
+    throw new Error('Invalid Dev Kit network gateway members')
+  const entries = Object.entries(value.members)
+  if (entries.length > 4096 || entries.some(([, member]) => !validGatewayMember(member))) {
+    throw new Error('Invalid Dev Kit network gateway members')
+  }
+  return new Map(entries)
+}
+
+function validTrustPin(candidate: unknown): candidate is TrustPinRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  return (
+    typeof value.nodeId === 'string' &&
+    /^[0-9a-f]{16}$/.test(value.nodeId) &&
+    typeof value.displayName === 'string' &&
+    typeof value.publicKeyHex === 'string' &&
+    /^[0-9a-f]{64}$/.test(value.publicKeyHex) &&
+    typeof value.pinnedAt === 'number' &&
+    Number.isSafeInteger(value.pinnedAt) &&
+    value.pinnedAt >= 0 &&
+    typeof value.updatedAt === 'number' &&
+    Number.isSafeInteger(value.updatedAt) &&
+    value.updatedAt >= 0 &&
+    typeof value.disabled === 'boolean' &&
+    typeof value.trusted === 'boolean'
+  )
+}
+
+function readTrustPins(record: unknown): Map<string, TrustPinRecord> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network trust pins')
+  const value = record as Partial<StoredTrustPins>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.pins !== 'object' ||
+    value.pins === null ||
+    Array.isArray(value.pins)
+  )
+    throw new Error('Invalid Dev Kit network trust pins')
+  const entries = Object.entries(value.pins)
+  if (entries.length > 4096 || entries.some(([, pin]) => !validTrustPin(pin))) {
+    throw new Error('Invalid Dev Kit network trust pins')
+  }
   return new Map(entries)
 }

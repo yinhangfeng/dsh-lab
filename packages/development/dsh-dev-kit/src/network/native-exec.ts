@@ -1,20 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { timingSafeEqual } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
-import { request as httpRequest, type ClientRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { createRequire } from 'node:module'
 import { join, resolve as resolvePath } from 'node:path'
-import { PassThrough, type Duplex } from 'node:stream'
+import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
-import { NETWORK_EXEC_ROUTE, type NetworkExecHostDiagnostics } from './types.js'
+import type { NetworkExecHostDiagnostics } from './types.js'
 import type { NetworkService } from './service.js'
-import { writeHttpError } from './ws.js'
+import type { PeerStream } from './peer-stream.js'
 
-const EXEC_UPGRADE = 'dev-kit-exec/1'
 const EXEC_HANDSHAKE_TIMEOUT_MS = 10_000
 const DEFAULT_MAX_EXEC_CONNECTIONS = 16
 const EXEC_KILL_GRACE_MS = 5_000
@@ -42,7 +38,7 @@ export interface NativeExecBridgeDeps {
   setHosts?: (registry: ToolRegistry) => () => void
   /** Delay before retrying a registry/daemon/registration failure that may resolve later. */
   retryMs?: number
-  /** Maximum concurrent authenticated `/exec` upgrade connections. */
+  /** Maximum concurrent authenticated peer exec streams. */
   maxExecConnections?: number
 }
 
@@ -51,140 +47,81 @@ function logDefault(ctx: Context, message: string): void {
   if (typeof logger?.warn === 'function') logger.warn(message)
 }
 
-function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
-  if (expected === '') return false
-  const value = Array.isArray(header) ? header[0] : header
-  if (typeof value !== 'string' || !value.startsWith('Bearer ')) return false
-  const a = Buffer.from(value.slice('Bearer '.length))
-  const b = Buffer.from(expected)
-  return a.length === b.length && timingSafeEqual(a, b)
-}
-
-function headerString(value: string | string[] | undefined): string {
-  return Array.isArray(value) ? value.join(', ') : (value ?? '')
-}
-
-function describeSocketEnd(socket: Duplex): Promise<Error> {
-  return new Promise((resolve) => {
-    const done = (error?: Error): void => resolve(error ?? new Error('execution host connection closed'))
-    socket.once('error', (error) => done(error instanceof Error ? error : new Error(String(error))))
-    socket.once('close', () => done(new Error('execution host connection closed')))
-  })
-}
-
 /**
- * Open an authenticated exec-host channel through any origin (direct peer or Hub relay loopback)
- * using an HTTP Upgrade on `/exec`. The first `head` bytes after 101 belong to the daemon's
- * output stream; request payload flows through `input` into the upgraded socket.
+ * Open an encrypted exec-host channel to a peer node through its PeerSession `exec` stream.
+ * The first bytes written to `input` flow to the daemon stdin; daemon stdout arrives on `output`.
  */
-export function openExecChannel(origin: string, token: string, signal: AbortSignal): Promise<NativeExecChannel> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
-      return
-    }
-    let parsed: URL
-    try {
-      parsed = new URL(origin)
-    } catch {
-      reject(new Error('invalid execution host origin'))
-      return
-    }
-    const secure = parsed.protocol === 'https:'
-    let settled = false
-    let request: ClientRequest | undefined
-    let timer: NodeJS.Timeout | undefined
-    let upgradedSocket: Duplex | undefined
-    const cleanupHandshake = (): void => {
-      if (timer !== undefined) clearTimeout(timer)
-      signal.removeEventListener('abort', onAbortHandshake)
-    }
-    const fail = (error: Error): void => {
-      if (settled) return
-      settled = true
-      cleanupHandshake()
-      if (request !== undefined && !request.destroyed) request.destroy()
-      if (upgradedSocket !== undefined && !upgradedSocket.destroyed) upgradedSocket.destroy()
-      reject(error)
-    }
-    const onAbortHandshake = (): void => {
-      fail(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
-    }
-    signal.addEventListener('abort', onAbortHandshake, { once: true })
-    timer = setTimeout(() => {
-      fail(new Error('timed out opening execution host channel'))
-    }, EXEC_HANDSHAKE_TIMEOUT_MS)
-    timer.unref?.()
-    const req = (secure ? httpsRequest : httpRequest)({
-      hostname: parsed.hostname,
-      port: parsed.port !== '' ? Number(parsed.port) : secure ? 443 : 80,
-      path: NETWORK_EXEC_ROUTE,
-      method: 'GET',
-      headers: {
-        Connection: 'Upgrade',
-        Upgrade: EXEC_UPGRADE,
-        Authorization: `Bearer ${token}`,
-      },
-    })
-    request = req
-    req.once('upgrade', (response, socket, head) => {
-      upgradedSocket = socket
-      const upgrade = headerString(response.headers.upgrade).trim().toLowerCase()
-      if (settled) {
-        socket.destroy()
-        return
-      }
-      if (response.statusCode !== 101 || upgrade !== EXEC_UPGRADE) {
-        socket.destroy()
-        fail(new Error(`execution host upgrade rejected: HTTP ${response.statusCode ?? 0}`))
-        return
-      }
-      settled = true
-      cleanupHandshake()
-      const input = new PassThrough()
-      const output = new PassThrough()
-      const ended = describeSocketEnd(socket)
-      void ended.catch(() => undefined)
-      socket.on('error', () => {
-        // Consumers observe errors through `ended` and the protocol streams.
-      })
-      if (head.length > 0) output.write(head)
-      socket.pipe(output)
-      input.pipe(socket)
-      let closed = false
-      const close = (): void => {
-        if (closed) return
-        closed = true
-        signal.removeEventListener('abort', onAbortAfterUpgrade)
-        input.destroy()
-        output.destroy()
-        socket.destroy()
-      }
-      const onAbortAfterUpgrade = (): void => close()
-      if (signal.aborted) {
-        close()
-        reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
-        return
-      }
-      signal.addEventListener('abort', onAbortAfterUpgrade, { once: true })
-      socket.once('close', () => {
-        signal.removeEventListener('abort', onAbortAfterUpgrade)
-      })
-      resolve({
-        input,
-        output,
-        security: { kind: 'authenticated-transport' },
-        ended,
-        close,
-      })
-    })
-    req.once('response', (response) => {
-      response.resume()
-      fail(new Error(`execution host upgrade rejected: HTTP ${response.statusCode ?? 0}`))
-    })
-    req.once('error', (error) => fail(error instanceof Error ? error : new Error(String(error))))
-    req.end()
+export async function openExecChannel(
+  service: Pick<NetworkService, 'openExecStream'>,
+  peerNodeId: string,
+  signal: AbortSignal,
+): Promise<NativeExecChannel> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('aborted')
+  }
+  let peerStream: PeerStream
+  try {
+    peerStream = await service.openExecStream(peerNodeId, EXEC_HANDSHAKE_TIMEOUT_MS)
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let settled = false
+  let resolveEnded!: (error: Error) => void
+  const ended = new Promise<Error>((resolve) => {
+    resolveEnded = resolve
   })
+  // Callers may observe rejection from `ended`; silence unhandled rejection until then.
+  ended.catch(() => undefined)
+  const finish = (error?: Error): void => {
+    if (settled) return
+    settled = true
+    resolveEnded(error ?? new Error('execution host connection closed'))
+    if (!output.writableEnded) output.end()
+    if (!input.destroyed) input.destroy()
+  }
+  const close = (): void => {
+    signal.removeEventListener('abort', onAbort)
+    if (!peerStream.isClosed) peerStream.destroy(new Error('exec-channel-closed'))
+    finish(new Error('execution host connection closed'))
+    if (!output.destroyed) output.destroy()
+  }
+  const onAbort = (): void => close()
+  if (signal.aborted) {
+    close()
+    throw signal.reason instanceof Error ? signal.reason : new Error('aborted')
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  peerStream.onData((chunk) => {
+    if (!output.destroyed) output.write(chunk)
+  })
+  peerStream.onEnd(() => {
+    if (!output.writableEnded) output.end()
+  })
+  peerStream.onClose((error) => {
+    signal.removeEventListener('abort', onAbort)
+    finish(error ?? new Error('execution host connection closed'))
+  })
+  input.on('data', (chunk: Buffer) => {
+    if (!peerStream.isClosed) peerStream.write(chunk)
+  })
+  input.on('end', () => {
+    if (!peerStream.isClosed) peerStream.end()
+  })
+  input.on('error', () => {
+    // Transport errors surface through the peer stream's ended promise.
+  })
+  output.on('error', () => {
+    // Consumers observe errors through `ended`.
+  })
+  return {
+    input,
+    output,
+    security: { kind: 'authenticated-transport' },
+    ended,
+    close,
+  }
 }
 
 /** Register each reachable peer as a native DSH execution host over direct or relayed `/exec`. */
@@ -200,7 +137,7 @@ export class NetworkExecBridge {
   private lastError: string | null = null
   private readonly offPeersChanged: (() => void) | undefined
   private readonly retryMs: number
-  private readonly sockets = new Set<Duplex>()
+  private readonly streams = new Set<PeerStream>()
   private readonly children = new Set<ChildProcessWithoutNullStreams>()
   private readonly killTimers = new Map<ChildProcessWithoutNullStreams, NodeJS.Timeout>()
   private readonly maxExecConnections: number
@@ -299,7 +236,7 @@ export class NetworkExecBridge {
   private async reconcile(): Promise<void> {
     if (this.disposed) return
     const config = this.service.config
-    if (!config.enabled || config.token === '') {
+    if (!config.enabled) {
       await this.tearDown()
       return
     }
@@ -337,16 +274,16 @@ export class NetworkExecBridge {
     }
     for (const peer of peerList) {
       const existing = this.registrations.get(peer.id)
-      if (existing && existing.displayName === peer.name && existing.origin === peer.origin) continue
+      if (existing && existing.displayName === peer.name) continue
       existing?.dispose()
       this.registrations.delete(peer.id)
       const transport: NativeExecTransport = {
         open: (context: Parameters<ExecHostTransport['open']>[0]) =>
-          openExecChannel(peer.origin, this.service.config.token, context.signal),
+          openExecChannel(this.service, peer.id, context.signal),
       }
       try {
         const dispose = registry.register({ handle: registry.handle(peer.id), displayName: peer.name }, transport)
-        this.registrations.set(peer.id, { displayName: peer.name, origin: peer.origin, dispose })
+        this.registrations.set(peer.id, { displayName: peer.name, origin: '', dispose })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         this.lastError = `register ${peer.id}: ${message}`
@@ -357,64 +294,39 @@ export class NetworkExecBridge {
   }
 
   /**
-   * Handle an authenticated `/exec` HTTP Upgrade on the single PeerListener port.
-   * Spawns one exec-host daemon for the lifetime of the upgraded connection.
+   * Accept an authorized peer's encrypted `exec` stream: spawn one exec-host daemon for the
+   * lifetime of the stream and pipe bytes between the multiplexed stream and daemon stdio.
    */
-  handleUpgrade(
-    request: { headers: Record<string, string | string[] | undefined> },
-    socket: Duplex,
-    head: Buffer,
-  ): void {
-    if (this.disposed) {
-      writeHttpError(socket, 503, 'exec-unavailable')
-      return
-    }
-    const config = this.service.config
-    if (!config.enabled || config.token === '') {
-      writeHttpError(socket, 503, 'exec-unavailable')
-      return
-    }
-    if (!tokenMatches(request.headers.authorization, config.token)) {
-      writeHttpError(socket, 401, 'unauthorized')
-      return
-    }
-    if (headerString(request.headers.upgrade).trim().toLowerCase() !== EXEC_UPGRADE) {
-      writeHttpError(socket, 426, 'upgrade-required')
-      return
-    }
+  handleExecStream(peerNodeId: string, stream: PeerStream): boolean {
+    if (this.disposed) return false
+    if (!this.service.config.enabled) return false
     const launch = this.daemon
-    if (launch === undefined) {
-      writeHttpError(socket, 503, 'exec-unavailable')
-      return
-    }
-    if (this.sockets.size >= this.maxExecConnections) {
-      writeHttpError(socket, 503, 'exec-limit-reached')
-      return
-    }
+    if (launch === undefined) return false
+    if (this.streams.size >= this.maxExecConnections) return false
     const child = spawn(launch.command, [...launch.args], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...launch.env },
     })
     this.children.add(child)
-    this.sockets.add(socket)
-    const cleanupSocket = (): void => {
-      this.sockets.delete(socket)
+    this.streams.add(stream)
+    const cleanupStream = (): void => {
+      this.streams.delete(stream)
       this.terminateChild(child)
     }
     const cleanupChild = (): void => {
       this.clearKillTimer(child)
       this.children.delete(child)
-      if (!socket.destroyed) socket.destroy()
+      if (!stream.isClosed) stream.destroy(new Error(`exec daemon exited on ${peerNodeId}`))
     }
-    socket.once('close', cleanupSocket)
-    socket.once('error', () => {
-      // Upgraded sockets can error after either side disconnects; close cleanup handles both.
+    stream.onClose((error) => {
+      void error
+      cleanupStream()
     })
     child.once('exit', cleanupChild)
     child.once('error', (error) => {
       this.log(`network exec host daemon failed: ${error.message}`)
       cleanupChild()
-      socket.destroy()
+      if (!stream.isClosed) stream.destroy(error)
     })
     child.stdin.on('error', () => {
       // The daemon may exit before a pending write; close handling reports it.
@@ -427,17 +339,25 @@ export class NetworkExecBridge {
       }
     })
     try {
-      socket.write(
-        ['HTTP/1.1 101 Switching Protocols', `Upgrade: ${EXEC_UPGRADE}`, 'Connection: Upgrade', '', ''].join('\r\n'),
-      )
-      child.stdout.pipe(socket)
-      if (head.length > 0) child.stdin.write(head)
-      socket.pipe(child.stdin)
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (!stream.isClosed) stream.write(chunk)
+      })
+      child.stdout.on('end', () => {
+        if (!stream.isClosed) stream.end()
+      })
+      stream.onData((chunk) => {
+        if (child.stdin.writable) child.stdin.write(chunk)
+      })
+      stream.onEnd(() => {
+        child.stdin.end()
+      })
     } catch (error) {
-      this.log(`network exec host bridge failed: ${error instanceof Error ? error.message : String(error)}`)
-      socket.destroy()
-      this.terminateChild(child)
+      this.log(`network exec stream bridge failed: ${error instanceof Error ? error.message : String(error)}`)
+      if (!stream.isClosed) stream.destroy(error instanceof Error ? error : new Error(String(error)))
+      cleanupStream()
+      return false
     }
+    return true
   }
 
   private terminateChild(child: ChildProcessWithoutNullStreams): void {
@@ -478,8 +398,10 @@ export class NetworkExecBridge {
     this.daemon = undefined
     for (const registration of this.registrations.values()) registration.dispose()
     this.registrations.clear()
-    for (const socket of [...this.sockets]) socket.destroy()
-    this.sockets.clear()
+    for (const stream of [...this.streams]) {
+      if (!stream.isClosed) stream.destroy(new Error('exec-unavailable'))
+    }
+    this.streams.clear()
     for (const child of [...this.children]) this.terminateChild(child)
     this.children.clear()
   }

@@ -1,58 +1,50 @@
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import type { RequestAdmission } from '../../src/admission.js'
-import {
-  networkDirectoryHandler,
-  networkForkRoute,
-  networkHealthHandler,
-  networkRpcHandler,
-  networkStateRoute,
-} from '../../src/network/routes.js'
+import { GatewayServer } from '../../src/network/gateway.js'
+import { PeerEngine } from '../../src/network/engine.js'
 import { NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
+import { NetworkStore } from '../../src/network/store.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
-import {
-  NETWORK_DIRECTORY_ROUTE,
-  NETWORK_FORK_ROUTE,
-  NETWORK_HEALTH_ROUTE,
-  NETWORK_RPC_ROUTE,
-  NETWORK_STATE_ROUTE,
-  type NetworkConfig,
-} from '../../src/network/types.js'
+import type { NetworkConfig } from '../../src/network/types.js'
 
 /**
- * Two real NetworkService instances talking over real loopback HTTP: node A discovers
- * node B through /health, switches to it, forks a Session via the peer RPC route, and
- * a retried fork stays idempotent. This is the contract the unit tests mock away.
+ * Two real nodes connected through the embedded gateway: the member authenticates with
+ * join-key proof, both nodes settle peer sessions over the gateway relay with E2EE,
+ * switch selection, fork over the encrypted RPC stream and retry idempotently.
  */
 
-const peerAdmission: RequestAdmission = {
-  admit: () => ({ rejection: 401 }),
+function memoryUnit() {
+  const records = new Map<string, unknown>()
+  return {
+    records,
+    loadAll: async () => {
+      const tables: Record<string, Record<string, unknown>> = {}
+      for (const [compound, value] of records) {
+        const [table, key] = compound.split('\u0000') as [string, string]
+        tables[table] ??= {}
+        tables[table]![key] = value
+      }
+      return { tables }
+    },
+    putRecord: async (table: string, key: string, value: unknown) => {
+      records.set(`${table}\u0000${key}`, structuredClone(value))
+    },
+    close: async () => {},
+  }
 }
 
-function memoryStore() {
-  const sessions = new Map<string, { mode: 'auto' | 'fixed'; activeNode: string; updatedAt: number }>()
-  const calls: Array<Record<string, unknown>> = []
-  return {
-    getSession: (sessionId: string) => sessions.get(sessionId),
-    setSession: async (sessionId: string, state: { mode: 'auto' | 'fixed'; activeNode: string; updatedAt: number }) => {
-      sessions.set(sessionId, state)
-      return state
-    },
-    recordCall: async (entry: Record<string, unknown>) => {
-      calls.push(entry)
-      return entry
-    },
-    listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
-    getForkImport: () => undefined,
-    recordForkImport: async (record: unknown) => record,
-    removeForkImport: async () => {},
-    listSourceForks: () => [],
-    recordSourceFork: async (record: unknown) => record,
-  }
+async function createStore(): Promise<{
+  store: NetworkStore
+  identity: Awaited<ReturnType<NetworkStore['ensureIdentity']>>
+}> {
+  const store = new NetworkStore(memoryUnit() as never)
+  await store.load()
+  const identity = await store.ensureIdentity()
+  return { store, identity }
 }
 
 function shareProvider(entries: Record<string, string>): WorkspaceShareProvider {
@@ -80,30 +72,51 @@ function nodeContext(options: {
     sessionQuery: options.sessionQuery,
     agents: options.agents,
     tools: { getAll: () => [{ name: 'bash', description: 'shell', parameters: { type: 'object' } }] },
+    logger: { warn: () => undefined },
   } as unknown as Context
 }
 
-const roots: string[] = []
-let server: Server | undefined
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        server.close(() => reject(new Error('no port')))
+        return
+      }
+      const port = address.port
+      server.close(() => resolve(port))
+    })
+  })
+}
 
+const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
-  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
-  server = undefined
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-describe('two-node network flow over real HTTP', () => {
-  it('discovers, switches, forks, retries idempotently and releases the imported Session', async () => {
+describe('two-node encrypted network flow through the gateway', () => {
+  it('authenticates, switches, forks over E2EE RPC, retries idempotently and releases the session', async () => {
     const rootA = await mkdtemp(join(tmpdir(), 'dev-kit-net-a-'))
     const rootB = await mkdtemp(join(tmpdir(), 'dev-kit-net-b-'))
-    roots.push(rootA, rootB)
+    cleanups.push(() => rm(rootA, { recursive: true, force: true }))
+    cleanups.push(() => rm(rootB, { recursive: true, force: true }))
+    const port = await freePort()
+    const networkId = 'b'.repeat(32)
+    const joinKey = 'B'.repeat(43)
 
     const events = [
       { seq: 0, type: 'turn/start', time: 1, data: {} },
       { seq: 1, type: 'turn/end', time: 2, data: {} },
     ] as never[]
-    const created: Array<{ sessionId: string; meta: { cwd: string }; inheritedEventCount: number; seed: unknown[] }> =
-      []
+    const created: Array<{
+      sessionId: string
+      meta: { cwd: string; isSeeded?: boolean }
+      inheritedEventCount: number
+      seed: unknown[]
+    }> = []
     const dispose = vi.fn(async () => {})
     const bCtx = nodeContext({
       workspaces: [{ id: 'ws-b', path: rootB, title: 'dsh-lab' }],
@@ -115,89 +128,121 @@ describe('two-node network flow over real HTTP', () => {
         }),
       },
     })
-    const configB: NetworkConfig = {
-      enabled: true,
-      nodeId: 'mac',
-      displayName: 'MacBook Pro',
-      token: '0123456789abcdef0123456789abcdef',
-      advertiseUrl: '',
-      hubUrl: '',
-      bindHost: '0.0.0.0',
-      port: 39871,
-      peers: [],
-    }
-    const serviceB = new NetworkService(bCtx, {
-      readConfig: () => configB,
-      store: memoryStore() as never,
-      workspaceShares: shareProvider({ 'ws-b': 'dsh-lab' }),
+    const aCtx = nodeContext({
+      workspaces: [{ id: 'ws-a', path: rootA, title: 'dsh-lab', sessionIds: ['s1'] }],
+      cwd: rootA,
+      sessionQuery: { readSession: async () => ({ events, session: { agentPreset: 'coding' } }) },
     })
 
-    server = createServer((request, response) => {
-      const path = new URL(request.url ?? '/', 'http://node-b.invalid').pathname
-      const handler =
-        path === NETWORK_HEALTH_ROUTE
-          ? networkHealthHandler(serviceB)
-          : path === NETWORK_DIRECTORY_ROUTE
-            ? networkDirectoryHandler(serviceB)
-            : path === NETWORK_RPC_ROUTE
-              ? networkRpcHandler(serviceB)
-              : path === NETWORK_FORK_ROUTE
-                ? networkForkRoute(peerAdmission, serviceB)
-                : path === NETWORK_STATE_ROUTE
-                  ? networkStateRoute(peerAdmission, serviceB)
-                  : undefined
-      if (!handler) {
-        response.writeHead(404)
-        response.end()
-        return
-      }
-      void handler(request, response)
-    })
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    if (address === null || typeof address === 'string') throw new Error('test server did not bind')
-    const baseB = `http://127.0.0.1:${address.port}`
-
-    // Unauthenticated peer calls are rejected by the real route.
-    expect((await fetch(`${baseB}${NETWORK_HEALTH_ROUTE}`)).status).toBe(401)
+    const { store: storeA, identity: identityA } = await createStore()
+    const { store: storeB, identity: identityB } = await createStore()
 
     const configA: NetworkConfig = {
       enabled: true,
-      nodeId: 'win11',
       displayName: 'Win11 WSL',
-      token: '0123456789abcdef0123456789abcdef',
-      advertiseUrl: '',
-      hubUrl: baseB,
-      bindHost: '0.0.0.0',
-      port: 39872,
-      peers: [{ url: baseB }],
+      role: 'gateway',
+      gatewayUrl: '',
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: port,
+      pendingApproval: false,
     }
-    const serviceA = new NetworkService(
-      nodeContext({
-        workspaces: [{ id: 'ws-a', path: rootA, title: 'dsh-lab', sessionIds: ['s1'] }],
-        cwd: rootA,
-        sessionQuery: { readSession: async () => ({ events, session: { agentPreset: 'coding' } }) },
-      }),
-      {
-        readConfig: () => configA,
-        store: memoryStore() as never,
-        workspaceShares: shareProvider({ 'ws-a': 'dsh-lab' }),
-      },
-    )
+    const configB: NetworkConfig = {
+      enabled: true,
+      displayName: 'MacBook Pro',
+      role: 'member',
+      gatewayUrl: `http://127.0.0.1:${port}`,
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: 39871,
+      pendingApproval: false,
+    }
 
-    const nodes = await serviceA.refreshHealth()
-    expect(nodes.map((node) => [node.id, node.status])).toEqual([
-      ['win11', 'self'],
-      ['mac', 'online'],
-    ])
+    let engineA: PeerEngine | undefined
+    let engineB: PeerEngine | undefined
+    const serviceA = new NetworkService(aCtx, {
+      readConfig: () => configA,
+      store: storeA,
+      identity: identityA,
+      workspaceShares: shareProvider({ 'ws-a': 'dsh-lab' }),
+      hostname: () => 'win11',
+      log: () => undefined,
+    })
+    const serviceB = new NetworkService(bCtx, {
+      readConfig: () => configB,
+      store: storeB,
+      identity: identityB,
+      workspaceShares: shareProvider({ 'ws-b': 'dsh-lab' }),
+      hostname: () => 'mac',
+      log: () => undefined,
+    })
+
+    const gateway = new GatewayServer({
+      networkId,
+      joinKey,
+      bindHost: '127.0.0.1',
+      port,
+      pendingApproval: false,
+      identity: identityA,
+      store: storeA,
+      log: () => undefined,
+    })
+    engineA = new PeerEngine({
+      config: configA,
+      identity: identityA,
+      store: storeA,
+      pluginVersion: '0.4.4',
+      gateway,
+      getWorkspaces: () => serviceA.sharedWorkspaces(),
+      onRpcStream: (peer, stream) => serviceA.handleRpcStream(peer, stream),
+      onExecStream: () => false,
+      onPeersChanged: () => serviceA.notifyPeersChanged(),
+      log: () => undefined,
+    })
+    engineB = new PeerEngine({
+      config: configB,
+      identity: identityB,
+      store: storeB,
+      pluginVersion: '0.4.4',
+      getWorkspaces: () => serviceB.sharedWorkspaces(),
+      onRpcStream: (peer, stream) => serviceB.handleRpcStream(peer, stream),
+      onExecStream: () => false,
+      onPeersChanged: () => serviceB.notifyPeersChanged(),
+      log: () => undefined,
+    })
+    serviceA.setEngine(engineA)
+    serviceB.setEngine(engineB)
+    cleanups.push(() => serviceA.dispose())
+    cleanups.push(() => serviceB.dispose())
+    await engineA.start()
+    await engineB.start()
+
+    await vi.waitFor(
+      () => {
+        expect(serviceA.nodes('s1').find((node) => node.id === identityB.nodeId)).toMatchObject({
+          status: 'online',
+          compatible: true,
+        })
+        expect(serviceB.nodes(undefined).find((node) => node.id === identityA.nodeId)).toMatchObject({
+          status: 'online',
+          compatible: true,
+        })
+        expect(engineA!.peers().find((peer) => peer.nodeId === identityB.nodeId)?.sessionStatus).toBe('open')
+        expect(engineB!.peers().find((peer) => peer.nodeId === identityA.nodeId)?.sessionStatus).toBe('open')
+      },
+      { timeout: 15_000, interval: 100 },
+    )
+    expect(gateway.members().map((member) => member.state)).toEqual(expect.arrayContaining(['authorized']))
 
     await serviceA.setSelection('s1', { mode: 'auto' })
-    const switched = await serviceA.switchByAgent('s1', 'mac')
-    expect(switched).toMatchObject({ activeNode: 'mac', targetCwd: rootB, workspaceLinked: true })
+    const switched = await serviceA.switchByAgent('s1', identityB.nodeId)
+    expect(switched).toMatchObject({ activeNode: identityB.nodeId, targetCwd: rootB, workspaceLinked: true })
 
-    const forked = await serviceA.forkToNode('s1', 'mac')
+    const forked = await serviceA.forkToNode('s1', identityB.nodeId)
     expect(forked).toEqual({
-      targetNode: 'mac',
+      targetNode: identityB.nodeId,
       targetSessionId: 'child-session',
       cwd: rootB,
       atSeq: 1,
@@ -209,14 +254,11 @@ describe('two-node network flow over real HTTP', () => {
     })
     expect(created[0]!.seed).toHaveLength(3)
 
-    // Retrying the same fork over HTTP returns the same Session and does not create a duplicate.
-    const retried = await serviceA.forkToNode('s1', 'mac')
+    const retried = await serviceA.forkToNode('s1', identityB.nodeId)
     expect(retried).toEqual(forked)
     expect(created).toHaveLength(1)
 
     await serviceB.releaseForkSession('child-session')
     expect(dispose).toHaveBeenCalledOnce()
-    await serviceA.dispose()
-    await serviceB.dispose()
   })
 })

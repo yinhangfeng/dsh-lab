@@ -12,6 +12,7 @@ import {
   selectionPayload,
   selectorLabel,
   statusLabel,
+  transportLabel,
 } from './network-model.ts'
 import { sharedNetworkStore, useNetworkDiagnostics, useNetworkSession, type NetworkStore } from './network-store.ts'
 import { annotateNetworkCallRows } from './network-attribution.ts'
@@ -376,91 +377,94 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                   .replace('{name}', diagnostics.displayName)
                   .replace('{id}', diagnostics.nodeId)}
               </p>
-              <p>{t('networkDiagnosticsAdvertise').replace('{url}', diagnostics.advertiseUrl || '—')}</p>
+              <p className={css.note}>
+                {t('networkDiagnosticsIdentity')
+                  .replace('{role}', diagnostics.role === 'gateway' ? t('networkRoleGateway') : t('networkRoleMember'))
+                  .replace('{network}', diagnostics.networkId || '—')}
+              </p>
               {notesLabel(diagnostics.notes, t) ? <p className={css.note}>{notesLabel(diagnostics.notes, t)}</p> : null}
               <section>
-                <h3>{t('networkDiagnosticsListener')}</h3>
+                <h3>{t('networkDiagnosticsGateway')}</h3>
                 <p>
-                  {t('networkDiagnosticsListenerState')
-                    .replace('{host}', diagnostics.listener.bindHost)
-                    .replace('{port}', String(diagnostics.listener.port))}
+                  {t('networkDiagnosticsGatewayState')
+                    .replace('{host}', diagnostics.gateway.bindHost)
+                    .replace('{port}', String(diagnostics.gateway.port))}
                   {' · '}
-                  {diagnostics.listener.listening
-                    ? t('networkDiagnosticsListenerListening')
-                    : t('networkDiagnosticsListenerStopped')}
+                  {diagnostics.gateway.running
+                    ? t('networkDiagnosticsGatewayRunning')
+                    : t('networkDiagnosticsGatewayStopped')}
                 </p>
-                <p>
-                  {t('networkDiagnosticsListenerAdvertise').replace('{url}', diagnostics.listener.advertiseUrl || '—')}
-                </p>
-                <p className={css.note}>
-                  {t('networkDiagnosticsAdvertiseSource').replace(
-                    '{source}',
-                    t(`networkAdvertiseSource_${diagnostics.listener.advertiseSource}` as Parameters<Translate>[0]),
-                  )}
-                </p>
-                {diagnostics.listener.advertiseCandidates.length > 0 ? (
+                {diagnostics.gateway.url ? (
+                  <p>{t('networkDiagnosticsGatewayUrl').replace('{url}', diagnostics.gateway.url)}</p>
+                ) : null}
+                {diagnostics.gateway.invite ? (
                   <p className={css.note}>
-                    {t('networkDiagnosticsAdvertiseCandidates').replace(
-                      '{candidates}',
-                      diagnostics.listener.advertiseCandidates.join(', '),
-                    )}
+                    {t('networkDiagnosticsGatewayInvite').replace('{invite}', diagnostics.gateway.invite)}
                   </p>
                 ) : null}
-                {diagnostics.listener.lastError ? (
+                {diagnostics.gateway.lastError ? (
                   <p className={css.forkError}>
-                    {t('networkDiagnosticsListenerError').replace('{error}', diagnostics.listener.lastError)}
+                    {t('networkDiagnosticsGatewayError').replace('{error}', diagnostics.gateway.lastError)}
                   </p>
                 ) : null}
-              </section>
-              <section>
-                <h3>{t('networkDiagnosticsRelayClient')}</h3>
-                <p data-dev-kit-network-diagnostics-relay>
-                  {diagnostics.relayClient.connected
-                    ? t('networkRelayStatusConnected')
-                    : diagnostics.relayClient.lastError?.startsWith('hub-incompatible:')
-                      ? t('networkRelayStatusIncompatible')
-                      : diagnostics.relayClient.reconnectAttempt > 0 || diagnostics.relayClient.lastError !== null
-                        ? t('networkRelayStatusReconnecting')
-                        : t('networkRelayStatusDisconnected')}
-                  {diagnostics.relayClient.hubUrl ? ` · ${diagnostics.relayClient.hubUrl}` : ''}
-                </p>
-                {diagnostics.relayClient.lastError ? (
-                  <p className={css.forkError}>
-                    {t('networkDiagnosticsRelayError').replace('{error}', diagnostics.relayClient.lastError)}
-                  </p>
-                ) : null}
-              </section>
-              <section>
-                <h3>{t('networkDiagnosticsRelayMembers')}</h3>
-                {diagnostics.relayMembers.length === 0 ? (
-                  <p className={css.note}>{t('networkDiagnosticsRelayMembersEmpty')}</p>
+                <h4>{t('networkDiagnosticsGatewayMembers')}</h4>
+                {diagnostics.gateway.members.length === 0 ? (
+                  <p className={css.note}>{t('networkDiagnosticsGatewayMembersEmpty')}</p>
                 ) : (
                   <ul className={css.diagnosticsList}>
-                    {diagnostics.relayMembers.map((member) => (
+                    {diagnostics.gateway.members.map((member) => (
                       <li key={member.nodeId}>
                         <strong>{member.displayName || member.nodeId}</strong> ({member.nodeId}) ·{' '}
-                        {Date.now() - member.lastSeen <= 15_000 ? t('networkMemberOnline') : t('networkMemberOffline')}
-                        {member.advertiseUrl ? ` · ${member.advertiseUrl}` : ''}
+                        {t(`networkMemberState_${member.state}` as Parameters<Translate>[0])} ·{' '}
+                        {member.online ? t('networkMemberOnline') : t('networkMemberOffline')}
                       </li>
                     ))}
                   </ul>
                 )}
               </section>
               <section>
-                <h3>Hub</h3>
-                <p>
-                  {diagnostics.hub.url
-                    ? t('networkDiagnosticsHub').replace('{url}', diagnostics.hub.url)
-                    : t('networkDiagnosticsHubDisabled')}
+                <h3>{t('networkDiagnosticsClient')}</h3>
+                <p data-dev-kit-network-diagnostics-client>
+                  {t(`networkClientState_${diagnostics.client.state}` as Parameters<Translate>[0])}
+                  {diagnostics.client.gatewayUrl ? ` · ${diagnostics.client.gatewayUrl}` : ''}
+                  {diagnostics.client.reconnectAttempt > 0
+                    ? ` · ${t('networkDiagnosticsClientReconnect').replace(
+                        '{attempt}',
+                        String(diagnostics.client.reconnectAttempt),
+                      )}`
+                    : ''}
                 </p>
-                {diagnostics.hub.url ? (
-                  <p className={css.note}>
-                    {t('networkDiagnosticsHubOk').replace('{count}', String(diagnostics.hub.discoveredCount))}
+                {diagnostics.client.lastError ? (
+                  <p className={css.forkError}>
+                    {t('networkDiagnosticsClientError').replace('{error}', diagnostics.client.lastError)}
                   </p>
                 ) : null}
-                {diagnostics.hub.lastError ? (
-                  <p className={css.forkError}>
-                    {t('networkDiagnosticsHubError').replace('{error}', diagnostics.hub.lastError)}
+              </section>
+              <section>
+                <h3>{t('networkDiagnosticsTransportTitle')}</h3>
+                <p>
+                  {t('networkDiagnosticsNatType').replace('{nat}', diagnostics.transport.natType)}
+                  {diagnostics.transport.publicEndpoint
+                    ? ` · ${t('networkDiagnosticsPublicEndpoint').replace(
+                        '{endpoint}',
+                        diagnostics.transport.publicEndpoint,
+                      )}`
+                    : ''}
+                </p>
+                {diagnostics.transport.localEndpoints.length > 0 ? (
+                  <p className={css.note}>
+                    {t('networkDiagnosticsLocalEndpoints').replace(
+                      '{endpoints}',
+                      diagnostics.transport.localEndpoints.join(', '),
+                    )}
+                  </p>
+                ) : null}
+                {diagnostics.transport.gatewayUdpPorts.length > 0 ? (
+                  <p className={css.note}>
+                    {t('networkDiagnosticsGatewayUdpPorts').replace(
+                      '{ports}',
+                      diagnostics.transport.gatewayUdpPorts.join(', '),
+                    )}
                   </p>
                 ) : null}
               </section>
@@ -471,19 +475,21 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                 ) : (
                   <ul className={css.diagnosticsList}>
                     {diagnostics.peers.map((peer) => (
-                      <li key={peer.key}>
-                        <strong>{peer.name ?? peer.url}</strong>
-                        {peer.name !== null && peer.name !== peer.url ? ` (${peer.nodeId ?? peer.url})` : ''} ·{' '}
-                        {statusLabel(peer.status, t)} ·{' '}
-                        {t(`networkDiagnosticsTransport_${peer.transport}` as Parameters<Translate>[0])}
+                      <li key={peer.nodeId}>
+                        <strong>{peer.name || peer.nodeId}</strong> ({peer.nodeId}) · {statusLabel(peer.status, t)} ·{' '}
+                        {transportLabel(peer.transport, t)} ·{' '}
+                        {t(`networkTrustState_${peer.trustState}` as Parameters<Translate>[0])}
+                        {peer.rttMs !== null
+                          ? ` · ${t('networkDiagnosticsRtt').replace('{ms}', String(peer.rttMs))}`
+                          : ''}
                         {peer.lastError ? (
                           <span className={css.forkError}>
                             {' '}
                             · {t('networkDiagnosticsPeerError').replace('{error}', peer.lastError)}
                           </span>
-                        ) : (
+                        ) : peer.status === 'online' ? (
                           <span className={css.note}> · {t('networkDiagnosticsPeerOk')}</span>
-                        )}
+                        ) : null}
                         {peer.lastAttemptAt === null ? (
                           <span className={css.note}> · {t('networkDiagnosticsPeerNever')}</span>
                         ) : null}
@@ -496,7 +502,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                               .replace('{plugin}', peer.pluginVersion ?? 'unknown')}
                           </span>
                         ) : null}
-                        {Array.isArray(peer.capabilities) && peer.capabilities.length > 0 ? (
+                        {peer.capabilities.length > 0 ? (
                           <span className={css.note}>
                             {' '}
                             ·{' '}
@@ -504,6 +510,12 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                               '{capabilities}',
                               peer.capabilities.join(', '),
                             )}
+                          </span>
+                        ) : null}
+                        {peer.publicKeyFingerprint ? (
+                          <span className={css.note}>
+                            {' '}
+                            · {t('networkDiagnosticsFingerprint').replace('{fingerprint}', peer.publicKeyFingerprint)}
                           </span>
                         ) : null}
                         {peer.compatible === false ? (

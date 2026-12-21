@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { timingSafeEqual } from 'node:crypto'
 import type { RequestAdmission } from '../admission.js'
 import type { NetworkService } from './service.js'
 import { NetworkError } from './service.js'
@@ -10,10 +9,11 @@ import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_TRUST_ROUTE,
   WORKSPACE_SHARES_SCHEMA_VERSION,
   NETWORK_STATE_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
-  type NetworkRpcResponse,
   type NetworkStateResponse,
   type WorkspaceSharesResponse,
 } from './types.js'
@@ -21,7 +21,7 @@ import {
 const BODY_BYTES = 64 * 1024
 const RPC_BODY_BYTES = 32 * 1024 * 1024
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
-const TARGET_ID = /^[^\u0000-\u001f\u007f]{1,512}$/
+const NODE_ID = /^[0-9a-f]{16}$/
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -35,15 +35,6 @@ function headers(response: ServerResponse): void {
 
 function ownerAdmitted(connection: RequestAdmission, request: IncomingMessage): boolean {
   return !('rejection' in connection.admit(request))
-}
-
-export function tokenMatches(header: string | string[] | undefined, expected: string): boolean {
-  if (expected === '') return false
-  const value = Array.isArray(header) ? header[0] : header
-  if (typeof value !== 'string' || !value.startsWith('Bearer ')) return false
-  const supplied = Buffer.from(value.slice('Bearer '.length))
-  const actual = Buffer.from(expected)
-  return supplied.length === actual.length && timingSafeEqual(supplied, actual)
 }
 
 async function readJson(
@@ -88,7 +79,7 @@ function sessionIdOf(value: unknown): string {
 }
 
 function nodeIdOf(value: unknown): string {
-  if (typeof value !== 'string' || !TARGET_ID.test(value)) throw new NetworkError('invalid-request')
+  if (typeof value !== 'string' || !NODE_ID.test(value)) throw new NetworkError('invalid-request')
   return value
 }
 
@@ -169,54 +160,11 @@ export function networkDiagnosticsRoute(connection: RequestAdmission, service: N
   }
 }
 
-/** Peer health probe; served only on the dedicated PeerListener with the shared token. */
-export function networkHealthHandler(service: NetworkService) {
+/** Owner-only gateway member administration (approve/pause/revoke/remove). */
+export function networkGatewayMembersRoute(connection: RequestAdmission, service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     headers(response)
-    const token = service.config.token
-    if (!tokenMatches(request.headers.authorization, token)) {
-      response.writeHead(401)
-      response.end()
-      return
-    }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      response.writeHead(405, { Allow: 'GET, HEAD' })
-      response.end()
-      return
-    }
-    const body = service.health()
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(body))
-  }
-}
-
-/** Hub directory endpoint: returns this node and the peers it knows for optional LAN discovery. */
-export function networkDirectoryHandler(service: NetworkService) {
-  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    headers(response)
-    const token = service.config.token
-    if (!tokenMatches(request.headers.authorization, token)) {
-      response.writeHead(401)
-      response.end()
-      return
-    }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      response.writeHead(405, { Allow: 'GET, HEAD' })
-      response.end()
-      return
-    }
-    const body = service.directory()
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(body))
-  }
-}
-
-/** Peer RPC endpoint. The first slice answers ping and the tool catalog; execution lands next. */
-export function networkRpcHandler(service: NetworkService) {
-  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    headers(response)
-    const token = service.config.token
-    if (!tokenMatches(request.headers.authorization, token)) {
+    if (!ownerAdmitted(connection, request)) {
       response.writeHead(401)
       response.end()
       return
@@ -227,29 +175,47 @@ export function networkRpcHandler(service: NetworkService) {
       return
     }
     try {
-      const body = await readJson(request, new AbortController().signal, RPC_BODY_BYTES)
-      const method = body.method
-      let payload: NetworkRpcResponse
-      if (method === 'ping') {
-        payload = { ok: true, result: service.health() }
-      } else if (method === 'tools.catalog') {
-        payload = { ok: true, result: service.toolCatalog() }
-      } else if (method === 'tools.execute') {
-        const toolName = body.toolName
-        if (typeof toolName !== 'string' || toolName === '') throw new NetworkError('invalid-request')
-        json(response, 501, { ok: false, error: 'not-implemented' })
-        return
-      } else if (method === 'fork.import') {
-        payload = { ok: true, result: await service.importFork(body.payload) }
-      } else {
+      const body = await readJson(request, new AbortController().signal)
+      const keys = Object.keys(body)
+      if (keys.some((key) => !['action', 'nodeId'].includes(key))) throw new NetworkError('invalid-request')
+      const action = body.action
+      if (action !== 'approve' && action !== 'pause' && action !== 'revoke' && action !== 'remove') {
         throw new NetworkError('invalid-request')
       }
-      json(response, 200, payload)
+      const nodeId = nodeIdOf(body.nodeId)
+      const members = await service.gatewayAction(action, nodeId)
+      json(response, 200, { members })
     } catch (error) {
-      json(response, failureStatus(error), {
-        ok: false,
-        error: error instanceof NetworkError ? error.code : 'unavailable',
-      })
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+/** Owner-only TOFU trust changes: re-pin the observed peer key, disable or re-enable a peer. */
+export function networkTrustRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' })
+      response.end()
+      return
+    }
+    try {
+      const body = await readJson(request, new AbortController().signal)
+      const keys = Object.keys(body)
+      if (keys.some((key) => !['action', 'nodeId'].includes(key))) throw new NetworkError('invalid-request')
+      const action = body.action
+      if (action !== 'repin' && action !== 'disable' && action !== 'enable') throw new NetworkError('invalid-request')
+      const nodeId = nodeIdOf(body.nodeId)
+      await service.trustPeer(action, nodeId)
+      json(response, 200, { ok: true })
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
     }
   }
 }
@@ -360,8 +326,8 @@ export function networkEventsRoute(connection: RequestAdmission, service: Networ
 }
 
 /**
- * Owner-facing routes mounted on the DSH Web service. Peer routes (/health, /directory,
- * /rpc, /exec, /relay/*) live exclusively on the dedicated PeerListener.
+ * Owner-facing routes mounted on the DSH Web service. Peer traffic uses the encrypted
+ * gateway WebSocket and UDP paths; no plaintext peer HTTP listener remains.
  */
 export const networkRoutes = [
   NETWORK_STATE_ROUTE,
@@ -369,6 +335,8 @@ export const networkRoutes = [
   NETWORK_FORK_ROUTE,
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
+  NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_TRUST_ROUTE,
 ] as const
 
 function workspaceSharesResponse(

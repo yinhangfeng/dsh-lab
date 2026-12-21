@@ -2,27 +2,31 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-storage'
 import { admissionFor } from '../admission.js'
+import { PeerEngine } from './engine.js'
+import { GatewayServer } from './gateway.js'
 import { NetworkError, NetworkService } from './service.js'
-import { NetworkStore } from './store.js'
+import { NETWORK_STORE_SCHEMA_VERSION, NetworkStore } from './store.js'
 import { NetworkExecBridge, type NativeExecBridgeDeps } from './native-exec.js'
 import { WorkspaceShareStore } from './workspace-shares.js'
-import { PeerListener } from './listener.js'
-import { RelayHub } from './relay-hub.js'
-import { RelayClient } from './relay-client.js'
 import {
   networkDiagnosticsRoute,
   networkEventsRoute,
   networkForkRoute,
+  networkGatewayMembersRoute,
   networkStateRoute,
+  networkTrustRoute,
   networkWorkspacesRoute,
 } from './routes.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_GATEWAY_MEMBERS_ROUTE,
   NETWORK_STATE_ROUTE,
+  NETWORK_TRUST_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
   type NetworkConfig,
+  type NetworkNote,
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
 
@@ -38,11 +42,30 @@ export interface NetworkIntegrationOptions {
   nativeExec?: NativeExecBridgeDeps
 }
 
+function configReady(config: NetworkConfig, notes: readonly NetworkNote[]): boolean {
+  if (!config.enabled) return false
+  if (
+    notes.some(
+      (note) =>
+        note === 'network-id-invalid' ||
+        note === 'join-key-invalid' ||
+        note === 'gateway-invalid' ||
+        note === 'bind-host-invalid' ||
+        note === 'port-invalid' ||
+        note === 'network-incomplete',
+    )
+  ) {
+    return false
+  }
+  if (config.networkId === '' || config.joinKey === '') return false
+  if (config.role === 'gateway') return true
+  return config.gatewayUrl !== ''
+}
+
 /**
- * Mount the LAN node network: Session node selection, attribution and peer probes.
- * Node-network routes/tool/timer open only while enabled. The workspace-sharing settings
- * route is always owner-available, but its KV store opens lazily on first use.
- * Tool-call execution proxy and cross-node fork build on this layer.
+ * Mount the encrypted Dev Kit node network: node identity, embedded gateway, UDP direct paths
+ * and multiplexed peer sessions. Owner routes/tools open only while enabled; the workspace
+ * sharing settings route is always available.
  */
 export async function integrateNetwork(ctx: Context, options: NetworkIntegrationOptions): Promise<() => Promise<void>> {
   const connection = admissionFor(ctx)
@@ -61,9 +84,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
 
   interface ActiveNetworkRuntime {
     key: string
-    listener: PeerListener
-    relayHub: RelayHub
-    relayClient: RelayClient
+    engine: PeerEngine
     execBridge: NetworkExecBridge
     retryTimer: NodeJS.Timeout | undefined
     started: boolean
@@ -207,6 +228,18 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
           auth: 'anonymous',
           handler: networkForkRoute(connection, active),
         }),
+        ctx.webServer.register({
+          kind: 'exact',
+          path: NETWORK_GATEWAY_MEMBERS_ROUTE,
+          auth: 'anonymous',
+          handler: networkGatewayMembersRoute(connection, active),
+        }),
+        ctx.webServer.register({
+          kind: 'exact',
+          path: NETWORK_TRUST_ROUTE,
+          auth: 'anonymous',
+          handler: networkTrustRoute(connection, active),
+        }),
         ctx.tools.register(
           defineTool({
             name: NETWORK_STATE_TOOL,
@@ -287,7 +320,6 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         ),
       )
       const stopAttribution = ctx.on('tools/pre-execute', (exec, next) => {
-        // Record attribution before dispatch without delaying the tool pipeline.
         void active.attribute(exec).catch((error) => {
           warn(`tool attribution could not be recorded: ${error instanceof Error ? error.message : String(error)}`)
         })
@@ -335,8 +367,8 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
       if (!backend.kv) return
       const unit = await backend.kv.open({
         name: 'dev_kit_network',
-        version: 1,
-        tables: ['sessions', 'calls', 'forks'],
+        version: NETWORK_STORE_SCHEMA_VERSION,
+        tables: ['sessions', 'calls', 'forks', 'identity', 'gateway', 'trust'],
         hasGlobal: false,
         layout: 'per-record',
       })
@@ -354,10 +386,19 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         await nextStore.close()
         return
       }
+      let identity
+      try {
+        identity = await nextStore.ensureIdentity()
+      } catch (error) {
+        await nextStore.close()
+        throw error
+      }
       store = nextStore
       service = new NetworkService(ctx, {
         readConfig: options.readConfig,
         store: nextStore,
+        identity,
+        pluginVersion: NETWORK_PLUGIN_VERSION,
         workspaceShares,
         log: warn,
       })
@@ -379,124 +420,116 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
     if (current === undefined) return
     clearRuntimeRetry(current)
     const active = service
-    active?.setRelayClient(undefined)
-    active?.setRelayHub(undefined)
-    active?.setListenerDiagnosticsProvider(undefined)
     active?.setExecDiagnosticsProvider(undefined)
-    current.listener.setExecHandler(undefined)
-    current.relayClient.stop()
+    if (active !== undefined && active.currentEngine === current.engine) active.setEngine(undefined)
     await current.execBridge.close().catch(() => undefined)
-    await current.relayHub.closeAll(1008, 'listener-restart').catch(() => undefined)
-    await current.listener.close().catch(() => undefined)
+    await current.engine.stop().catch(() => undefined)
   }
 
-  const startRuntimeSocket = async (active: NetworkService, entry: ActiveNetworkRuntime): Promise<void> => {
+  const scheduleRuntimeRetry = (active: NetworkService, entry: ActiveNetworkRuntime): void => {
+    if (entry.retryTimer !== undefined || runtime !== entry || disposed) return
+    entry.retryTimer = setTimeout(() => {
+      entry.retryTimer = undefined
+      if (runtime !== entry || disposed) return
+      void enqueue(async () => {
+        if (runtime !== entry || disposed || service === undefined) return
+        await startRuntime(service, entry)
+      })
+    }, runtimeRetryMs)
+    entry.retryTimer.unref?.()
+  }
+
+  const startRuntime = async (active: NetworkService, entry: ActiveNetworkRuntime): Promise<void> => {
     if (entry.started) return
     if (disposed || runtime !== entry) return
-    const config = active.config
-    if (!config.enabled || config.token === '') return
-    entry.listener.setExecHandler((request, socket, head) => entry.execBridge.handleUpgrade(request, socket, head))
     try {
-      await entry.listener.start()
+      await entry.engine.start()
     } catch (error) {
-      warn(
-        `peer listener could not listen on ${config.bindHost}:${config.port}: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      if (entry.retryTimer === undefined && runtime === entry && !disposed) {
-        entry.retryTimer = setTimeout(() => {
-          entry.retryTimer = undefined
-          if (runtime !== entry || disposed) return
-          void enqueue(async () => {
-            if (runtime !== entry || disposed || service === undefined) return
-            await startRuntimeSocket(service, entry)
-            if (entry.started) {
-              await service.refreshHealth().catch(() => undefined)
-              entry.relayClient.update()
-            }
-          })
-        }, runtimeRetryMs)
-        entry.retryTimer.unref?.()
-      }
+      warn(`network runtime could not start: ${error instanceof Error ? error.message : String(error)}`)
+      scheduleRuntimeRetry(active, entry)
       return
     }
     if (runtime !== entry || disposed) {
-      await entry.listener.close().catch(() => undefined)
+      await entry.engine.stop().catch(() => undefined)
       return
     }
     clearRuntimeRetry(entry)
     entry.started = true
-    entry.relayClient.start()
+    await active.refreshAdvertise().catch(() => undefined)
     await entry.execBridge.sync().catch(() => undefined)
   }
 
   const ensureRuntime = async (active: NetworkService): Promise<void> => {
     const config = active.config
-    if (disposed || !config.enabled || config.token === '') {
+    const notes = active.configNotes
+    if (disposed || !configReady(config, notes)) {
       await closeRuntime()
+      await active.refreshHealth().catch(() => undefined)
       return
     }
     const key = JSON.stringify({
-      nodeId: config.nodeId,
-      token: config.token,
-      bindHost: config.bindHost,
-      port: config.port,
-      hubUrl: config.hubUrl,
+      nodeId: active.localNodeId,
+      enabled: config.enabled,
+      displayName: config.displayName,
+      role: config.role,
+      gatewayUrl: config.gatewayUrl,
+      networkId: config.networkId,
+      joinKey: config.joinKey,
+      gatewayBindHost: config.gatewayBindHost,
+      gatewayPort: config.gatewayPort,
+      pendingApproval: config.pendingApproval,
     })
     if (runtime !== undefined && runtime.key !== key) await closeRuntime()
     if (runtime === undefined) {
       await active.refreshAdvertise().catch(() => undefined)
-      const relayHub = new RelayHub({
+      const gateway =
+        config.role === 'gateway'
+          ? new GatewayServer({
+              networkId: config.networkId,
+              joinKey: config.joinKey,
+              bindHost: config.gatewayBindHost,
+              port: config.gatewayPort,
+              pendingApproval: config.pendingApproval,
+              identity: active.localIdentity,
+              store: store!,
+              log: (message) => warn(message),
+              onMembersChanged: () => {
+                active.notifyPeersChanged()
+              },
+            })
+          : undefined
+      let execBridge: NetworkExecBridge | undefined
+      const engine = new PeerEngine({
+        config,
+        identity: active.localIdentity,
+        store: store!,
         pluginVersion: NETWORK_PLUGIN_VERSION,
-        selfNodeId: () => active.localNodeId,
-        selfDisplayName: () => active.config.displayName,
-        log: (message) => warn(message),
-        onChange: () => {
-          void active.refreshHealth().catch(() => undefined)
+        ...(gateway === undefined ? {} : { gateway }),
+        getWorkspaces: () => active.sharedWorkspaces(),
+        onRpcStream: (peerNodeId, stream) => active.handleRpcStream(peerNodeId, stream),
+        onExecStream: (peerNodeId, stream) => execBridge?.handleExecStream(peerNodeId, stream) ?? false,
+        onPeersChanged: () => {
+          active.notifyPeersChanged()
         },
-      })
-      const relayClient = new RelayClient({
-        pluginVersion: NETWORK_PLUGIN_VERSION,
-        enabled: () => active.config.enabled,
-        hubUrl: () => active.config.hubUrl,
-        token: () => active.config.token,
-        nodeId: () => active.localNodeId,
-        displayName: () => active.config.displayName,
-        advertiseUrl: () => active.effectiveAdvertiseUrl(),
-        port: () => active.config.port,
-        bindHost: () => active.config.bindHost,
-        workspaces: () => active.sharedWorkspaces(),
         log: (message) => warn(message),
       })
-      const listener = new PeerListener(active, relayHub, {
-        port: config.port,
-        bindHost: config.bindHost,
-        log: (message) => warn(message),
-        advertise: () => active.advertiseInfo(),
-      })
-      const execBridge = new NetworkExecBridge(ctx, active, options.nativeExec)
+      active.setEngine(engine)
+      execBridge = new NetworkExecBridge(ctx, active, options.nativeExec)
+      active.setExecDiagnosticsProvider(() => execBridge.diagnostics())
       const entry: ActiveNetworkRuntime = {
         key,
-        listener,
-        relayHub,
-        relayClient,
+        engine,
         execBridge,
         retryTimer: undefined,
         started: false,
       }
       runtime = entry
-      active.setRelayHub(relayHub)
-      active.setRelayClient(relayClient)
-      active.setListenerDiagnosticsProvider(() => listener.diagnostics())
-      active.setExecDiagnosticsProvider(() => execBridge.diagnostics())
-      await startRuntimeSocket(active, entry)
-      void active.refreshHealth().catch(() => undefined)
+      await startRuntime(active, entry)
       return
     }
-    // Same transport binding: hot-apply softer changes (advertise, display name, peers, shares).
     await active.refreshAdvertise().catch(() => undefined)
-    runtime.relayClient.update()
     await runtime.execBridge.sync().catch(() => undefined)
-    if (runtime.started) void active.refreshHealth().catch(() => undefined)
+    if (!runtime.started) await startRuntime(active, runtime)
   }
 
   const stop = async (): Promise<void> => {

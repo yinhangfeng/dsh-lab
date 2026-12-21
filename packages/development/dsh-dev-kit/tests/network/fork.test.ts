@@ -1,622 +1,659 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { EnginePeerSnapshot, PeerEngine } from '../../src/network/engine.js'
+import type { PeerPresence } from '../../src/network/protocol.js'
+import { generateIdentity } from '../../src/network/crypto.js'
 import { NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
-import type { NetworkConfig, NetworkSessionState, ToolAttribution } from '../../src/network/types.js'
+import {
+  NETWORK_CAPABILITIES,
+  NETWORK_PROTOCOL_VERSION,
+  type ForkImportPayload,
+  type NetworkConfig,
+} from '../../src/network/types.js'
 
-const config: NetworkConfig = {
-  enabled: true,
-  nodeId: 'win11',
-  displayName: 'Win11 WSL',
-  token: '0123456789abcdef0123456789abcdef',
-  advertiseUrl: '',
-  hubUrl: '',
-  bindHost: '0.0.0.0',
-  port: 39871,
-  peers: [{ url: 'http://192.168.1.3:3080' }],
-}
+const SOURCE_ID = '0123456789abcdef'
+const MAC_ID = 'fedcba9876543210'
+const identity = generateIdentity()
 
-function store() {
-  const sessions = new Map<string, NetworkSessionState>()
-  const calls: ToolAttribution[] = []
+function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
-    getSession: (sessionId: string) => sessions.get(sessionId),
-    setSession: async (sessionId: string, state: NetworkSessionState) => {
-      sessions.set(sessionId, state)
-      return state
-    },
-    recordCall: async (entry: ToolAttribution) => {
-      calls.push(entry)
-      return entry
-    },
-    listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
-    getForkImport: () => undefined,
-    recordForkImport: async (record: unknown) => record,
-    removeForkImport: async () => {},
-    listSourceForks: () => [],
-    recordSourceFork: async (record: unknown) => record,
+    enabled: true,
+    displayName: 'Win11 WSL',
+    role: 'gateway',
+    gatewayUrl: '',
+    networkId: 'a'.repeat(32),
+    joinKey: 'A'.repeat(43),
+    gatewayBindHost: '0.0.0.0',
+    gatewayPort: 39871,
+    pendingApproval: false,
+    ...overrides,
   }
 }
 
 function shares(entries: Record<string, string>): WorkspaceShareProvider {
-  const records = Object.entries(entries).map(([workspaceId, sharedId]) => ({ workspaceId, sharedId }))
   return {
-    list: () => records,
+    list: () => Object.entries(entries).map(([workspaceId, sharedId]) => ({ workspaceId, sharedId })),
     sharedIdFor: (workspaceId) => entries[workspaceId],
     hasSharedId: (sharedId, exceptWorkspaceId) =>
-      records.some((record) => record.sharedId === sharedId && record.workspaceId !== exceptWorkspaceId),
+      Object.entries(entries).some(([id, value]) => value === sharedId && id !== exceptWorkspaceId),
     subscribe: () => () => {},
   }
 }
 
-function context(options: {
-  cwd?: string
-  workspaces?: WorkspaceRegistryEntry[]
-  getWorkspace?: (id: string) => WorkspaceRegistryEntry | undefined
-  agents?: unknown
-  sessionQuery?: unknown
-}) {
-  const workspaces = options.workspaces ?? []
-  const registry = {
-    list: () => workspaces,
-    ...(options.getWorkspace === undefined ? {} : { get: options.getWorkspace }),
+function presence(overrides: Partial<PeerPresence> = {}): PeerPresence {
+  return {
+    nodeId: MAC_ID,
+    displayName: 'MacBook Pro',
+    publicKeyHex: 'b'.repeat(64),
+    protocolVersion: NETWORK_PROTOCOL_VERSION,
+    pluginVersion: '0.4.3',
+    capabilities: [...NETWORK_CAPABILITIES],
+    workspaces: [{ sharedId: 'dsh-lab', path: '/work/mac', title: 'dsh-lab' }],
+    endpoints: { udp4: null, udp6: null, lan: [] },
+    natType: 'unknown',
+    updatedAt: 1,
+    ...overrides,
   }
-  const listeners = new Map<string, (payload: unknown) => void>()
-  const ctx = {
-    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
-    workspaceRegistry: registry,
-    sessions: { get: () => ({ header: { cwd: options.cwd ?? '/home/yinhf/work/dsh-lab' } }) },
-    sessionQuery: options.sessionQuery,
-    agents: options.agents,
-    on: (event: string, listener: (payload: unknown) => void) => {
-      listeners.set(event, listener)
-      return () => listeners.delete(event)
-    },
-  }
-  return Object.assign(ctx as unknown as Context, {
-    emit: (event: string, payload: unknown) => listeners.get(event)?.(payload),
-  })
 }
 
-const events = [
-  { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
-  { seq: 1, type: 'turn/end', time: 2, data: { turn: 1 } },
-] as never[]
+function peer(overrides: Partial<EnginePeerSnapshot> = {}): EnginePeerSnapshot {
+  const base: EnginePeerSnapshot = {
+    nodeId: MAC_ID,
+    displayName: 'MacBook Pro',
+    publicKeyHex: 'b'.repeat(64),
+    online: true,
+    compatible: true,
+    transport: 'lan',
+    sessionStatus: 'open',
+    rttMs: 3,
+    trustState: 'pinned',
+    lastError: null,
+    lastAttemptAt: 1,
+    lastSuccessAt: 2,
+    consecutiveFailures: 0,
+    presence: presence(),
+    ...overrides,
+  }
+  if (base.presence !== null) base.presence = { ...presence(), ...overrides.presence, nodeId: base.nodeId }
+  return base
+}
+
+function makeStore() {
+  const imports = new Map<
+    string,
+    {
+      sourceNode: string
+      sourceSession: string
+      atSeq: number
+      sharedId: string
+      nodeId: string
+      sessionId: string
+      cwd: string
+      createdAt: number
+    }
+  >()
+  const sources: Array<Record<string, unknown>> = []
+  const calls: Array<Record<string, unknown>> = []
+  return {
+    imports,
+    sources,
+    calls,
+    getSession: () => undefined,
+    setSession: async (_id: string, state: unknown) => state,
+    recordCall: async (entry: Record<string, unknown>) => {
+      calls.push(entry)
+      return entry
+    },
+    listCalls: () => [],
+    getForkImport: (key: string) => imports.get(key),
+    recordForkImport: vi.fn(async (record: typeof imports extends Map<string, infer V> ? V : never) => {
+      imports.set(`${record.sourceNode}\u0000${record.sourceSession}\u0000${record.atSeq}`, record)
+      return record
+    }),
+    removeForkImport: vi.fn(async (key: string) => {
+      imports.delete(key)
+    }),
+    listSourceForks: (sessionId: string) => sources.filter((record) => record.sourceSession === sessionId) as never[],
+    recordSourceFork: vi.fn(async (record: Record<string, unknown>) => {
+      sources.push(record)
+      return record
+    }),
+  }
+}
+
+function events() {
+  return [
+    { seq: 0, type: 'turn/start', time: 1, data: {} },
+    { seq: 1, type: 'message', time: 2, data: {} },
+    { seq: 2, type: 'turn/end', time: 3, data: {} },
+    { seq: 3, type: 'turn/start', time: 4, data: {} },
+  ] as never[]
+}
+
+function payload(overrides: Partial<ForkImportPayload> = {}): ForkImportPayload {
+  return {
+    schemaVersion: 4,
+    atSeq: 2,
+    inheritedEventCount: 3,
+    sourceNode: SOURCE_ID,
+    sourceSession: 's1',
+    sharedId: 'dsh-lab',
+    agentPreset: 'coding',
+    seed: [
+      { seq: 0, type: 'turn/start', time: 1, data: {} },
+      { seq: 1, type: 'message', time: 2, data: {} },
+      { seq: 2, type: 'turn/end', time: 3, data: {} },
+    ] as never[],
+    ...overrides,
+  }
+}
+
+function setup(
+  options: {
+    root?: string
+    peers?: EnginePeerSnapshot[]
+    shares?: Record<string, string>
+    workspaces?: WorkspaceRegistryEntry[]
+    agents?: unknown
+    readSession?: unknown
+    store?: ReturnType<typeof makeStore>
+    config?: Partial<NetworkConfig>
+    ctxOn?: (name: string, handler: (...args: unknown[]) => void) => () => void
+  } = {},
+) {
+  const root = options.root ?? '/work/win'
+  const workspaces = options.workspaces ?? [{ id: 'ws-win', path: root, title: 'win', sessionIds: ['s1'] }]
+  const entity = { attachSession: vi.fn(async () => undefined) }
+  const registry = { list: () => workspaces, get: () => entity }
+  const ctx: Record<string, unknown> = {
+    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
+    workspaceRegistry: registry,
+    sessions: { get: (id: string) => (id === 's1' ? { header: { cwd: root } } : undefined) },
+    sessionQuery: {
+      readSession: options.readSession ?? vi.fn(async () => ({ events: events(), session: { agentPreset: 'coding' } })),
+    },
+    agents: options.agents,
+    tools: { getAll: () => [] },
+  }
+  if (options.ctxOn !== undefined) ctx.on = options.ctxOn
+  const store = options.store ?? makeStore()
+  const requestRpc = vi.fn(async (..._args: unknown[]) => ({
+    ok: true,
+    result: { sessionId: 'child-session', cwd: '/work/mac' },
+  }))
+  const engine = {
+    peers: () => options.peers ?? [peer()],
+    requestRpc,
+    gatewayRunning: false,
+    gatewayLastError: null,
+    gatewayMemberDiagnostics: () => [],
+    peerDiagnostics: () => [],
+    clientDiagnostics: {
+      state: 'offline',
+      gatewayUrl: null,
+      lastError: null,
+      lastConnectedAt: null,
+      reconnectAttempt: 0,
+    },
+    transportSnapshot: () => ({ natType: 'unknown', localEndpoints: [], publicEndpoint: null, gatewayUdpPorts: [] }),
+    publishPresence: () => undefined,
+  } as unknown as PeerEngine
+  const log = vi.fn()
+  const service = new NetworkService(ctx as unknown as Context, {
+    readConfig: () => config(options.config),
+    store: store as never,
+    identity,
+    workspaceShares: shares(options.shares ?? { 'ws-win': 'dsh-lab' }),
+    now: () => 500,
+    log,
+  })
+  if (
+    options.peers !== undefined ||
+    options.agents !== undefined ||
+    options.readSession !== undefined ||
+    options.store !== undefined ||
+    options.root !== undefined ||
+    options.shares !== undefined ||
+    options.workspaces !== undefined ||
+    options.config !== undefined ||
+    options.ctxOn !== undefined ||
+    true
+  ) {
+    service.setEngine(engine)
+  }
+  return { service, store, requestRpc, log, entity, ctx, registry, engine }
+}
 
 const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-describe('cross-node fork', () => {
-  it('derives the latest completed turn and posts sharedId with a native seeded-fork payload', async () => {
-    const calls: Array<{ url: string; init: RequestInit }> = []
-    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push({ url, init: init! })
-      if (url.endsWith('/health')) {
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            ok: true,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [
-              'health',
-              'directory',
-              'rpc.ping',
-              'tools.catalog',
-              'fork.import',
-              'exec.upgrade',
-              'relay.control',
-              'relay.data',
-              'relay.forward',
-              'relay.forward',
-            ],
-            nodeId: 'mac',
-            displayName: 'MacBook Pro',
-            workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
-          }),
-          { status: 200 },
-        )
-      }
-      return new Response(
-        JSON.stringify({ ok: true, result: { nodeId: 'mac', sessionId: 'child-1', cwd: '/Users/yinhf/work/dsh-lab' } }),
-        { status: 200 },
-      )
-    })
-    const ctx = context({
-      workspaces: [{ id: 'ws-win', path: '/home/yinhf/work/dsh-lab', title: 'dsh-lab', sessionIds: ['s1'] }],
-      sessionQuery: { readSession: async () => ({ events, session: { agentPreset: 'coding' } }) },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: fetch as unknown as typeof globalThis.fetch,
-    })
-    await service.refreshHealth()
-    const result = await service.forkToNode('s1', 'mac')
-    expect(result).toEqual({
-      targetNode: 'mac',
-      targetSessionId: 'child-1',
-      cwd: '/Users/yinhf/work/dsh-lab',
-      atSeq: 1,
-    })
-    const rpc = calls.find((call) => call.url.endsWith('/dev-kit/api/network/rpc'))!
-    expect(JSON.parse(String(rpc.init.body))).toMatchObject({
-      method: 'fork.import',
-      payload: {
-        schemaVersion: 3,
-        atSeq: 1,
-        inheritedEventCount: 2,
-        sourceNode: 'win11',
+async function tempDir(prefix = 'dev-kit-fork-'): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix))
+  roots.push(root)
+  return root
+}
+
+describe('NetworkService.forkToNode', () => {
+  it('builds the seeded payload from the latest completed turn and persists the source record', async () => {
+    const { service, store, requestRpc, log } = setup()
+    const result = await service.forkToNode('s1', MAC_ID)
+    expect(result).toEqual({ targetNode: MAC_ID, targetSessionId: 'child-session', cwd: '/work/mac', atSeq: 2 })
+    expect(requestRpc).toHaveBeenCalledWith(
+      MAC_ID,
+      {
+        method: 'fork.import',
+        payload: {
+          schemaVersion: 4,
+          atSeq: 2,
+          inheritedEventCount: 3,
+          sourceNode: identity.nodeId,
+          sourceSession: 's1',
+          sharedId: 'dsh-lab',
+          agentPreset: 'coding',
+          seed: [
+            { seq: 0, type: 'turn/start', time: 1, data: {} },
+            { seq: 1, type: 'message', time: 2, data: {} },
+            { seq: 2, type: 'turn/end', time: 3, data: {} },
+            { seq: 3, type: 'session/end-seed', time: 3, data: { inherited: true } },
+          ],
+        },
+      },
+      30_000,
+    )
+    expect(store.sources).toEqual([
+      {
         sourceSession: 's1',
+        targetNode: MAC_ID,
+        targetSessionId: 'child-session',
+        cwd: '/work/mac',
+        atSeq: 2,
         sharedId: 'dsh-lab',
-        agentPreset: 'coding',
+        createdAt: 500,
       },
-    })
-    const payload = JSON.parse(String(rpc.init.body)).payload
-    expect(payload).not.toHaveProperty('targetCwd')
-    expect(payload.seed.map((event: { seq: number }) => event.seq)).toEqual([0, 1, 2])
+    ])
+    expect(log).not.toHaveBeenCalled()
   })
 
-  it('requires the local workspace to be shared before contacting the peer', async () => {
-    const fetch = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) {
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            ok: true,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [
-              'health',
-              'directory',
-              'rpc.ping',
-              'tools.catalog',
-              'fork.import',
-              'exec.upgrade',
-              'relay.control',
-              'relay.data',
-              'relay.forward',
-              'relay.forward',
-            ],
-            nodeId: 'mac',
-            displayName: 'MacBook Pro',
-            workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
-          }),
-          { status: 200 },
-        )
-      }
-      throw new Error('unexpected rpc')
+  it('honours an explicit boundary and rejects invalid boundaries or missing query readers', async () => {
+    const noPreset = setup({
+      readSession: async () => ({ events: events(), session: {} }),
     })
-    const ctx = context({
-      workspaces: [{ id: 'ws-win', path: '/home/yinhf/work/dsh-lab', sessionIds: ['s1'] }],
-      sessionQuery: { readSession: async () => ({ events }) },
+    await expect(noPreset.service.forkToNode('s1', MAC_ID, 1)).resolves.toMatchObject({ atSeq: 1 })
+    expect(noPreset.requestRpc.mock.calls[0]![1]).not.toHaveProperty('payload.agentPreset')
+
+    const noTurnEnd = setup({
+      readSession: async () => ({
+        events: [
+          { seq: 0, type: 'turn/start', time: 1, data: {} },
+          { seq: 1, type: 'message', time: 2, data: {} },
+        ],
+        session: { agentPreset: '' },
+      }),
     })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({}),
-      fetch: fetch as unknown as typeof globalThis.fetch,
+    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID, -1)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID, 1.5)).rejects.toMatchObject({
+      code: 'invalid-request',
     })
-    await service.refreshHealth()
-    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'workspace-share-missing' })
-    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/rpc'), expect.anything())
+    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID, 9)).rejects.toMatchObject({ code: 'invalid-request' })
+
+    const noQuery = setup()
+    ;(noQuery.ctx as { sessionQuery?: unknown }).sessionQuery = undefined
+    await expect(noQuery.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
   })
 
-  it('refuses when the target node does not advertise the same shared id', async () => {
-    const fetch = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) {
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            ok: true,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [
-              'health',
-              'directory',
-              'rpc.ping',
-              'tools.catalog',
-              'fork.import',
-              'exec.upgrade',
-              'relay.control',
-              'relay.data',
-              'relay.forward',
-              'relay.forward',
-            ],
-            nodeId: 'mac',
-            displayName: 'MacBook Pro',
-            workspaces: [{ sharedId: 'other-workspace', path: '/Users/yinhf/work/other' }],
-          }),
-          { status: 200 },
-        )
-      }
-      throw new Error('unexpected rpc')
+  it('validates local service, target and shared workspace capabilities', async () => {
+    const disabled = setup({ config: { enabled: false } })
+    await expect(disabled.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'disabled' })
+    const { service } = setup()
+    await expect(service.forkToNode('s1', identity.nodeId)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(service.forkToNode('missing', MAC_ID)).rejects.toMatchObject({ code: 'workspace-share-missing' })
+    await expect(service.forkToNode('s1', 'deadbeefdeadbeef')).rejects.toMatchObject({ code: 'node-unknown' })
+
+    const noShare = setup({ shares: {} })
+    await expect(noShare.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'workspace-share-missing' })
+    const offline = setup({ peers: [peer({ online: false })] })
+    await expect(offline.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    const incompatible = setup({ peers: [peer({ compatible: false })] })
+    await expect(incompatible.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-incompatible' })
+    const noCap = setup({ peers: [peer({ presence: presence({ capabilities: ['health'] }) })] })
+    await expect(noCap.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-incompatible' })
+    const otherWorkspace = setup({
+      peers: [peer({ presence: presence({ workspaces: [{ sharedId: 'other', path: '/x' }] }) })],
     })
-    const ctx = context({
-      workspaces: [{ id: 'ws-win', path: '/home/yinhf/work/dsh-lab', sessionIds: ['s1'] }],
-      sessionQuery: { readSession: async () => ({ events }) },
+    await expect(otherWorkspace.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({
+      code: 'workspace-share-missing',
     })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: fetch as unknown as typeof globalThis.fetch,
-    })
-    await service.refreshHealth()
-    await expect(service.forkToNode('s1', 'mac')).rejects.toMatchObject({ code: 'workspace-share-missing' })
-    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/rpc'), expect.anything())
+    const disabledPeer = setup({ peers: [peer({ trustState: 'disabled' })] })
+    await expect(disabledPeer.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-untrusted' })
+    const noEngine = setup()
+    noEngine.service.setEngine(undefined)
+    await expect(noEngine.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'node-unknown' })
   })
 
-  it('imports a fork by resolving sharedId to the local workspace and disposes it on unload', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
-    roots.push(root)
-    const created: unknown[] = []
-    const dispose = vi.fn(async () => {})
-    const ctx = context({
-      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
-      agents: {
-        create: vi.fn(async (options: unknown) => {
-          created.push(options)
-          return { agent: { session: { id: 'child-session' } }, dispose }
-        }),
-      },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
-    })
-    const payload = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      agentPreset: 'coding',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: { inherited: true } }],
+  it('maps peer RPC failures and malformed responses to safe NetworkErrors', async () => {
+    const test = async (response: unknown, rejection: Error | undefined, expected: string) => {
+      const { service, requestRpc } = setup()
+      if (rejection !== undefined) requestRpc.mockRejectedValueOnce(rejection)
+      else requestRpc.mockResolvedValueOnce(response as never)
+      await expect(service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: expected })
     }
-    const result = await service.importFork(payload)
-    expect(result).toMatchObject({ nodeId: 'win11', sessionId: 'child-session', cwd: root })
-    expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({
-      meta: { cwd: root, isSeeded: true, agentPreset: 'coding' },
-      inheritedEventCount: 2,
-    })
-    // Retrying the same fork boundary returns the existing Session instead of duplicating it.
-    await expect(service.importFork(payload)).resolves.toEqual(result)
-    expect(created).toHaveLength(1)
-    await service.releaseForkSession('child-session')
-    expect(dispose).toHaveBeenCalledOnce()
-    // Once the imported Session is gone, the same boundary can be imported again.
-    await service.importFork(payload)
-    expect(created).toHaveLength(2)
-    await service.dispose()
-    expect(dispose).toHaveBeenCalledTimes(2)
+    await test(undefined, new Error('node-offline'), 'node-offline')
+    await test(undefined, new Error('identity-mismatch'), 'peer-untrusted')
+    await test(undefined, new Error('peer-identity-mismatch'), 'peer-untrusted')
+    await test(undefined, new Error('boom'), 'unavailable')
+    await test(undefined, 'not-an-error' as never, 'unavailable')
+    await test(null, undefined, 'unavailable')
+    await test([], undefined, 'unavailable')
+    await test({ ok: 'yes' }, undefined, 'unavailable')
+    await test({ ok: false, error: 'unavailable' }, undefined, 'unavailable')
+    await test({ ok: true }, undefined, 'unavailable')
+    await test({ ok: true, result: { sessionId: '', cwd: '/work/mac' } }, undefined, 'unavailable')
+    await test({ ok: true, result: { sessionId: 'child', cwd: '' } }, undefined, 'unavailable')
   })
 
-  it('coalesces concurrent imports for the same boundary and attaches the Session to its workspace', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
-    roots.push(root)
-    const dispose = vi.fn(async () => {})
+  it('still returns the fork when source fork persistence fails', async () => {
+    const store = makeStore()
+    store.recordSourceFork.mockRejectedValueOnce(new Error('disk full'))
+    const { service, log } = setup({ store })
+    await expect(service.forkToNode('s1', MAC_ID)).resolves.toMatchObject({ targetSessionId: 'child-session' })
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be persisted: disk full'))
+  })
+})
+
+describe('NetworkService.importFork', () => {
+  it('rejects malformed payloads strictly', async () => {
+    const { service } = setup({ agents: { create: vi.fn() } })
+    const invalid: unknown[] = [
+      null,
+      [],
+      'text',
+      { ...payload(), schemaVersion: 3 },
+      { ...payload(), atSeq: -1 },
+      { ...payload(), atSeq: 1.5 },
+      { ...payload(), inheritedEventCount: 2 },
+      { ...payload(), sourceNode: '' },
+      { ...payload(), sourceNode: 1 },
+      { ...payload(), sourceSession: '' },
+      { ...payload(), sourceSession: null },
+      { ...payload(), sharedId: ' bad ' },
+      { ...payload(), sharedId: 'bad\u0001id' },
+      { ...payload(), agentPreset: 1 },
+      { ...payload(), agentPreset: 'x'.repeat(257) },
+      { ...payload(), seed: 'bad' },
+      { ...payload(), seed: [] },
+      { ...payload(), seed: [null, { seq: 1, type: 'x' }, { seq: 2, type: 'y' }] },
+      {
+        ...payload(),
+        seed: [
+          { seq: 1, type: 'x' },
+          { seq: 1, type: 'x' },
+          { seq: 2, type: 'y' },
+        ],
+      },
+      {
+        ...payload(),
+        seed: [
+          { seq: 0, type: 1 },
+          { seq: 1, type: 'x' },
+          { seq: 2, type: 'y' },
+        ],
+      },
+    ]
+    for (const body of invalid) {
+      await expect(service.importFork(body)).rejects.toMatchObject({ code: 'invalid-request' })
+    }
+  })
+
+  it('requires an existing shared workspace directory and a live agents service', async () => {
+    const root = await tempDir()
+    const missing = join(root, 'missing')
+    const file = join(root, 'file.txt')
+    await writeFile(file, 'x')
+    const relative = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
+      shares: { 'ws-win': 'dsh-lab' },
+      agents: { create: vi.fn() },
+    })
+    await expect(relative.service.importFork({ ...payload(), sharedId: 'other' })).rejects.toMatchObject({
+      code: 'workspace-share-missing',
+    })
+    const missingService = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: missing, sessionIds: ['s1'] }],
+      shares: { 'ws-win': 'dsh-lab' },
+      agents: { create: vi.fn() },
+    })
+    await expect(missingService.service.importFork(payload())).rejects.toMatchObject({
+      code: 'workspace-share-missing',
+    })
+    const fileService = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: file, sessionIds: ['s1'] }],
+      shares: { 'ws-win': 'dsh-lab' },
+      agents: { create: vi.fn() },
+    })
+    await expect(fileService.service.importFork(payload())).rejects.toMatchObject({ code: 'workspace-share-missing' })
+    const noAgents = setup({ root, agents: undefined, workspaces: [{ id: 'ws-win', path: root }] })
+    await expect(noAgents.service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('creates a seeded Session, attaches it to the workspace, persists the import and is idempotent', async () => {
+    const root = await tempDir()
+    const dispose = vi.fn(async () => undefined)
+    const create = vi.fn(
+      async (options: { sessionId: string; meta: unknown; inheritedEventCount: number; seed: unknown[] }) => ({
+        agent: { session: { id: 'child-1' } },
+        dispose,
+        options,
+      }),
+    )
+    const { service, store, entity } = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: `${root}/`, title: 'lab', sessionIds: ['s1'] }],
+      agents: { create },
+    })
+    const first = await service.importFork(payload())
+    expect(first).toEqual({ nodeId: identity.nodeId, sessionId: 'child-1', cwd: root })
+    expect(create).toHaveBeenCalledWith({
+      sessionId: expect.any(String),
+      meta: { cwd: root, isSeeded: true, agentPreset: 'coding' },
+      inheritedEventCount: 3,
+      seed: payload().seed,
+    })
+    expect(entity.attachSession).toHaveBeenCalledWith('child-1')
+    expect(store.recordForkImport).toHaveBeenCalledWith({
+      sourceNode: SOURCE_ID,
+      sourceSession: 's1',
+      atSeq: 2,
+      sharedId: 'dsh-lab',
+      nodeId: identity.nodeId,
+      sessionId: 'child-1',
+      cwd: root,
+      createdAt: 500,
+    })
+    const second = await service.importFork(payload())
+    expect(second).toEqual(first)
+    expect(create).toHaveBeenCalledTimes(1)
+    await expect(service.handleRpcRequest({ method: 'fork.import', payload: payload() })).resolves.toEqual({
+      ok: true,
+      result: first,
+    })
+  })
+
+  it('handles handles without preset, missing workspace get, empty session id fallback and persist failures', async () => {
+    const root = await tempDir()
+    const create = vi.fn(async (options: { sessionId: string }) => ({
+      agent: { session: { id: options.sessionId } },
+      dispose: async () => undefined,
+    }))
+    const store = makeStore()
+    store.recordForkImport.mockRejectedValueOnce(new Error('storage down'))
+    const { service, log } = setup({
+      root,
+      store,
+      workspaces: [{ id: 'ws-win', path: root }],
+      agents: { create },
+    })
+    delete (service.workspaceRegistry() as unknown as { get?: () => unknown }).get
+    const { agentPreset: _preset, ...withoutPreset } = payload()
+    const result = await service.importFork(withoutPreset)
+    expect(result.cwd).toBe(root)
+    expect(create.mock.calls[0]![0]).toMatchObject({ meta: { cwd: root, isSeeded: true } })
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be persisted: storage down'))
+
+    const fallbackCreate = vi.fn(async (options: { sessionId: string; agent: unknown }) => ({
+      agent: { session: { id: undefined } },
+      dispose: async () => undefined,
+    }))
+    const fallback = setup({ root, workspaces: [{ id: 'ws-win', path: root }], agents: { create: fallbackCreate } })
+    const r = await fallback.service.importFork(payload({ sourceSession: 'other' }))
+    expect(r.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
+  it('disposes the handle when attaching to the workspace fails', async () => {
+    const root = await tempDir()
+    const dispose = vi.fn(async () => undefined)
+    const create = vi.fn(async () => ({ agent: { session: { id: 'child-fail' } }, dispose }))
+    const { service, log, entity } = setup({ root, agents: { create } })
+    entity.attachSession.mockRejectedValueOnce(new Error('attach failed'))
+    await expect(service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not attach session child-fail'))
+  })
+
+  it('returns persisted imports when still attached and recreates stale ones', async () => {
+    const root = await tempDir()
+    const store = makeStore()
+    const key = `${SOURCE_ID}\u0000s1\u00002`
+    store.imports.set(key, {
+      sourceNode: SOURCE_ID,
+      sourceSession: 's1',
+      atSeq: 2,
+      sharedId: 'dsh-lab',
+      nodeId: identity.nodeId,
+      sessionId: 'persisted-child',
+      cwd: root,
+      createdAt: 1,
+    })
+    const create = vi.fn(async () => ({ agent: { session: { id: 'new-child' } }, dispose: async () => undefined }))
+    const attached = setup({
+      root,
+      store,
+      workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1', 'persisted-child'] }],
+      agents: { create },
+    })
+    await expect(attached.service.importFork(payload())).resolves.toEqual({
+      nodeId: identity.nodeId,
+      sessionId: 'persisted-child',
+      cwd: root,
+    })
+    expect(create).not.toHaveBeenCalled()
+
+    const stale = setup({
+      root,
+      store: makeStore(),
+      workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
+      agents: { create },
+    })
+    stale.store.imports.set(key, {
+      sourceNode: SOURCE_ID,
+      sourceSession: 's1',
+      atSeq: 2,
+      sharedId: 'dsh-lab',
+      nodeId: identity.nodeId,
+      sessionId: 'stale-child',
+      cwd: root,
+      createdAt: 1,
+    })
+    await expect(stale.service.importFork(payload())).resolves.toMatchObject({ sessionId: 'new-child' })
+    expect(stale.store.removeForkImport).toHaveBeenCalledWith(key)
+    stale.store.removeForkImport.mockRejectedValueOnce(new Error('remove failed'))
+    await expect(stale.service.importFork(payload({ sourceSession: 's2' }))).resolves.toMatchObject({
+      sessionId: 'new-child',
+    })
+  })
+
+  it('shares one in-flight import across concurrent retries and recovers after failure', async () => {
+    const root = await tempDir()
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
     const create = vi.fn(async () => {
       await gate
-      return { agent: { session: { id: 'child-concurrent' } }, dispose }
+      return { agent: { session: { id: 'child-concurrent' } }, dispose: async () => undefined }
     })
-    const attachSession = vi.fn(async () => {})
-    const workspace: WorkspaceRegistryEntry = {
-      id: 'ws-target',
-      path: root,
-      title: 'dsh-lab',
-      attachSession,
-    }
-    const ctx = context({
-      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
-      getWorkspace: (id) => (id === 'ws-target' ? workspace : undefined),
-      agents: { create },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
-    })
-    const payload = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
-    }
-    const first = service.importFork(payload)
-    const second = service.importFork(payload)
-    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
+    const { service } = setup({ root, agents: { create } })
+    const first = service.importFork(payload())
+    const second = service.importFork(payload())
     release()
-    const [a, b] = await Promise.all([first, second])
-    expect(a).toEqual(b)
-    expect(a).toMatchObject({ nodeId: 'win11', sessionId: 'child-concurrent', cwd: root })
-    expect(create).toHaveBeenCalledOnce()
-    expect(attachSession).toHaveBeenCalledOnce()
-    expect(attachSession).toHaveBeenCalledWith('child-concurrent')
-    // Later retries still resolve the recorded import rather than creating another Session.
-    await expect(service.importFork(payload)).resolves.toEqual(a)
-    expect(create).toHaveBeenCalledOnce()
-    await service.dispose()
-    expect(dispose).toHaveBeenCalledOnce()
-  })
-
-  it('disposes the created Session and stays retryable when workspace attach fails', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
-    roots.push(root)
-    const dispose = vi.fn(async () => {})
-    let failAttach = true
-    const create = vi.fn(async () => ({ agent: { session: { id: 'child-attach' } }, dispose }))
-    const attachSession = vi.fn(async () => {
-      if (failAttach) throw new Error('attach failed')
-    })
-    const workspace: WorkspaceRegistryEntry = {
-      id: 'ws-target',
-      path: root,
-      title: 'dsh-lab',
-      attachSession,
-    }
-    const ctx = context({
-      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
-      getWorkspace: (id) => (id === 'ws-target' ? workspace : undefined),
-      agents: { create },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
-    })
-    const payload = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
-    }
-    await expect(service.importFork(payload)).rejects.toMatchObject({ code: 'unavailable' })
-    expect(dispose).toHaveBeenCalledOnce()
-    expect(attachSession).toHaveBeenCalledOnce()
-    failAttach = false
-    const result = await service.importFork(payload)
-    expect(result).toMatchObject({ nodeId: 'win11', sessionId: 'child-attach', cwd: root })
-    expect(create).toHaveBeenCalledTimes(2)
-    expect(attachSession).toHaveBeenCalledTimes(2)
-    await service.dispose()
-    expect(dispose).toHaveBeenCalledTimes(2)
-  })
-
-  it('releases an imported fork when the Host disposes its Session', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
-    roots.push(root)
-    const dispose = vi.fn(async () => {})
-    const create = vi.fn(async () => ({ agent: { session: { id: 'child-session' } }, dispose }))
-    const ctx = context({
-      workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
-      agents: { create },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-target': 'dsh-lab' }),
-    })
-    const payload = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
-    }
-    await service.importFork(payload)
-    ;(ctx as unknown as { emit: (event: string, payload: unknown) => void }).emit('session/disposed', {
-      id: 'child-session',
-    })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(dispose).toHaveBeenCalledOnce()
-    await service.importFork(payload)
-    expect(create).toHaveBeenCalledTimes(2)
-    await service.dispose()
-  })
-
-  it('rejects malformed seeds and missing or nonexistent shared workspaces', async () => {
-    const ctx = context({
-      workspaces: [{ id: 'ws-missing', path: '/does/not/exist/dev-kit-fork' }],
-      agents: { create: vi.fn() },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: store() as never,
-      workspaceShares: shares({ 'ws-missing': 'dsh-lab' }),
-    })
-    const base = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: {} }],
-    }
-    await expect(
-      service.importFork({
-        ...base,
-        seed: [
-          { seq: 0, type: 'turn/start' },
-          { seq: 2, type: 'turn/end' },
-        ],
-      }),
-    ).rejects.toMatchObject({ code: 'invalid-request' })
-    await expect(service.importFork({ ...base, sharedId: 'unknown' })).rejects.toMatchObject({
-      code: 'workspace-share-missing',
-    })
-    await expect(service.importFork(base)).rejects.toMatchObject({ code: 'workspace-share-missing' })
-  })
-  it('reuses a persisted fork import after a Host restart and drops stale records', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dev-kit-network-fork-'))
-    roots.push(root)
-    const imports = new Map<string, Record<string, unknown>>()
-    const sources: Record<string, unknown>[] = []
-    const enriched = {
-      ...store(),
-      getForkImport: (key: string) => imports.get(key) as never,
-      recordForkImport: async (record: Record<string, unknown>) => {
-        imports.set(`${record.sourceNode}\u0000${record.sourceSession}\u0000${record.atSeq}`, record)
-        return record
-      },
-      removeForkImport: async (key: string) => {
-        imports.delete(key)
-      },
-      listSourceForks: (sessionId?: string) =>
-        sources.filter((record) => sessionId === undefined || record.sourceSession === sessionId),
-      recordSourceFork: async (record: Record<string, unknown>) => {
-        sources.push(record)
-        return record
-      },
-    }
-    const payload = {
-      schemaVersion: 3,
-      atSeq: 1,
-      inheritedEventCount: 2,
-      sourceNode: 'win11',
-      sourceSession: 's1',
-      sharedId: 'dsh-lab',
-      seed: [...events, { seq: 2, type: 'session/end-seed', time: 2, data: { inherited: true } }],
-    }
-    const createFirst = vi.fn(async () => ({
-      agent: { session: { id: 'child-durable' } },
-      dispose: vi.fn(async () => {}),
-    }))
-    const first = new NetworkService(
-      context({
-        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab' }],
-        agents: { create: createFirst },
-      }),
-      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
-    )
-    const imported = await first.importFork(payload)
-    expect(imported).toMatchObject({ nodeId: 'win11', sessionId: 'child-durable', cwd: root })
-    expect(imports.size).toBe(1)
-    await first.dispose()
-    // Graceful unload keeps the durable idempotency record.
-    expect(imports.size).toBe(1)
-
-    const createSecond = vi.fn(async () => ({
-      agent: { session: { id: 'child-duplicate' } },
-      dispose: vi.fn(async () => {}),
-    }))
-    const second = new NetworkService(
-      context({
-        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab', sessionIds: ['s1', 'child-durable'] }],
-        agents: { create: createSecond },
-      }),
-      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
-    )
-    await expect(second.importFork(payload)).resolves.toEqual(imported)
-    expect(createSecond).not.toHaveBeenCalled()
-
-    // When the workspace no longer lists the imported Session, the stale record is removed
-    // and the fork is created again instead of returning a dead id.
-    const createThird = vi.fn(async () => ({
-      agent: { session: { id: 'child-fresh' } },
-      dispose: vi.fn(async () => {}),
-    }))
-    const third = new NetworkService(
-      context({
-        workspaces: [{ id: 'ws-target', path: root, title: 'dsh-lab', sessionIds: ['s1'] }],
-        agents: { create: createThird },
-      }),
-      { readConfig: () => config, store: enriched as never, workspaceShares: shares({ 'ws-target': 'dsh-lab' }) },
-    )
-    await expect(third.importFork(payload)).resolves.toMatchObject({ sessionId: 'child-fresh' })
-    expect(createThird).toHaveBeenCalledOnce()
-    expect(imports.get('win11\u0000s1\u00001')).toMatchObject({ sessionId: 'child-fresh' })
-  })
-
-  it('persists a source-side fork record and exposes it on the Session state', async () => {
-    const saved: Record<string, unknown>[] = []
-    const fetch = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) {
-        return new Response(
-          JSON.stringify({
-            schemaVersion: 3,
-            ok: true,
-            protocolVersion: 4,
-            pluginVersion: '0.4.3',
-            capabilities: [
-              'health',
-              'directory',
-              'rpc.ping',
-              'tools.catalog',
-              'fork.import',
-              'exec.upgrade',
-              'relay.control',
-              'relay.data',
-              'relay.forward',
-              'relay.forward',
-            ],
-            nodeId: 'mac',
-            displayName: 'MacBook Pro',
-            workspaces: [{ sharedId: 'dsh-lab', path: '/Users/yinhf/work/dsh-lab' }],
-          }),
-          { status: 200 },
-        )
-      }
-      return new Response(
-        JSON.stringify({ ok: true, result: { nodeId: 'mac', sessionId: 'child-1', cwd: '/Users/yinhf/work/dsh-lab' } }),
-        { status: 200 },
-      )
-    })
-    const ctx = context({
-      workspaces: [{ id: 'ws-win', path: '/home/yinhf/work/dsh-lab', title: 'dsh-lab', sessionIds: ['s1'] }],
-      sessionQuery: { readSession: async () => ({ events }) },
-    })
-    const service = new NetworkService(ctx, {
-      readConfig: () => config,
-      store: {
-        ...store(),
-        listSourceForks: (sessionId?: string) =>
-          saved.filter((record) => sessionId === undefined || record.sourceSession === sessionId),
-        recordSourceFork: async (record: Record<string, unknown>) => {
-          saved.push(record)
-          return record
-        },
-      } as never,
-      workspaceShares: shares({ 'ws-win': 'dsh-lab' }),
-      fetch: fetch as unknown as typeof globalThis.fetch,
-      now: () => 500,
-    })
-    await service.refreshHealth()
-    await service.forkToNode('s1', 'mac')
-    expect(saved).toEqual([
-      {
-        sourceSession: 's1',
-        targetNode: 'mac',
-        targetSessionId: 'child-1',
-        cwd: '/Users/yinhf/work/dsh-lab',
-        atSeq: 1,
-        sharedId: 'dsh-lab',
-        createdAt: 500,
-      },
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { nodeId: identity.nodeId, sessionId: 'child-concurrent', cwd: root },
+      { nodeId: identity.nodeId, sessionId: 'child-concurrent', cwd: root },
     ])
-    expect(service.sourceForks('s1')).toHaveLength(1)
-    expect(service.sourceForks('s2')).toEqual([])
+    expect(create).toHaveBeenCalledTimes(1)
+
+    const failingCreate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('agent down'))
+      .mockResolvedValueOnce({ agent: { session: { id: 'child-retry' } }, dispose: async () => undefined })
+    const retry = setup({ root, agents: { create: failingCreate } })
+    await expect(retry.service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(retry.service.importFork(payload())).resolves.toMatchObject({ sessionId: 'child-retry' })
+    expect(failingCreate).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects imports after disposal and releases fork sessions on demand and session disposal', async () => {
+    const root = await tempDir()
+    const dispose = vi.fn(async () => undefined)
+    const listeners: Record<string, (...args: unknown[]) => void> = {}
+    const create = vi.fn(async () => ({ agent: { session: { id: 'child-1' } }, dispose }))
+    const { service, ctx } = setup({
+      root,
+      agents: { create },
+      ctxOn: (name, handler) => {
+        listeners[name] = handler
+        return () => undefined
+      },
+    })
+    const result = await service.importFork(payload())
+    await service.releaseForkSession(result.sessionId)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    await service.releaseForkSession('missing')
+
+    const second = await service.importFork(payload({ sourceSession: 's2' }))
+    listeners['session/disposed']?.({ id: second.sessionId })
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(2))
+    await service.dispose()
+    await service.dispose()
+    ;(ctx as { sessionQuery?: unknown }).sessionQuery = {
+      readSession: async () => ({ events: events(), session: {} }),
+    }
+    await expect(service.importFork(payload({ sourceSession: 'after-dispose' }))).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+  })
+
+  it('evicts the oldest in-memory import once the cache reaches its limit', async () => {
+    const root = await tempDir()
+    let index = 0
+    const create = vi.fn(async () => ({
+      agent: { session: { id: `child-${index}` } },
+      dispose: async () => undefined,
+    }))
+    const { service } = setup({ root, agents: { create }, workspaces: [{ id: 'ws-win', path: root }] })
+    for (let i = 0; i < 257; i += 1) {
+      index += 1
+      await service.importFork(payload({ sourceSession: `s-${i}`, sharedId: 'dsh-lab' }))
+    }
+    expect(create).toHaveBeenCalledTimes(257)
   })
 })

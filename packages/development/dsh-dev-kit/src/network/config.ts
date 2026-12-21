@@ -5,24 +5,20 @@ import {
   DEFAULT_NETWORK_PORT,
   type NetworkConfig,
   type NetworkNote,
-  type NetworkPeerConfig,
+  type NetworkRole,
   type NetworkSharedWorkspace,
 } from './types.js'
 
-export const NetworkPeerConfigSchema: z<NetworkPeerConfig> = z.object({
-  url: z.string().default(''),
-})
-
 export const NetworkConfigSchema: z<NetworkConfig> = z.object({
   enabled: z.boolean().default(false),
-  nodeId: z.string().default(''),
   displayName: z.string().default(''),
-  token: z.string().default(''),
-  advertiseUrl: z.string().default(''),
-  hubUrl: z.string().default(''),
-  bindHost: z.string().default(DEFAULT_BIND_HOST),
-  port: z.number().step(1).min(1).max(65535).default(DEFAULT_NETWORK_PORT),
-  peers: z.array(NetworkPeerConfigSchema).default([]),
+  role: z.union([z.const('gateway'), z.const('member')]).default('member'),
+  gatewayUrl: z.string().default(''),
+  networkId: z.string().default(''),
+  joinKey: z.string().default(''),
+  gatewayBindHost: z.string().default(DEFAULT_BIND_HOST),
+  gatewayPort: z.number().step(1).min(1).max(65535).default(DEFAULT_NETWORK_PORT),
+  pendingApproval: z.boolean().default(false),
 })
 
 export interface NormalizedNetworkConfig {
@@ -30,9 +26,8 @@ export interface NormalizedNetworkConfig {
   notes: NetworkNote[]
 }
 
-export const NODE_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,64}$/
-export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
-const NODE_ID = NODE_ID_PATTERN
+export const NETWORK_ID_PATTERN = /^[0-9a-f]{32}$/
+export const JOIN_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const MAX_PATH = 4096
 export const MAX_SHARED_ID = 64
@@ -182,116 +177,88 @@ function base64url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-/** Generate a fresh shared network token: 32 random bytes encoded as base64url. */
-export function generateNetworkToken(): string {
+/** Generate a random network id: 16 bytes as 32 lowercase hex characters. */
+export function generateNetworkId(): string {
+  return Array.from(randomBytes(16), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** Generate a fresh join key: 32 random bytes encoded as base64url (43 chars). */
+export function generateJoinKey(): string {
   return base64url(randomBytes(32))
 }
 
-/** Generate a stable-looking node id from hostname plus four random hex digits. */
-export function generateNodeId(hostnameValue: string, randomHex?: string): string {
-  const sanitized = hostnameValue
-    .trim()
-    .replace(/[^A-Za-z0-9_.:@-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-  const prefix = (sanitized === '' ? 'dsh' : sanitized).slice(0, 59)
-  const suffix =
-    randomHex !== undefined
-      ? randomHex
-          .replace(/[^0-9a-fA-F]/g, '')
-          .toLowerCase()
-          .padEnd(4, '0')
-          .slice(0, 4)
-      : Array.from(randomBytes(2), (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return `${prefix}-${suffix}`.slice(0, 64)
-}
-
 /**
- * Normalize the row before the Host acts on it. Invalid peers are dropped
- * rather than partially applied; every drop leaves a stable note for the UI.
- * Peer identity is not configured here: it is discovered from each peer's /health.
+ * Normalize the row before the Host acts on it. All fields are strict: this product is
+ * unreleased and does not keep legacy configuration compatibility.
  */
 export function normalizeNetworkConfig(raw: NetworkConfig | undefined): NormalizedNetworkConfig {
   const notes: NetworkNote[] = []
-  if (raw === undefined || raw === null) return { config: { ...DEFAULT_NETWORK_CONFIG, peers: [] }, notes }
+  if (raw === undefined || raw === null) return { config: { ...DEFAULT_NETWORK_CONFIG }, notes: ['disabled'] }
 
-  const rawId = typeof raw.nodeId === 'string' ? raw.nodeId.trim() : ''
-  let nodeId = ''
-  if (rawId !== '') {
-    if (NODE_ID.test(rawId)) nodeId = rawId
-    else notes.push('node-id-invalid')
+  const enabled = raw.enabled === true
+  const displayName = typeof raw.displayName === 'string' ? raw.displayName.trim().slice(0, 128) : ''
+
+  let role: NetworkRole = 'member'
+  if (raw.role === 'gateway' || raw.role === 'member') role = raw.role
+
+  const rawNetworkId = typeof raw.networkId === 'string' ? raw.networkId.trim().toLowerCase() : ''
+  let networkId = ''
+  if (rawNetworkId !== '') {
+    if (NETWORK_ID_PATTERN.test(rawNetworkId)) networkId = rawNetworkId
+    else notes.push('network-id-invalid')
   }
 
-  const rawName = typeof raw.displayName === 'string' ? raw.displayName.trim() : ''
-  const displayName = rawName.slice(0, 128)
-
-  const rawToken = typeof raw.token === 'string' ? raw.token.trim() : ''
-  let token = ''
-  if (rawToken !== '') {
-    if (TOKEN_PATTERN.test(rawToken)) token = rawToken
-    else notes.push('token-invalid')
+  const rawJoinKey = typeof raw.joinKey === 'string' ? raw.joinKey.trim() : ''
+  let joinKey = ''
+  if (rawJoinKey !== '') {
+    if (JOIN_KEY_PATTERN.test(rawJoinKey)) joinKey = rawJoinKey
+    else notes.push('join-key-invalid')
   }
 
-  let advertiseUrl = ''
-  const rawAdvertise = typeof raw.advertiseUrl === 'string' ? raw.advertiseUrl.trim() : ''
-  if (rawAdvertise !== '') {
-    const normalized = normalizeBaseUrl(rawAdvertise)
-    if (normalized === undefined) notes.push('advertise-invalid')
-    else advertiseUrl = normalized
+  let gatewayUrl = ''
+  const rawGatewayUrl = typeof raw.gatewayUrl === 'string' ? raw.gatewayUrl.trim() : ''
+  if (rawGatewayUrl !== '') {
+    const normalized = normalizeBaseUrl(rawGatewayUrl)
+    if (normalized === undefined) notes.push('gateway-invalid')
+    else gatewayUrl = normalized
   }
 
-  let hubUrl = ''
-  const rawHubUrl = typeof raw.hubUrl === 'string' ? raw.hubUrl.trim() : ''
-  if (rawHubUrl !== '') {
-    const normalized = normalizeBaseUrl(rawHubUrl)
-    if (normalized === undefined) notes.push('hub-invalid')
-    else hubUrl = normalized
-  }
-
-  let bindHost = DEFAULT_BIND_HOST
-  const rawBindHost = typeof raw.bindHost === 'string' ? raw.bindHost.trim() : ''
+  let gatewayBindHost = DEFAULT_BIND_HOST
+  const rawBindHost = typeof raw.gatewayBindHost === 'string' ? raw.gatewayBindHost.trim() : ''
   if (rawBindHost !== '') {
-    if (isIPv4Literal(rawBindHost)) bindHost = rawBindHost
+    if (isIPv4Literal(rawBindHost)) gatewayBindHost = rawBindHost
     else notes.push('bind-host-invalid')
-  } else if (raw.bindHost !== undefined) {
+  } else if (raw.gatewayBindHost !== undefined) {
     notes.push('bind-host-invalid')
   }
 
-  let port = DEFAULT_NETWORK_PORT
-  const rawPort = raw.port
-  if (typeof rawPort === 'number') {
-    if (Number.isSafeInteger(rawPort) && rawPort >= 1 && rawPort <= 65535) port = rawPort
-    else notes.push('port-invalid')
-  } else if (rawPort !== undefined) {
+  let gatewayPort = DEFAULT_NETWORK_PORT
+  if (typeof raw.gatewayPort === 'number') {
+    if (Number.isSafeInteger(raw.gatewayPort) && raw.gatewayPort >= 1 && raw.gatewayPort <= 65535) {
+      gatewayPort = raw.gatewayPort
+    } else {
+      notes.push('port-invalid')
+    }
+  } else if (raw.gatewayPort !== undefined) {
     notes.push('port-invalid')
   }
 
-  const peers: NetworkPeerConfig[] = []
-  const seen = new Set<string>()
-  for (const candidate of Array.isArray(raw.peers) ? raw.peers : []) {
-    const url = normalizeBaseUrl((candidate as { url?: unknown } | undefined)?.url)
-    if (url === undefined || (advertiseUrl !== '' && url === advertiseUrl) || seen.has(url)) {
-      notes.push('peer-invalid')
-      continue
-    }
-    peers.push({ url })
-    seen.add(url)
-  }
-
-  const enabled = raw.enabled === true
   if (!enabled) notes.push('disabled')
-  if (enabled && hubUrl !== '' && token === '' && !notes.includes('token-invalid')) notes.push('token-missing')
+  if (enabled && (networkId === '' || joinKey === '' || (role === 'member' && gatewayUrl === ''))) {
+    notes.push('network-incomplete')
+  }
 
   return {
     config: {
       enabled,
-      nodeId,
       displayName,
-      token,
-      advertiseUrl,
-      hubUrl,
-      bindHost,
-      port,
-      peers,
+      role,
+      gatewayUrl,
+      networkId,
+      joinKey,
+      gatewayBindHost,
+      gatewayPort,
+      pendingApproval: raw.pendingApproval === true,
     },
     notes: [...new Set(notes)],
   }

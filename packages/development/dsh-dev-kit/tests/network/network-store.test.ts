@@ -5,17 +5,29 @@ import { saveWorkspaceShare } from '../../src/client/organization/workspace-shar
 import type { NetworkStateResponse } from '../../src/network/types.js'
 
 function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
+  const caps = [
+    'health',
+    'directory',
+    'rpc.ping',
+    'tools.catalog',
+    'fork.import',
+    'exec.stream',
+    'gateway.relay',
+    'gateway.punch',
+    'e2ee.peer',
+    'mux.stream',
+  ]
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
     activeNode: 'win11',
     localNode: 'win11',
-    localCwd: '/home/yinhf/work/dsh-lab',
+    localCwd: '/work/dsh-lab',
     localWorkspaceId: 'ws-local',
     sharedId: 'dsh-lab',
-    targetCwd: '/Users/yinhf/work/dsh-lab',
+    targetCwd: '/work/dsh-lab',
     workspaceLinked: true,
     nodes: [
       {
@@ -25,45 +37,25 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         local: true,
         status: 'self',
         transport: 'local',
-        workspace: '/home/yinhf/work/dsh-lab',
-        protocolVersion: 4,
+        workspace: '/work/dsh-lab',
+        sharedId: 'dsh-lab',
+        protocolVersion: 5,
         pluginVersion: '0.4.3',
-        capabilities: [
-          'health',
-          'directory',
-          'rpc.ping',
-          'tools.catalog',
-          'fork.import',
-          'exec.upgrade',
-          'relay.control',
-          'relay.data',
-          'relay.forward',
-          'relay.forward',
-        ],
+        capabilities: caps,
         compatible: true,
       },
       {
         id: 'mac',
         name: 'MacBook',
-        url: 'http://192.168.1.3:3080',
+        url: 'http://192.168.1.3:39871',
         local: false,
         status: 'online',
-        transport: 'direct',
-        workspace: '/Users/yinhf/work/dsh-lab',
-        protocolVersion: 4,
+        transport: 'lan',
+        workspace: '/work/dsh-lab',
+        sharedId: 'dsh-lab',
+        protocolVersion: 5,
         pluginVersion: '0.4.3',
-        capabilities: [
-          'health',
-          'directory',
-          'rpc.ping',
-          'tools.catalog',
-          'fork.import',
-          'exec.upgrade',
-          'relay.control',
-          'relay.data',
-          'relay.forward',
-          'relay.forward',
-        ],
+        capabilities: caps,
         compatible: true,
       },
     ],
@@ -79,39 +71,36 @@ const json = (body: unknown, status = 200) =>
 
 function diagnosticsView() {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     generatedAt: 100,
     enabled: true,
-    nodeId: 'win11',
+    nodeId: '0123456789abcdef',
     displayName: 'Win11 WSL',
-    advertiseUrl: 'http://192.0.2.20:39871',
+    role: 'gateway',
+    networkId: 'a'.repeat(32),
     notes: [],
     peers: [],
-    hub: {
-      url: null,
-      ttlMs: 30000,
-      lastAttemptAt: null,
-      lastSuccessAt: null,
-      lastError: null,
-      discoveredCount: 0,
-      snapshotExpiresAt: null,
-    },
-    listener: {
-      listening: true,
+    gateway: {
+      running: true,
       bindHost: '0.0.0.0',
       port: 39871,
-      advertiseUrl: 'http://192.0.2.20:39871',
-      advertiseSource: 'manual',
-      advertiseCandidates: ['http://192.0.2.20:39871'],
+      url: 'http://192.0.2.20:39871',
+      invite: null,
       lastError: null,
+      members: [],
     },
-    relayMembers: [],
-    relayClient: {
-      connected: false,
-      hubUrl: null,
+    client: {
+      state: 'offline',
+      gatewayUrl: null,
       lastError: null,
       lastConnectedAt: null,
       reconnectAttempt: 0,
+    },
+    transport: {
+      natType: 'unknown',
+      localEndpoints: [],
+      publicEndpoint: null,
+      gatewayUdpPorts: [],
     },
   }
 }
@@ -335,7 +324,7 @@ describe('shared client network store', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(store.getDiagnosticsSnapshot()).toMatchObject({
       status: 'ready',
-      diagnostics: { nodeId: 'win11', listener: { port: 39871 } },
+      diagnostics: { nodeId: '0123456789abcdef', gateway: { port: 39871 } },
     })
 
     await vi.advanceTimersByTimeAsync(2999)

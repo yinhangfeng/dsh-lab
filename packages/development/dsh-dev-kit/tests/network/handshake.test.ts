@@ -32,7 +32,7 @@ describe('strict network handshake', () => {
 
   it('rejects missing and invalid handshake fields with specific reasons', () => {
     expect(parseHandshake(null)).toEqual({ ok: false, reason: 'handshake-missing' })
-    expect(parseHandshake({ protocolVersion: 4, pluginVersion: '1.0.0' })).toEqual({
+    expect(parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION - 1, pluginVersion: '1.0.0' })).toEqual({
       ok: false,
       reason: 'handshake-missing',
     })
@@ -44,6 +44,12 @@ describe('strict network handshake', () => {
     expect(parseHandshake({ protocolVersion: 4.5, pluginVersion: '1.0.0', capabilities: CAPS })).toEqual({
       ok: false,
       reason: 'protocol-invalid',
+    })
+    expect(
+      parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION, pluginVersion: 'x'.repeat(129), capabilities: CAPS }),
+    ).toEqual({
+      ok: false,
+      reason: 'plugin-version-invalid',
     })
     expect(
       parseHandshake({ protocolVersion: NETWORK_PROTOCOL_VERSION, pluginVersion: ' ', capabilities: CAPS }),
@@ -71,7 +77,7 @@ describe('strict network handshake', () => {
       parseHandshake({
         protocolVersion: NETWORK_PROTOCOL_VERSION,
         pluginVersion: '1.0.0',
-        capabilities: CAPS.filter((capability) => capability !== 'relay.data'),
+        capabilities: CAPS.filter((capability) => capability !== NETWORK_CAPABILITIES[NETWORK_CAPABILITIES.length - 1]),
       }),
     ).toEqual({ ok: false, reason: 'capabilities-mismatch' })
   })

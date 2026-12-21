@@ -6,60 +6,56 @@ import type { Context } from '@deepseek-ai/cordis'
 import { buildForkSeed, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import {
-  generateNodeId,
   isAbsoluteWorkspacePath,
-  normalizeBaseUrl,
   normalizeNetworkConfig,
   normalizeSharedId,
   normalizeSharedWorkspaces,
   sameWorkspacePath,
   trimWorkspacePath,
-  NODE_ID_PATTERN,
   type NormalizedNetworkConfig,
 } from './config.js'
 import { detectAdvertise, staticAdvertise, type AdvertiseDeps, type AdvertiseInfo } from './advertise.js'
-import { currentHandshake, parseHandshake } from './handshake.js'
-import type { RelayHub, RelayMemberInfo } from './relay-hub.js'
-import type { RelayClient } from './relay-client.js'
-import { RelayForwarder, type RelayForwarderLike } from './relay-forwarder.js'
+import { currentHandshake } from './handshake.js'
+import { fingerprint, type IdentityKeyPair } from './crypto.js'
+import type { PeerEngine, EnginePeerSnapshot } from './engine.js'
+import { formatInvite } from './invite.js'
+import { PeerStream } from './peer-stream.js'
+import type { NetworkStore } from './store.js'
+import { NETWORK_PLUGIN_VERSION } from './version.js'
+import type { WorkspaceShareProvider } from './workspace-shares.js'
 import {
   NETWORK_CAPABILITIES,
-  NETWORK_DIRECTORY_ROUTE,
-  NETWORK_HEALTH_ROUTE,
   NETWORK_PROTOCOL_VERSION,
-  NETWORK_RPC_ROUTE,
   NETWORK_SCHEMA_VERSION,
   forkImportKey,
+  type ForkImportPayload,
+  type ForkImportResult,
+  type ForkResult,
+  type NetworkClientDiagnostics,
   type NetworkConfig,
   type NetworkDiagnostics,
   type NetworkDirectory,
   type NetworkDirectoryPeer,
   type NetworkExecHostDiagnostics,
+  type NetworkGatewayDiagnostics,
+  type NetworkGatewayMemberDiagnostics,
   type NetworkHealth,
-  type NetworkListenerDiagnostics,
+  type NetworkMode,
+  type NetworkNodeStatus,
+  type NetworkNodeTransport,
+  type NetworkNodeView,
+  type NetworkNote,
   type NetworkPeerDiagnostics,
-  type NetworkRelayClientDiagnostics,
-  type NetworkRelayMemberDiagnostics,
+  type NetworkRpcRequest,
+  type NetworkRpcResponse,
+  type NetworkSessionState,
+  type NetworkSessionView,
   type NetworkSharedWorkspace,
+  type NetworkTransportDiagnostics,
+  type PeerTrustState,
   type SourceForkRecord,
-} from './types.js'
-import type { NetworkStore } from './store.js'
-import { NETWORK_PLUGIN_VERSION } from './version.js'
-import type { WorkspaceShareProvider } from './workspace-shares.js'
-import type {
-  ForkImportPayload,
-  ForkImportResult,
-  ForkResult,
-  NetworkMode,
-  NetworkNodeStatus,
-  NetworkNodeView,
-  NetworkNote,
-  NetworkPeerConfig,
-  NetworkRpcResponse,
-  NetworkSessionState,
-  NetworkSessionView,
-  ToolAttribution,
-  WorkspaceShareRecord,
+  type ToolAttribution,
+  type WorkspaceShareRecord,
 } from './types.js'
 
 export class NetworkError extends Error {
@@ -88,13 +84,10 @@ export interface WorkspaceRegistryFace {
 
 /** Runtime peer row used by the selector, native execution bridge and fork flow. */
 export interface RuntimePeer {
-  readonly key: string
-  readonly url: string
-  readonly endpointOrigin: string
-  readonly transport: 'direct' | 'relay'
   readonly id: string
   readonly name: string
   readonly status: NetworkNodeStatus
+  readonly transport: NetworkNodeTransport
   readonly workspaces: readonly NetworkSharedWorkspace[]
   readonly known: boolean
   readonly protocolVersion: number
@@ -102,44 +95,26 @@ export interface RuntimePeer {
   readonly capabilities: readonly string[]
   readonly compatible: boolean
   readonly incompatibleReason?: string
-}
-
-interface ProbeHandshake {
-  protocolVersion: number
-  pluginVersion: string
-  capabilities: string[]
-  compatible: boolean
-  incompatibleReason?: string
+  readonly rttMs?: number | null
+  readonly trustState?: PeerTrustState
 }
 
 export interface NetworkServiceOptions {
   readConfig: () => NetworkConfig | undefined
   store: NetworkStore
+  identity: IdentityKeyPair
+  pluginVersion?: string
   workspaceShares?: WorkspaceShareProvider | undefined
-  fetch?: typeof fetch
   now?: () => number
-  probeTimeoutMs?: number
-  /** Relay probes cross control signaling + a fresh local data tunnel, so they get a larger timeout. */
-  relayTimeoutMs?: number
-  /** How long a cached hub directory snapshot survives when the hub is unreachable. */
-  hubTtlMs?: number
   hostname?: () => string
   advertiseDeps?: AdvertiseDeps
-  /** Override for tests; defaults to a loopback HTTP proxy backed by Hub /relay/forward. */
-  relayForwarder?: RelayForwarderLike
   log?: (message: string) => void
 }
-
-/** Consecutive failed probes after which a peer's stale health snapshot is dropped. */
-export const OFFLINE_FORGET_THRESHOLD = 3
-
-/** Default time-to-live for hub-discovered peers while the hub cannot be reached. */
-export const DEFAULT_HUB_TTL_MS = 30_000
-const DEFAULT_RELAY_PROBE_TIMEOUT_MS = 3_000
 
 /** Upper bound of remembered fork imports (idempotency records). */
 const FORK_IMPORT_LIMIT = 256
 const FORK_IMPORT_CAPABILITY = 'fork.import'
+const CONTROL_TOOLS = new Set(['switch_machine', 'fork_session', 'dev_kit_network_state'])
 
 function realWorkspacePath(value: string): string {
   try {
@@ -153,97 +128,26 @@ function errorMessageOf(error: unknown, fallback = 'network-error'): string {
   return (error instanceof Error && error.message !== '' ? error.message : fallback).slice(0, 200)
 }
 
-interface ProbedHealth extends NetworkHealth {
-  compatible: boolean
-  incompatibleReason?: string
-}
-
-interface ProbeResult {
-  health?: ProbedHealth
-  error?: string
-}
-
-interface PeerRoute {
-  key: string
-  /** Display advertise URL (never the Hub loopback relay origin). */
-  url: string
-  /** Origin actually used for fetch/RPC/exec probes. */
-  endpointOrigin: string
-  transport: 'direct' | 'relay'
-  source: 'config' | 'hub' | 'relay'
-  expectedNodeId?: string
-  relayNodeId?: string
-  member?: RelayMemberInfo
-}
-
-/** One logical peer plus its direct routes and optional Hub-relay fallback, tried in order. */
-interface PeerTarget {
-  key: string
-  url: string
-  direct: PeerRoute[]
-  relay?: PeerRoute
-  member?: RelayMemberInfo
-  expectedNodeId?: string
-}
-
-interface DiscoveredPeer {
-  key: string
-  url: string
-  endpointOrigin: string
-  nodeId?: string
-  displayName?: string
-  relay?: boolean
-  relayTarget?: string
-}
-
-function displayNameForUrl(url: string): string {
-  return url
-}
-
-function isLoopbackUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase()
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
-  } catch {
-    return false
-  }
-}
-
 function advertiseKeyFor(config: NetworkConfig): string {
-  return JSON.stringify([
-    config.enabled,
-    config.token !== '',
-    config.advertiseUrl,
-    config.hubUrl,
-    config.bindHost,
-    config.port,
-  ])
+  return JSON.stringify([config.enabled, config.role, config.gatewayUrl, config.gatewayBindHost, config.gatewayPort])
+}
+
+function networkNotesReady(notes: readonly NetworkNote[]): boolean {
+  return !notes.some(
+    (note) =>
+      note === 'disabled' ||
+      note === 'network-id-invalid' ||
+      note === 'join-key-invalid' ||
+      note === 'gateway-invalid' ||
+      note === 'bind-host-invalid' ||
+      note === 'port-invalid' ||
+      note === 'network-incomplete',
+  )
 }
 
 export class NetworkService {
-  private probes = new Map<string, NetworkNodeStatus>()
-  private healths = new Map<string, ProbedHealth>()
-  private failures = new Map<string, number>()
-  private duplicatePeerKeys = new Set<string>()
-  private discovered = new Map<string, DiscoveredPeer>()
-  private lastAttempts = new Map<string, number>()
-  private lastSuccesses = new Map<string, number>()
-  private lastErrors = new Map<string, string>()
-  private hubTrack = {
-    url: '',
-    discoveredAt: undefined as number | undefined,
-    lastAttemptAt: null as number | null,
-    lastSuccessAt: null as number | null,
-    lastError: null as string | null,
-  }
+  private engine: PeerEngine | undefined
   private execDiagnosticsProvider: (() => NetworkExecHostDiagnostics) | undefined
-  private listenerDiagnosticsProvider: (() => NetworkListenerDiagnostics) | undefined
-  private relayHub: RelayHub | undefined
-  private relayClient: RelayClient | undefined
-  private readonly relayForwarder: RelayForwarderLike
-  private readonly relayForwardOrigins = new Map<string, string>()
-  private relayForwarderConfigKey = ''
-  private readonly selectedRoutes = new Map<string, string>()
   private readonly peerListeners = new Set<() => void>()
   private readonly stateListeners = new Set<(sessionId?: string) => void>()
   private offWorkspaceShares: (() => void) | undefined
@@ -252,16 +156,11 @@ export class NetworkService {
   /** In-flight imports keyed by the same idempotency key as `forkImports`, so concurrent retries share one Session. */
   private readonly forkImporting = new Map<string, Promise<ForkImportResult>>()
   private disposed = false
-  private refreshing: Promise<NetworkNodeView[]> | undefined
   private offSessionDisposed: (() => void) | undefined
-  private readonly fetchImpl: typeof fetch
   private readonly now: () => number
-  private readonly timeoutMs: number
-  private readonly relayTimeoutMs: number
-  private readonly hubTtlMs: number
   private readonly log: (message: string) => void
-  private fallbackNodeId: string | undefined
-  private lastRawNodeId = ''
+  private readonly pluginVersion: string
+  private readonly identity: IdentityKeyPair
   private advertiseState: AdvertiseInfo
   private advertiseKey = ''
 
@@ -269,15 +168,15 @@ export class NetworkService {
     private readonly ctx: Context,
     private readonly options: NetworkServiceOptions,
   ) {
-    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
     this.now = options.now ?? (() => Date.now())
-    this.timeoutMs = options.probeTimeoutMs ?? 800
-    this.relayTimeoutMs = options.relayTimeoutMs ?? DEFAULT_RELAY_PROBE_TIMEOUT_MS
-    this.hubTtlMs = options.hubTtlMs ?? DEFAULT_HUB_TTL_MS
     this.log = options.log ?? (() => undefined)
-    this.relayForwarder = options.relayForwarder ?? new RelayForwarder({ log: this.log })
-    const preliminary = normalizeNetworkConfig(options.readConfig()).config
-    if (preliminary.displayName === '') preliminary.displayName = this.hostname().slice(0, 128)
+    this.pluginVersion = options.pluginVersion ?? NETWORK_PLUGIN_VERSION
+    const identity = options.identity
+    if (identity === undefined || identity.publicKeyHex === '' || identity.nodeId === '') {
+      throw new Error('Dev Kit network service requires a local node identity')
+    }
+    this.identity = identity
+    const preliminary = this.config
     this.advertiseState = staticAdvertise(preliminary, options.advertiseDeps)
     this.advertiseKey = advertiseKeyFor(preliminary)
 
@@ -297,9 +196,17 @@ export class NetworkService {
     if (shares !== undefined) {
       this.offWorkspaceShares = shares.subscribe(() => {
         this.notifyStateChanged()
-        this.relayClient?.update()
+        this.engine?.publishPresence()
       })
     }
+  }
+
+  setEngine(engine: PeerEngine | undefined): void {
+    this.engine = engine
+  }
+
+  get currentEngine(): PeerEngine | undefined {
+    return this.engine
   }
 
   private hostname(): string {
@@ -311,64 +218,55 @@ export class NetworkService {
     }
   }
 
-  /** Normalize configured fields and resolve effective runtime identity without writing it back. */
+  /** Normalize configured fields and resolve effective runtime display name without writing it back. */
   normalized(): NormalizedNetworkConfig {
     const normalized = normalizeNetworkConfig(this.options.readConfig())
-    const configuredId = normalized.config.nodeId
-    let effectiveId = configuredId
-    if (configuredId === '') {
-      if (this.fallbackNodeId === undefined || this.lastRawNodeId !== '') {
-        this.fallbackNodeId = generateNodeId(this.hostname())
-        this.log('network nodeId is empty; using a runtime fallback identity')
-      }
-      effectiveId = this.fallbackNodeId
-    }
-    this.lastRawNodeId = configuredId
     const host = this.hostname().slice(0, 128)
     const displayName =
-      normalized.config.displayName !== '' ? normalized.config.displayName : host !== '' ? host : effectiveId
-    return {
-      config: { ...normalized.config, nodeId: effectiveId, displayName },
-      notes: normalized.notes,
-    }
+      normalized.config.displayName !== ''
+        ? normalized.config.displayName
+        : host !== ''
+          ? host
+          : `dsh-${this.identity.nodeId.slice(0, 4)}`
+    return { config: { ...normalized.config, displayName }, notes: normalized.notes }
   }
 
   get config(): NetworkConfig {
     return this.normalized().config
   }
 
+  get configNotes(): NetworkNote[] {
+    return [...new Set(this.normalized().notes)]
+  }
+
   get localNodeId(): string {
-    return this.config.nodeId
+    return this.identity.nodeId
   }
 
-  setRelayHub(hub: RelayHub | undefined): void {
-    this.relayHub = hub
-  }
-
-  setRelayClient(client: RelayClient | undefined): void {
-    this.relayClient = client
+  get localIdentity(): IdentityKeyPair {
+    return this.identity
   }
 
   setExecDiagnosticsProvider(provider: (() => NetworkExecHostDiagnostics) | undefined): void {
     this.execDiagnosticsProvider = provider
   }
 
-  setListenerDiagnosticsProvider(provider: (() => NetworkListenerDiagnostics) | undefined): void {
-    this.listenerDiagnosticsProvider = provider
-  }
-
-  /** Effective advertise origin and how it was chosen. Async route detection updates the cached value. */
+  /** Effective gateway advertise origin and how it was chosen. */
   advertiseInfo(): AdvertiseInfo {
     const config = this.config
     const key = advertiseKeyFor(config)
     if (this.advertiseKey === key) return this.advertiseState
     const staticInfo = staticAdvertise(config, this.options.advertiseDeps)
-    if (!config.enabled || config.token === '' || staticInfo.source === 'manual' || staticInfo.source === 'bind') {
+    if (
+      !config.enabled ||
+      config.role !== 'gateway' ||
+      staticInfo.source === 'manual' ||
+      staticInfo.source === 'bind'
+    ) {
       this.advertiseKey = key
       this.advertiseState = staticInfo
       return staticInfo
     }
-    // Auto resolution is waiting for refreshAdvertise(); expose a loopback placeholder until then.
     return staticInfo
   }
 
@@ -380,15 +278,11 @@ export class NetworkService {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const config = this.config
       const key = advertiseKeyFor(config)
-      if (!config.enabled || config.token === '') {
+      if (!config.enabled || config.role !== 'gateway') {
         const info = staticAdvertise(config, this.options.advertiseDeps)
-        const changed =
-          this.advertiseKey !== key ||
-          this.advertiseState.url !== info.url ||
-          this.advertiseState.source !== info.source
+        const changed = this.advertiseKey !== key || this.advertiseState.url !== info.url
         this.advertiseKey = key
         this.advertiseState = info
-        if (changed) this.relayClient?.update()
         return info
       }
       const staticInfo = staticAdvertise(config, this.options.advertiseDeps)
@@ -398,833 +292,98 @@ export class NetworkService {
           : await detectAdvertise(config, this.options.advertiseDeps)
       const current = this.config
       if (advertiseKeyFor(current) !== key) continue
-      const changed =
-        this.advertiseKey !== key || this.advertiseState.url !== info.url || this.advertiseState.source !== info.source
+      const changed = this.advertiseKey !== key || this.advertiseState.url !== info.url
       this.advertiseKey = key
       this.advertiseState = info
-      if (changed) this.relayClient?.update()
+      if (changed) this.notifyPeersChanged()
       return info
     }
     return this.advertiseInfo()
   }
 
   private baseNotes(): NetworkNote[] {
-    const notes = this.normalized().notes
-    if (this.duplicatePeerKeys.size > 0) notes.push('peer-invalid')
-    return [...new Set(notes)]
+    return [...new Set(this.normalized().notes)]
   }
 
-  /**
-   * Build one logical target per peer with direct routes first and the Hub-relay route last.
-   * Discovery adds directory peers before manual peers so a configured URL merges into the
-   * same target instead of creating a duplicate probe row.
-   */
-  private peerTargets(): PeerTarget[] {
-    const config = this.config
-    const selfAdvertise = normalizeBaseUrl(this.effectiveAdvertiseUrl())
-    const targets: PeerTarget[] = []
-    const byKey = new Map<string, PeerTarget>()
-    const byNodeId = new Map<string, PeerTarget>()
-    const byUrl = new Map<string, PeerTarget>()
-
-    const addTarget = (target: PeerTarget): PeerTarget => {
-      const existing = byKey.get(target.key)
-      if (existing !== undefined) return existing
-      targets.push(target)
-      byKey.set(target.key, target)
-      if (target.expectedNodeId !== undefined && !byNodeId.has(target.expectedNodeId)) {
-        byNodeId.set(target.expectedNodeId, target)
-      }
-      if (target.url !== '' && !byUrl.has(target.url)) byUrl.set(target.url, target)
-      return target
-    }
-    const addDirect = (target: PeerTarget, route: PeerRoute): void => {
-      if (route.expectedNodeId === config.nodeId || route.relayNodeId === config.nodeId) return
-      if (selfAdvertise !== undefined && (route.url === selfAdvertise || route.endpointOrigin === selfAdvertise)) {
-        return
-      }
-      if (target.direct.some((item) => item.key === route.key || item.endpointOrigin === route.endpointOrigin)) return
-      target.direct.push(route)
-    }
-    const setRelay = (target: PeerTarget, route: PeerRoute): void => {
-      if (route.relayNodeId === config.nodeId) return
-      if (target.relay === undefined) target.relay = route
-    }
-
-    for (const member of this.relayHub?.membersInfo() ?? []) {
-      if (member.nodeId === config.nodeId) continue
-      const target = addTarget({
-        key: `node:${member.nodeId}`,
-        url: member.advertiseUrl,
-        direct: [],
-        member,
-        expectedNodeId: member.nodeId,
-      })
-      target.member = member
-      target.expectedNodeId = member.nodeId
-      target.url = member.advertiseUrl
-      if (!isLoopbackUrl(member.advertiseUrl)) {
-        addDirect(target, {
-          key: `direct:${member.advertiseUrl}`,
-          url: member.advertiseUrl,
-          endpointOrigin: member.advertiseUrl,
-          transport: 'direct',
-          source: 'relay',
-          expectedNodeId: member.nodeId,
-        })
-      }
-      setRelay(target, {
-        key: `relay:${member.nodeId}`,
-        url: member.advertiseUrl,
-        endpointOrigin: member.relayOrigin,
-        transport: 'relay',
-        source: 'relay',
-        expectedNodeId: member.nodeId,
-        relayNodeId: member.nodeId,
-        member,
-      })
-    }
-
-    for (const peer of this.discovered.values()) {
-      if (peer.nodeId === undefined) {
-        const existing = byKey.get(peer.key)
-        const target =
-          existing ??
-          addTarget({
-            key: peer.key,
-            url: peer.url,
-            direct: [],
-          })
-        addDirect(target, {
-          key: peer.key,
-          url: peer.url,
-          endpointOrigin: peer.endpointOrigin,
-          transport: 'direct',
-          source: 'hub',
-        })
-        continue
-      }
-      if (peer.nodeId === config.nodeId) continue
-      const existing = byNodeId.get(peer.nodeId)
-      const target =
-        existing ??
-        addTarget({
-          key: peer.key,
-          url: peer.url,
-          direct: [],
-          expectedNodeId: peer.nodeId,
-        })
-      target.expectedNodeId = peer.nodeId
-      target.url = peer.url
-      const relayOrigin = peer.relayTarget === undefined ? undefined : this.relayForwardOrigins.get(peer.relayTarget)
-      if (peer.relayTarget !== undefined && relayOrigin !== undefined) {
-        setRelay(target, {
-          key: `relay:${peer.relayTarget}`,
-          url: peer.url,
-          endpointOrigin: relayOrigin,
-          transport: 'relay',
-          source: 'relay',
-          expectedNodeId: peer.relayTarget,
-          relayNodeId: peer.relayTarget,
-        })
-      }
-      if (!isLoopbackUrl(peer.url)) {
-        addDirect(target, {
-          key: `direct:${peer.url}`,
-          url: peer.url,
-          endpointOrigin: peer.url,
-          transport: 'direct',
-          source: 'hub',
-          expectedNodeId: peer.nodeId,
-        })
-      }
-    }
-
-    for (const peer of config.peers) {
-      const url = normalizeBaseUrl(peer.url)
-      if (url === undefined) continue
-      if (selfAdvertise !== undefined && url === selfAdvertise) continue
-      const existing = byUrl.get(url) ?? byKey.get(`direct:${url}`)
-      const target =
-        existing ??
-        addTarget({
-          key: `direct:${url}`,
-          url,
-          direct: [],
-        })
-      addDirect(target, {
-        key: `direct:${url}`,
-        url,
-        endpointOrigin: url,
-        transport: 'direct',
-        source: 'config',
-      })
-    }
-
-    return targets.filter((target) => target.direct.length > 0 || target.relay !== undefined)
-  }
-
-  private selectedRoute(target: PeerTarget): PeerRoute | undefined {
-    const selectedKey = this.selectedRoutes.get(target.key)
-    if (selectedKey !== undefined) {
-      const selected =
-        target.direct.find((route) => route.key === selectedKey) ??
-        (target.relay?.key === selectedKey ? target.relay : undefined)
-      if (selected !== undefined) return selected
-    }
-    return target.direct[0] ?? target.relay
-  }
-
-  private routeHealth(target: PeerTarget, route: PeerRoute): ProbedHealth | undefined {
-    const probed = this.healths.get(route.key)
-    if (route.transport === 'relay' && target.member !== undefined) {
-      return probed !== undefined && probed.nodeId === target.member.nodeId ? probed : this.memberHealth(target.member)
-    }
-    return probed
-  }
-
-  /** Display URLs from explicit configuration, hub discovery and relay members. */
-  peerList(): NetworkPeerConfig[] {
-    const peers: NetworkPeerConfig[] = []
-    const seen = new Set<string>()
-    for (const target of this.peerTargets()) {
-      if (seen.has(target.url)) continue
-      seen.add(target.url)
-      peers.push({ url: target.url })
-    }
-    return peers
-  }
-
-  private peerSignature(): string {
-    return this.runtimePeers()
-      .map((peer) =>
-        JSON.stringify([
-          peer.key,
-          peer.transport,
-          peer.endpointOrigin,
-          peer.url,
-          peer.id,
-          peer.name,
-          peer.status,
-          peer.known,
-          peer.workspaces.map((workspace) => [workspace.sharedId, workspace.path]),
-          peer.protocolVersion,
-          peer.pluginVersion,
-          peer.capabilities,
-          peer.compatible,
-          peer.incompatibleReason ?? null,
-        ]),
-      )
-      .join('\u0001')
-  }
-
-  /** Notify the execution bridge when the reachable/self-identified peer set changes. */
   onPeersChanged(listener: () => void): () => void {
     this.peerListeners.add(listener)
-    return () => this.peerListeners.delete(listener)
+    return () => {
+      this.peerListeners.delete(listener)
+    }
   }
 
-  private notifyPeersChanged(): void {
-    for (const listener of this.peerListeners) {
+  /** Called by the engine whenever peer presence/path/session state changes. */
+  notifyPeersChanged(): void {
+    for (const listener of [...this.peerListeners]) {
       try {
         listener()
-      } catch {
-        // A listener failure must not break health probing.
+      } catch (error) {
+        this.log(`network peer listener failed: ${errorMessageOf(error)}`)
       }
     }
     this.notifyStateChanged()
   }
 
-  /** Subscribe to Session-visible state changes (undefined means any Session may have changed). */
   onStateChanged(listener: (sessionId?: string) => void): () => void {
     this.stateListeners.add(listener)
-    return () => this.stateListeners.delete(listener)
+    return () => {
+      this.stateListeners.delete(listener)
+    }
   }
 
   private notifyStateChanged(sessionId?: string): void {
-    for (const listener of this.stateListeners) {
+    for (const listener of [...this.stateListeners]) {
       try {
         listener(sessionId)
-      } catch {
-        // A listener failure must not break the service.
-      }
-    }
-  }
-
-  private resetHubTrack(url: string): void {
-    this.discovered.clear()
-    this.hubTrack = {
-      url,
-      discoveredAt: undefined,
-      lastAttemptAt: null,
-      lastSuccessAt: null,
-      lastError: null,
-    }
-  }
-
-  private expireHubSnapshot(): void {
-    if (this.discovered.size === 0) {
-      this.hubTrack.discoveredAt = undefined
-      return
-    }
-    const discoveredAt = this.hubTrack.discoveredAt
-    if (discoveredAt !== undefined && this.now() - discoveredAt <= this.hubTtlMs) return
-    this.discovered.clear()
-    this.hubTrack.discoveredAt = undefined
-    this.log('network hub directory snapshot expired')
-  }
-
-  private hubFailure(message: string): void {
-    this.hubTrack.lastError = message.slice(0, 200)
-    this.expireHubSnapshot()
-  }
-
-  private async prepareRelayForwarders(config: NetworkConfig): Promise<void> {
-    if (config.hubUrl === '' || config.token === '') {
-      this.relayForwarderConfigKey = ''
-      if (this.relayForwardOrigins.size > 0) this.relayForwardOrigins.clear()
-      await this.relayForwarder.prune(new Set()).catch(() => undefined)
-      return
-    }
-    // A changed hub URL/token invalidates every loopback proxy so ensure() is called again
-    // with the new transport config instead of reusing origins bound to the old credentials.
-    const forwarderConfigKey = `${config.hubUrl}\u0000${config.token}`
-    if (forwarderConfigKey !== this.relayForwarderConfigKey) {
-      this.relayForwarderConfigKey = forwarderConfigKey
-      this.relayForwardOrigins.clear()
-    }
-    const active = new Set<string>()
-    for (const peer of this.discovered.values()) {
-      if (peer.relayTarget === undefined) continue
-      active.add(peer.relayTarget)
-      if (this.relayForwardOrigins.has(peer.relayTarget)) continue
-      try {
-        const origin = await this.relayForwarder.ensure(peer.relayTarget, config.hubUrl, config.token)
-        this.relayForwardOrigins.set(peer.relayTarget, origin)
       } catch (error) {
-        this.log(`network relay forwarder unavailable for ${peer.relayTarget}: ${errorMessageOf(error)}`)
+        this.log(`network state listener failed: ${errorMessageOf(error)}`)
       }
-    }
-    for (const target of [...this.relayForwardOrigins.keys()]) {
-      if (!active.has(target)) this.relayForwardOrigins.delete(target)
-    }
-    await this.relayForwarder.prune(active).catch(() => undefined)
-  }
-
-  private async discoverHub(config: NetworkConfig, signal?: AbortSignal): Promise<void> {
-    if (config.hubUrl !== this.hubTrack.url) this.resetHubTrack(config.hubUrl)
-    if (config.hubUrl === '') {
-      this.discovered.clear()
-      return
-    }
-    this.hubTrack.lastAttemptAt = this.now()
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    const abort = () => controller.abort()
-    signal?.addEventListener('abort', abort, { once: true })
-    try {
-      if (signal?.aborted) return
-      const response = await this.fetchImpl(`${config.hubUrl}${NETWORK_DIRECTORY_ROUTE}`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/json' },
-        signal: controller.signal,
-      })
-      if (!response.ok) {
-        this.log(`network hub directory request failed: ${config.hubUrl} (HTTP ${response.status})`)
-        this.hubFailure(`HTTP ${response.status}`)
-        return
-      }
-      const rawValue: unknown = await response.json().catch(() => undefined)
-      if (rawValue === null || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
-        this.hubFailure('invalid-json')
-        return
-      }
-      const raw = rawValue as Record<string, unknown>
-      if (raw.schemaVersion !== NETWORK_SCHEMA_VERSION) {
-        this.log(`network hub directory has unsupported schema: ${config.hubUrl}`)
-        this.hubFailure('unsupported-schema')
-        return
-      }
-      const directoryHandshake = parseHandshake(raw)
-      if (!directoryHandshake.ok) {
-        this.log(`network hub directory handshake incompatible: ${config.hubUrl} (${directoryHandshake.reason})`)
-        this.hubFailure(`incompatible-peer: ${directoryHandshake.reason}`)
-        return
-      }
-      if (!Array.isArray(raw.peers)) {
-        this.hubFailure('invalid-response')
-        return
-      }
-      const rawNodeId = raw.nodeId
-      const rawDisplayName = raw.displayName
-      const hubAdvertiseUrl = normalizeBaseUrl(raw.advertiseUrl)
-      if (
-        typeof rawNodeId !== 'string' ||
-        !NODE_ID_PATTERN.test(rawNodeId) ||
-        typeof rawDisplayName !== 'string' ||
-        rawDisplayName.trim() === '' ||
-        hubAdvertiseUrl === undefined
-      ) {
-        this.hubFailure('invalid-response')
-        return
-      }
-      const selfAdvertise = normalizeBaseUrl(this.effectiveAdvertiseUrl())
-      const next = new Map<string, DiscoveredPeer>()
-      // The hub is always reached at config.hubUrl (never its advertiseUrl) from a node, and
-      // its directory identity is only trusted after /health reports it.
-      if (
-        rawNodeId !== config.nodeId &&
-        (selfAdvertise === undefined || hubAdvertiseUrl !== selfAdvertise) &&
-        (selfAdvertise === undefined || config.hubUrl !== selfAdvertise)
-      ) {
-        const key = `direct:${config.hubUrl}`
-        next.set(key, { key, url: hubAdvertiseUrl, endpointOrigin: config.hubUrl })
-      }
-      for (const peer of raw.peers) {
-        if (peer === null || typeof peer !== 'object' || Array.isArray(peer)) {
-          this.hubFailure('invalid-response')
-          return
-        }
-        const row = peer as Record<string, unknown>
-        const peerNodeId = row.nodeId
-        const peerDisplayName = row.displayName
-        const peerUrl = normalizeBaseUrl(row.url)
-        const peerRelay = row.relay
-        if (
-          typeof peerNodeId !== 'string' ||
-          !NODE_ID_PATTERN.test(peerNodeId) ||
-          typeof peerDisplayName !== 'string' ||
-          peerDisplayName.trim() === '' ||
-          peerUrl === undefined ||
-          typeof peerRelay !== 'boolean'
-        ) {
-          this.hubFailure('invalid-response')
-          return
-        }
-        if (
-          peerNodeId === config.nodeId ||
-          peerNodeId === rawNodeId ||
-          (selfAdvertise !== undefined && peerUrl === selfAdvertise) ||
-          peerUrl === config.advertiseUrl ||
-          peerUrl === hubAdvertiseUrl ||
-          peerUrl === config.hubUrl
-        ) {
-          continue
-        }
-        const key = `node:${peerNodeId}`
-        if (next.has(key)) continue
-        const normalizedDisplayName = peerDisplayName.trim().slice(0, 128)
-        next.set(key, {
-          key,
-          url: peerUrl,
-          endpointOrigin: peerUrl,
-          nodeId: peerNodeId,
-          displayName: normalizedDisplayName,
-          relay: peerRelay,
-          ...(peerRelay ? { relayTarget: peerNodeId } : {}),
-        })
-      }
-      this.discovered = next
-      this.hubTrack.discoveredAt = this.now()
-      this.hubTrack.lastSuccessAt = this.hubTrack.discoveredAt
-      this.hubTrack.lastError = null
-    } catch (error) {
-      const aborted = controller.signal.aborted
-      if (aborted && !signal?.aborted) {
-        this.log(`network hub directory unreachable: ${config.hubUrl} (timeout)`)
-        this.hubFailure('timeout')
-      } else if (!aborted) {
-        this.log(`network hub directory unreachable: ${config.hubUrl} (${errorMessageOf(error)})`)
-        this.hubFailure(`unreachable: ${errorMessageOf(error)}`)
-      } else {
-        this.hubFailure('aborted')
-      }
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', abort)
     }
   }
 
-  /** Probe every configured, hub-discovered or relayed peer and publish the latest online set. */
+  /** No blocking health probes are needed: peer presence comes from authenticated gateway metadata. */
   async refreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
-    // A scheduled poll that overlaps an unfinished round reuses that round instead of
-    // doubling probe traffic against a slow peer.
-    if (this.refreshing !== undefined) return this.refreshing
-    const round = this.runRefreshHealth(signal)
-    this.refreshing = round
-    try {
-      return await round
-    } finally {
-      if (this.refreshing === round) this.refreshing = undefined
-    }
-  }
-
-  private clearPeerRuntime(): void {
-    this.probes.clear()
-    this.healths.clear()
-    this.failures.clear()
-    this.lastAttempts.clear()
-    this.lastSuccesses.clear()
-    this.lastErrors.clear()
-    this.duplicatePeerKeys.clear()
-    this.selectedRoutes.clear()
-  }
-
-  private async runRefreshHealth(signal?: AbortSignal): Promise<NetworkNodeView[]> {
-    let config = this.config
-    if (config.enabled && config.token !== '') {
-      await this.refreshAdvertise().catch(() => undefined)
-      config = this.config
-    }
-    const before = this.peerSignature()
-    if (!config.enabled || config.token === '') {
-      this.clearPeerRuntime()
-      this.discovered.clear()
-      this.relayForwarderConfigKey = ''
-      this.relayForwardOrigins.clear()
-      await this.relayForwarder.close().catch(() => undefined)
-      if (config.hubUrl !== this.hubTrack.url) this.resetHubTrack(config.hubUrl)
-      if (this.peerSignature() !== before) this.notifyPeersChanged()
-      return this.nodes(undefined)
-    }
-    await this.discoverHub(config, signal)
-    await this.prepareRelayForwarders(config)
-    const targets = this.peerTargets()
-    const targetKeys = new Set(targets.map((target) => target.key))
-    for (const key of [...this.selectedRoutes.keys()]) {
-      if (!targetKeys.has(key)) this.selectedRoutes.delete(key)
-    }
-    const activeRouteKeys = new Set<string>()
-    await Promise.all(
-      targets.map(async (target) => {
-        const routes: PeerRoute[] =
-          target.direct.length > 0
-            ? target.relay === undefined
-              ? [...target.direct]
-              : [...target.direct, target.relay]
-            : target.relay === undefined
-              ? []
-              : [target.relay]
-        let chosen: PeerRoute | undefined
-        let health: ProbedHealth | undefined
-        let lastError = 'unavailable'
-        for (const route of routes) {
-          this.lastAttempts.set(route.key, this.now())
-          const result = await this.probePeer(route, config.token, signal)
-          if (result.health !== undefined) {
-            chosen = route
-            health = result.health
-            lastError = ''
-            break
-          }
-          chosen = route
-          lastError = result.error ?? 'unavailable'
-        }
-        if (chosen === undefined) return
-        activeRouteKeys.add(chosen.key)
-        this.selectedRoutes.set(target.key, chosen.key)
-        if (health !== undefined) {
-          this.failures.delete(chosen.key)
-          this.lastErrors.delete(chosen.key)
-          this.lastSuccesses.set(chosen.key, this.now())
-          this.healths.set(chosen.key, health)
-          this.probes.set(chosen.key, 'online')
-        } else {
-          const failures = (this.failures.get(chosen.key) ?? 0) + 1
-          this.failures.set(chosen.key, failures)
-          this.lastErrors.set(chosen.key, lastError)
-          // Drop the stale snapshot (identity, name, shared workspaces) once a peer has been
-          // unreachable for several consecutive rounds, so it stops advertising old paths.
-          if (failures >= OFFLINE_FORGET_THRESHOLD) this.healths.delete(chosen.key)
-          if (this.probes.get(chosen.key) !== 'offline' && !signal?.aborted) {
-            this.log(`network peer probe failed: ${target.url}`)
-          }
-          this.probes.set(chosen.key, 'offline')
-        }
-      }),
-    )
-    for (const map of [
-      this.probes,
-      this.healths,
-      this.failures,
-      this.lastAttempts,
-      this.lastSuccesses,
-      this.lastErrors,
-    ]) {
-      for (const key of [...map.keys()]) if (!activeRouteKeys.has(key)) map.delete(key)
-    }
-    if (this.peerSignature() !== before) this.notifyPeersChanged()
+    if (signal?.aborted) return this.nodes(undefined)
     return this.nodes(undefined)
   }
 
-  private async probePeer(route: PeerRoute, token: string, signal?: AbortSignal): Promise<ProbeResult> {
-    const timeoutMs = route.transport === 'relay' ? this.relayTimeoutMs : this.timeoutMs
-    const controller = new AbortController()
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
-    const abort = () => controller.abort()
-    signal?.addEventListener('abort', abort, { once: true })
-    try {
-      if (signal?.aborted) return { error: 'aborted' }
-      const response = await this.fetchImpl(`${route.endpointOrigin}${NETWORK_HEALTH_ROUTE}`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        signal: controller.signal,
-      })
-      if (!response.ok) return { error: `HTTP ${response.status}` }
-      let value: unknown
-      try {
-        value = await response.json()
-      } catch {
-        return { error: 'invalid-json' }
-      }
-      if (value === null || typeof value !== 'object' || Array.isArray(value)) return { error: 'invalid-response' }
-      const raw = value as Record<string, unknown>
-      if (raw.schemaVersion !== NETWORK_SCHEMA_VERSION || raw.ok !== true) return { error: 'unsupported-schema' }
-      if (typeof raw.nodeId !== 'string' || !NODE_ID_PATTERN.test(raw.nodeId)) return { error: 'invalid-identity' }
-      if (raw.nodeId === this.config.nodeId) return { error: 'self-identity' }
-      const expectedNodeId = route.expectedNodeId ?? route.relayNodeId
-      if (expectedNodeId !== undefined && raw.nodeId !== expectedNodeId) return { error: 'identity-mismatch' }
-      const displayName =
-        typeof raw.displayName === 'string' && raw.displayName.trim() !== ''
-          ? raw.displayName.trim().slice(0, 128)
-          : raw.nodeId
-      const workspaces = normalizeSharedWorkspaces(raw.workspaces)
-      const parsed = parseHandshake(raw)
-      const base: NetworkHealth = {
-        schemaVersion: NETWORK_SCHEMA_VERSION,
-        ok: true,
-        nodeId: raw.nodeId,
-        displayName,
-        workspaces,
-        protocolVersion: parsed.ok
-          ? parsed.handshake.protocolVersion
-          : typeof raw.protocolVersion === 'number' && Number.isSafeInteger(raw.protocolVersion)
-            ? raw.protocolVersion
-            : 0,
-        pluginVersion: parsed.ok
-          ? parsed.handshake.pluginVersion
-          : typeof raw.pluginVersion === 'string' && raw.pluginVersion.trim() !== ''
-            ? raw.pluginVersion.trim().slice(0, 128)
-            : 'unknown',
-        capabilities: parsed.ok
-          ? parsed.handshake.capabilities
-          : Array.isArray(raw.capabilities)
-            ? [
-                ...new Set(
-                  raw.capabilities.filter((item): item is string => typeof item === 'string' && item.trim() !== ''),
-                ),
-              ]
-            : [],
-      }
-      const health: ProbedHealth = parsed.ok
-        ? { ...base, compatible: true }
-        : { ...base, compatible: false, incompatibleReason: parsed.reason }
-      return { health }
-    } catch (error) {
-      if (timedOut) return { error: 'timeout' }
-      if (signal?.aborted) return { error: 'aborted' }
-      return { error: errorMessageOf(error) }
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', abort)
-    }
-  }
-
-  private memberHealth(member: RelayMemberInfo): ProbedHealth {
-    return {
-      schemaVersion: NETWORK_SCHEMA_VERSION,
-      ok: true,
-      nodeId: member.nodeId,
-      displayName: member.displayName,
-      workspaces: member.workspaces,
-      protocolVersion: member.handshake.protocolVersion,
-      pluginVersion: member.handshake.pluginVersion,
-      capabilities: member.handshake.capabilities,
-      compatible: true,
-    }
-  }
-
-  private listenerDiagnostics(config: NetworkConfig, advertise: AdvertiseInfo): NetworkListenerDiagnostics {
-    if (this.listenerDiagnosticsProvider !== undefined) {
-      try {
-        return this.listenerDiagnosticsProvider()
-      } catch {
-        return {
-          listening: false,
-          bindHost: config.bindHost,
-          port: config.port,
-          advertiseUrl: advertise.url,
-          advertiseSource: advertise.source,
-          advertiseCandidates: advertise.candidates,
-          lastError: 'diagnostics-failed',
-        }
-      }
-    }
-    return {
-      listening: false,
-      bindHost: config.bindHost,
-      port: config.port,
-      advertiseUrl: advertise.url,
-      advertiseSource: advertise.source,
-      advertiseCandidates: advertise.candidates,
-      lastError: null,
-    }
-  }
-
-  private relayClientDiagnostics(config: NetworkConfig): NetworkRelayClientDiagnostics {
-    if (this.relayClient !== undefined) {
-      try {
-        return this.relayClient.diagnostics()
-      } catch {
-        // fall through to inert diagnostics
-      }
-    }
-    return {
-      connected: false,
-      hubUrl: config.hubUrl === '' ? null : config.hubUrl,
-      lastError: null,
-      lastConnectedAt: null,
-      reconnectAttempt: 0,
-    }
-  }
-
-  /** Owner diagnostics snapshot: keys, transport, recent errors, listener/hub/relay/exec state. */
-  diagnostics(): NetworkDiagnostics {
-    const config = this.config
-    const advertise = this.advertiseInfo()
-    let execHost: NetworkExecHostDiagnostics | undefined
-    if (this.execDiagnosticsProvider !== undefined) {
-      try {
-        execHost = this.execDiagnosticsProvider()
-      } catch {
-        execHost = { available: false, registeredIds: [], lastError: 'diagnostics-failed', retryScheduled: false }
-      }
-    }
-    const runtime = this.runtimePeers()
-    const runtimeByKey = new Map(runtime.map((peer) => [peer.key, peer]))
-    const notes = this.baseNotes()
-    const registered = new Set(execHost?.registeredIds ?? [])
-    const rows: NetworkPeerDiagnostics[] = []
-    for (const target of this.peerTargets()) {
-      const route = this.selectedRoute(target)
-      if (route === undefined) continue
-      const health = this.routeHealth(target, route)
-      const known = health !== undefined
-      const runtimePeer = runtimeByKey.get(route.key)
-      const id = known ? (health?.nodeId ?? null) : null
-      rows.push({
-        key: route.key,
-        url: target.url,
-        source: route.source,
-        transport: route.transport,
-        nodeId: id,
-        name: known ? (health?.displayName ?? null) : null,
-        status: !config.enabled ? 'unconfigured' : (this.probes.get(route.key) ?? 'offline'),
-        known,
-        lastAttemptAt: this.lastAttempts.get(route.key) ?? null,
-        lastSuccessAt: this.lastSuccesses.get(route.key) ?? null,
-        lastError: this.lastErrors.get(route.key) ?? null,
-        consecutiveFailures: this.failures.get(route.key) ?? 0,
-        execRegistered: known && runtimePeer !== undefined && id !== null && registered.has(id),
-        protocolVersion: known ? (health?.protocolVersion ?? null) : null,
-        pluginVersion: known ? (health?.pluginVersion ?? null) : null,
-        capabilities: known ? [...(health?.capabilities ?? [])] : [],
-        compatible: known ? (health?.compatible ?? null) : null,
-        ...(known && health?.incompatibleReason !== undefined ? { incompatibleReason: health.incompatibleReason } : {}),
-      })
-    }
-    const relayMembers: NetworkRelayMemberDiagnostics[] = this.relayHub?.memberDiagnostics() ?? []
-    return {
-      schemaVersion: NETWORK_SCHEMA_VERSION,
-      generatedAt: this.now(),
-      enabled: config.enabled,
-      nodeId: config.nodeId,
-      displayName: config.displayName,
-      advertiseUrl: advertise.url,
-      notes,
-      peers: rows,
-      hub: {
-        url: config.hubUrl === '' ? null : config.hubUrl,
-        ttlMs: this.hubTtlMs,
-        lastAttemptAt: this.hubTrack.lastAttemptAt,
-        lastSuccessAt: this.hubTrack.lastSuccessAt,
-        lastError: this.hubTrack.lastError,
-        discoveredCount: this.discovered.size,
-        snapshotExpiresAt:
-          this.discovered.size > 0 && this.hubTrack.discoveredAt !== undefined
-            ? this.hubTrack.discoveredAt + this.hubTtlMs
-            : null,
-      },
-      listener: this.listenerDiagnostics(config, advertise),
-      relayMembers,
-      relayClient: this.relayClientDiagnostics(config),
-      ...(execHost === undefined ? {} : { execHost }),
-    }
-  }
-
-  /** Runtime peers keyed by the selected direct or relay route for each logical target. */
   runtimePeers(): RuntimePeer[] {
-    const config = this.config
+    const notes = this.configNotes
+    const ready = networkNotesReady(notes)
+    const snapshots = this.engine?.peers() ?? []
     const rows: RuntimePeer[] = []
-    const seenIds = new Set<string>([config.nodeId])
-    this.duplicatePeerKeys.clear()
-    for (const target of this.peerTargets()) {
-      const route = this.selectedRoute(target)
-      if (route === undefined) continue
-      const health = this.routeHealth(target, route)
-      if (health !== undefined && health.nodeId === config.nodeId) continue
-      const id = health?.nodeId ?? route.relayNodeId ?? route.expectedNodeId ?? route.url
-      if (seenIds.has(id)) {
-        this.duplicatePeerKeys.add(route.key)
-        continue
-      }
-      seenIds.add(id)
-      const status: NetworkNodeStatus = !config.enabled ? 'unconfigured' : (this.probes.get(route.key) ?? 'offline')
-      const handshake: ProbeHandshake =
-        health === undefined
-          ? {
-              protocolVersion: 0,
-              pluginVersion: 'unknown',
-              capabilities: [],
-              compatible: false,
-              incompatibleReason: 'handshake-missing',
-            }
-          : {
-              protocolVersion: health.protocolVersion,
-              pluginVersion: health.pluginVersion,
-              capabilities: health.capabilities,
-              compatible: health.compatible,
-              ...(health.incompatibleReason === undefined ? {} : { incompatibleReason: health.incompatibleReason }),
-            }
+    for (const snapshot of snapshots) {
+      if (snapshot.nodeId === this.identity.nodeId) continue
+      if (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch') continue
+      const presence = snapshot.presence
+      const workspaces = normalizeSharedWorkspaces(presence?.workspaces ?? [])
+      const known = presence !== null
+      const compatible = known ? snapshot.compatible : false
+      const reason = known ? snapshot.incompatibleReason : (snapshot.incompatibleReason ?? 'handshake-missing')
       rows.push({
-        key: route.key,
-        url: target.url,
-        endpointOrigin: route.endpointOrigin,
-        transport: route.transport,
-        id,
-        name: health?.displayName ?? displayNameForUrl(target.url),
-        status,
-        workspaces: health?.workspaces ?? [],
-        known: health !== undefined,
-        protocolVersion: handshake.protocolVersion,
-        pluginVersion: handshake.pluginVersion,
-        capabilities: handshake.capabilities,
-        compatible: handshake.compatible,
-        ...(handshake.incompatibleReason === undefined ? {} : { incompatibleReason: handshake.incompatibleReason }),
+        id: snapshot.nodeId,
+        name: snapshot.displayName,
+        status: !ready ? 'unconfigured' : snapshot.online ? 'online' : 'offline',
+        transport: snapshot.sessionStatus === 'open' ? snapshot.transport : 'none',
+        workspaces,
+        known,
+        protocolVersion: presence?.protocolVersion ?? 0,
+        pluginVersion: presence?.pluginVersion ?? 'unknown',
+        capabilities: presence ? [...presence.capabilities] : [],
+        compatible,
+        ...(reason === undefined ? {} : { incompatibleReason: reason }),
+        rttMs: snapshot.rttMs,
+        trustState: snapshot.trustState,
       })
     }
-    return rows
+    return rows.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   }
 
-  /** Peers that are currently online with a self-reported identity, suitable for registering native execution hosts. */
-  execPeers(): Array<{ id: string; name: string; origin: string }> {
+  /** Online compatible trusted peers, suitable for registering native execution hosts. */
+  execPeers(): Array<{ id: string; name: string }> {
     return this.runtimePeers()
       .filter((peer) => peer.known && peer.status === 'online' && peer.compatible)
-      .map((peer) => ({ id: peer.id, name: peer.name, origin: peer.endpointOrigin }))
+      .map((peer) => ({ id: peer.id, name: peer.name }))
   }
 
   workspaceRegistry(): WorkspaceRegistryFace | undefined {
@@ -1274,7 +433,6 @@ export class NetworkService {
     return this.options.workspaceShares.sharedIdFor(workspace.id) ?? null
   }
 
-  /** Registry rows plus the workspace entity lookup used to attach imported Sessions. */
   private workspaceRows(): readonly WorkspaceRegistryEntry[] {
     try {
       return this.workspaceRegistry()?.list() ?? []
@@ -1324,18 +482,19 @@ export class NetworkService {
     const sharedId = sessionId === undefined ? null : this.sessionSharedId(sessionId)
     const rows: NetworkNodeView[] = [
       {
-        id: config.nodeId,
+        id: this.identity.nodeId,
         name: config.displayName,
-        url: this.effectiveAdvertiseUrl() || null,
+        url: config.role === 'gateway' ? this.effectiveAdvertiseUrl() || null : null,
         local: true,
         status: 'self',
         transport: 'local',
         workspace: localCwd,
         sharedId,
         protocolVersion: NETWORK_PROTOCOL_VERSION,
-        pluginVersion: NETWORK_PLUGIN_VERSION,
+        pluginVersion: this.pluginVersion,
         capabilities: [...NETWORK_CAPABILITIES],
         compatible: true,
+        rttMs: null,
       },
     ]
     for (const peer of this.runtimePeers()) {
@@ -1344,7 +503,7 @@ export class NetworkService {
       rows.push({
         id: peer.id,
         name: peer.name,
-        url: peer.url,
+        url: null,
         local: false,
         status: peer.status,
         transport: peer.transport,
@@ -1355,6 +514,7 @@ export class NetworkService {
         capabilities: [...peer.capabilities],
         compatible: peer.compatible,
         ...(peer.incompatibleReason === undefined ? {} : { incompatibleReason: peer.incompatibleReason }),
+        rttMs: peer.rttMs ?? null,
       })
     }
     return rows
@@ -1367,7 +527,7 @@ export class NetworkService {
   sessionState(sessionId: string): NetworkSessionState {
     const stored = this.options.store.getSession(sessionId)
     const local = this.localNodeId
-    if (stored && this.knownNode(stored.activeNode)) return stored
+    if (stored && (stored.activeNode === local || this.knownNode(stored.activeNode))) return stored
     return { mode: stored?.mode ?? 'fixed', activeNode: local, updatedAt: stored?.updatedAt ?? 0 }
   }
 
@@ -1382,13 +542,26 @@ export class NetworkService {
         ? (this.options.workspaceShares.sharedIdFor(localWorkspace.id) ?? null)
         : null
     const targetCwd =
-      state.activeNode === config.nodeId ? localCwd : (this.workspaceFor(sessionId, state.activeNode) ?? null)
-    const notes = [...this.baseNotes()]
+      state.activeNode === this.identity.nodeId ? localCwd : (this.workspaceFor(sessionId, state.activeNode) ?? null)
+    const notes: NetworkNote[] = [...this.baseNotes()]
     const stored = this.options.store.getSession(sessionId)
     if (stored && stored.activeNode !== state.activeNode) notes.push('node-unknown')
-    if (state.activeNode !== config.nodeId) {
+    if (state.activeNode !== this.identity.nodeId) {
       const activePeer = runtime.find((peer) => peer.id === state.activeNode)
-      if (activePeer !== undefined && !activePeer.compatible) notes.push('peer-incompatible')
+      if (activePeer === undefined) {
+        const snapshot = this.engine?.peers().find((peer) => peer.nodeId === state.activeNode)
+        if (
+          snapshot !== undefined &&
+          (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+        ) {
+          notes.push('peer-untrusted')
+        } else {
+          notes.push('node-unknown')
+        }
+      } else {
+        if (activePeer.status === 'offline' || activePeer.status === 'unconfigured') notes.push('node-offline')
+        if (!activePeer.compatible) notes.push('peer-incompatible')
+      }
     }
     return {
       schemaVersion: NETWORK_SCHEMA_VERSION,
@@ -1396,7 +569,7 @@ export class NetworkService {
       sessionId,
       mode: state.mode,
       activeNode: state.activeNode,
-      localNode: config.nodeId,
+      localNode: this.identity.nodeId,
       localCwd,
       localWorkspaceId: localWorkspace?.id ?? null,
       sharedId,
@@ -1417,9 +590,18 @@ export class NetworkService {
     const target = input.activeNode ?? (input.mode === 'auto' ? current.activeNode : undefined)
     if (target === undefined) throw new NetworkError('invalid-request')
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    if (target !== config.nodeId) {
+    if (target !== this.identity.nodeId) {
       const peer = this.runtimePeers().find((node) => node.id === target)
-      if (peer === undefined) throw new NetworkError('node-unknown')
+      if (peer === undefined) {
+        const snapshot = this.engine?.peers().find((node) => node.nodeId === target)
+        if (
+          snapshot !== undefined &&
+          (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+        ) {
+          throw new NetworkError('peer-untrusted')
+        }
+        throw new NetworkError('node-unknown')
+      }
       if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
       if (!peer.compatible) throw new NetworkError('peer-incompatible')
     }
@@ -1435,7 +617,7 @@ export class NetworkService {
     const current = this.sessionState(sessionId)
     if (current.mode === 'fixed') throw new NetworkError('fixed-node')
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    if (target !== config.nodeId) {
+    if (target !== this.identity.nodeId) {
       const peer = this.runtimePeers().find((node) => node.id === target)
       if (peer === undefined) throw new NetworkError('node-unknown')
       if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
@@ -1449,8 +631,7 @@ export class NetworkService {
 
   /** Resolve the cwd for a bound workspace tool on the active node via matching shared id. */
   workspaceFor(sessionId: string, nodeId: string): string | null {
-    const { config } = this.normalized()
-    if (nodeId === config.nodeId) return this.localCwd(sessionId)
+    if (nodeId === this.identity.nodeId) return this.localCwd(sessionId)
     const sharedId = this.sessionSharedId(sessionId)
     if (sharedId === null) return null
     const peer = this.runtimePeers().find((item) => item.id === nodeId)
@@ -1482,40 +663,125 @@ export class NetworkService {
 
   private peer(id: string): RuntimePeer {
     const peer = this.runtimePeers().find((item) => item.id === id)
-    if (!peer) throw new NetworkError('node-unknown')
+    if (!peer) {
+      const snapshot = this.engine?.peers().find((item) => item.nodeId === id)
+      if (
+        snapshot !== undefined &&
+        (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+      ) {
+        throw new NetworkError('peer-untrusted')
+      }
+      throw new NetworkError('node-unknown')
+    }
     return peer
   }
 
-  private async postRpc(origin: string, body: unknown, timeoutMs = 30_000): Promise<NetworkRpcResponse> {
-    const { config } = this.normalized()
-    if (config.token === '') throw new NetworkError('token-missing')
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+  private async requestPeerRpc(
+    nodeId: string,
+    body: NetworkRpcRequest,
+    timeoutMs = 30_000,
+  ): Promise<NetworkRpcResponse> {
+    if (this.engine === undefined) throw new NetworkError('unavailable')
+    let raw: unknown
     try {
-      const response = await this.fetchImpl(`${origin}${NETWORK_RPC_ROUTE}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      })
-      const value = (await response.json().catch(() => undefined)) as NetworkRpcResponse | undefined
-      if (!response.ok || value?.ok !== true) {
-        throw new NetworkError(
-          typeof value?.error === 'string' && (value.error === 'invalid-request' || value.error === 'unavailable')
-            ? value.error
-            : 'unavailable',
-        )
-      }
-      return value
+      raw = await this.engine.requestRpc(nodeId, body, timeoutMs)
     } catch (error) {
-      if (error instanceof NetworkError) throw error
+      const message = errorMessageOf(error)
+      if (message === 'node-offline') throw new NetworkError('node-offline')
+      if (message === 'identity-mismatch' || message === 'peer-identity-mismatch') {
+        throw new NetworkError('peer-untrusted')
+      }
       throw new NetworkError('unavailable')
-    } finally {
-      clearTimeout(timer)
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('unavailable')
+    const value = raw as Partial<NetworkRpcResponse>
+    if (typeof value.ok !== 'boolean') throw new NetworkError('unavailable')
+    if (!value.ok && (value.error === 'invalid-request' || value.error === 'unavailable')) {
+      throw new NetworkError(value.error)
+    }
+    return {
+      ok: value.ok,
+      ...(value.result === undefined ? {} : { result: value.result }),
+      ...(typeof value.error === 'string' ? { error: value.error } : {}),
+    }
+  }
+
+  /** Handle one peer RPC stream: read JSON request, run locally, write one JSON response. */
+  handleRpcStream(_peerNodeId: string, stream: PeerStream): boolean {
+    void (async () => {
+      try {
+        const data = await stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs: 30_000 })
+        let request: unknown
+        try {
+          request = JSON.parse(data.toString('utf8')) as unknown
+        } catch {
+          throw new NetworkError('invalid-request')
+        }
+        const response = await this.handleRpcRequest(request)
+        if (!stream.isClosed) {
+          stream.write(JSON.stringify(response))
+          stream.end()
+        }
+      } catch (error) {
+        const response: NetworkRpcResponse = {
+          ok: false,
+          error: error instanceof NetworkError ? error.code : 'unavailable',
+        }
+        if (!stream.isClosed) {
+          try {
+            stream.write(JSON.stringify(response))
+            stream.end()
+          } catch {
+            // Peer may have disconnected.
+          }
+        }
+      }
+    })()
+    return true
+  }
+
+  async handleRpcRequest(raw: unknown): Promise<NetworkRpcResponse> {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-request' }
+    }
+    const request = raw as Record<string, unknown>
+    try {
+      switch (request.method) {
+        case 'ping':
+          return { ok: true, result: this.health() }
+        case 'tools.catalog':
+          return { ok: true, result: this.toolCatalog() }
+        case 'tools.execute':
+          if (typeof request.toolName !== 'string' || request.toolName === '') {
+            throw new NetworkError('invalid-request')
+          }
+          return { ok: false, error: 'not-implemented' }
+        case 'fork.import': {
+          const result = await this.importFork(request.payload)
+          return { ok: true, result }
+        }
+        default:
+          throw new NetworkError('invalid-request')
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof NetworkError ? error.code : 'unavailable' }
+    }
+  }
+
+  async openExecStream(nodeId: string, timeoutMs = 10_000): Promise<PeerStream> {
+    if (!this.config.enabled) throw new NetworkError('disabled')
+    if (nodeId === this.identity.nodeId) throw new NetworkError('invalid-request')
+    if (this.engine === undefined) throw new NetworkError('unavailable')
+    const peer = this.peer(nodeId)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    try {
+      return await this.engine.openExecStream(nodeId, timeoutMs)
+    } catch (error) {
+      const message = errorMessageOf(error)
+      if (message === 'node-offline') throw new NetworkError('node-offline')
+      if (message === 'identity-mismatch') throw new NetworkError('peer-untrusted')
+      throw new NetworkError('unavailable')
     }
   }
 
@@ -1536,17 +802,16 @@ export class NetworkService {
   async forkToNode(sessionId: string, targetNode: string, atSeq?: number): Promise<ForkResult> {
     const { config } = this.normalized()
     if (!config.enabled) throw new NetworkError('disabled')
-    if (targetNode === config.nodeId) throw new NetworkError('invalid-request')
+    if (targetNode === this.identity.nodeId) throw new NetworkError('invalid-request')
     const sharedId = this.sessionSharedId(sessionId)
     if (sharedId === null) throw new NetworkError('workspace-share-missing')
     const peer = this.peer(targetNode)
     if (peer.status !== 'online') throw new NetworkError('node-offline')
     if (!peer.compatible) throw new NetworkError('peer-incompatible')
-    if (!peer.capabilities.includes(FORK_IMPORT_CAPABILITY)) {
-      throw new NetworkError('peer-incompatible')
-    }
-    if (!peer.workspaces.some((workspace) => workspace.sharedId === sharedId))
+    if (!peer.capabilities.includes(FORK_IMPORT_CAPABILITY)) throw new NetworkError('peer-incompatible')
+    if (!peer.workspaces.some((workspace) => workspace.sharedId === sharedId)) {
       throw new NetworkError('workspace-share-missing')
+    }
     const query = (
       this.ctx as unknown as {
         sessionQuery?: {
@@ -1563,13 +828,14 @@ export class NetworkService {
       schemaVersion: NETWORK_SCHEMA_VERSION,
       atSeq: at,
       inheritedEventCount: at + 1,
-      sourceNode: config.nodeId,
+      sourceNode: this.identity.nodeId,
       sourceSession: sessionId,
       sharedId,
       ...(typeof agentPreset === 'string' && agentPreset !== '' ? { agentPreset } : {}),
       seed,
     }
-    const response = await this.postRpc(peer.endpointOrigin, { method: 'fork.import', payload })
+    const response = await this.requestPeerRpc(targetNode, { method: 'fork.import', payload })
+    if (!response.ok) throw new NetworkError('unavailable')
     const result = response.result as Partial<ForkImportResult> | undefined
     if (
       typeof result?.sessionId !== 'string' ||
@@ -1629,14 +895,9 @@ export class NetworkService {
       })
     )
       throw new NetworkError('invalid-request')
-    // Idempotency: a repeated fork request for the same source session and boundary returns
-    // the Session created by the first successful import instead of creating a duplicate.
-    // Concurrent retries share the in-flight import so only one Session is ever created.
     const key = forkImportKey(payload as Pick<ForkImportPayload, 'sourceNode' | 'sourceSession' | 'atSeq'>)
     const existing = this.forkImports.get(key)
     if (existing !== undefined) return existing
-    // Durable idempotency: after a Host restart the in-memory map is empty, so reuse the
-    // persisted target Session while its workspace still knows about it.
     const persisted = this.options.store.getForkImport(key)
     if (
       persisted !== undefined &&
@@ -1702,21 +963,25 @@ export class NetworkService {
     ).agents
     if (!agents) throw new NetworkError('unavailable')
     const childId = SessionId(randomUUID())
-    const handle = await agents.create({
-      sessionId: childId,
-      meta: {
-        cwd,
-        isSeeded: true,
-        ...(payload.agentPreset === undefined || payload.agentPreset === ''
-          ? {}
-          : { agentPreset: payload.agentPreset }),
-      },
-      inheritedEventCount: SessionLogOffset(payload.inheritedEventCount!),
-      seed: seed as SessionEvent[],
-    })
+    let handle: { agent: { session: { id: SessionId } }; dispose(): Promise<void> }
+    try {
+      handle = await agents.create({
+        sessionId: childId,
+        meta: {
+          cwd,
+          isSeeded: true,
+          ...(payload.agentPreset === undefined || payload.agentPreset === ''
+            ? {}
+            : { agentPreset: payload.agentPreset }),
+        },
+        inheritedEventCount: SessionLogOffset(payload.inheritedEventCount!),
+        seed: seed as SessionEvent[],
+      })
+    } catch (error) {
+      this.log(`network fork import could not create session: ${errorMessageOf(error)}`)
+      throw new NetworkError('unavailable')
+    }
     const sessionId = String(handle.agent.session.id ?? childId)
-    // Account the imported Session to the target Workspace immediately so it is visible
-    // in the target node's workspace list just like DSH's native fork path.
     const entity = this.workspaceRegistry()?.get?.(workspace.id)
     if (typeof entity?.attachSession === 'function') {
       try {
@@ -1729,7 +994,7 @@ export class NetworkService {
         throw new NetworkError('unavailable')
       }
     }
-    const result: ForkImportResult = { nodeId: this.localNodeId, sessionId, cwd }
+    const result: ForkImportResult = { nodeId: this.identity.nodeId, sessionId, cwd }
     this.forkHandles.set(result.sessionId, handle)
     this.forkImports.set(key, result)
     if (this.forkImports.size > FORK_IMPORT_LIMIT) {
@@ -1753,11 +1018,6 @@ export class NetworkService {
     return result
   }
 
-  /**
-   * Release one imported fork Session (for example, after the host disposed that Session).
-   * Durable idempotency records are intentionally kept: Host shutdown may emit the same
-   * event, and stale records are dropped lazily once their workspace no longer lists them.
-   */
   async releaseForkSession(sessionId: string): Promise<void> {
     const handle = this.forkHandles.get(sessionId)
     if (handle !== undefined) {
@@ -1769,35 +1029,30 @@ export class NetworkService {
     }
   }
 
-  /** Dispose live agents created by fork imports before this module instance unloads. */
   async dispose(): Promise<void> {
     this.disposed = true
     this.offSessionDisposed?.()
     this.offSessionDisposed = undefined
     this.offWorkspaceShares?.()
     this.offWorkspaceShares = undefined
-    // Let in-flight imports settle so any Session they create is disposed below.
+    this.engine = undefined
     await Promise.allSettled([...this.forkImporting.values()])
     this.forkImports.clear()
     const handles = [...this.forkHandles.values()]
     this.forkHandles.clear()
     await Promise.allSettled(handles.map((handle) => handle.dispose()))
-    await this.relayForwarder.close().catch(() => undefined)
   }
 
-  /** Tool definitions exposed to an associated peer. Control-plane tools stay local. */
   toolCatalog(): Array<{ name: string; description: string; parameters: unknown }> {
-    const control = new Set(['switch_machine', 'fork_session', 'dev_kit_network_state'])
     const tools =
       (
         this.ctx.tools as { getAll?: () => readonly { name: string; description: string; parameters: unknown }[] }
       )?.getAll?.() ?? []
     return tools
-      .filter((tool) => !control.has(tool.name))
+      .filter((tool) => !CONTROL_TOOLS.has(tool.name))
       .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))
   }
 
-  /** Peers that currently advertise the same shared workspace id and are online. */
   linkedNodesFor(sharedId: string): Array<{ id: string; name: string }> {
     return this.runtimePeers()
       .filter(
@@ -1813,7 +1068,6 @@ export class NetworkService {
     return this.options.workspaceShares?.list() ?? []
   }
 
-  /** Shared ids advertised by online compatible peers, with their node names, for settings suggestions. */
   sharedIdOptions(): Array<{ sharedId: string; nodes: string[] }> {
     const bySharedId = new Map<string, string[]>()
     for (const peer of this.runtimePeers()) {
@@ -1829,7 +1083,6 @@ export class NetworkService {
       .sort((left, right) => left.sharedId.localeCompare(right.sharedId))
   }
 
-  /** Durable source-side fork records for one Session (oldest first). */
   sourceForks(sessionId: string): SourceForkRecord[] {
     try {
       return this.options.store.listSourceForks(sessionId)
@@ -1843,37 +1096,27 @@ export class NetworkService {
     return {
       schemaVersion: NETWORK_SCHEMA_VERSION,
       ok: true,
-      nodeId: config.nodeId,
+      nodeId: this.identity.nodeId,
       displayName: config.displayName,
       workspaces: this.sharedWorkspaces(),
-      ...currentHandshake(NETWORK_PLUGIN_VERSION),
+      ...currentHandshake(this.pluginVersion),
     }
   }
 
   private directoryPeers(): NetworkDirectoryPeer[] {
-    const { config } = this.normalized()
+    const engine = this.engine
+    if (engine === undefined) return []
     const peers: NetworkDirectoryPeer[] = []
-    const seen = new Set<string>()
-    const add = (peer: NetworkDirectoryPeer): void => {
-      if (peer.nodeId === config.nodeId || seen.has(peer.nodeId)) return
-      seen.add(peer.nodeId)
-      peers.push(peer)
-    }
-    for (const member of this.relayHub?.membersInfo() ?? []) {
-      add({
-        nodeId: member.nodeId,
-        displayName: member.displayName,
-        url: member.advertiseUrl,
-        relay: true,
-      })
-    }
-    for (const peer of this.runtimePeers()) {
-      if (!NODE_ID_PATTERN.test(peer.id) || peer.id === config.nodeId) continue
-      add({
-        nodeId: peer.id,
-        displayName: peer.name,
-        url: peer.url,
-        relay: false,
+    for (const peer of engine.peers()) {
+      if (peer.nodeId === this.identity.nodeId) continue
+      if (!peer.online || !peer.compatible) continue
+      if (peer.trustState === 'disabled' || peer.trustState === 'identity-mismatch') continue
+      peers.push({
+        nodeId: peer.nodeId,
+        displayName: peer.displayName,
+        publicKeyHex: peer.publicKeyHex,
+        online: true,
+        path: peer.sessionStatus === 'open' ? peer.transport : 'none',
       })
     }
     return peers
@@ -1883,11 +1126,120 @@ export class NetworkService {
     const { config } = this.normalized()
     return {
       schemaVersion: NETWORK_SCHEMA_VERSION,
-      nodeId: config.nodeId,
+      nodeId: this.identity.nodeId,
       displayName: config.displayName,
-      advertiseUrl: this.effectiveAdvertiseUrl(),
       peers: this.directoryPeers(),
-      ...currentHandshake(NETWORK_PLUGIN_VERSION),
+      ...currentHandshake(this.pluginVersion),
     }
+  }
+
+  private gatewayDiagnostics(config: NetworkConfig): NetworkGatewayDiagnostics {
+    const engine = this.engine
+    const running = config.role === 'gateway' && engine?.gatewayRunning === true
+    const advertise = this.advertiseInfo()
+    const invite =
+      running && config.networkId !== '' && config.joinKey !== ''
+        ? formatInvite(advertise.url, config.networkId, config.joinKey)
+        : null
+    return {
+      running,
+      bindHost: config.gatewayBindHost,
+      port: config.gatewayPort,
+      url: running ? advertise.url : null,
+      invite,
+      lastError: config.role === 'gateway' ? (engine?.gatewayLastError ?? null) : null,
+      members: running ? (engine?.gatewayMemberDiagnostics() ?? []) : [],
+    }
+  }
+
+  private clientDiagnostics(config: NetworkConfig): NetworkClientDiagnostics {
+    if (this.engine !== undefined) return this.engine.clientDiagnostics
+    return {
+      state: 'offline',
+      gatewayUrl: config.role === 'member' && config.gatewayUrl !== '' ? config.gatewayUrl : null,
+      lastError: null,
+      lastConnectedAt: null,
+      reconnectAttempt: 0,
+    }
+  }
+
+  private transportDiagnostics(): NetworkTransportDiagnostics {
+    if (this.engine !== undefined) return this.engine.transportSnapshot()
+    return { natType: 'unknown', localEndpoints: [], publicEndpoint: null, gatewayUdpPorts: [] }
+  }
+
+  diagnostics(): NetworkDiagnostics {
+    const config = this.config
+    const notes = this.baseNotes()
+    const engine = this.engine
+    let execHost: NetworkExecHostDiagnostics | undefined
+    if (this.execDiagnosticsProvider !== undefined) {
+      try {
+        execHost = this.execDiagnosticsProvider()
+      } catch {
+        execHost = { available: false, registeredIds: [], lastError: 'diagnostics-failed', retryScheduled: false }
+      }
+    }
+    const registered = new Set(execHost?.registeredIds ?? [])
+    const rows: NetworkPeerDiagnostics[] = (engine?.peerDiagnostics() ?? []).map((row) => ({
+      ...row,
+      execRegistered: registered.has(row.nodeId),
+    }))
+    return {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      generatedAt: this.now(),
+      enabled: config.enabled,
+      nodeId: this.identity.nodeId,
+      displayName: config.displayName,
+      role: config.role,
+      networkId: config.networkId,
+      notes,
+      peers: rows,
+      gateway: this.gatewayDiagnostics(config),
+      client: this.clientDiagnostics(config),
+      transport: this.transportDiagnostics(),
+      ...(execHost === undefined ? {} : { execHost }),
+    }
+  }
+
+  /** Owner-only gateway member administration. */
+  async gatewayAction(
+    action: 'approve' | 'pause' | 'revoke' | 'remove',
+    nodeId: string,
+  ): Promise<NetworkGatewayMemberDiagnostics[]> {
+    if (this.engine === undefined) throw new NetworkError('unavailable')
+    try {
+      await this.engine.gatewayAction(action, nodeId)
+    } catch (error) {
+      const message = errorMessageOf(error)
+      if (message === 'member-not-found' || message === 'cannot-change-self') {
+        throw new NetworkError('invalid-request')
+      }
+      throw new NetworkError('unavailable')
+    }
+    this.notifyPeersChanged()
+    return this.engine.gatewayMemberDiagnostics()
+  }
+
+  /** Owner-only TOFU re-pin/disable/enable for a peer. */
+  async trustPeer(action: 'repin' | 'disable' | 'enable', nodeId: string): Promise<void> {
+    if (this.engine === undefined) throw new NetworkError('unavailable')
+    try {
+      await this.engine.trustPeer(nodeId, action)
+    } catch (error) {
+      const message = errorMessageOf(error)
+      if (message === 'identity-invalid' || message === 'peer-unknown') throw new NetworkError('invalid-request')
+      throw new NetworkError('unavailable')
+    }
+    this.notifyPeersChanged()
+  }
+
+  enginePeerSnapshot(nodeId: string): EnginePeerSnapshot | undefined {
+    return this.engine?.peers().find((peer) => peer.nodeId === nodeId)
+  }
+
+  peerPublicKeyFingerprint(nodeId: string): string {
+    const snapshot = this.enginePeerSnapshot(nodeId)
+    return snapshot === undefined ? '' : fingerprint(snapshot.publicKeyHex)
   }
 }

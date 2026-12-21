@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createServer, request as httpRequest, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -131,6 +132,34 @@ describe('minimal RFC6455 WebSocket', () => {
     await expect(connectWebSocket(`ws://127.0.0.1:${port}/ws`, { timeoutMs: 100 })).resolves.toBeInstanceOf(
       MiniWebSocket,
     )
+  })
+
+  it('delivers a frame coalesced with the 101 response after the listener attaches', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(404)
+      response.end()
+    })
+    server.on('upgrade', (request, socket) => {
+      track(socket as Duplex)
+      const key = String(request.headers['sec-websocket-key'])
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+      const payload = Buffer.from('early-gateway-challenge')
+      const frame = Buffer.concat([Buffer.from([0x81, payload.length]), payload])
+      socket.write(
+        Buffer.concat([
+          Buffer.from(
+            `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+          ),
+          frame,
+        ]),
+      )
+    })
+    const port = await listening(server)
+    servers.push(server)
+    const ws = await connectWebSocket(`ws://127.0.0.1:${port}/ws`)
+    sockets.push(ws as unknown as Duplex)
+    const [message] = await waitFor<[string]>(ws, 'message')
+    expect(message).toBe('early-gateway-challenge')
   })
 
   it('rejects a 101 response with the wrong Sec-WebSocket-Accept header', async () => {

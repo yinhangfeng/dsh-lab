@@ -109,7 +109,20 @@ export class MiniWebSocket extends EventEmitter {
       this.closeEmitted = true
       this.emit('close', this.closeCode, this.closeReason)
     })
-    if (options.head !== undefined && options.head.length > 0) this.feed(options.head)
+    if (options.head !== undefined && options.head.length > 0) {
+      const head = options.head
+      // Defer bytes that arrived alongside the HTTP upgrade until the caller has attached
+      // its message listener on the next tick; otherwise a challenge frame coalesced with
+      // the 101 response is emitted before anyone can hear it and is lost.
+      if (typeof socket.pause === 'function') socket.pause()
+      setImmediate(() => {
+        try {
+          if (!socket.destroyed) this.feed(head)
+        } finally {
+          if (typeof socket.resume === 'function') socket.resume()
+        }
+      })
+    }
   }
 
   get open(): boolean {

@@ -35,17 +35,15 @@ import type { NetworkConfig } from '../network/types.js'
 import { formatInvite, parseInvite, NetworkInviteError } from '../network/invite.js'
 import {
   NETWORK_SETTING_PATHS,
-  generateNetworkNodeId,
-  generateNetworkToken,
+  generateJoinKey,
+  generateNetworkId,
   isNetworkSettingKey,
-  networkPeerRowValid,
   networkSettingValue,
   networkSettingsErrors,
   networkSettingsValues,
+  validJoinKey,
   validNetworkBaseUrl,
-  validNetworkNodeId,
-  validNetworkToken,
-  type NetworkPeerDraft,
+  validNetworkId,
   type NetworkSettingsValues,
 } from './network-settings.ts'
 import { sharedNetworkStore, useNetworkDiagnostics } from './network-store.ts'
@@ -759,7 +757,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
 }
 export const NUMERIC_SETTINGS = new Set<SettingsKey>([
   'codePort',
-  'networkPort',
+  'networkGatewayPort',
   'idleGrace',
   'idleInterval',
   'idleCooldown',
@@ -1468,13 +1466,12 @@ export function DevKitSettings({
     | 'codeOrigin'
     | 'codePort'
     | 'codeBasePath'
-    | 'networkNodeId'
     | 'networkDisplayName'
-    | 'networkToken'
-    | 'networkAdvertiseUrl'
-    | 'networkHubUrl'
-    | 'networkBindHost'
-    | 'networkPort'
+    | 'networkGatewayUrl'
+    | 'networkNetworkId'
+    | 'networkJoinKey'
+    | 'networkGatewayBindHost'
+    | 'networkGatewayPort'
     | 'gwmGlobalExecutable'
     | 'rpxStateDirectory'
     | 'idleMethod'
@@ -1741,165 +1738,66 @@ export function DevKitSettings({
     return options
   })()
   const networkInputDisabled = disabled || !value.networkEnabled
-  const networkRowField = (
-    rowKey: string,
-    label: LocaleKey,
-    rowNumber: number,
-    current: string,
-    placeholder: string,
-    invalid: boolean,
-    onEdit: (next: string) => void,
-  ) =>
-    h(
-      'label',
-      { key: rowKey, className: css.settingsRowField },
-      h('span', null, t(label)),
-      h(Input, {
-        className: css.settingsInput,
-        value: current,
-        placeholder,
-        'aria-label': `${t(label)} ${rowNumber}`,
-        'aria-invalid': invalid || undefined,
-        disabled: networkInputDisabled,
-        onChange: (event: React.ChangeEvent<HTMLInputElement>) => onEdit(event.currentTarget.value),
-      }),
-    )
-  const updatePeer = (index: number, patch: Partial<NetworkPeerDraft>): void =>
-    change(
-      'networkPeers',
-      value.networkPeers.map((peer, current) => (current === index ? { ...peer, ...patch } : peer)),
-    )
-  const addPeer = (): void => change('networkPeers', [...value.networkPeers, { url: '' }])
-  const removePeer = (index: number): void =>
-    change(
-      'networkPeers',
-      value.networkPeers.filter((_, current) => current !== index),
-    )
-  const networkPeersEditor = () =>
-    h(
-      'div',
-      {
-        key: 'network-peers',
-        className: css.settingsSubgroup,
-        'data-dev-kit-network-peers': true,
-        'data-dev-kit-error-fields': 'networkPeers',
-      },
-      h('h4', null, t('networkPeers')),
-      h('p', null, t('networkPeersHelp')),
-      value.networkPeers.length === 0 ? h('small', null, t('networkPeersEmpty')) : null,
-      h(
-        'div',
-        { className: css.settingsRows },
-        value.networkPeers.map((peer, index) => {
-          const invalid =
-            edited.has('networkPeers') &&
-            !networkPeerRowValid(peer, value.networkPeers, index, value.networkAdvertiseUrl)
-          return h(
-            'div',
-            {
-              key: index,
-              className: css.settingsRow,
-              'data-dev-kit-network-peer': index,
-              'data-invalid': invalid || undefined,
-            },
-            networkRowField(
-              'peer-url',
-              'networkPeerUrl',
-              index + 1,
-              peer.url,
-              'http://192.168.1.3:3080',
-              invalid,
-              (next) => updatePeer(index, { url: next }),
-            ),
-            h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                disabled: networkInputDisabled,
-                'data-dev-kit-network-remove-peer': index,
-                onClick: () => removePeer(index),
-              },
-              t('networkPeerRemove'),
-            ),
-            invalid ? h('small', { className: css.settingsRowError }, t('networkPeerRowInvalid')) : null,
-          )
-        }),
-      ),
-      h(
-        'div',
-        { className: css.networkRowActions },
-        h(
-          Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            disabled: networkInputDisabled,
-            'data-dev-kit-network-add-peer': '',
-            onClick: addPeer,
-          },
-          t('networkPeerAdd'),
-        ),
-        userCarries(SETTINGS_PATHS.networkPeers)
-          ? h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                disabled: networkInputDisabled,
-                onClick: () => clearFields(['networkPeers']),
-              },
-              t('fieldReset'),
-            )
-          : null,
-      ),
-      errors.networkPeers ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkPeers)) : null,
-    )
-  const networkToken = value.networkToken.trim()
-  const networkHubUrl = value.networkHubUrl.trim()
-  const networkUnconfigured = value.networkEnabled && networkToken === '' && networkHubUrl === ''
-  const networkHubView = value.networkEnabled && networkToken !== '' && networkHubUrl === ''
-  const networkNodeView = value.networkEnabled && networkToken !== '' && networkHubUrl !== ''
-  const networkIncomplete = value.networkEnabled && networkToken === '' && networkHubUrl !== ''
+  const networkIdValue = value.networkNetworkId.trim()
+  const networkJoinKeyValue = value.networkJoinKey.trim()
+  const networkGatewayUrlValue = value.networkGatewayUrl.trim()
+  const networkConfigured =
+    value.networkEnabled &&
+    networkIdValue !== '' &&
+    networkJoinKeyValue !== '' &&
+    (value.networkRole === 'gateway' || networkGatewayUrlValue !== '')
+  const networkUnconfigured =
+    value.networkEnabled &&
+    !networkConfigured &&
+    networkIdValue === '' &&
+    networkJoinKeyValue === '' &&
+    networkGatewayUrlValue === ''
+  const networkIncomplete = value.networkEnabled && !networkConfigured && !networkUnconfigured
+  const networkGatewayView = networkConfigured && value.networkRole === 'gateway'
+  const networkMemberView = networkConfigured && value.networkRole === 'member'
   const networkDiagnostics = networkDiagnosticsSnapshot.diagnostics
-  const networkEffectiveAdvertise = networkDiagnostics?.listener.advertiseUrl ?? networkDiagnostics?.advertiseUrl ?? ''
-  const networkAdvertiseSource = networkDiagnostics?.listener.advertiseSource
-  const networkAdvertiseCandidates = networkDiagnostics?.listener.advertiseCandidates ?? []
-  const networkAdvertiseCandidateUrls = [
-    ...new Set(
-      networkAdvertiseCandidates
-        .map((candidate) => {
-          const trimmed = candidate.trim()
-          if (trimmed === '') return ''
-          if (trimmed.includes('://')) return trimmed
-          return `http://${trimmed}:${networkDiagnostics?.listener.port ?? value.networkPort}`
-        })
-        .filter((candidate) => candidate !== ''),
-    ),
-  ]
-  const networkListenerError = networkDiagnostics?.listener.lastError ?? null
-  const networkMembers = networkDiagnostics?.relayMembers ?? []
-  const networkNow = Date.now()
-  const networkRelay = networkDiagnostics?.relayClient
-  let networkRelayStatusKey: LocaleKey = 'networkRelayStatusUnknown'
-  let networkRelayIncompatible = ''
-  if (networkRelay !== undefined) {
-    if (networkRelay.connected) networkRelayStatusKey = 'networkRelayStatusConnected'
-    else if (networkRelay.lastError?.startsWith('hub-incompatible:')) {
-      networkRelayStatusKey = 'networkRelayStatusIncompatible'
-      networkRelayIncompatible = networkRelay.lastError.slice('hub-incompatible:'.length)
-    } else if (networkRelay.reconnectAttempt > 0 || networkRelay.lastError !== null) {
-      networkRelayStatusKey = 'networkRelayStatusReconnecting'
-    } else {
-      networkRelayStatusKey = 'networkRelayStatusDisconnected'
+  const networkGateway = networkDiagnostics?.gateway
+  const networkClient = networkDiagnostics?.client
+  const networkMembers = networkGateway?.members ?? []
+  const networkPeers = networkDiagnostics?.peers ?? []
+  let networkInvite = ''
+  if (networkGatewayView) {
+    if (networkGateway?.invite) networkInvite = networkGateway.invite
+    else if (networkGateway?.url && validNetworkId(networkIdValue) && validJoinKey(networkJoinKeyValue)) {
+      try {
+        networkInvite = formatInvite(networkGateway.url, networkIdValue, networkJoinKeyValue)
+      } catch {
+        networkInvite = ''
+      }
     }
   }
-  let networkInvite = ''
-  if (networkHubView && networkEffectiveAdvertise !== '' && validNetworkToken(networkToken)) {
-    try {
-      networkInvite = formatInvite(networkEffectiveAdvertise, networkToken)
-    } catch {
-      networkInvite = ''
+  const networkEffectiveAdvertise = networkGateway?.url ?? ''
+  const networkErrorKey = (code: string): LocaleKey => {
+    switch (code) {
+      case 'invalid-request':
+        return 'networkReasonInvalidRequest'
+      case 'unavailable':
+        return 'networkReasonUnavailable'
+      case 'disabled':
+        return 'networkReasonDisabled'
+      case 'network-id-invalid':
+        return 'networkReasonNetworkIdInvalid'
+      case 'join-key-invalid':
+        return 'networkReasonJoinKeyInvalid'
+      case 'gateway-invalid':
+        return 'networkReasonGatewayInvalid'
+      case 'network-incomplete':
+        return 'networkReasonNetworkIncomplete'
+      case 'node-unknown':
+        return 'networkReasonNodeUnknown'
+      case 'node-offline':
+        return 'networkReasonNodeOffline'
+      case 'peer-incompatible':
+        return 'networkReasonPeerIncompatible'
+      case 'peer-untrusted':
+        return 'networkReasonPeerUntrusted'
+      default:
+        return 'networkActionFailed'
     }
   }
   const networkApply = async (patch: Partial<SettingsValues>): Promise<boolean> => {
@@ -1926,15 +1824,41 @@ export function DevKitSettings({
       if (live.current) setSaving(false)
     }
   }
+  const networkAdminPost = async (route: string, body: Record<string, unknown>): Promise<void> => {
+    if (disabled) return
+    setNetworkActionError(undefined)
+    try {
+      const response = await window.fetch(hostUrl(route), {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const payload: unknown = await response.json().catch(() => undefined)
+      if (!response.ok) {
+        const code =
+          typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+            ? String((payload as { error?: unknown }).error ?? 'unavailable')
+            : 'unavailable'
+        if (live.current) setNetworkActionError(networkErrorKey(code))
+        return
+      }
+      networkStore.refreshDiagnostics()
+    } catch {
+      if (live.current) setNetworkActionError('networkActionFailed')
+    }
+  }
   const networkCreate = (): void => {
     if (disabled) return
-    const nodeId = validNetworkNodeId(value.networkNodeId) ? value.networkNodeId.trim() : generateNetworkNodeId()
-    const token = validNetworkToken(networkToken) ? networkToken : generateNetworkToken()
+    const networkId = validNetworkId(networkIdValue) ? networkIdValue : generateNetworkId()
+    const joinKey = validJoinKey(networkJoinKeyValue) ? networkJoinKeyValue : generateJoinKey()
     void networkApply({
       networkEnabled: true,
-      networkNodeId: nodeId,
-      networkToken: token,
-      networkHubUrl: '',
+      networkRole: 'gateway',
+      networkNetworkId: networkId,
+      networkJoinKey: joinKey,
+      networkGatewayUrl: '',
     })
   }
   const networkJoin = (): void => {
@@ -1943,30 +1867,39 @@ export function DevKitSettings({
     try {
       parsed = parseInvite(networkInviteInput)
     } catch (error) {
+      const code = error instanceof NetworkInviteError ? error.code : 'invite-invalid'
       setNetworkActionError(
-        error instanceof NetworkInviteError && error.code === 'invite-token-invalid'
-          ? 'networkInviteTokenInvalid'
-          : 'networkInviteInvalid',
+        code === 'invite-network-invalid'
+          ? 'networkInviteNetworkInvalid'
+          : code === 'invite-join-key-invalid'
+            ? 'networkInviteJoinKeyInvalid'
+            : 'networkInviteInvalid',
       )
       return
     }
-    if (!validNetworkBaseUrl(parsed.hubUrl)) {
+    if (!validNetworkBaseUrl(parsed.gatewayUrl) || !validNetworkId(parsed.networkId) || !validJoinKey(parsed.joinKey)) {
       setNetworkActionError('networkInviteInvalid')
       return
     }
-    const nodeId = validNetworkNodeId(value.networkNodeId) ? value.networkNodeId.trim() : generateNetworkNodeId()
     void networkApply({
       networkEnabled: true,
-      networkNodeId: nodeId,
-      networkToken: parsed.token,
-      networkHubUrl: parsed.hubUrl,
+      networkRole: 'member',
+      networkGatewayUrl: parsed.gatewayUrl,
+      networkNetworkId: parsed.networkId,
+      networkJoinKey: parsed.joinKey,
     }).then((saved) => {
       if (live.current && saved) setNetworkInviteInput('')
     })
   }
   const networkLeave = (): void => {
     if (disabled) return
-    void networkApply({ networkEnabled: true, networkToken: '', networkHubUrl: '' })
+    void networkApply({
+      networkEnabled: false,
+      networkRole: 'member',
+      networkGatewayUrl: '',
+      networkNetworkId: '',
+      networkJoinKey: '',
+    })
   }
   const copyNetworkInvite = async (): Promise<void> => {
     if (networkInvite === '') return
@@ -1977,104 +1910,6 @@ export function DevKitSettings({
       if (live.current) setNetworkInviteCopied(false)
     }
   }
-  const networkTokenField = () =>
-    h(
-      'div',
-      { key: 'networkToken', className: css.settingsField, 'data-dev-kit-error-fields': 'networkToken' },
-      h('label', { htmlFor: 'dev-kit-networkToken' }, t('networkToken')),
-      h(Input, {
-        id: 'dev-kit-networkToken',
-        type: 'password',
-        autoComplete: 'new-password',
-        className: css.settingsInput,
-        value: value.networkToken,
-        disabled: networkInputDisabled,
-        'aria-invalid': !!errors.networkToken || undefined,
-        onChange: (event: React.ChangeEvent<HTMLInputElement>) => change('networkToken', event.currentTarget.value),
-      }),
-      h('small', null, t('networkTokenHelp')),
-      errors.networkToken ? h('small', { role: 'alert', className: css.settingsError }, t(errors.networkToken)) : null,
-      userCarries(SETTINGS_PATHS.networkToken)
-        ? h(
-            Button,
-            {
-              variant: 'ghost',
-              size: 'sm',
-              disabled: networkInputDisabled,
-              onClick: () => clearField('networkToken'),
-            },
-            t('fieldReset'),
-          )
-        : null,
-    )
-  const networkAdvertiseSummary = () =>
-    h(
-      'div',
-      {
-        key: 'network-advertise-summary',
-        className: css.settingsSubgroup,
-        'data-dev-kit-network-advertise-summary': true,
-      },
-      h(
-        'p',
-        { 'data-dev-kit-network-effective-advertise': true },
-        t('networkEffectiveAdvertise').replace('{url}', networkEffectiveAdvertise || '—'),
-      ),
-      h(
-        'p',
-        {},
-        t('networkAdvertiseSource').replace(
-          '{source}',
-          networkAdvertiseSource ? t(`networkAdvertiseSource_${networkAdvertiseSource}` as LocaleKey) : '—',
-        ),
-      ),
-      networkAdvertiseSource === 'loopback'
-        ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseLoopbackWarning'))
-        : networkAdvertiseSource === 'interface'
-          ? h('p', { className: css.settingsWarning, role: 'status' }, t('networkAdvertiseInterfaceWarning'))
-          : networkAdvertiseSource === 'default-route' && networkAdvertiseCandidateUrls.length > 1
-            ? h(
-                'p',
-                { className: css.settingsWarning, role: 'status', 'data-dev-kit-network-default-route-warning': true },
-                t('networkAdvertiseDefaultRouteWarning'),
-              )
-            : null,
-      networkAdvertiseCandidateUrls.length > 1
-        ? h(
-            'div',
-            { 'data-dev-kit-network-advertise-candidates': true },
-            h('p', null, t('networkAdvertiseCandidates')),
-            ...networkAdvertiseCandidateUrls.map((candidateUrl) =>
-              h(
-                'div',
-                { key: candidateUrl, className: css.networkRowActions },
-                h('span', null, candidateUrl),
-                h(
-                  Button,
-                  {
-                    variant: 'ghost',
-                    size: 'sm',
-                    disabled: networkInputDisabled,
-                    'data-dev-kit-network-advertise-use': candidateUrl,
-                    onClick: () => {
-                      change('networkAdvertiseUrl', candidateUrl)
-                      setNetworkAdvancedOpen(true)
-                    },
-                  },
-                  t('networkAdvertiseUse'),
-                ),
-              ),
-            ),
-          )
-        : null,
-      networkListenerError
-        ? h(
-            'p',
-            { className: css.settingsError, role: 'alert', 'data-dev-kit-network-listener-error': true },
-            t('networkListenerError').replace('{error}', networkListenerError),
-          )
-        : null,
-    )
   const networkJoinControls = () =>
     h(
       'div',
@@ -2084,12 +1919,13 @@ export function DevKitSettings({
         'label',
         { className: css.settingsField },
         h('span', null, t('networkInviteInput')),
-        h(Input, {
+        h('input', {
           id: 'dev-kit-network-invite-input',
           className: css.settingsInput,
+          type: 'text',
           value: networkInviteInput,
-          placeholder: 'dsh-net://hub.example:39871#TOKEN',
-          disabled: disabled,
+          placeholder: 'dsh-net://gateway.example:39871/<networkId>#<joinKey>',
+          disabled,
           'aria-label': t('networkInviteInput'),
           'data-dev-kit-network-invite-input': true,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2121,6 +1957,178 @@ export function DevKitSettings({
         t(networkActionError),
       )
     : null
+  const networkMemberActionButtons = (member: { nodeId: string; state: string }, isSelf: boolean) => {
+    if (isSelf) return []
+    const buttons: React.ReactNode[] = []
+    if (member.state === 'pending' || member.state === 'paused') {
+      buttons.push(
+        h(
+          Button,
+          {
+            key: 'approve',
+            variant: 'primary',
+            size: 'sm',
+            disabled,
+            'data-dev-kit-network-member-action': `approve:${member.nodeId}`,
+            onClick: () =>
+              void networkAdminPost('dev-kit/api/network/gateway/members', {
+                action: 'approve',
+                nodeId: member.nodeId,
+              }),
+          },
+          member.state === 'pending' ? t('networkApproveAction') : t('networkResumeAction'),
+        ),
+      )
+    }
+    if (member.state === 'authorized') {
+      buttons.push(
+        h(
+          Button,
+          {
+            key: 'pause',
+            variant: 'ghost',
+            size: 'sm',
+            disabled,
+            'data-dev-kit-network-member-action': `pause:${member.nodeId}`,
+            onClick: () =>
+              void networkAdminPost('dev-kit/api/network/gateway/members', {
+                action: 'pause',
+                nodeId: member.nodeId,
+              }),
+          },
+          t('networkPauseAction'),
+        ),
+      )
+    }
+    if (member.state !== 'revoked') {
+      buttons.push(
+        h(
+          Button,
+          {
+            key: 'revoke',
+            variant: 'ghost',
+            size: 'sm',
+            disabled,
+            'data-dev-kit-network-member-action': `revoke:${member.nodeId}`,
+            onClick: () =>
+              void networkAdminPost('dev-kit/api/network/gateway/members', {
+                action: 'revoke',
+                nodeId: member.nodeId,
+              }),
+          },
+          t('networkRevokeAction'),
+        ),
+      )
+    }
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'remove',
+          variant: 'ghost',
+          size: 'sm',
+          disabled,
+          'data-dev-kit-network-member-action': `remove:${member.nodeId}`,
+          onClick: () =>
+            void networkAdminPost('dev-kit/api/network/gateway/members', {
+              action: 'remove',
+              nodeId: member.nodeId,
+            }),
+        },
+        t('networkRemoveAction'),
+      ),
+    )
+    return buttons
+  }
+  const networkTrustSection = () => {
+    if (networkPeers.length === 0) return null
+    return h(
+      'div',
+      { key: 'network-trust', className: css.settingsSubgroup, 'data-dev-kit-network-trust': true },
+      h('h4', null, t('networkTrustTitle')),
+      h(
+        'ul',
+        { className: css.diagnosticsList },
+        networkPeers.map((peer) =>
+          h(
+            'li',
+            { key: peer.nodeId, 'data-dev-kit-network-trust-peer': peer.nodeId },
+            h('strong', null, peer.name || peer.nodeId),
+            ` (${peer.nodeId}) · `,
+            h('span', { 'data-trust-state': peer.trustState }, t(`networkTrustState_${peer.trustState}` as LocaleKey)),
+            peer.publicKeyFingerprint ? ` · ${peer.publicKeyFingerprint}` : '',
+            ' ',
+            peer.trustState === 'identity-mismatch'
+              ? [
+                  h(
+                    Button,
+                    {
+                      key: 'repin',
+                      variant: 'ghost',
+                      size: 'sm',
+                      disabled,
+                      'data-dev-kit-network-trust-action': `repin:${peer.nodeId}`,
+                      onClick: () =>
+                        void networkAdminPost('dev-kit/api/network/trust', {
+                          action: 'repin',
+                          nodeId: peer.nodeId,
+                        }),
+                    },
+                    t('networkTrustRepinAction'),
+                  ),
+                  h(
+                    Button,
+                    {
+                      key: 'disable',
+                      variant: 'ghost',
+                      size: 'sm',
+                      disabled,
+                      'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
+                      onClick: () =>
+                        void networkAdminPost('dev-kit/api/network/trust', {
+                          action: 'disable',
+                          nodeId: peer.nodeId,
+                        }),
+                    },
+                    t('networkTrustDisableAction'),
+                  ),
+                ]
+              : peer.trustState === 'disabled'
+                ? h(
+                    Button,
+                    {
+                      variant: 'ghost',
+                      size: 'sm',
+                      disabled,
+                      'data-dev-kit-network-trust-action': `enable:${peer.nodeId}`,
+                      onClick: () =>
+                        void networkAdminPost('dev-kit/api/network/trust', {
+                          action: 'enable',
+                          nodeId: peer.nodeId,
+                        }),
+                    },
+                    t('networkTrustEnableAction'),
+                  )
+                : h(
+                    Button,
+                    {
+                      variant: 'ghost',
+                      size: 'sm',
+                      disabled,
+                      'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
+                      onClick: () =>
+                        void networkAdminPost('dev-kit/api/network/trust', {
+                          action: 'disable',
+                          nodeId: peer.nodeId,
+                        }),
+                    },
+                    t('networkTrustDisableAction'),
+                  ),
+          ),
+        ),
+      ),
+    )
+  }
   const networkRoleSection = () => {
     if (networkUnconfigured) {
       return h(
@@ -2155,36 +2163,47 @@ export function DevKitSettings({
         h(
           'p',
           { className: css.settingsWarning, role: 'alert', 'data-dev-kit-network-token-missing': true },
-          t('networkTokenMissingWarning'),
+          t('networkIncompleteWarning'),
         ),
         networkJoinControls(),
         networkActionErrorNode,
       )
     }
-    if (networkHubView) {
+    if (networkGatewayView) {
       return h(
         'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'hub' },
-        h('h4', null, t('networkHubTitle')),
-        h('p', null, t('networkHubHelp')),
-        networkAdvertiseSummary(),
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'gateway' },
+        h('h4', null, t('networkGatewayTitle')),
+        h('p', null, t('networkGatewayHelp')),
         h(
-          'label',
-          { className: css.settingsField },
-          h('span', null, t('networkInvite')),
-          h(Input, {
-            id: 'dev-kit-network-invite',
-            className: css.settingsInput,
-            value: networkInvite,
-            readOnly: true,
-            placeholder: networkEffectiveAdvertise === '' ? t('networkInviteUnavailable') : '',
-            'aria-label': t('networkInvite'),
-            'data-dev-kit-network-invite': true,
-          }),
+          'p',
+          { 'data-dev-kit-network-effective-advertise': true },
+          t('networkEffectiveAdvertise').replace('{url}', networkEffectiveAdvertise || '—'),
         ),
+        networkGateway?.running === false
+          ? h(
+              'p',
+              { className: css.settingsError, role: 'alert', 'data-dev-kit-network-gateway-error': true },
+              t('networkGatewayError').replace(
+                '{error}',
+                networkGateway.lastError ?? t('networkDiagnosticsGatewayStopped'),
+              ),
+            )
+          : null,
+        h('label', { className: css.settingsField }, h('span', null, t('networkInvite'))),
         h(
           'div',
           { className: css.networkRowActions },
+          h('input', {
+            id: 'dev-kit-network-invite',
+            className: css.settingsInput,
+            type: 'text',
+            readOnly: true,
+            value: networkInvite,
+            placeholder: networkInvite === '' ? t('networkInviteUnavailable') : '',
+            'aria-label': t('networkInvite'),
+            'data-dev-kit-network-invite': true,
+          }),
           h(
             Button,
             {
@@ -2197,61 +2216,73 @@ export function DevKitSettings({
             networkInviteCopied ? t('networkInviteCopied') : t('networkCopyInvite'),
           ),
         ),
+        toggle(
+          'networkPendingApproval',
+          'networkPendingApproval',
+          !value.networkEnabled || value.networkRole !== 'gateway',
+        ),
         h('h4', null, t('networkMembers')),
         networkMembers.length === 0
           ? h('small', null, t('networkMembersEmpty'))
           : h(
               'ul',
               { className: css.diagnosticsList, 'data-dev-kit-network-members': true },
-              networkMembers.map((member) => {
-                const online = networkNow - member.lastSeen <= 15_000
-                return h(
+              networkMembers.map((member) =>
+                h(
                   'li',
                   { key: member.nodeId, 'data-dev-kit-network-member': member.nodeId },
                   h('strong', null, member.displayName || member.nodeId),
                   ` (${member.nodeId}) · `,
                   h(
                     'span',
-                    { 'data-online': online ? 'true' : 'false' },
-                    online ? t('networkMemberOnline') : t('networkMemberOffline'),
+                    { 'data-state': member.state, 'data-online': member.online ? 'true' : 'false' },
+                    `${t(`networkMemberState_${member.state}` as LocaleKey)} · ${
+                      member.online ? t('networkMemberOnline') : t('networkMemberOffline')
+                    }`,
                   ),
-                  member.advertiseUrl ? ` · ${member.advertiseUrl}` : '',
-                )
-              }),
+                  ' ',
+                  ...networkMemberActionButtons(member, member.nodeId === networkDiagnostics?.nodeId),
+                ),
+              ),
             ),
+        networkTrustSection(),
         networkActionErrorNode,
       )
     }
-    if (networkNodeView) {
+    if (networkMemberView) {
+      const clientState = networkClient?.state ?? 'offline'
       return h(
         'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'node' },
+        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'member' },
         h('h4', null, t('networkNodeTitle')),
         h('p', null, t('networkNodeHelp')),
-        h('p', { 'data-dev-kit-network-node-hub': true }, t('networkHubAddress').replace('{url}', networkHubUrl)),
         h(
           'p',
-          {
-            'data-dev-kit-network-relay-status': true,
-            'data-status': networkRelayStatusKey,
-          },
-          t('networkRelayStatus').replace('{status}', t(networkRelayStatusKey)),
+          { 'data-dev-kit-network-gateway-url': true },
+          t('networkGatewayAddress').replace('{url}', networkGatewayUrlValue),
         ),
-        networkRelayIncompatible !== ''
+        h(
+          'p',
+          { 'data-dev-kit-network-client-status': true, 'data-status': clientState },
+          t('networkClientStatus').replace('{status}', t(`networkClientState_${clientState}` as LocaleKey)),
+        ),
+        networkClient?.lastError
           ? h(
               'p',
               { className: css.settingsError, role: 'alert' },
-              t('networkRelayIncompatible').replace('{reason}', networkRelayIncompatible),
+              t('networkClientError').replace('{error}', networkClient.lastError),
             )
           : null,
-        networkRelay?.lastError && networkRelayIncompatible === ''
+        networkDiagnostics
           ? h(
               'p',
-              { className: css.settingsError, role: 'alert' },
-              t('networkRelayError').replace('{error}', networkRelay.lastError),
+              { className: css.note },
+              t('networkTransportSummary')
+                .replace('{nat}', networkDiagnostics.transport.natType)
+                .replace('{endpoint}', networkDiagnostics.transport.publicEndpoint ?? '—'),
             )
           : null,
-        networkAdvertiseSummary(),
+        networkTrustSection(),
         h(
           'div',
           { className: css.networkRowActions },
@@ -2272,17 +2303,36 @@ export function DevKitSettings({
     }
     return null
   }
-  const networkAdvancedFields = [
-    'networkNodeId',
+  const networkAdvancedFields: FieldKey[] = [
     'networkDisplayName',
-    'networkToken',
-    'networkHubUrl',
-    'networkBindHost',
-    'networkPort',
-    'networkAdvertiseUrl',
-    'networkPeers',
+    'networkGatewayUrl',
+    'networkNetworkId',
+    'networkJoinKey',
+    'networkGatewayBindHost',
+    'networkGatewayPort',
   ]
   const networkAdvancedVisible = networkAdvancedOpen || networkAdvancedFields.some((field) => field in errors)
+  const networkRoleField = () =>
+    h(
+      'label',
+      { key: 'networkRole', className: css.settingsField },
+      h('span', null, t('networkRole')),
+      h(
+        'select',
+        {
+          className: css.settingsSelect,
+          value: value.networkRole,
+          disabled: !value.networkEnabled || disabled,
+          'aria-label': t('networkRole'),
+          'data-dev-kit-network-role-select': true,
+          onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+            change('networkRole', event.currentTarget.value === 'gateway' ? 'gateway' : 'member'),
+        },
+        h('option', { value: 'gateway' }, t('networkRoleGateway')),
+        h('option', { value: 'member' }, t('networkRoleMember')),
+      ),
+      h('small', null, t('networkRoleHelp')),
+    )
   const networkAdvancedSection = () =>
     !value.networkEnabled
       ? null
@@ -2310,7 +2360,6 @@ export function DevKitSettings({
                 'div',
                 { className: css.settingsSubgroup },
                 h('h4', null, t('networkAdvancedTitle')),
-                field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', '', {}, !value.networkEnabled),
                 field(
                   'networkDisplayName',
                   'networkDisplayName',
@@ -2319,40 +2368,47 @@ export function DevKitSettings({
                   {},
                   !value.networkEnabled,
                 ),
-                networkTokenField(),
+                networkRoleField(),
                 field(
-                  'networkHubUrl',
-                  'networkHubUrl',
-                  'networkHubUrlHelp',
-                  'http://hub.example:39871',
+                  'networkGatewayUrl',
+                  'networkGatewayUrl',
+                  'networkGatewayUrlHelp',
+                  'http://gateway.example:39871',
                   {},
                   !value.networkEnabled,
                 ),
                 field(
-                  'networkBindHost',
-                  'networkBindHost',
-                  'networkBindHostHelp',
+                  'networkNetworkId',
+                  'networkNetworkId',
+                  'networkNetworkIdHelp',
+                  '32 lowercase hex characters',
+                  {},
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkJoinKey',
+                  'networkJoinKey',
+                  'networkJoinKeyHelp',
+                  '43-character base64url join key',
+                  {},
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkGatewayBindHost',
+                  'networkGatewayBindHost',
+                  'networkGatewayBindHostHelp',
                   '0.0.0.0',
                   {},
-                  !value.networkEnabled,
+                  !value.networkEnabled || value.networkRole !== 'gateway',
                 ),
                 field(
-                  'networkPort',
-                  'networkPort',
-                  'networkPortHelp',
+                  'networkGatewayPort',
+                  'networkGatewayPort',
+                  'networkGatewayPortHelp',
                   '39871',
                   { type: 'number', min: 1, max: 65535, step: 1 },
-                  !value.networkEnabled,
+                  !value.networkEnabled || value.networkRole !== 'gateway',
                 ),
-                field(
-                  'networkAdvertiseUrl',
-                  'networkAdvertiseUrl',
-                  'networkAdvertiseUrlHelp',
-                  'http://192.0.2.20:39871',
-                  {},
-                  !value.networkEnabled,
-                ),
-                networkPeersEditor(),
               )
             : null,
         )

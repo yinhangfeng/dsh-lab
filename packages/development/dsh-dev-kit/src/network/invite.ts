@@ -1,7 +1,8 @@
 import { DEFAULT_NETWORK_PORT } from './types.js'
 
 // Kept self-contained (no Node/Node-only schema imports) so the browser client can reuse it.
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+const NETWORK_ID_PATTERN = /^[0-9a-fA-F]{32}$/
+const JOIN_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
 function normalizeOrigin(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -20,7 +21,7 @@ function normalizeOrigin(value: unknown): string | undefined {
   }
 }
 
-export type InviteErrorCode = 'invite-invalid' | 'invite-token-invalid'
+export type InviteErrorCode = 'invite-invalid' | 'invite-network-invalid' | 'invite-join-key-invalid'
 
 export class NetworkInviteError extends Error {
   readonly code: InviteErrorCode
@@ -33,8 +34,10 @@ export class NetworkInviteError extends Error {
 }
 
 export interface ParsedInvite {
-  hubUrl: string
-  token: string
+  /** HTTP(S) origin of the gateway. */
+  gatewayUrl: string
+  networkId: string
+  joinKey: string
   secure: boolean
 }
 
@@ -43,8 +46,9 @@ const SECURE_INVITE_SCHEME = 'dsh-nets:'
 const SECURE_DEFAULT_PORT = 443
 
 /**
- * Parse a `dsh-net://host[:port]#token` or `dsh-nets://host[:port]#token` invite.
- * Default port is 39871 for dsh-net and 443 for dsh-nets. IPv6 is intentionally rejected.
+ * Parse a `dsh-net://host[:port]/<networkId>#<joinKey>` or
+ * `dsh-nets://host[:port]/<networkId>#<joinKey>` invite. Default port is 39871 for
+ * dsh-net and 443 for dsh-nets. IPv6 is intentionally rejected.
  */
 export function parseInvite(value: string): ParsedInvite {
   const raw = value.trim()
@@ -61,12 +65,27 @@ export function parseInvite(value: string): ParsedInvite {
   if (url.username !== '' || url.password !== '' || url.search !== '') {
     throw new NetworkInviteError('invite-invalid')
   }
-  if (url.pathname !== '' && url.pathname !== '/') throw new NetworkInviteError('invite-invalid')
-  if (url.hash === '') throw new NetworkInviteError('invite-invalid')
   const host = url.hostname
   if (host === '' || host.includes(':') || host.includes('[') || host.includes(']') || /\s/.test(host)) {
     throw new NetworkInviteError('invite-invalid')
   }
+  const pathMatch = /^\/([^/]+)$/.exec(url.pathname)
+  if (pathMatch === null) throw new NetworkInviteError('invite-invalid')
+  let networkId: string
+  try {
+    networkId = decodeURIComponent(pathMatch[1]!).toLowerCase()
+  } catch {
+    throw new NetworkInviteError('invite-invalid')
+  }
+  if (!NETWORK_ID_PATTERN.test(networkId)) throw new NetworkInviteError('invite-network-invalid')
+  if (url.hash === '') throw new NetworkInviteError('invite-join-key-invalid')
+  let joinKey: string
+  try {
+    joinKey = decodeURIComponent(url.hash.slice(1))
+  } catch {
+    throw new NetworkInviteError('invite-invalid')
+  }
+  if (!JOIN_KEY_PATTERN.test(joinKey)) throw new NetworkInviteError('invite-join-key-invalid')
   const secure = url.protocol === SECURE_INVITE_SCHEME
   const defaultPort = secure ? SECURE_DEFAULT_PORT : DEFAULT_NETWORK_PORT
   let port = defaultPort
@@ -75,34 +94,28 @@ export function parseInvite(value: string): ParsedInvite {
     port = Number(url.port)
     if (port < 1 || port > 65535) throw new NetworkInviteError('invite-invalid')
   }
-  let token: string
-  try {
-    token = decodeURIComponent(url.hash.slice(1))
-  } catch {
-    throw new NetworkInviteError('invite-invalid')
-  }
-  if (!TOKEN_PATTERN.test(token)) throw new NetworkInviteError('invite-token-invalid')
   const candidate = secure
     ? port === SECURE_DEFAULT_PORT
       ? `https://${host}`
       : `https://${host}:${port}`
     : `http://${host}:${port}`
-  const hubUrl = normalizeOrigin(candidate)
-  if (hubUrl === undefined) throw new NetworkInviteError('invite-invalid')
-  return { hubUrl, token, secure }
+  const gatewayUrl = normalizeOrigin(candidate)
+  if (gatewayUrl === undefined) throw new NetworkInviteError('invite-invalid')
+  return { gatewayUrl, networkId, joinKey, secure }
 }
 
-/** Build a share link directly from an effective advertise origin (never re-appends config.port). */
-export function formatInvite(advertiseUrl: string, token: string): string {
-  const origin = normalizeOrigin(advertiseUrl)
-  if (origin === undefined) throw new NetworkInviteError('invite-invalid')
-  if (!TOKEN_PATTERN.test(token)) throw new NetworkInviteError('invite-invalid')
-  const url = new URL(origin)
+/** Build a share link directly from an effective gateway origin. */
+export function formatInvite(origin: string, networkId: string, joinKey: string): string {
+  const normalized = normalizeOrigin(origin)
+  if (normalized === undefined) throw new NetworkInviteError('invite-invalid')
+  if (!NETWORK_ID_PATTERN.test(networkId)) throw new NetworkInviteError('invite-invalid')
+  if (!JOIN_KEY_PATTERN.test(joinKey)) throw new NetworkInviteError('invite-invalid')
+  const url = new URL(normalized)
   const secure = url.protocol === 'https:'
   const host = url.hostname
   const port = url.port !== '' ? Number(url.port) : secure ? SECURE_DEFAULT_PORT : 80
   const defaultPort = secure ? SECURE_DEFAULT_PORT : DEFAULT_NETWORK_PORT
   const scheme = secure ? 'dsh-nets' : 'dsh-net'
   const portPart = port === defaultPort ? '' : `:${port}`
-  return `${scheme}://${host}${portPart}#${encodeURIComponent(token)}`
+  return `${scheme}://${host}${portPart}/${networkId.toLowerCase()}#${encodeURIComponent(joinKey)}`
 }

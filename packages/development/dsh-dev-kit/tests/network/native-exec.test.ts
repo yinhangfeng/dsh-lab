@@ -1,7 +1,4 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
-import type { Writable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,59 +12,30 @@ import {
   resolveDshPackage,
   type NativeExecTransport,
 } from '../../src/network/native-exec.js'
-import { NetworkService } from '../../src/network/service.js'
-import { NETWORK_EXEC_ROUTE, type NetworkConfig } from '../../src/network/types.js'
+import { PeerStream, type PeerStreamHooks } from '../../src/network/peer-stream.js'
+import type { NetworkConfig } from '../../src/network/types.js'
 
-const TOKEN = '0123456789abcdef0123456789abcdef'
-const CAPS = [
-  'health',
-  'directory',
-  'rpc.ping',
-  'tools.catalog',
-  'fork.import',
-  'exec.upgrade',
-  'relay.control',
-  'relay.data',
-  'relay.forward',
-]
+const NODE_ID = '0123456789abcdef'
 
-const baseConfig: NetworkConfig = {
-  enabled: true,
-  nodeId: 'win11',
-  displayName: 'Win11',
-  token: TOKEN,
-  advertiseUrl: '',
-  hubUrl: '',
-  bindHost: '127.0.0.1',
-  port: 39871,
-  peers: [{ url: 'http://192.168.1.3:3080' }],
-}
-
-const dummyStore = {
-  getSession: () => undefined,
-  setSession: async (_id: string, state: unknown) => state,
-  recordCall: async (entry: unknown) => entry,
-  listCalls: () => [],
-  getForkImport: () => undefined,
-  recordForkImport: async (record: unknown) => record,
-  removeForkImport: async () => {},
-  listSourceForks: () => [],
-  recordSourceFork: async (record: unknown) => record,
+function baseConfig(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
+  return {
+    enabled: true,
+    displayName: 'Win11',
+    role: 'member',
+    gatewayUrl: 'http://127.0.0.1:39871',
+    networkId: 'a'.repeat(32),
+    joinKey: 'A'.repeat(43),
+    gatewayBindHost: '127.0.0.1',
+    gatewayPort: 39871,
+    pendingApproval: false,
+    ...overrides,
+  }
 }
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
-
-async function freePort(): Promise<number> {
-  const probe = createNetServer()
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
-  const address = probe.address()
-  const port = typeof address === 'object' && address !== null ? address.port : 0
-  await new Promise<void>((resolve) => probe.close(() => resolve()))
-  return port
-}
 
 function tool(host: ToolDefinition['host']): ToolDefinition {
   return {
@@ -83,20 +51,19 @@ function tool(host: ToolDefinition['host']): ToolDefinition {
   } as unknown as ToolDefinition
 }
 
-function healthResponse(): Response {
-  return new Response(
-    JSON.stringify({
-      schemaVersion: 3,
-      ok: true,
-      nodeId: 'mac',
-      displayName: 'MacBook',
-      workspaces: [],
-      protocolVersion: 4,
-      pluginVersion: '0.4.3',
-      capabilities: CAPS,
-    }),
-    { status: 200 },
-  )
+function pairedStreams(id = 1): { client: PeerStream; server: PeerStream } {
+  const noop = (): void => undefined
+  const clientHooks: PeerStreamHooks = { sendData: noop, sendFin: noop, sendRst: noop, onClosed: noop }
+  const serverHooks: PeerStreamHooks = { sendData: noop, sendFin: noop, sendRst: noop, onClosed: noop }
+  const client = new PeerStream(id, 'exec', clientHooks)
+  const server = new PeerStream(id, 'exec', serverHooks)
+  clientHooks.sendData = (_id, chunk) => server.pushData(chunk)
+  clientHooks.sendFin = () => server.pushEnd()
+  clientHooks.sendRst = () => server.pushReset()
+  serverHooks.sendData = (_id, chunk) => client.pushData(chunk)
+  serverHooks.sendFin = () => client.pushEnd()
+  serverHooks.sendRst = () => client.pushReset()
+  return { client, server }
 }
 
 describe('network execution host registry', () => {
@@ -104,19 +71,18 @@ describe('network execution host registry', () => {
     const service = {
       localNodeId: 'win11',
       sessionState: () => ({ mode: 'fixed' as const, activeNode: 'mac', updatedAt: 1 }),
-      workspaceFor: (_session: string, node: string) => (node === 'mac' ? '/Users/yinhf/work/dsh-lab' : null),
+      workspaceFor: (_session: string, node: string) => (node === 'mac' ? '/work/dsh-lab' : null),
     }
     const registry = createNetworkHostRegistry(service as never)
     const bound = tool('bound')
     const independent = tool('independent')
     const localOnly = tool(undefined)
-    let view: Pick<ToolRegistry, 'get' | 'getAll'> | undefined
     registry.include({
       get: (name: string) =>
         name === 'bash' ? bound : name === 'web' ? independent : name === 'switch_machine' ? localOnly : undefined,
       getAll: () => [bound, independent, localOnly],
     } as never)
-    view = registry
+    const view = registry
     const offeredBound = view.get('bash')!
     const offeredIndependent = view.get('web')!
     const offeredLocalOnly = view.get('switch_machine')!
@@ -127,9 +93,10 @@ describe('network execution host registry', () => {
     expect(offeredLocalOnly.resolveHost).toBeUndefined()
     expect(offeredBound.resolveHost?.({}, { agent: { session: { id: 's1' } } } as never)).toEqual({
       id: 'mac',
-      cwd: '/Users/yinhf/work/dsh-lab',
+      cwd: '/work/dsh-lab',
     })
     expect(view.getAll().map((definition) => definition.name)).toEqual(['sample', 'sample', 'sample'])
+    expect(view.get('bash')).toBe(offeredBound)
   })
 
   it('returns local for the local node and fails workspace tools without a shared workspace match', () => {
@@ -137,131 +104,163 @@ describe('network execution host registry', () => {
     const service = {
       localNodeId: 'win11',
       sessionState: () => ({ mode: 'auto' as const, activeNode: node, updatedAt: 1 }),
-      workspaceFor: () => (node === 'mac' ? null : '/home/yinhf/work/dsh-lab'),
+      workspaceFor: () => (node === 'mac' ? null : '/work/dsh-lab'),
     }
     const registry = createNetworkHostRegistry(service as never)
     registry.include({ get: () => tool('bound'), getAll: () => [tool('bound')] } as never)
     const definition = registry.get('bash')!
     const exec = { agent: { session: { id: 's1' } } } as never
     expect(definition.resolveHost?.({}, exec)).toBeUndefined()
+    expect(definition.resolveHost?.({}, {} as never)).toBeUndefined()
     node = 'mac'
     expect(() => definition.resolveHost?.({}, exec)).toThrow(/shared workspace/i)
+    expect(() => definition.resolveHost?.({}, exec)).toThrow(
+      expect.objectContaining({ code: 'workspace-share-missing' }),
+    )
   })
 })
 
-describe('authenticated exec host bridge', () => {
-  it('upgrades over HTTP, rejects bad auth/upgrade, preserves head output and unregisters offline peers', async () => {
-    const port = await freePort()
-    const origin = `http://127.0.0.1:${port}`
-    const config = {
-      ...baseConfig,
-      port,
-      advertiseUrl: 'http://192.0.2.20:39871',
-      peers: [{ url: origin }],
+describe('encrypted exec channels', () => {
+  it('pipes bytes through a peer stream, closes on abort and validates arguments', async () => {
+    const aborted = new AbortController()
+    aborted.abort(new Error('already-aborted'))
+    await expect(openExecChannel({ openExecStream: vi.fn() } as never, 'mac', aborted.signal)).rejects.toThrow(
+      'already-aborted',
+    )
+    const abortedString = new AbortController()
+    abortedString.abort('stop')
+    await expect(openExecChannel({ openExecStream: vi.fn() } as never, 'mac', abortedString.signal)).rejects.toThrow(
+      'aborted',
+    )
+    await expect(
+      openExecChannel(
+        {
+          openExecStream: async () => {
+            throw 'offline'
+          },
+        } as never,
+        'mac',
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('offline')
+
+    const pair = pairedStreams()
+    const service = { openExecStream: async () => pair.client }
+    const controller = new AbortController()
+    const channel = await openExecChannel(service as never, 'mac', controller.signal)
+    const chunks: string[] = []
+    channel.output.on('data', (chunk: Buffer) => chunks.push(chunk.toString()))
+    const ended = channel.ended.catch((error: Error) => error)
+    ;(channel.input as unknown as { write: (chunk: string) => void }).write('ls\\n')
+    await vi.waitFor(() => expect(pair.server.isRemoteEnded).toBe(false))
+    const received: string[] = []
+    pair.server.onData((chunk) => received.push(chunk.toString()))
+    await vi.waitFor(() => expect(received).toContain('ls\\n'))
+    pair.server.write('ok')
+    await vi.waitFor(() => expect(chunks).toContain('ok'))
+    ;(channel.input as unknown as { end: () => void }).end()
+    await vi.waitFor(() => expect(pair.server.isRemoteEnded).toBe(true))
+    pair.server.end()
+    await vi.waitFor(() => expect(pair.client.isClosed).toBe(true))
+    expect((await ended).message).toBe('execution host connection closed')
+    channel.close()
+    expect(pair.client.isClosed).toBe(true)
+
+    const pair2 = pairedStreams(2)
+    const controller2 = new AbortController()
+    const channel2 = await openExecChannel(
+      { openExecStream: async () => pair2.client } as never,
+      'mac',
+      controller2.signal,
+    )
+    const error2 = channel2.ended.catch((e: Error) => e)
+    controller2.abort(new Error('cancelled'))
+    expect((await error2).message).toBe('exec-channel-closed')
+    expect(pair2.client.isClosed).toBe(true)
+  })
+})
+
+describe('NetworkExecBridge', () => {
+  function makeService(peers: Array<{ id: string; name: string }>, config = baseConfig()) {
+    const listeners = new Set<() => void>()
+    return {
+      config,
+      localNodeId: NODE_ID,
+      execPeers: () => peers,
+      onPeersChanged: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      emit: () => {
+        for (const listener of [...listeners]) listener()
+      },
+      listenerCount: () => listeners.size,
     }
-    let online = true
-    const service = new NetworkService({} as Context, {
-      readConfig: () => config,
-      store: dummyStore as never,
-      fetch: (async () =>
-        online ? healthResponse() : new Response('down', { status: 503 })) as typeof globalThis.fetch,
-    })
-    await service.refreshHealth()
-    const transports = new Map<string, NativeExecTransport>()
-    const registrations: string[] = []
+  }
+
+  it('registers exec peers, unregisters removed peers and reacts to peer changes', async () => {
+    const peers = [{ id: 'mac', name: 'MacBook' }]
+    const service = makeService(peers)
+    const registrations = new Map<string, { displayName: string; transport: NativeExecTransport }>()
     const fakeRegistry = {
       handle: (value: string) => value as unknown as ExecHostHandle,
       register: (info: { handle: ExecHostHandle; displayName: string }, transport: NativeExecTransport) => {
         const id = String(info.handle)
-        transports.set(id, transport)
-        registrations.push(id)
+        registrations.set(id, { displayName: info.displayName, transport })
         return () => {
-          transports.delete(id)
-          registrations.splice(registrations.indexOf(id), 1)
+          if (registrations.get(id)?.transport === transport) registrations.delete(id)
         }
       },
       list: () => [],
     }
-    const bridge = new NetworkExecBridge({} as Context, service, {
+    const bridge = new NetworkExecBridge({} as Context, service as never, {
       loadRegistry: async () => fakeRegistry,
-      resolveDaemon: () => ({
-        command: process.execPath,
-        args: ['-e', "process.stdout.write('ready-banner\\n'); process.stdin.pipe(process.stdout)"],
-      }),
+      resolveDaemon: () => ({ command: process.execPath, args: ['-e', ''] }),
       setHosts: () => () => undefined,
       log: () => undefined,
     })
     cleanups.push(() => bridge.close())
     await bridge.sync()
-    expect(registrations).toEqual(['mac'])
-
-    const server: Server = createServer((_request, response) => {
-      response.writeHead(426)
-      response.end()
+    expect([...registrations.keys()]).toEqual(['mac'])
+    expect(bridge.diagnostics()).toEqual({
+      available: true,
+      registeredIds: ['mac'],
+      lastError: null,
+      retryScheduled: false,
     })
-    server.on('upgrade', (request, socket, head) => bridge.handleUpgrade(request, socket, head))
-    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
-    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    peers[0] = { id: 'mac', name: 'Mac Renamed' }
+    service.emit()
+    await vi.waitFor(() => expect(registrations.get('mac')?.displayName).toBe('Mac Renamed'))
+    peers.length = 0
+    service.emit()
+    await vi.waitFor(() => expect(registrations.size).toBe(0))
 
-    const plain = await fetch(`${origin}${NETWORK_EXEC_ROUTE}`, {
-      headers: { Authorization: `Bearer ${TOKEN}` },
-    })
-    expect(plain.status).toBe(426)
+    const pair = pairedStreams(3)
+    await expect(registrations.size).toBe(0)
+    expect(bridge.handleExecStream('other', pair.server)).toBe(true)
+    const output: string[] = []
+    pair.server.onData((chunk) => output.push(chunk.toString()))
+    pair.server.pushData(Buffer.from('echo-me\\n'))
+    await vi.waitFor(() => expect(output.join('')).toContain('echo-me'))
+    pair.server.pushEnd()
+    await vi.waitFor(() => expect(pair.client.isRemoteEnded).toBe(true))
 
-    await expect(
-      openExecChannel(origin, 'ffffffffffffffffffffffffffffffff', new AbortController().signal),
-    ).rejects.toThrow()
-
-    const aborter = new AbortController()
-    const channel = await transports.get('mac')!.open({ signal: aborter.signal, killGraceMs: 1000 })
-    cleanups.push(() => channel.close())
-    let output = ''
-    const waitFor = (needle: string): Promise<void> =>
-      new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`timed out waiting for ${needle}: ${output}`)), 5000)
-        const onData = (chunk: Buffer | string): void => {
-          output += chunk.toString()
-          if (output.includes(needle)) {
-            clearTimeout(timer)
-            channel.output.off('data', onData)
-            resolve()
-          }
-        }
-        channel.output.on('data', onData)
-        onData('')
-      })
-    await waitFor('ready-banner')
-    const echo = waitFor('hello-exec-host')
-    channel.output.write('')
-    ;(channel.input as unknown as Writable).write('hello-exec-host\n')
-    await echo
-    expect(output).toContain('hello-exec-host')
-
-    // An offline peer loses its execution-host registration on the next sync.
-    online = false
-    await service.refreshHealth()
+    service.config.enabled = false
     await bridge.sync()
-    expect(registrations).toEqual([])
+    expect(bridge.handleExecStream('other', pairedStreams(4).server)).toBe(false)
     await bridge.close()
-    expect(registrations).toEqual([])
-    await service.dispose()
+    await bridge.close()
+    expect(service.listenerCount()).toBe(0)
   })
 
-  it('caps concurrent authenticated exec upgrade connections and frees a slot after close', async () => {
-    const port = await freePort()
-    const origin = `http://127.0.0.1:${port}`
-    const service = new NetworkService({} as Context, {
-      readConfig: () => ({ ...baseConfig, port, peers: [] }),
-      store: dummyStore as never,
-      fetch: (async () => healthResponse()) as typeof globalThis.fetch,
-    })
-    const fakeRegistry = {
-      handle: (value: string) => value as unknown as ExecHostHandle,
-      register: () => () => undefined,
-      list: () => [],
-    }
-    const bridge = new NetworkExecBridge({} as Context, service, {
-      loadRegistry: async () => fakeRegistry,
+  it('caps concurrent exec streams and rejects when the daemon is unavailable', async () => {
+    const service = makeService([])
+    const bridge = new NetworkExecBridge({} as Context, service as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => () => undefined,
+        list: () => [],
+      }),
       resolveDaemon: () => ({
         command: process.execPath,
         args: ['-e', "process.stdout.write('ready-banner\\n'); process.stdin.pipe(process.stdout)"],
@@ -272,40 +271,35 @@ describe('authenticated exec host bridge', () => {
     })
     cleanups.push(() => bridge.close())
     await bridge.sync()
-    const server: Server = createServer((_request, response) => {
-      response.writeHead(426)
-      response.end()
-    })
-    server.on('upgrade', (request, socket, head) => bridge.handleUpgrade(request, socket, head))
-    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
-    cleanups.push(
-      () =>
-        new Promise<void>((resolve) => {
-          server.closeAllConnections?.()
-          server.close(() => resolve())
-        }),
-    )
+    const first = pairedStreams(5).server
+    expect(bridge.handleExecStream('mac', first)).toBe(true)
+    expect(bridge.handleExecStream('mac', pairedStreams(6).server)).toBe(false)
+    first.destroy(new Error('done'))
 
-    const first = await openExecChannel(origin, TOKEN, new AbortController().signal)
-    cleanups.push(() => first.close())
-    await expect(openExecChannel(origin, TOKEN, new AbortController().signal)).rejects.toThrow(/HTTP 503/)
-    first.close()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const third = await openExecChannel(origin, TOKEN, new AbortController().signal)
-    cleanups.push(() => third.close())
-    await service.dispose()
+    const noDaemonService = makeService([])
+    const noDaemon = new NetworkExecBridge({} as Context, noDaemonService as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => () => undefined,
+        list: () => [],
+      }),
+      resolveDaemon: () => undefined,
+      setHosts: () => () => undefined,
+      log: () => undefined,
+    })
+    cleanups.push(() => noDaemon.close())
+    await noDaemon.sync()
+    expect(noDaemon.diagnostics().lastError).toBe('daemon-unavailable')
+    expect(noDaemon.handleExecStream('mac', pairedStreams(7).server)).toBe(false)
+    noDaemonService.config.enabled = false
+    expect(noDaemon.handleExecStream('mac', pairedStreams(8).server)).toBe(false)
   })
 
-  it('retries when the exec-host registry and tool host registry mount late', async () => {
+  it('retries when registries and daemon mount late and reports unavailable tools', async () => {
     let registryAvailable = false
     let hostsAvailable = false
     let daemonAvailable = false
-    const service = new NetworkService({} as Context, {
-      readConfig: () => baseConfig,
-      store: dummyStore as never,
-      fetch: (async () => healthResponse()) as typeof globalThis.fetch,
-    })
-    await service.refreshHealth()
+    const service = makeService([])
     const registrations: string[] = []
     const fakeRegistry = {
       handle: (value: string) => value as unknown as ExecHostHandle,
@@ -326,7 +320,7 @@ describe('authenticated exec host bridge', () => {
         },
       },
     } as unknown as Context
-    const bridge = new NetworkExecBridge(context, service, {
+    const bridge = new NetworkExecBridge(context, service as never, {
       loadRegistry: async () => (registryAvailable ? fakeRegistry : undefined),
       resolveDaemon: () => (daemonAvailable ? { command: process.execPath, args: ['-e', ''] } : undefined),
       retryMs: 10,
@@ -340,39 +334,108 @@ describe('authenticated exec host bridge', () => {
       lastError: 'registry-unavailable',
       retryScheduled: true,
     })
-
     registryAvailable = true
     await vi.waitFor(() =>
+      expect(bridge.diagnostics()).toMatchObject({ lastError: 'tool-registry-unavailable', retryScheduled: true }),
+    )
+    hostsAvailable = true
+    await vi.waitFor(() =>
+      expect(bridge.diagnostics()).toMatchObject({ lastError: 'daemon-unavailable', retryScheduled: true }),
+    )
+    daemonAvailable = true
+    await vi.waitFor(() =>
       expect(bridge.diagnostics()).toMatchObject({
-        lastError: 'tool-registry-unavailable',
-        retryScheduled: true,
+        available: true,
+        registeredIds: [],
+        lastError: null,
+        retryScheduled: false,
       }),
     )
     expect(registrations).toEqual([])
-
-    hostsAvailable = true
-    await vi.waitFor(() =>
-      expect(bridge.diagnostics()).toMatchObject({
-        lastError: 'daemon-unavailable',
-        retryScheduled: true,
-      }),
-    )
-    daemonAvailable = true
-    await vi.waitFor(
-      () =>
-        expect(bridge.diagnostics()).toMatchObject({
-          available: true,
-          registeredIds: ['mac'],
-          lastError: null,
-          retryScheduled: false,
-        }),
-      { timeout: 1000 },
-    )
-    expect(registrations).toEqual(['mac'])
     expect(logs.filter((line) => line.includes('unavailable: @deepseek-ai/dsh-exec-host'))).toHaveLength(1)
-    await service.dispose()
+    await bridge.close()
   })
 
+  it('logs register failures, tool registry failures and daemon stderr', async () => {
+    const service = makeService([{ id: 'mac', name: 'MacBook' }])
+    const logs: string[] = []
+    let failRegister = true
+    const context = {
+      tools: {
+        setHosts: () => {
+          throw new Error('bad tools')
+        },
+      },
+      logger: { warn: vi.fn() },
+    } as unknown as Context
+    const bridge = new NetworkExecBridge(context, service as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => {
+          if (failRegister) throw new Error('already registered')
+          return () => undefined
+        },
+        list: () => [],
+      }),
+      resolveDaemon: () => ({
+        command: process.execPath,
+        args: ['-e', "process.stderr.write('daemon-warning\\n'); setTimeout(() => process.exit(0), 20)"],
+      }),
+      retryMs: 5,
+      log: (message) => logs.push(message),
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.sync()
+    expect(logs.join('\n')).toContain('could not install the execution-host tool registry')
+    expect(bridge.diagnostics().lastError).toMatch(/^tool-registry:/)
+
+    const bridge2 = new NetworkExecBridge(context, service as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => {
+          if (failRegister) throw new Error('already registered')
+          return () => undefined
+        },
+        list: () => [],
+      }),
+      resolveDaemon: () => ({ command: process.execPath, args: ['-e', ''] }),
+      setHosts: () => () => undefined,
+      retryMs: 5,
+      log: (message) => logs.push(message),
+    })
+    cleanups.push(() => bridge2.close())
+    await bridge2.sync()
+    expect(logs.join('\n')).toContain('could not register execution host "mac": already registered')
+    failRegister = false
+    service.emit()
+    await vi.waitFor(() => expect(bridge2.diagnostics().registeredIds).toEqual(['mac']))
+
+    const childBridge = new NetworkExecBridge({} as Context, service as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => () => undefined,
+        list: () => [],
+      }),
+      resolveDaemon: () => ({
+        command: process.execPath,
+        args: ['-e', "process.stderr.write('daemon-warning\\n'); setTimeout(() => process.exit(0), 20)"],
+      }),
+      setHosts: () => () => undefined,
+      log: (message) => logs.push(message),
+    })
+    cleanups.push(() => childBridge.close())
+    await childBridge.sync()
+    const stream = pairedStreams(9).server
+    expect(childBridge.handleExecStream('mac', stream)).toBe(true)
+    await vi.waitFor(() => expect(logs.join('\n')).toContain('daemon-warning'))
+    stream.destroy(new Error('stop'))
+    const stream2 = pairedStreams(10).server
+    expect(childBridge.handleExecStream('mac', stream2)).toBe(true)
+    await vi.waitFor(() => expect(stream2.isClosed).toBe(true))
+  })
+})
+
+describe('resolveDshPackage', () => {
   it('resolves DSH package exports through symlinked install paths', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dev-kit-resolve-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))

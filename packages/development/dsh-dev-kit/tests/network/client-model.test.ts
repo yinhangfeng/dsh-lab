@@ -11,20 +11,34 @@ import {
   selectedMenuId,
   selectionPayload,
   selectorLabel,
+  transportLabel,
 } from '../../src/client/network-model.js'
 import type { NetworkStateResponse } from '../../src/network/types.js'
 
+const CAPS = [
+  'health',
+  'directory',
+  'rpc.ping',
+  'tools.catalog',
+  'fork.import',
+  'exec.stream',
+  'gateway.relay',
+  'gateway.punch',
+  'e2ee.peer',
+  'mux.stream',
+]
+
 const view: NetworkStateResponse = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
   activeNode: 'win11',
   localNode: 'win11',
-  localCwd: '/home/yinhf/work/dsh-lab',
+  localCwd: '/work/dsh-lab',
   localWorkspaceId: 'ws-local',
   sharedId: 'dsh-lab',
-  targetCwd: '/home/yinhf/work/dsh-lab',
+  targetCwd: '/work/dsh-lab',
   workspaceLinked: true,
   nodes: [
     {
@@ -34,45 +48,25 @@ const view: NetworkStateResponse = {
       local: true,
       status: 'self',
       transport: 'local',
-      workspace: '/home/yinhf/work/dsh-lab',
-      protocolVersion: 4,
+      workspace: '/work/dsh-lab',
+      sharedId: 'dsh-lab',
+      protocolVersion: 5,
       pluginVersion: '0.4.3',
-      capabilities: [
-        'health',
-        'directory',
-        'rpc.ping',
-        'tools.catalog',
-        'fork.import',
-        'exec.upgrade',
-        'relay.control',
-        'relay.data',
-        'relay.forward',
-        'relay.forward',
-      ],
+      capabilities: CAPS,
       compatible: true,
     },
     {
       id: 'mac',
       name: 'MacBook',
-      url: 'http://192.168.1.3:3080',
+      url: 'http://192.168.1.3:39871',
       local: false,
       status: 'online',
-      transport: 'direct',
-      workspace: '/Users/yinhf/work/dsh-lab',
-      protocolVersion: 4,
+      transport: 'lan',
+      workspace: '/work/dsh-lab',
+      sharedId: 'dsh-lab',
+      protocolVersion: 5,
       pluginVersion: '0.4.3',
-      capabilities: [
-        'health',
-        'directory',
-        'rpc.ping',
-        'tools.catalog',
-        'fork.import',
-        'exec.upgrade',
-        'relay.control',
-        'relay.data',
-        'relay.forward',
-        'relay.forward',
-      ],
+      capabilities: CAPS,
       compatible: true,
     },
   ],
@@ -81,15 +75,83 @@ const view: NetworkStateResponse = {
   forks: [],
 }
 
+function diagnostics() {
+  return {
+    schemaVersion: 4,
+    generatedAt: 100,
+    enabled: true,
+    nodeId: '0123456789abcdef',
+    displayName: 'Win11 WSL',
+    role: 'gateway' as const,
+    networkId: 'a'.repeat(32),
+    notes: [],
+    peers: [
+      {
+        nodeId: 'fedcba9876543210',
+        name: 'MacBook Pro',
+        transport: 'p2p' as const,
+        status: 'online' as const,
+        lastAttemptAt: 100,
+        lastSuccessAt: 100,
+        lastError: null,
+        consecutiveFailures: 0,
+        execRegistered: true,
+        protocolVersion: 5,
+        pluginVersion: '0.4.3',
+        capabilities: CAPS,
+        compatible: true,
+        rttMs: 12,
+        publicKeyFingerprint: 'ab:cd:ef:01',
+        trustState: 'pinned' as const,
+      },
+    ],
+    gateway: {
+      running: true,
+      bindHost: '0.0.0.0',
+      port: 39871,
+      url: 'http://192.0.2.20:39871',
+      invite: `dsh-net://192.0.2.20/${'a'.repeat(32)}#${'A'.repeat(43)}`,
+      lastError: null,
+      members: [
+        {
+          nodeId: 'fedcba9876543210',
+          displayName: 'MacBook Pro',
+          publicKeyHex: 'b'.repeat(64),
+          state: 'authorized' as const,
+          online: true,
+        },
+      ],
+    },
+    client: {
+      state: 'offline' as const,
+      gatewayUrl: null,
+      lastError: null,
+      lastConnectedAt: null,
+      reconnectAttempt: 0,
+    },
+    transport: {
+      natType: 'cone',
+      localEndpoints: ['192.168.1.2:39871'],
+      publicEndpoint: '198.51.100.2:39871',
+      gatewayUdpPorts: [39871, 39872],
+    },
+    execHost: { available: true, registeredIds: ['fedcba9876543210'], lastError: null, retryScheduled: false },
+  }
+}
+
 describe('network selector model', () => {
   it('parses valid Host state and rejects malformed shapes', () => {
     expect(parseNetworkState(view)).toEqual(view)
-    expect(parseNetworkState({ ...view, schemaVersion: 1 })).toBeUndefined()
+    expect(parseNetworkState({ ...view, schemaVersion: 3 })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ id: 'x' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: undefined })).toBeUndefined()
+    expect(parseNetworkState({ ...view, forks: [] })).toEqual(view)
     const { protocolVersion: _protocol, ...legacyNode } = view.nodes[1]!
     expect(parseNetworkState({ ...view, nodes: [legacyNode] })).toBeUndefined()
     expect(parseNetworkState(null)).toBeUndefined()
+    expect(parseNetworkState({ ...view, localCwd: undefined })).toBeUndefined()
+    expect(parseNetworkState({ ...view, sharedId: 1 })).toBeUndefined()
+    expect(parseNetworkState({ ...view, calls: [null] })).toBeUndefined()
   })
 
   it('maps selection ids to Host payloads and back', () => {
@@ -105,33 +167,45 @@ describe('network selector model', () => {
     expect(parseNetworkState({ ...view, targetCwd: 42 })).toBeUndefined()
     expect(parseNetworkState({ ...view, workspaceLinked: 'yes' })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, workspace: 7 }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, transport: 'direct' }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, rttMs: 'fast' }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, capabilities: [1] }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, incompatibleReason: 2 }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, notes: ['node-offline', 'unknown-note', 3] })).toEqual({
       ...view,
       notes: ['node-offline'],
     })
   })
 
-  it('renders the current node, remote target path, status and localized notes', () => {
+  it('renders the current node, remote target path, transport, status and localized notes', () => {
     expect(selectorLabel(view)).toBe('Fixed · Win11 WSL')
-    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe(
-      'Auto · MacBook · /home/yinhf/work/dsh-lab',
-    )
+    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook · /work/dsh-lab')
     expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac', workspaceLinked: false, targetCwd: null })).toBe(
       'Auto · MacBook · no workspace match',
     )
-    expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online')
+    expect(nodeOptionLabel(view.nodes[0]!)).toBe('Win11 WSL · This machine')
+    expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online · LAN')
+    expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'p2p' })).toBe('MacBook · online · P2P')
+    expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'none' })).toBe('MacBook · online')
+    expect(transportLabel('p2p')).toBe('P2P')
+    expect(transportLabel('relay')).toBe('relay')
+    expect(transportLabel('none')).toBe('no path')
+    expect(transportLabel('local')).toBe('local')
+    expect(transportLabel('lan')).toBe('LAN')
     expect(notesLabel(['node-offline', 'workspace-share-missing'])).toBe(
       'Network notes: selected node is offline, shared workspace missing',
     )
+    expect(notesLabel([])).toBe('')
     expect(reasonLabel('workspace-share-missing')).toBe('shared workspace missing')
     expect(reasonLabel('something-new')).toBe('unknown error')
   })
 
-  it('only allows the local node or an online peer', () => {
+  it('only allows the local node or an online compatible peer', () => {
     expect(canChooseNode(view.nodes[0]!)).toBe(true)
     expect(canChooseNode(view.nodes[1]!)).toBe(true)
     expect(canChooseNode({ ...view.nodes[1]!, status: 'offline' })).toBe(false)
     expect(canChooseNode({ ...view.nodes[1]!, status: 'unconfigured' })).toBe(false)
+    expect(canChooseNode({ ...view.nodes[1]!, compatible: false })).toBe(false)
   })
 
   it('only offers fork targets on another online node with a matching shared workspace', () => {
@@ -140,13 +214,14 @@ describe('network selector model', () => {
     expect(canForkNode({ ...view.nodes[1]!, status: 'offline' })).toBe(false)
     expect(canForkNode({ ...view.nodes[1]!, workspace: null })).toBe(false)
     expect(canForkNode({ ...view.nodes[1]!, workspace: '' })).toBe(false)
+    expect(canForkNode({ ...view.nodes[1]!, capabilities: ['health'] })).toBe(false)
   })
 
   it('validates fork results before rendering them', () => {
     const result = {
       targetNode: 'mac',
       targetSessionId: 'session-child',
-      cwd: '/Users/yinhf/work/dsh-lab',
+      cwd: '/work/dsh-lab',
       atSeq: 12,
     }
     expect(parseForkResult(result)).toEqual(result)
@@ -154,99 +229,45 @@ describe('network selector model', () => {
     expect(parseForkResult({ ...result, targetSessionId: '' })).toBeUndefined()
     expect(parseForkResult(null)).toBeUndefined()
   })
+
   it('parses diagnostics snapshots defensively', () => {
-    const diagnostics = {
-      schemaVersion: 3,
-      generatedAt: 100,
-      enabled: true,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
-      advertiseUrl: 'http://192.0.2.20:39871',
-      notes: [],
-      peers: [
-        {
-          key: 'direct:http://192.168.1.3:3080',
-          url: 'http://192.168.1.3:3080',
-          source: 'config',
-          transport: 'direct',
-          nodeId: 'mac',
-          name: 'MacBook Pro',
-          status: 'online',
-          known: true,
-          lastAttemptAt: 100,
-          lastSuccessAt: 100,
-          lastError: null,
-          consecutiveFailures: 0,
-          execRegistered: true,
-          protocolVersion: 4,
-          pluginVersion: '0.4.3',
-          capabilities: [
-            'health',
-            'directory',
-            'rpc.ping',
-            'tools.catalog',
-            'fork.import',
-            'exec.upgrade',
-            'relay.control',
-            'relay.data',
-            'relay.forward',
-            'relay.forward',
-          ],
-          compatible: true,
-        },
-      ],
-      hub: {
-        url: null,
-        ttlMs: 30000,
-        lastAttemptAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        discoveredCount: 0,
-        snapshotExpiresAt: null,
-      },
-      listener: {
-        listening: true,
-        bindHost: '0.0.0.0',
-        port: 39871,
-        advertiseUrl: 'http://192.0.2.20:39871',
-        advertiseSource: 'manual',
-        advertiseCandidates: ['http://192.0.2.20:39871'],
-        lastError: null,
-      },
-      relayMembers: [
-        {
-          nodeId: 'mac',
-          displayName: 'MacBook Pro',
-          advertiseUrl: 'http://192.0.2.30:39871',
-          lastSeen: 100,
-          relayPort: 40000,
-        },
-      ],
-      relayClient: {
-        connected: false,
-        hubUrl: null,
-        lastError: null,
-        lastConnectedAt: null,
-        reconnectAttempt: 0,
-      },
-    }
-    expect(parseNetworkDiagnostics(diagnostics)).toMatchObject({ nodeId: 'win11', peers: [diagnostics.peers[0]] })
-    expect(parseNetworkDiagnostics({ ...diagnostics, schemaVersion: 1 })).toBeUndefined()
-    expect(parseNetworkDiagnostics({ ...diagnostics, peers: [null] })).toBeUndefined()
-    const { compatible: _compatible, ...incompletePeer } = diagnostics.peers[0]!
-    expect(parseNetworkDiagnostics({ ...diagnostics, peers: [incompletePeer] })).toBeUndefined()
+    const valid = diagnostics()
+    expect(parseNetworkDiagnostics(valid)).toMatchObject({
+      nodeId: '0123456789abcdef',
+      peers: [valid.peers[0]],
+      gateway: { port: 39871, members: valid.gateway.members },
+      transport: { natType: 'cone' },
+      execHost: { available: true },
+    })
+    expect(parseNetworkDiagnostics({ ...valid, schemaVersion: 3 })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, peers: [null] })).toBeUndefined()
+    const { compatible: _compatible, ...incompletePeer } = valid.peers[0]!
+    expect(parseNetworkDiagnostics({ ...valid, peers: [incompletePeer] })).toBeUndefined()
+    expect(
+      parseNetworkDiagnostics({ ...valid, gateway: { ...valid.gateway, members: [{ nodeId: 'x' }] } }),
+    ).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, client: { ...valid.client, state: 'wrong' } })).toBeUndefined()
+    expect(
+      parseNetworkDiagnostics({ ...valid, transport: { ...valid.transport, gatewayUdpPorts: ['x'] } }),
+    ).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, execHost: { available: 'yes' } })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, peers: [{ ...valid.peers[0]!, trustState: 'bad' }] })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, notes: ['peer-untrusted', 'unknown-note'] })).toMatchObject({
+      notes: ['peer-untrusted'],
+    })
+    expect(parseNetworkDiagnostics({ ...valid, notes: ['x', 3] })).toBeUndefined()
     expect(parseNetworkDiagnostics(null)).toBeUndefined()
   })
 
-  it('disables selection and fork for incompatible or fork-incapable nodes', () => {
+  it('disables selection and fork for incompatible nodes and requires fork capability', () => {
     const incompatible = {
       id: 'mac',
       name: 'Mac',
-      url: 'http://192.168.1.3:3080',
+      url: 'http://192.168.1.3:39871',
       local: false,
       status: 'online' as const,
-      transport: 'direct' as const,
-      workspace: '/Users/yinhf/work/dsh-lab',
+      transport: 'lan' as const,
+      workspace: '/work/dsh-lab',
       compatible: false,
       incompatibleReason: 'protocol-mismatch',
       protocolVersion: 99,
@@ -269,12 +290,12 @@ describe('network selector model', () => {
     expect(parseNetworkState({ ...view, nodes: [{ ...modern, compatible: 'no' }] })).toBeUndefined()
   })
 
-  it('parses source fork records tolerantly', () => {
+  it('parses source fork records strictly', () => {
     const record = {
       sourceSession: 's1',
       targetNode: 'mac',
       targetSessionId: 'child-1',
-      cwd: '/Users/yinhf/work/dsh-lab',
+      cwd: '/work/dsh-lab',
       atSeq: 1,
       sharedId: 'dsh-lab',
       createdAt: 500,
@@ -282,6 +303,7 @@ describe('network selector model', () => {
     expect(parseNetworkState({ ...view, forks: [record] })?.forks).toEqual([record])
     expect(parseNetworkState({ ...view, forks: [record, { bad: true }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: 'nope' })).toBeUndefined()
+    expect(parseNetworkState({ ...view, forks: [{ ...record, createdAt: 1.5 }] })).toBeUndefined()
     expect(parseNetworkState(view)?.forks).toEqual([])
   })
 })
