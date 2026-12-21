@@ -707,7 +707,7 @@ export class NetworkService {
   }
 
   /** Handle one peer RPC stream: read JSON request, run locally, write one JSON response. */
-  handleRpcStream(_peerNodeId: string, stream: PeerStream): boolean {
+  handleRpcStream(peerNodeId: string, stream: PeerStream): boolean {
     void (async () => {
       try {
         const data = await stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs: 30_000 })
@@ -717,7 +717,7 @@ export class NetworkService {
         } catch {
           throw new NetworkError('invalid-request')
         }
-        const response = await this.handleRpcRequest(request)
+        const response = await this.handleRpcRequest(request, peerNodeId)
         if (!stream.isClosed) {
           stream.write(JSON.stringify(response))
           stream.end()
@@ -740,7 +740,7 @@ export class NetworkService {
     return true
   }
 
-  async handleRpcRequest(raw: unknown): Promise<NetworkRpcResponse> {
+  async handleRpcRequest(raw: unknown, authenticatedPeerNodeId?: string): Promise<NetworkRpcResponse> {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       return { ok: false, error: 'invalid-request' }
     }
@@ -757,7 +757,7 @@ export class NetworkService {
           }
           return { ok: false, error: 'not-implemented' }
         case 'fork.import': {
-          const result = await this.importFork(request.payload)
+          const result = await this.importFork(request.payload, authenticatedPeerNodeId)
           return { ok: true, result }
         }
         default:
@@ -864,7 +864,7 @@ export class NetworkService {
   }
 
   /** Target-side peer RPC: resolve the same shared workspace locally and create a seeded DSH Session. */
-  async importFork(raw: unknown): Promise<ForkImportResult> {
+  async importFork(raw: unknown, authenticatedPeerNodeId?: string): Promise<ForkImportResult> {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
     const payload = raw as Partial<ForkImportPayload> & { targetCwd?: unknown }
     if (
@@ -885,6 +885,8 @@ export class NetworkService {
       payload.seed.length < payload.inheritedEventCount! ||
       payload.seed.length > 200_000
     )
+      throw new NetworkError('invalid-request')
+    if (authenticatedPeerNodeId !== undefined && payload.sourceNode !== authenticatedPeerNodeId)
       throw new NetworkError('invalid-request')
     const seed = payload.seed as unknown[]
     if (

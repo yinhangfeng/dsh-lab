@@ -1,5 +1,5 @@
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
-import { validIdentity, type IdentityKeyPair } from './crypto.js'
+import { validIdentity, verifySelfCertifyingNodeId, type IdentityKeyPair } from './crypto.js'
 import type { ForkImportRecord, NetworkMode, NetworkSessionState, SourceForkRecord, ToolAttribution } from './types.js'
 
 export const NETWORK_STORE_LIMITS = {
@@ -589,6 +589,7 @@ function validGatewayMember(candidate: unknown): candidate is GatewayMemberRecor
     typeof value.displayName === 'string' &&
     typeof value.publicKeyHex === 'string' &&
     /^[0-9a-f]{64}$/.test(value.publicKeyHex) &&
+    verifySelfCertifyingNodeId(value.nodeId, value.publicKeyHex) &&
     (value.state === 'pending' ||
       value.state === 'authorized' ||
       value.state === 'paused' ||
@@ -628,6 +629,7 @@ function validTrustPin(candidate: unknown): candidate is TrustPinRecord {
     typeof value.displayName === 'string' &&
     typeof value.publicKeyHex === 'string' &&
     /^[0-9a-f]{64}$/.test(value.publicKeyHex) &&
+    verifySelfCertifyingNodeId(value.nodeId, value.publicKeyHex) &&
     typeof value.pinnedAt === 'number' &&
     Number.isSafeInteger(value.pinnedAt) &&
     value.pinnedAt >= 0 &&

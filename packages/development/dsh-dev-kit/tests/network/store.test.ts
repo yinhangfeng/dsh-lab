@@ -7,8 +7,10 @@ import {
   type TrustPinRecord,
 } from '../../src/network/store.js'
 
-const NODE_ID = '0123456789abcdef'
-const PUB = 'a'.repeat(64)
+const PUB = 'ab'.repeat(32)
+const NODE_ID = deriveNodeId(PUB)
+const OTHER_PUB = 'cd'.repeat(32)
+const OTHER_ID = deriveNodeId(OTHER_PUB)
 
 function unit(seed?: {
   sessions?: unknown
@@ -325,9 +327,11 @@ describe('NetworkStore', () => {
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.listGatewayMembers()).toEqual([])
-    await store.upsertGatewayMember(member({ nodeId: 'ffffffffffffffff', joinedAt: 20, state: 'pending' }))
+    await store.upsertGatewayMember(
+      member({ nodeId: OTHER_ID, publicKeyHex: OTHER_PUB, joinedAt: 20, state: 'pending' }),
+    )
     await store.upsertGatewayMember(member({ nodeId: NODE_ID, joinedAt: 10 }))
-    expect(store.listGatewayMembers().map((m) => m.nodeId)).toEqual([NODE_ID, 'ffffffffffffffff'])
+    expect(store.listGatewayMembers().map((m) => m.nodeId)).toEqual([NODE_ID, OTHER_ID])
     await store.upsertGatewayMember(member({ state: 'paused', updatedAt: 5 }))
     expect(store.getGatewayMember(NODE_ID)?.state).toBe('paused')
     const reloaded = new NetworkStore(unit({ members: u.records.get('gateway:members') }) as never)
@@ -345,6 +349,11 @@ describe('NetworkStore', () => {
     expect(store.recovered).toBe(true)
     expect(store.listGatewayMembers()).toEqual([])
     const u2 = unit({ pins: { schemaVersion: 2, pins: { bad: pin({ publicKeyHex: 'zz' }) } } })
+    const uMismatch = unit({ members: { schemaVersion: 2, members: { bad: member({ nodeId: OTHER_ID }) } } })
+    const mismatchStore = new NetworkStore(uMismatch as never)
+    await mismatchStore.load()
+    expect(mismatchStore.recovered).toBe(true)
+    expect(mismatchStore.listGatewayMembers()).toEqual([])
     const store2 = new NetworkStore(u2 as never)
     await store2.load()
     expect(store2.listTrustPins()).toEqual([])
@@ -359,9 +368,9 @@ describe('NetworkStore', () => {
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.listTrustPins()).toEqual([])
-    await store.setTrustPin(pin({ nodeId: 'ffffffffffffffff' }))
+    await store.setTrustPin(pin({ nodeId: OTHER_ID, publicKeyHex: OTHER_PUB }))
     await store.setTrustPin(pin({ nodeId: NODE_ID, displayName: 'win11' }))
-    expect(store.listTrustPins().map((p) => p.nodeId)).toEqual([NODE_ID, 'ffffffffffffffff'])
+    expect(store.listTrustPins().map((p) => p.nodeId)).toEqual([NODE_ID, OTHER_ID].sort())
     await store.setTrustPin(pin({ nodeId: NODE_ID, disabled: true, updatedAt: 9 }))
     expect(store.getTrustPin(NODE_ID)).toMatchObject({ displayName: 'mac', disabled: true, updatedAt: 9 })
     const reloaded = new NetworkStore(unit({ pins: u.records.get('trust:pins') }) as never)

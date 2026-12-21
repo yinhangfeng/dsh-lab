@@ -1752,7 +1752,7 @@ off by default and stored in the volatile `network` leaf of DevKit settings:
 | --- | --- |
 | `enabled` | Master switch. Off stops the gateway listener/relay, gateway client, UDP transport, peer sessions, probes and exec bridge while keeping workspace-sharing owner routes and saved data; re-enabling does not require a Host restart. |
 | `displayName` | Self-reported display name (falls back to the node id). |
-| `role` | `gateway` hosts the embedded encrypted gateway and UDP STUN endpoints; `member` connects outbound to a gateway. |
+| `role` | `gateway` hosts the embedded encrypted gateway and dual-stack UDP STUN endpoints (IPv6 when available); `member` connects outbound to a gateway. |
 | `gatewayUrl` | Gateway HTTP(S) origin for members; optional public origin override for a gateway. |
 | `networkId` / `joinKey` | 32 lowercase hex network id and 43-character base64url enrollment secret. The join key lives only in the invite fragment and is used for gateway join proof; it is not a symmetric traffic key. |
 | `gatewayBindHost` / `gatewayPort` | Gateway TCP listener address (default `0.0.0.0:39871`). The same port and the next one are used for UDP STUN when available. |
@@ -1769,18 +1769,25 @@ gateway only authenticates members and forwards opaque encrypted frames; it neve
 session keys and cannot decrypt peer traffic.
 
 **Embedded gateway and membership.** A gateway serves WebSocket control upgrades at
-`/dev-kit/api/network/gateway/ws` plus UDP STUN on `gatewayPort` and `gatewayPort + 1`.
+`/dev-kit/api/network/gateway/ws` plus dual-stack UDP STUN on `gatewayPort` and `gatewayPort + 1`
+(IPv4 always, IPv6 when the bind address/socket is available). WebSocket upgrades require a valid
+`Host` header, and when a browser supplies `Origin` it must be same-origin over `http`/`https`.
 Members authenticate with their Ed25519 identity and a join-key proof, then enter `pending`,
 `authorized`, `paused` or `revoked` state; the owner approves, pauses, resumes, revokes or removes
 members through `POST dev-kit/api/network/gateway/members`. The gateway tracks online presence,
-LAN/public UDP endpoints and NAT observations, and relays opaque peer frames between authorized
+LAN/public UDP endpoints and NAT observations, answers STUN only for authorized members whose
+public key matches their stored member record, and relays opaque peer frames between authorized
 members. Revocation closes the member connection and prevents further joins unless removed from
 the member table.
 
 **Direct-first transport with relay fallback.** Every logical peer prefers a direct path first:
 same-host/local, then LAN UDP, then P2P UDP discovered through STUN and hole punching
-(`gateway.punch`), and only falls back to gateway relay when no direct path is usable. Active UDP
-paths carry ARQ frames directly; if the UDP path goes idle or fails, the peer session demotes to
+(`gateway.punch`), and only falls back to gateway relay when no direct path is usable. UDP
+endpoints must be valid IP literals; STUN replies are accepted only from the probed gateway
+address/ports, and `observed` addresses must be valid, non-loopback, non-link-local,
+non-multicast, non-unspecified IP literals (CGNAT `100.64.0.0/10`, private and ULA addresses
+remain usable for direct paths). Active UDP paths carry ARQ frames directly and enforce the
+per-frame UDP size limit; if the UDP path goes idle or fails, the peer session demotes to
 gateway relay without dropping streams. Inside one authenticated PeerSession, a cumulative-ACK
 sliding-window ARQ retransmits unacked frames across path switches, and stream multiplexing
 carries independent RPC and exec streams (up to 128 streams per session, 64 KiB wire frames,
@@ -1813,7 +1820,8 @@ disabled with an align/upgrade prompt. An incompatible gateway directory is not 
 supplies a target path. Fork creates a seeded Session on another compatible online node sharing
 the workspace at the latest completed turn. **Only the Session log is copied; workspace files are
 never transferred or synchronized.** Imports are idempotent per `sourceNode + sourceSession + atSeq`,
-disposed on Host dispose/module unload, and capped at 256 handles.
+disposed on Host dispose/module unload, and capped at 256 handles; `fork.import` binds
+`sourceNode` to the authenticated peer identity instead of trusting the payload field.
 
 **Native execution host.** With the network enabled, host-bound tools open an encrypted
 `exec` stream over the peer's PeerSession (`exec.stream`) rather than a separate HTTP upgrade
@@ -1848,7 +1856,8 @@ fork records, node identity, gateway members and trust pins use the `dev_kit_net
 (`dev_kit_network_workspaces` holds shares). Stored network records use `schemaVersion: 2` and
 workspace-share responses stay `schemaVersion: 1`, with no migration path from older unpublished
 records; a corrupted or unsupported record is copied to `<key>-corrupt-<timestamp>` in the same
-table, its section starts empty and a Host warning is logged. Session state always returns
+table, its section starts empty and a Host warning is logged. Stored gateway members and trust
+pins must carry a self-certifying `nodeId` matching `publicKeyHex`. Session state always returns
 `forks` and workspace sharing always returns `sharedIdOptions`.
 
 ## 常用模型 (favorite models)

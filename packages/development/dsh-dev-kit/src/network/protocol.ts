@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import type { NetworkSharedWorkspace } from './types.js'
 import { normalizeNetworkId, normalizeNodeId, normalizePublicKeyHex, verifySelfCertifyingNodeId } from './crypto.js'
 
@@ -246,7 +247,13 @@ export interface GatewayMemberView {
 export function parseEndpoint(value: unknown): UdpEndpoint | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const record = value as Record<string, unknown>
-  if (typeof record.host !== 'string' || record.host.length === 0 || record.host.length > 128) return undefined
+  if (
+    typeof record.host !== 'string' ||
+    record.host.length === 0 ||
+    record.host.length > 128 ||
+    isIP(record.host) === 0
+  )
+    return undefined
   if (typeof record.port !== 'number' || !Number.isInteger(record.port) || record.port < 1 || record.port > 65535)
     return undefined
   return { host: record.host, port: record.port }

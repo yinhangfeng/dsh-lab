@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { GatewayServer } from '../../src/network/gateway.js'
 import { PeerEngine } from '../../src/network/engine.js'
+import type { PeerStream } from '../../src/network/peer-stream.js'
 import { NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import { NetworkStore } from '../../src/network/store.js'
+import { UdpTransport } from '../../src/network/udp.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
 import type { NetworkConfig } from '../../src/network/types.js'
 
@@ -95,7 +97,14 @@ function freePort(): Promise<number> {
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  vi.restoreAllMocks()
 })
+
+function echoExecHandler(_peer: string, stream: PeerStream): boolean {
+  stream.onData((chunk) => stream.write(chunk))
+  stream.onEnd(() => stream.end())
+  return true
+}
 
 describe('two-node encrypted network flow through the gateway', () => {
   it('authenticates, switches, forks over E2EE RPC, retries idempotently and releases the session', async () => {
@@ -208,7 +217,7 @@ describe('two-node encrypted network flow through the gateway', () => {
       pluginVersion: '0.4.4',
       getWorkspaces: () => serviceB.sharedWorkspaces(),
       onRpcStream: (peer, stream) => serviceB.handleRpcStream(peer, stream),
-      onExecStream: () => false,
+      onExecStream: echoExecHandler,
       onPeersChanged: () => serviceB.notifyPeersChanged(),
       log: () => undefined,
     })
@@ -260,5 +269,102 @@ describe('two-node encrypted network flow through the gateway', () => {
 
     await serviceB.releaseForkSession('child-session')
     expect(dispose).toHaveBeenCalledOnce()
+
+    const execStream = await serviceA.openExecStream(identityB.nodeId, 5_000)
+    const echoed: Buffer[] = []
+    execStream.onData((chunk) => echoed.push(chunk))
+    execStream.write('encrypted-exec')
+    await vi.waitFor(() => expect(Buffer.concat(echoed).toString('utf8')).toBe('encrypted-exec'))
+    execStream.end()
+    await vi.waitFor(() => expect(execStream.isClosed).toBe(true))
+  })
+})
+
+describe('gateway relay fallback with UDP endpoints suppressed', () => {
+  it('falls back to the encrypted gateway relay and still carries an exec stream', async () => {
+    vi.spyOn(UdpTransport.prototype, 'endpoints', 'get').mockReturnValue({
+      lan: [],
+      udp4: null,
+      udp6: null,
+    })
+    vi.spyOn(UdpTransport.prototype, 'probeStun').mockResolvedValue(null)
+    const port = await freePort()
+    const networkId = 'c'.repeat(32)
+    const joinKey = 'C'.repeat(43)
+    const { store: storeA, identity: identityA } = await createStore()
+    const { store: storeB, identity: identityB } = await createStore()
+    const configA: NetworkConfig = {
+      enabled: true,
+      displayName: 'Gateway A',
+      role: 'gateway',
+      gatewayUrl: '',
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: port,
+      pendingApproval: false,
+    }
+    const configB: NetworkConfig = {
+      enabled: true,
+      displayName: 'Member B',
+      role: 'member',
+      gatewayUrl: `http://127.0.0.1:${port}`,
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: 39871,
+      pendingApproval: false,
+    }
+    const gateway = new GatewayServer({
+      networkId,
+      joinKey,
+      bindHost: '127.0.0.1',
+      port,
+      pendingApproval: false,
+      identity: identityA,
+      store: storeA,
+      log: () => undefined,
+    })
+    const engineA = new PeerEngine({
+      config: configA,
+      identity: identityA,
+      store: storeA,
+      pluginVersion: '0.4.4',
+      gateway,
+      getWorkspaces: () => [],
+      onRpcStream: () => false,
+      onExecStream: echoExecHandler,
+      log: () => undefined,
+    })
+    const engineB = new PeerEngine({
+      config: configB,
+      identity: identityB,
+      store: storeB,
+      pluginVersion: '0.4.4',
+      getWorkspaces: () => [],
+      onRpcStream: () => false,
+      onExecStream: echoExecHandler,
+      log: () => undefined,
+    })
+    cleanups.push(() => engineA.stop())
+    cleanups.push(() => engineB.stop())
+    await engineA.start()
+    await engineB.start()
+    await vi.waitFor(
+      () => {
+        expect(engineA.sessionFor(identityB.nodeId)?.isOpen).toBe(true)
+        expect(engineB.sessionFor(identityA.nodeId)?.isOpen).toBe(true)
+        expect(engineA.sessionFor(identityB.nodeId)?.transport).toBe('relay')
+        expect(engineB.sessionFor(identityA.nodeId)?.transport).toBe('relay')
+      },
+      { timeout: 15_000, interval: 100 },
+    )
+    const stream = await engineA.openExecStream(identityB.nodeId, 5_000)
+    const echoed: Buffer[] = []
+    stream.onData((chunk) => echoed.push(chunk))
+    stream.write('relay-fallback')
+    await vi.waitFor(() => expect(Buffer.concat(echoed).toString('utf8')).toBe('relay-fallback'))
+    stream.end()
+    await vi.waitFor(() => expect(stream.isClosed).toBe(true))
   })
 })

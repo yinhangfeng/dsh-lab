@@ -46,8 +46,8 @@ Node A (member)                         Gateway                               No
 
 ## 3. 网关与成员管理
 
-- 网关控制面：`/dev-kit/api/network/gateway/ws`（WebSocket Upgrade）。
-- 入网认证：成员发送 `nodeId`、`networkId` 与绑定 challenge 的 `joinKeyProof`；网关校验 Ed25519 签名与 proof。
+- 网关控制面：`/dev-kit/api/network/gateway/ws`（WebSocket Upgrade）；Upgrade 必须带合法 `Host`，浏览器提供的 `Origin` 必须与 `Host` 同源（`http`/`https`），否则返回 403。
+- 入网认证：成员发送 `nodeId`、`networkId` 与绑定 challenge 的 `joinKeyProof`；网关校验 Ed25519 签名与 proof。STUN 请求仅对已授权且公钥与成员记录匹配的节点应答。
 - 成员状态：`pending` → `authorized`，以及 `paused`、`revoked`。`pendingApproval=true` 时首次入网为 `pending`；`revoked` 成员连接被以 4003 关闭，重连仍被拒绝，只有 owner `remove` 后才能重新入网。
 - Owner 路由：`POST /dev-kit/api/network/gateway/members`，body `{ action: 'approve'|'pause'|'revoke'|'remove', nodeId }`。
 - 状态推送：网关通过控制 WebSocket 下发成员状态、presence 与 UDP 端点/relay 信息；客户端状态机为 `offline`、`connecting`、`pending`、`authorized`、`paused`、`revoked`、`identity-mismatch`。
@@ -59,13 +59,13 @@ Node A (member)                         Gateway                               No
 
 1. 同机/本地直接处理；
 2. LAN UDP（私网地址或同网段）；
-3. 通过网关 UDP STUN（双端口）发现公网映射并进行 `gateway.punch` 打洞，建立 P2P UDP；
+3. 通过网关双栈 UDP STUN（IPv4 端口与 port+1，IPv6 在可用时绑定 IPv6 socket）发现公网映射并进行 `gateway.punch` 打洞，建立 P2P UDP；STUN 应答只接受来自被探测网关地址/端口，`observed` 必须是合法 IP 字面量且拒绝回环、链路本地、多播与未指定地址，保留 CGNAT `100.64.0.0/10`、私网与 ULA 作为直连端点；
 4. 均不可用时使用网关密文中继（`gateway.relay`）。
 
 UDP 路径空闲超时 8s 后降级到中继，重试/打洞节奏为 `[0, 3s, 8s, 25s]`。路径切换不丢流：
 
 - PeerSession 使用累积 ACK 滑动窗口 ARQ（窗口 32，RTO 250ms–2s，102ms tick，心跳 3s/test），未确认帧可跨路径重传；
-- 会话多路复用（mux）承载独立双向流：每会话最多 128 条流，单帧上限 64KiB，mux payload ≤ 1000B，流数据块 900B；
+- 会话多路复用（mux）承载独立双向流：每会话最多 128 条流，单帧上限 64KiB，mux payload ≤ 1000B，流数据块 900B；入站 UDP 帧超过大小上限直接丢弃，被拒绝的 OPEN 只发一次 RST；
 - `peer-stream.ts` 提供流级缓冲、半关闭、FIN/RST 与关闭回调，承载 RPC 与 exec 流。
 
 ## 5. 协议、能力与握手
@@ -82,7 +82,7 @@ UDP 路径空闲超时 8s 后降级到中继，重试/打洞节奏为 `[0, 3s, 8
 
 - **节点选择**：Session 级 `fixed`/`auto` 选择，仅可选择 online、兼容、受信节点；不可用原因本地化展示。
 - **工作区共享**：按本地保存的 `sharedId` 关联；路径由拥有节点解析，对端不提供目标路径。
-- **跨节点 Fork**：仅复制 Session 日志，不传输工作区文件；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，记录上限 256，句柄在 session/disposed 或模块卸载时释放。
+- **跨节点 Fork**：仅复制 Session 日志，不传输工作区文件；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，`fork.import` 的 `sourceNode` 必须与已认证 peer 身份一致，记录上限 256，句柄在 session/disposed 或模块卸载时释放。
 - **工具调用归属**：记录 `{ callId, sessionId, nodeId, toolName, cwd, at }`，客户端在对话流上渲染节点 badge。
 - **Native exec**：通过 PeerSession 的 `exec` 加密流（`exec.stream`）打开 exec-host channel，握手超时 10s，建立后无空闲超时，最多 16 个并发认证 exec 流；关闭时 SIGTERM 并在 5s 后 SIGKILL；`@deepseek-ai/dsh-exec-host` 为可选 peer 依赖，运行时动态解析并 realpath 解析符号链接 bin。
 - **RPC**：`ping`、`tools.catalog`、`fork.import` 走同一加密流；`tools.execute` 仍为 501 占位。
@@ -103,7 +103,7 @@ Owner 路由（Session cookie）：
 
 持久化：
 
-- KV unit `dev_kit_network`，`schemaVersion: 2`，表 `sessions/calls/forks/identity/gateway/trust`；
+- KV unit `dev_kit_network`，`schemaVersion: 2`，表 `sessions/calls/forks/identity/gateway/trust`；加载时校验成员与 trust pin 的 `nodeId` 自证（与 `publicKeyHex` 匹配），损坏/不匹配记录按损坏隔离处理；
 - `dev_kit_network_workspaces` 及其响应保持 `schemaVersion: 1`；
 - 不迁移旧记录；损坏或版本不支持时复制到 `<key>-corrupt-<timestamp>` 并空态启动、记录 Host 警告。
 
@@ -117,6 +117,6 @@ Owner 路由（Session cookie）：
 
 ## 9. 验证
 
-- 网络单测/集成/E2E：`crypto-protocol`、`config`、`store`、`invite`、`advertise`、`native-exec`、`handshake`、`client-model`、`network-store`、`fork`、`service`、`routes`、`e2e`（真实 GatewayServer + 双 PeerEngine/NetworkService）；
+- 网络单测/集成/E2E：`crypto-protocol`、`config`、`store`、`invite`、`advertise`、`native-exec`、`handshake`、`udp`、`gateway`、`peer-session`、`engine`、`client-model`、`network-store`、`fork`、`service`、`routes`、`ws`、`integrate`、`e2e`（真实 GatewayServer + 双 PeerEngine/NetworkService，含加密 exec 流与强制 relay fallback）、`udp-e2e`（真实本机 UDP 直连握手与流回显）；
 - 客户端测试：`settings.client.test.tsx`、`network-selector.client.test.tsx`、`organization-view` 等；
 - 全仓 `pnpm check` 与 `pnpm run test:coverage` 通过。

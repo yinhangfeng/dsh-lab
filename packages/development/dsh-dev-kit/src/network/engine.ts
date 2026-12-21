@@ -156,6 +156,10 @@ function parseMembers(value: unknown): GatewayMemberView[] | undefined {
  * lifecycle and encrypted stream routing. Gateway control messages are metadata only; all
  * peer payloads stay inside PeerSession E2EE frames or opaque binary relay frames.
  */
+function bareHostname(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
+}
+
 export class PeerEngine {
   readonly identity: IdentityKeyPair
   readonly config: NetworkConfig
@@ -397,15 +401,20 @@ export class PeerEngine {
     if (this.config.role === 'gateway') {
       const ports = this.gatewayServer?.boundUdpPorts ?? []
       if (ports.length === 0) return undefined
-      let host = this.config.gatewayBindHost === '0.0.0.0' ? '127.0.0.1' : this.config.gatewayBindHost
+      let host =
+        this.config.gatewayBindHost === '0.0.0.0'
+          ? '127.0.0.1'
+          : this.config.gatewayBindHost === '::' || this.config.gatewayBindHost === ''
+            ? '::1'
+            : this.config.gatewayBindHost
       if (this.config.gatewayUrl !== '') {
         try {
-          host = new URL(this.config.gatewayUrl).hostname
+          host = bareHostname(new URL(this.config.gatewayUrl).hostname)
         } catch {
           // keep bind host fallback
         }
       }
-      return { host, ports }
+      return { host: bareHostname(host), ports }
     }
     if (this.config.gatewayUrl === '') return undefined
     try {
@@ -413,7 +422,7 @@ export class PeerEngine {
       if (url.protocol === 'https:' && url.port === '') return undefined
       const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
       const ports = [port, port + 1].filter((candidate) => candidate >= 1 && candidate <= 65535)
-      return { host: url.hostname, ports }
+      return { host: bareHostname(url.hostname), ports }
     } catch {
       return undefined
     }
@@ -881,7 +890,21 @@ export class PeerEngine {
       session.start()
     }
     this.desiredPeers = nextDesired
+    this.prunePeerDiagnostics()
     if (changed) this.notify()
+  }
+
+  private prunePeerDiagnostics(): void {
+    const active = new Set<string>([...this.members.keys(), ...this.presenceByNode.keys(), ...this.sessions.keys()])
+    for (const nodeId of [...this.peerRuntime.keys()]) {
+      if (!active.has(nodeId)) this.peerRuntime.delete(nodeId)
+    }
+    for (const nodeId of [...this.mismatchByNode.keys()]) {
+      if (!active.has(nodeId)) this.mismatchByNode.delete(nodeId)
+    }
+    for (const nodeId of [...this.incompatibleReasons.keys()]) {
+      if (!active.has(nodeId)) this.incompatibleReasons.delete(nodeId)
+    }
   }
 
   private sendGatewayFrame(frame: Buffer): boolean {
@@ -1087,6 +1110,8 @@ export class PeerEngine {
         this.rejectWaiters(normalized, new Error('trust-disabled'))
         session.close(false, 'trust-disabled')
       }
+      const runtime = this.runtimeState(normalized)
+      runtime.lastError = 'trust-disabled'
       this.reconcilePeers()
       this.notify()
       return
@@ -1114,6 +1139,9 @@ export class PeerEngine {
         this.log(`trust pin persist failed: ${errorMessage(error)}`)
       })
     }
+    const runtime = this.runtimeState(normalized)
+    runtime.lastError = null
+    runtime.consecutiveFailures = 0
     this.reconcilePeers()
     this.notify()
   }

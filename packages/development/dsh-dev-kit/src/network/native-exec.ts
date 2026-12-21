@@ -40,6 +40,8 @@ export interface NativeExecBridgeDeps {
   retryMs?: number
   /** Maximum concurrent authenticated peer exec streams. */
   maxExecConnections?: number
+  /** Delay between SIGTERM and SIGKILL escalation. */
+  killGraceMs?: number
 }
 
 function logDefault(ctx: Context, message: string): void {
@@ -141,6 +143,7 @@ export class NetworkExecBridge {
   private readonly children = new Set<ChildProcessWithoutNullStreams>()
   private readonly killTimers = new Map<ChildProcessWithoutNullStreams, NodeJS.Timeout>()
   private readonly maxExecConnections: number
+  private readonly killGraceMs: number
 
   constructor(
     private readonly ctx: Context,
@@ -149,6 +152,7 @@ export class NetworkExecBridge {
   ) {
     this.retryMs = deps.retryMs ?? NATIVE_EXEC_RETRY_MS
     this.maxExecConnections = deps.maxExecConnections ?? DEFAULT_MAX_EXEC_CONNECTIONS
+    this.killGraceMs = deps.killGraceMs ?? EXEC_KILL_GRACE_MS
     const observable = service as unknown as { onPeersChanged?: (listener: () => void) => () => void }
     this.offPeersChanged = observable.onPeersChanged?.(() => {
       void this.sync()
@@ -367,7 +371,7 @@ export class NetworkExecBridge {
     const timer = setTimeout(() => {
       this.killTimers.delete(child)
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    }, EXEC_KILL_GRACE_MS)
+    }, this.killGraceMs)
     timer.unref?.()
     this.killTimers.set(child, timer)
   }

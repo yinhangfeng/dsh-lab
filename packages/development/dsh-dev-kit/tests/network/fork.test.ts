@@ -411,6 +411,17 @@ describe('NetworkService.importFork', () => {
     }
   })
 
+  it('binds fork.import sourceNode to the authenticated peer identity', async () => {
+    const root = await tempDir()
+    const { service } = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
+      shares: { 'ws-win': 'dsh-lab' },
+      agents: { create: vi.fn() },
+    })
+    await expect(service.importFork(payload(), MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+  })
+
   it('requires an existing shared workspace directory and a live agents service', async () => {
     const root = await tempDir()
     const missing = join(root, 'missing')

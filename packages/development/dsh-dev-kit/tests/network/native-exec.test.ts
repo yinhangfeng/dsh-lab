@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -293,6 +294,64 @@ describe('NetworkExecBridge', () => {
     expect(noDaemon.handleExecStream('mac', pairedStreams(7).server)).toBe(false)
     noDaemonService.config.enabled = false
     expect(noDaemon.handleExecStream('mac', pairedStreams(8).server)).toBe(false)
+  })
+
+  it('uses the default 16-stream concurrency cap', () => {
+    const service = makeService([])
+    const bridge = new NetworkExecBridge({} as Context, service as never, {
+      loadRegistry: async () => undefined,
+      resolveDaemon: () => undefined,
+    })
+    cleanups.push(() => bridge.close())
+    expect((bridge as unknown as { maxExecConnections: number }).maxExecConnections).toBe(16)
+  })
+
+  it('escalates SIGTERM to SIGKILL for a daemon that ignores SIGTERM', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-kit-sig-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const pidFile = join(root, 'daemon.pid')
+    const script = [
+      "const fs = require('node:fs')",
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))`,
+      "process.on('SIGTERM', () => process.stderr.write('sigterm-ignored\\n'))",
+      "process.stderr.write('ready\\n')",
+      'setInterval(() => {}, 1000)',
+    ].join(';')
+    const service = makeService([])
+    const logs: string[] = []
+    const bridge = new NetworkExecBridge({} as Context, service as never, {
+      loadRegistry: async () => ({
+        handle: (value: string) => value as unknown as ExecHostHandle,
+        register: () => () => undefined,
+        list: () => [],
+      }),
+      resolveDaemon: () => ({ command: process.execPath, args: ['-e', script] }),
+      setHosts: () => () => undefined,
+      killGraceMs: 100,
+      log: (message) => logs.push(message),
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.sync()
+    const stream = pairedStreams(91).server
+    expect(bridge.handleExecStream('mac', stream)).toBe(true)
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true))
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    await vi.waitFor(() => expect(logs.join('\n')).toContain('ready'))
+
+    stream.destroy(new Error('terminate'))
+    await vi.waitFor(() => expect(logs.join('\n')).toContain('sigterm-ignored'), { timeout: 2_000 })
+    await vi.waitFor(
+      () => {
+        let alive = true
+        try {
+          process.kill(pid, 0)
+        } catch {
+          alive = false
+        }
+        expect(alive).toBe(false)
+      },
+      { timeout: 3_000, interval: 50 },
+    )
   })
 
   it('retries when registries and daemon mount late and reports unavailable tools', async () => {

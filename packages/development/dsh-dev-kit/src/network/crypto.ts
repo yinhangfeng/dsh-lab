@@ -213,7 +213,7 @@ export function nonceFor(prefix: Buffer, seq: number): Buffer {
 
 export function sealPayload(cipher: SessionCipher, seq: number, aad: Buffer, plaintext: Buffer): Buffer {
   const nonce = nonceFor(cipher.noncePrefix, seq)
-  const algorithm = cipher.key.length === 32 ? 'aes-256-gcm' : 'aes-256-gcm'
+  const algorithm = 'aes-256-gcm'
   const enc = createCipheriv(algorithm, cipher.key, nonce)
   enc.setAAD(aad)
   const body = Buffer.concat([enc.update(plaintext), enc.final()])

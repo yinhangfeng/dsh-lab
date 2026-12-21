@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { createSocket, type Socket as UdpSocket } from 'node:dgram'
 import {
   gatewayAuthMessage,
@@ -78,6 +78,51 @@ function safeClose(ws: MiniWebSocket, code = 1000, reason = ''): void {
   }
 }
 
+function validUpgradeRequest(request: IncomingMessage): boolean {
+  const header = (value: string | string[] | undefined): string =>
+    Array.isArray(value) ? value.join(', ') : (value ?? '')
+  const rawHost = header(request.headers.host).trim()
+  if (rawHost === '') return false
+  let hostUrl: URL
+  try {
+    hostUrl = new URL(`http://${rawHost}`)
+  } catch {
+    return false
+  }
+  if (
+    hostUrl.username !== '' ||
+    hostUrl.password !== '' ||
+    hostUrl.pathname !== '/' ||
+    hostUrl.search !== '' ||
+    hostUrl.hash !== ''
+  )
+    return false
+  const origin = header(request.headers.origin).trim()
+  if (origin === '') return true
+  try {
+    const originUrl = new URL(origin)
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false
+    if (
+      originUrl.username !== '' ||
+      originUrl.password !== '' ||
+      originUrl.pathname !== '/' ||
+      originUrl.search !== '' ||
+      originUrl.hash !== ''
+    )
+      return false
+    return originUrl.host.toLowerCase() === hostUrl.host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function ipv6BindHostFor(bindHost: string): string | undefined {
+  if (bindHost === '0.0.0.0' || bindHost === '' || bindHost === '::') return '::'
+  if (bindHost === '127.0.0.1' || bindHost === 'localhost') return '::1'
+  if (bindHost.includes(':')) return bindHost
+  return undefined
+}
+
 /**
  * Embedded hub gateway: authenticates network members with Ed25519 + joinKey proof, tracks
  * online presence/endpoints, routes opaque encrypted binary frames between authorized
@@ -149,6 +194,10 @@ export class GatewayServer {
     })
     server.on('upgrade', (request, socket, head) => {
       try {
+        if (!validUpgradeRequest(request)) {
+          socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+          return
+        }
         const path = new URL(request.url ?? '/', 'http://gateway.local').pathname
         if (path !== NETWORK_GATEWAY_WS_ROUTE) {
           socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
@@ -181,9 +230,11 @@ export class GatewayServer {
     this.server = server
     this.started = true
     // STUN sockets are best-effort: the WSS relay still works if UDP ports are unavailable.
+    const ipv6BindHost = ipv6BindHostFor(this.options.bindHost)
     for (const offset of [0, 1]) {
       const port = this.options.port + offset
       if (port > 65535) continue
+      let bound = false
       try {
         const socket = createSocket('udp4')
         socket.on('message', (message, rinfo) => this.handleStun(message, rinfo.address, rinfo.port, socket))
@@ -198,12 +249,35 @@ export class GatewayServer {
           })
         })
         this.udpSockets.push(socket)
-        this.udpPorts.push(port)
+        bound = true
       } catch (error) {
         this.options.log?.(
           `dev-kit: gateway udp port ${port} unavailable: ${error instanceof Error ? error.message : String(error)}`,
         )
       }
+      if (ipv6BindHost !== undefined) {
+        try {
+          const socket6 = createSocket({ type: 'udp6', ipv6Only: true })
+          socket6.on('message', (message, rinfo) => this.handleStun(message, rinfo.address, rinfo.port, socket6))
+          socket6.on('error', (error) => {
+            this.options.log?.(`dev-kit: gateway udp6 error on ${port}: ${error.message}`)
+          })
+          await new Promise<void>((resolve, reject) => {
+            socket6.once('error', reject)
+            socket6.bind(port, ipv6BindHost, () => {
+              socket6.off('error', reject)
+              resolve()
+            })
+          })
+          this.udpSockets.push(socket6)
+          bound = true
+        } catch (error) {
+          this.options.log?.(
+            `dev-kit: gateway udp6 port ${port} unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+      }
+      if (bound && !this.udpPorts.includes(port)) this.udpPorts.push(port)
     }
   }
 
@@ -586,6 +660,8 @@ export class GatewayServer {
     ) {
       return
     }
+    const member = this.options.store.getGatewayMember(nodeId)
+    if (member === undefined || member.state !== 'authorized' || member.publicKeyHex !== publicKeyHex) return
     const reply = Buffer.from(
       JSON.stringify({ type: 'stun-reply', nonce: parsed.nonce, observed: { address, port } }),
       'utf8',

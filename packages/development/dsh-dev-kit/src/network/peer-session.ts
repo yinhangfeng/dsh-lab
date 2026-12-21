@@ -118,11 +118,9 @@ export class PeerSession {
   private localEphemeral: EphemeralKeyPair | undefined
   private localNonce = ''
   private helloFrame: Buffer | undefined
-  private helloAckFrame: Buffer | undefined
   private handshakeStarted = false
   private handshakeStartedAt = 0
   private handshakeLastSentAt = 0
-  private inboundHealHelloKey = ''
   private lastHelloAck: { key: string; frame: Buffer } | undefined
   private lastInboundHelloTs = 0
   private establishedAt = 0
@@ -372,7 +370,6 @@ export class PeerSession {
     }
     if (this.state === 'closed') return
     this.lastInboundHelloTs = envelope.ts
-    this.inboundHealHelloKey = key
     // We are the responder: peer is initiator.
     const localEphemeral = generateEphemeralKeyPair()
     const localNonce = randomHex(16)
@@ -405,16 +402,6 @@ export class PeerSession {
 
   private handleHelloAck(frame: WireFrame, via: WireVia): void {
     if (this.state !== 'connecting' || !this.handshakeStarted || this.localEphemeral === undefined) return
-    if (this.options.local.nodeId >= this.peer.nodeId) {
-      // When both sides race, only the lower id treats its own outgoing hello as authoritative.
-      // A higher id may still accept an ACK if it initiated after a timeout with no local lower
-      // handshake; handled by the explicit replacement path below.
-      const localLower = this.options.local.nodeId < this.peer.nodeId
-      if (!localLower) {
-        // Accept only if no active local handshake? We already sent one; still allow if peer answered.
-      }
-    }
-    if (this.state !== 'connecting') return
     const envelope = this.validateEnvelope(frame, 'hello-ack')
     if (envelope === undefined) return
     const keys = deriveSessionKeys({
@@ -469,6 +456,8 @@ export class PeerSession {
     this.localEphemeral = undefined
     this.localNonce = ''
     this.helloFrame = undefined
+    this.lastHelloAck = undefined
+    this.lastInboundHelloTs = 0
     this.state = 'connecting'
   }
 
@@ -683,7 +672,6 @@ export class PeerSession {
       }
       if (!accepted) {
         stream.destroy(new Error('stream-rejected'))
-        this.enqueueMux(encodeMuxFrame(MuxType.RST, mux.streamId))
         return
       }
       this.enqueueMux(encodeMuxFrame(MuxType.ACCEPT, mux.streamId))
@@ -712,10 +700,17 @@ export class PeerSession {
       case MuxType.FIN:
         stream.pushEnd()
         break
-      case MuxType.RST:
+      case MuxType.RST: {
+        const opening = this.opening.get(mux.streamId)
+        if (opening !== undefined) {
+          clearTimeout(opening.timer)
+          this.opening.delete(mux.streamId)
+          opening.reject(networkError('stream-reset'))
+        }
         stream.pushReset(new Error('stream-reset'))
         this.streams.delete(mux.streamId)
         break
+      }
       default:
         break
     }
