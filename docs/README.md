@@ -14,6 +14,10 @@
 | 提交、打包、发布准备 | [测试指南](testing.md)、[发布契约](release.md) |
 | 优化热路径或给出性能结论 | [性能要求](performance.md) |
 
+## 待实现方案（提案，非现行契约）
+
+- [DevKit 节点网络 v2：单端口、自动配置与 Hub 中继](plans/dev-kit-node-network-v2.md)
+
 ## 事实归属
 
 | 事实 | 权威来源 |
