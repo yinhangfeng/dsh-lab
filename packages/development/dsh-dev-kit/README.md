@@ -1808,7 +1808,9 @@ disposed on Host dispose/module unload, and capped at 256 handles.
 
 **Native execution host.** With the network enabled, host-bound tools use the `/exec` HTTP Upgrade
 on the same peer listener port; a 10 s handshake timeout bounds connection setup, while an
-established 101 upgrade has no idle timeout so long executions survive. Early upgraded bytes
+established 101 upgrade has no idle timeout so long executions survive. Up to 16 concurrent
+authenticated `/exec` upgrades are accepted (further attempts receive HTTP 503); closing an upgraded
+socket sends SIGTERM to its daemon and escalates to SIGKILL after 5 s. Early upgraded bytes
 (`head`) are forwarded on both client and server. `@deepseek-ai/dsh-exec-host` remains an optional
 peer dependency resolved at runtime; package resolution follows symlinks (for example nvm's `bin/dsh`)
 to locate the nested daemon. The Host RPC surface (`tools.catalog`, `ping`, `fork.import`) is HTTP;

@@ -224,9 +224,13 @@ export class MiniWebSocket extends EventEmitter {
       if (this.listenerCount('error') > 0) this.emit('error', new Error(reason))
     }
     try {
-      this.socket.end()
-    } finally {
+      this.socket.end(() => this.socket.destroy())
+    } catch {
       this.socket.destroy()
+    }
+    if (!this.socket.destroyed) {
+      this.closeTimer = setTimeout(() => this.socket.destroy(), 1_000)
+      this.closeTimer.unref?.()
     }
   }
 

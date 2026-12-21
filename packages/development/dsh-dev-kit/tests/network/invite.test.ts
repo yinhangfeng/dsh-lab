@@ -44,6 +44,9 @@ describe('network invites', () => {
       'dsh-net://hub.example',
       `dsh-net://[::1]:39871#${TOKEN}`,
       `dsh-net://hub.example:70000#${TOKEN}`,
+      `dsh-net://0.0.0.0#${TOKEN}`,
+      `dsh-nets://0.0.0.0#${TOKEN}`,
+      `dsh-net://999.999.999.999:39871#${TOKEN}`,
       `dsh-net://hub.example#%E0%A4%A`,
       `dsh-net://hub.example#short`,
     ]

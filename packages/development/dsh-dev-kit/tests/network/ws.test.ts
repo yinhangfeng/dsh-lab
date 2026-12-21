@@ -195,8 +195,18 @@ describe('minimal RFC6455 WebSocket', () => {
     const { socket } = await rawUpgrade(created.port)
     const serverWs = await nextConnection(connections)
     const closed = waitFor<[number, string]>(serverWs, 'close')
+    const closeFrame = new Promise<Buffer>((resolve) => {
+      let received = Buffer.alloc(0)
+      socket.on('data', (chunk: Buffer) => {
+        received = Buffer.concat([received, chunk])
+        if (received.length >= 4) resolve(received)
+      })
+    })
     socket.write(Buffer.from([0x81, 0x02, 0x68, 0x69]))
     expect((await closed)[0]).toBe(1002)
+    const frame = await closeFrame
+    expect(frame[0]).toBe(0x88)
+    expect(frame.readUInt16BE(2)).toBe(1002)
     socket.destroy()
 
     const second = await rawUpgrade(created.port)

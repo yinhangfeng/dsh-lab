@@ -246,6 +246,55 @@ describe('authenticated exec host bridge', () => {
     await service.dispose()
   })
 
+  it('caps concurrent authenticated exec upgrade connections and frees a slot after close', async () => {
+    const port = await freePort()
+    const origin = `http://127.0.0.1:${port}`
+    const service = new NetworkService({} as Context, {
+      readConfig: () => ({ ...baseConfig, port, peers: [] }),
+      store: dummyStore as never,
+      fetch: (async () => healthResponse()) as typeof globalThis.fetch,
+    })
+    const fakeRegistry = {
+      handle: (value: string) => value as unknown as ExecHostHandle,
+      register: () => () => undefined,
+      list: () => [],
+    }
+    const bridge = new NetworkExecBridge({} as Context, service, {
+      loadRegistry: async () => fakeRegistry,
+      resolveDaemon: () => ({
+        command: process.execPath,
+        args: ['-e', "process.stdout.write('ready-banner\\n'); process.stdin.pipe(process.stdout)"],
+      }),
+      setHosts: () => () => undefined,
+      maxExecConnections: 1,
+      log: () => undefined,
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.sync()
+    const server: Server = createServer((_request, response) => {
+      response.writeHead(426)
+      response.end()
+    })
+    server.on('upgrade', (request, socket, head) => bridge.handleUpgrade(request, socket, head))
+    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections?.()
+          server.close(() => resolve())
+        }),
+    )
+
+    const first = await openExecChannel(origin, TOKEN, new AbortController().signal)
+    cleanups.push(() => first.close())
+    await expect(openExecChannel(origin, TOKEN, new AbortController().signal)).rejects.toThrow(/HTTP 503/)
+    first.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const third = await openExecChannel(origin, TOKEN, new AbortController().signal)
+    cleanups.push(() => third.close())
+    await service.dispose()
+  })
+
   it('retries when the exec-host registry and tool host registry mount late', async () => {
     let registryAvailable = false
     let hostsAvailable = false

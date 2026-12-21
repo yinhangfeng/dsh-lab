@@ -1640,8 +1640,18 @@ describe('node network settings DOM', () => {
   const role = (section: HTMLElement) => section.querySelector('[data-dev-kit-network-role]') as HTMLElement
 
   it('guides an unconfigured node: create generates node id and token and saves only those leaves', async () => {
+    const disabled = fixture()
+    disabled.replace({ value: { ...disabled.form.getSnapshot().value!, network: networkConfig() } })
+    render(<DevKitSettings form={disabled.form} t={t} />)
+    const disabledSection = region(en.moduleNetwork)
+    expect(within(disabledSection).getAllByRole('checkbox')).toHaveLength(1)
+    expect(disabledSection.querySelector('[data-dev-kit-network-role]')).toBeNull()
+    expect(disabledSection.querySelector('[data-dev-kit-network-advanced-toggle]')).toBeNull()
+    expect(disabledSection.querySelector('[data-dev-kit-network-join]')).toBeNull()
+    cleanup()
+
     const f = fixture()
-    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig({ enabled: true }) } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('unconfigured')
@@ -1671,7 +1681,7 @@ describe('node network settings DOM', () => {
 
   it('joins with a validated invite code and reports invalid invite or token', async () => {
     const f = fixture()
-    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig() } })
+    f.replace({ value: { ...f.form.getSnapshot().value!, network: networkConfig({ enabled: true }) } })
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     const input = section.querySelector('[data-dev-kit-network-invite-input]') as HTMLInputElement
@@ -1682,10 +1692,23 @@ describe('node network settings DOM', () => {
     expect(await within(section).findByText(en.networkInviteInvalid)).toBeTruthy()
     expect(f.form.mutate).not.toHaveBeenCalled()
 
+    fireEvent.change(input, { target: { value: `dsh-net://0.0.0.0:39871#${TOKEN}` } })
+    fireEvent.click(submit)
+    expect(await within(section).findByText(en.networkInviteInvalid)).toBeTruthy()
+    expect(f.form.mutate).not.toHaveBeenCalled()
+
     fireEvent.change(input, { target: { value: 'dsh-net://hub.example:39871#short' } })
     fireEvent.click(submit)
     expect(await within(section).findByText(en.networkInviteTokenInvalid)).toBeTruthy()
     expect(f.form.mutate).not.toHaveBeenCalled()
+
+    vi.mocked(f.form.mutate).mockResolvedValueOnce(false)
+    fireEvent.change(input, { target: { value: `dsh-net://hub.example#${TOKEN}` } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
+    await screen.findByText(en.saveFailed)
+    expect(input.value).toBe(`dsh-net://hub.example#${TOKEN}`)
+    vi.mocked(f.form.mutate).mockClear()
 
     fireEvent.change(input, { target: { value: `dsh-net://hub.example#${TOKEN}` } })
     fireEvent.click(submit)
@@ -1885,9 +1908,10 @@ describe('node network settings DOM', () => {
     const peer = section.querySelector('[data-dev-kit-network-peer="0"]') as HTMLElement
     expect(peer.getAttribute('data-invalid')).toBe('true')
     expect(save().disabled).toBe(true)
-    fireEvent.change(within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` }), {
-      target: { value: ' http://192.168.1.3:39872/ ' },
-    })
+    const peerInput = within(peer).getByRole('textbox', { name: `${en.networkPeerUrl} 1` })
+    fireEvent.change(peerInput, { target: { value: 'http://192.0.2.21:39872' } })
+    expect(peer.getAttribute('data-invalid')).toBe('true')
+    fireEvent.change(peerInput, { target: { value: ' http://192.168.1.3:39872/ ' } })
     expect(peer.getAttribute('data-invalid')).toBeNull()
     expect(save().disabled).toBe(false)
     fireEvent.click(save())

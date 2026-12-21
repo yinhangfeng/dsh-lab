@@ -82,11 +82,14 @@ export function parseInvite(value: string): ParsedInvite {
     throw new NetworkInviteError('invite-invalid')
   }
   if (!TOKEN_PATTERN.test(token)) throw new NetworkInviteError('invite-token-invalid')
-  if (secure) {
-    const hubUrl = port === SECURE_DEFAULT_PORT ? `https://${host}` : `https://${host}:${port}`
-    return { hubUrl, token, secure }
-  }
-  return { hubUrl: `http://${host}:${port}`, token, secure }
+  const candidate = secure
+    ? port === SECURE_DEFAULT_PORT
+      ? `https://${host}`
+      : `https://${host}:${port}`
+    : `http://${host}:${port}`
+  const hubUrl = normalizeOrigin(candidate)
+  if (hubUrl === undefined) throw new NetworkInviteError('invite-invalid')
+  return { hubUrl, token, secure }
 }
 
 /** Build a share link directly from an effective advertise origin (never re-appends config.port). */

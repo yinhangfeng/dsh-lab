@@ -42,6 +42,7 @@ import {
   networkSettingValue,
   networkSettingsErrors,
   networkSettingsValues,
+  validNetworkBaseUrl,
   validNetworkNodeId,
   validNetworkToken,
   type NetworkPeerDraft,
@@ -1790,7 +1791,9 @@ export function DevKitSettings({
         'div',
         { className: css.settingsRows },
         value.networkPeers.map((peer, index) => {
-          const invalid = edited.has('networkPeers') && !networkPeerRowValid(peer, value.networkPeers, index)
+          const invalid =
+            edited.has('networkPeers') &&
+            !networkPeerRowValid(peer, value.networkPeers, index, value.networkAdvertiseUrl)
           return h(
             'div',
             {
@@ -1854,7 +1857,7 @@ export function DevKitSettings({
     )
   const networkToken = value.networkToken.trim()
   const networkHubUrl = value.networkHubUrl.trim()
-  const networkUnconfigured = !value.networkEnabled || (networkToken === '' && networkHubUrl === '')
+  const networkUnconfigured = value.networkEnabled && networkToken === '' && networkHubUrl === ''
   const networkHubView = value.networkEnabled && networkToken !== '' && networkHubUrl === ''
   const networkNodeView = value.networkEnabled && networkToken !== '' && networkHubUrl !== ''
   const networkIncomplete = value.networkEnabled && networkToken === '' && networkHubUrl !== ''
@@ -1886,8 +1889,8 @@ export function DevKitSettings({
       networkInvite = ''
     }
   }
-  const networkApply = async (patch: Partial<SettingsValues>): Promise<void> => {
-    if (!form || disabled) return
+  const networkApply = async (patch: Partial<SettingsValues>): Promise<boolean> => {
+    if (!form || disabled) return false
     setSaving(true)
     setResult('')
     setNetworkActionError(undefined)
@@ -1902,8 +1905,10 @@ export function DevKitSettings({
           networkStore.refreshDiagnostics()
         } else setResult('saveFailed')
       }
+      return accepted === true
     } catch {
       if (live.current) setResult('saveFailed')
+      return false
     } finally {
       if (live.current) setSaving(false)
     }
@@ -1932,14 +1937,18 @@ export function DevKitSettings({
       )
       return
     }
+    if (!validNetworkBaseUrl(parsed.hubUrl)) {
+      setNetworkActionError('networkInviteInvalid')
+      return
+    }
     const nodeId = validNetworkNodeId(value.networkNodeId) ? value.networkNodeId.trim() : generateNetworkNodeId()
     void networkApply({
       networkEnabled: true,
       networkNodeId: nodeId,
       networkToken: parsed.token,
       networkHubUrl: parsed.hubUrl,
-    }).then(() => {
-      if (live.current) setNetworkInviteInput('')
+    }).then((saved) => {
+      if (live.current && saved) setNetworkInviteInput('')
     })
   }
   const networkLeave = (): void => {
@@ -2228,62 +2237,78 @@ export function DevKitSettings({
   ]
   const networkAdvancedVisible = networkAdvancedOpen || networkAdvancedFields.some((field) => field in errors)
   const networkAdvancedSection = () =>
-    h(
-      'div',
-      {
-        key: 'network-advanced',
-        className: css.settingsSubgroup,
-        'data-dev-kit-network-advanced': true,
-        'data-dev-kit-error-fields': networkAdvancedFields.join(' '),
-      },
-      h(
-        Button,
-        {
-          variant: 'ghost',
-          size: 'sm',
-          'aria-expanded': networkAdvancedVisible,
-          'data-dev-kit-network-advanced-toggle': true,
-          onClick: () => setNetworkAdvancedOpen((open) => !open),
-        },
-        t('networkAdvancedSettings'),
-      ),
-      networkAdvancedVisible
-        ? h(
-            'div',
-            { className: css.settingsSubgroup },
-            h('h4', null, t('networkAdvancedTitle')),
-            field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', '', {}, !value.networkEnabled),
-            field('networkDisplayName', 'networkDisplayName', 'networkDisplayNameHelp', '', {}, !value.networkEnabled),
-            networkTokenField(),
-            field(
-              'networkHubUrl',
-              'networkHubUrl',
-              'networkHubUrlHelp',
-              'http://hub.example:39871',
-              {},
-              !value.networkEnabled,
-            ),
-            field('networkBindHost', 'networkBindHost', 'networkBindHostHelp', '0.0.0.0', {}, !value.networkEnabled),
-            field(
-              'networkPort',
-              'networkPort',
-              'networkPortHelp',
-              '39871',
-              { type: 'number', min: 1, max: 65535, step: 1 },
-              !value.networkEnabled,
-            ),
-            field(
-              'networkAdvertiseUrl',
-              'networkAdvertiseUrl',
-              'networkAdvertiseUrlHelp',
-              'http://192.0.2.20:39871',
-              {},
-              !value.networkEnabled,
-            ),
-            networkPeersEditor(),
-          )
-        : null,
-    )
+    !value.networkEnabled
+      ? null
+      : h(
+          'div',
+          {
+            key: 'network-advanced',
+            className: css.settingsSubgroup,
+            'data-dev-kit-network-advanced': true,
+            'data-dev-kit-error-fields': networkAdvancedFields.join(' '),
+          },
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              'aria-expanded': networkAdvancedVisible,
+              'data-dev-kit-network-advanced-toggle': true,
+              onClick: () => setNetworkAdvancedOpen((open) => !open),
+            },
+            t('networkAdvancedSettings'),
+          ),
+          networkAdvancedVisible
+            ? h(
+                'div',
+                { className: css.settingsSubgroup },
+                h('h4', null, t('networkAdvancedTitle')),
+                field('networkNodeId', 'networkNodeId', 'networkNodeIdHelp', '', {}, !value.networkEnabled),
+                field(
+                  'networkDisplayName',
+                  'networkDisplayName',
+                  'networkDisplayNameHelp',
+                  '',
+                  {},
+                  !value.networkEnabled,
+                ),
+                networkTokenField(),
+                field(
+                  'networkHubUrl',
+                  'networkHubUrl',
+                  'networkHubUrlHelp',
+                  'http://hub.example:39871',
+                  {},
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkBindHost',
+                  'networkBindHost',
+                  'networkBindHostHelp',
+                  '0.0.0.0',
+                  {},
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkPort',
+                  'networkPort',
+                  'networkPortHelp',
+                  '39871',
+                  { type: 'number', min: 1, max: 65535, step: 1 },
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkAdvertiseUrl',
+                  'networkAdvertiseUrl',
+                  'networkAdvertiseUrlHelp',
+                  'http://192.0.2.20:39871',
+                  {},
+                  !value.networkEnabled,
+                ),
+                networkPeersEditor(),
+              )
+            : null,
+        )
 
   return h(
     'section',

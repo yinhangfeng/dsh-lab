@@ -16,6 +16,8 @@ import { writeHttpError } from './ws.js'
 
 const EXEC_UPGRADE = 'dev-kit-exec/1'
 const EXEC_HANDSHAKE_TIMEOUT_MS = 10_000
+const DEFAULT_MAX_EXEC_CONNECTIONS = 16
+const EXEC_KILL_GRACE_MS = 5_000
 
 /** Channel opened to a remote execution host; matches `@deepseek-ai/dsh-exec-host`. */
 export type NativeExecChannel = ExecHostChannel
@@ -40,6 +42,8 @@ export interface NativeExecBridgeDeps {
   setHosts?: (registry: ToolRegistry) => () => void
   /** Delay before retrying a registry/daemon/registration failure that may resolve later. */
   retryMs?: number
+  /** Maximum concurrent authenticated `/exec` upgrade connections. */
+  maxExecConnections?: number
 }
 
 function logDefault(ctx: Context, message: string): void {
@@ -198,6 +202,8 @@ export class NetworkExecBridge {
   private readonly retryMs: number
   private readonly sockets = new Set<Duplex>()
   private readonly children = new Set<ChildProcessWithoutNullStreams>()
+  private readonly killTimers = new Map<ChildProcessWithoutNullStreams, NodeJS.Timeout>()
+  private readonly maxExecConnections: number
 
   constructor(
     private readonly ctx: Context,
@@ -205,6 +211,7 @@ export class NetworkExecBridge {
     private readonly deps: NativeExecBridgeDeps = {},
   ) {
     this.retryMs = deps.retryMs ?? NATIVE_EXEC_RETRY_MS
+    this.maxExecConnections = deps.maxExecConnections ?? DEFAULT_MAX_EXEC_CONNECTIONS
     const observable = service as unknown as { onPeersChanged?: (listener: () => void) => () => void }
     this.offPeersChanged = observable.onPeersChanged?.(() => {
       void this.sync()
@@ -380,6 +387,10 @@ export class NetworkExecBridge {
       writeHttpError(socket, 503, 'exec-unavailable')
       return
     }
+    if (this.sockets.size >= this.maxExecConnections) {
+      writeHttpError(socket, 503, 'exec-limit-reached')
+      return
+    }
     const child = spawn(launch.command, [...launch.args], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...launch.env },
@@ -388,9 +399,10 @@ export class NetworkExecBridge {
     this.sockets.add(socket)
     const cleanupSocket = (): void => {
       this.sockets.delete(socket)
-      if (!child.killed) child.kill('SIGTERM')
+      this.terminateChild(child)
     }
     const cleanupChild = (): void => {
+      this.clearKillTimer(child)
       this.children.delete(child)
       if (!socket.destroyed) socket.destroy()
     }
@@ -424,8 +436,26 @@ export class NetworkExecBridge {
     } catch (error) {
       this.log(`network exec host bridge failed: ${error instanceof Error ? error.message : String(error)}`)
       socket.destroy()
-      if (!child.killed) child.kill('SIGTERM')
+      this.terminateChild(child)
     }
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams): void {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    if (!child.killed) child.kill('SIGTERM')
+    if (this.killTimers.has(child)) return
+    const timer = setTimeout(() => {
+      this.killTimers.delete(child)
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }, EXEC_KILL_GRACE_MS)
+    timer.unref?.()
+    this.killTimers.set(child, timer)
+  }
+
+  private clearKillTimer(child: ChildProcessWithoutNullStreams): void {
+    const timer = this.killTimers.get(child)
+    if (timer !== undefined) clearTimeout(timer)
+    this.killTimers.delete(child)
   }
 
   diagnostics(): NetworkExecHostDiagnostics {
@@ -450,9 +480,7 @@ export class NetworkExecBridge {
     this.registrations.clear()
     for (const socket of [...this.sockets]) socket.destroy()
     this.sockets.clear()
-    for (const child of [...this.children]) {
-      if (!child.killed) child.kill('SIGTERM')
-    }
+    for (const child of [...this.children]) this.terminateChild(child)
     this.children.clear()
   }
 
