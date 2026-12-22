@@ -116,12 +116,20 @@ describe('NetworkStore', () => {
       catalogVersion: 'c'.repeat(64),
       execution: 'proxy' as const,
     }
+    const gateway = {
+      ...attribution('gateway-1', 's1', 21),
+      catalogVersion: 'c'.repeat(64),
+      execution: 'gateway' as const,
+      gateway: 'desktop',
+      gatewayAction: 'screenshot',
+    }
     await store.recordCall(proxy)
+    await store.recordCall(gateway)
     const reloaded = new NetworkStore(
       unit({ sessions: u.records.get('sessions:sessions'), calls: u.records.get('calls:calls') }) as never,
     )
     await reloaded.load()
-    expect(reloaded.listCalls('s1')).toEqual([proxy])
+    expect(reloaded.listCalls('s1')).toEqual([proxy, gateway])
 
     const malformed = unit({
       calls: {
@@ -133,6 +141,17 @@ describe('NetworkStore', () => {
     await recovered.load()
     expect(recovered.recovered).toBe(true)
     expect(recovered.listCalls('s1')).toEqual([])
+
+    const malformedGateway = unit({
+      calls: {
+        schemaVersion: 2,
+        calls: { bad: { ...attribution('bad', 's1', 1), gatewayAction: 'screenshot' } },
+      },
+    })
+    const recoveredGateway = new NetworkStore(malformedGateway as never)
+    await recoveredGateway.load()
+    expect(recoveredGateway.recovered).toBe(true)
+    expect(recoveredGateway.listCalls('s1')).toEqual([])
   })
 
   it('serializes concurrent writes so later operations see earlier ones', async () => {

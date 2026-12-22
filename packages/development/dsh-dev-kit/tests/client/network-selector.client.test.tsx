@@ -12,7 +12,7 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -32,7 +32,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'self',
         transport: 'local',
         workspace: '/work/dsh-lab',
-        protocolVersion: 9,
+        protocolVersion: 10,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -40,6 +40,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.gateway',
           'fork.import',
           'exec.stream',
           'gateway.relay',
@@ -57,7 +58,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: '/work/dsh-lab',
-        protocolVersion: 9,
+        protocolVersion: 10,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -65,6 +66,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.gateway',
           'fork.import',
           'exec.stream',
           'gateway.relay',
@@ -82,7 +84,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: null,
-        protocolVersion: 9,
+        protocolVersion: 10,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -90,6 +92,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.gateway',
           'fork.import',
           'exec.stream',
           'gateway.relay',
@@ -250,7 +253,7 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 7,
+      schemaVersion: 8,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
@@ -269,7 +272,7 @@ describe('NetworkSelector', () => {
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 9,
+          protocolVersion: 10,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -277,6 +280,7 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'tools.proxy',
+            'tools.gateway',
             'fork.import',
             'exec.stream',
             'gateway.relay',
@@ -299,7 +303,7 @@ describe('NetworkSelector', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 9,
+          protocolVersion: 10,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -307,6 +311,7 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'tools.proxy',
+            'tools.gateway',
             'fork.import',
             'exec.stream',
             'gateway.relay',

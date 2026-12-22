@@ -28,6 +28,9 @@ export const NODE_TOOL_CALL_ERROR_CODES: readonly NodeToolCallErrorCode[] = Obje
   'timeout',
   'result-too-large',
   'result-unsupported',
+  'gateway-unknown',
+  'gateway-action-unknown',
+  'gateway-ambiguous',
 ])
 
 export function isNodeToolCallErrorCode(value: unknown): value is NodeToolCallErrorCode {

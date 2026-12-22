@@ -3,6 +3,7 @@ import {
   briefToolCatalog,
   buildToolDescriptor,
   catalogDigestInput,
+  defineGatewayTool,
   defineRemoteTool,
   parseNodeCatalogSummary,
   parseNodeToolCatalog,
@@ -19,7 +20,7 @@ function entry(name: string, overrides: Partial<CatalogToolShape> = {}): Catalog
 
 function catalog(entries: NodeToolDescriptor[], overrides: Partial<NodeToolCatalog> = {}): NodeToolCatalog {
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     nodeId: 'node-a',
     scope: 'default',
     catalogVersion: 'a'.repeat(64),
@@ -243,6 +244,95 @@ describe('node tool catalog helpers', () => {
     expect(context).toContain('dev_kit_node_call')
   })
 
+  it('groups explicit gateway tools into declared families and actions', () => {
+    const screenshot = defineGatewayTool(
+      { name: 'desktop_screenshot', description: 'capture screen', parameters: { type: 'object' } },
+      { gateway: 'desktop', action: 'screenshot', tags: ['gui'] },
+    )
+    expect(screenshot).toMatchObject({
+      gateway: 'desktop',
+      gatewayAction: 'screenshot',
+      approval: 'none',
+      remoteCallable: true,
+    })
+    const click = defineGatewayTool(
+      { name: 'desktop_click', description: 'click', parameters: {} },
+      { gateway: 'desktop' },
+    )
+    expect(click).toMatchObject({ gatewayAction: 'desktop_click' })
+    expect(() => defineGatewayTool({ name: 'x' }, { gateway: 'Desktop' })).toThrow('gateway family')
+    expect(() => defineGatewayTool({ name: 'BadAction' }, { gateway: 'desktop' })).toThrow('gateway action')
+
+    const screenshotDescriptor = buildToolDescriptor(screenshot, 'default')
+    expect(screenshotDescriptor).toEqual({
+      name: 'desktop_screenshot',
+      description: 'capture screen',
+      parameters: { type: 'object' },
+      source: 'host',
+      scope: 'default',
+      execution: 'gateway',
+      remoteCallable: true,
+      availability: 'ready',
+      approval: 'none',
+      tags: ['gui'],
+      gateway: 'desktop',
+      gatewayAction: 'screenshot',
+    })
+    const clickDescriptor = buildToolDescriptor(click, 'default')
+    expect(buildToolDescriptor(click, 'preset')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: false,
+      gateway: 'desktop',
+      gatewayAction: 'desktop_click',
+    })
+    expect(buildToolDescriptor({ name: 'raw_gateway', gateway: 'desktop' }, 'default')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: false,
+      gateway: 'desktop',
+    })
+    expect(
+      buildToolDescriptor({ name: 'bound_gateway', host: 'bound', gateway: 'desktop', gatewayAction: 'x' }, 'default'),
+    ).toMatchObject({ execution: 'bound', remoteCallable: false })
+    expect(buildToolDescriptor({ name: 'bad_gateway', gateway: 'Bad Family' }, 'default')).toMatchObject({
+      execution: 'fork-required',
+      remoteCallable: false,
+    })
+
+    const gatewayCatalog = catalog([screenshotDescriptor, clickDescriptor])
+    expect(parseNodeToolCatalog(gatewayCatalog, 'node-a')).toEqual(gatewayCatalog)
+    expect(
+      parseNodeToolCatalog({ ...gatewayCatalog, entries: [{ ...screenshotDescriptor, gateway: 'Bad' }] }),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolCatalog({
+        ...gatewayCatalog,
+        entries: [{ ...screenshotDescriptor, execution: 'proxy', gatewayAction: 'screenshot' }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolCatalog({ ...gatewayCatalog, entries: [{ ...screenshotDescriptor, gatewayAction: 'Bad' }] }),
+    ).toBeUndefined()
+    expect(catalogDigestInput([screenshotDescriptor])).not.toBe(
+      catalogDigestInput([{ ...screenshotDescriptor, gatewayAction: 'click' }]),
+    )
+
+    const brief = briefToolCatalog(gatewayCatalog)
+    expect(brief.tools[0]).toMatchObject({ gateway: 'desktop', gatewayAction: 'screenshot' })
+    expect(brief.hint).toContain('dev_kit_node_gateway')
+    const context = renderNodeCapabilityContext({
+      nodeId: 'node-a',
+      nodeName: 'Mac',
+      transport: 'lan',
+      workspaceLinked: true,
+      catalog: gatewayCatalog,
+      catalogStatus: 'ready',
+    })
+    expect(context).toContain('gateway 2')
+    expect(context).toContain('gateway:desktop/screenshot')
+    expect(context).toContain('gateway:desktop/desktop_click')
+    expect(context).toContain('dev_kit_node_gateway')
+  })
+
   it('parses strict catalog summaries and catalogs', () => {
     const valid = catalog([buildToolDescriptor(entry('cua'), 'default')])
     expect(
@@ -263,12 +353,14 @@ describe('node tool catalog helpers', () => {
       parseNodeCatalogSummary({ version: 'v', scope: 'default', toolCount: 1, tags: [], updatedAt: NaN }),
     ).toBeUndefined()
 
-    expect(parseNodeToolCatalog(valid, 'node-a', 7)).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 8)).toEqual(valid)
     expect(parseNodeToolCatalog(valid, 'node-b')).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, schemaVersion: 5 })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, scope: '' })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, entries: [{ ...valid.entries[0], scope: 'other' }] })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, entries: [{ ...valid.entries[0], execution: 'magic' }] })).toBeUndefined()
+    expect(parseNodeToolCatalog({ ...valid, entries: [{ ...valid.entries[0], gateway: 'desktop' }] })).toBeUndefined()
+    expect(parseNodeToolCatalog({ ...valid, entries: [{ ...valid.entries[0], execution: 'gateway' }] })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, summary: { ...valid.summary, total: 2 } })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, summary: { ...valid.summary, byExecution: {} } })).toBeUndefined()
     expect(parseNodeToolCatalog('nope')).toBeUndefined()

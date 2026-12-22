@@ -6,6 +6,7 @@ import {
   integrateNetwork,
   NETWORK_STATE_TOOL,
   NODE_CALL_TOOL,
+  NODE_GATEWAY_TOOL,
   NODE_TOOLS_TOOL,
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
@@ -195,7 +196,8 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
     expect(fake.tools.has(NODE_TOOLS_TOOL)).toBe(true)
     expect(fake.tools.has(NODE_CALL_TOOL)).toBe(true)
-    expect(fake.tools.size).toBe(5)
+    expect(fake.tools.has(NODE_GATEWAY_TOOL)).toBe(true)
+    expect(fake.tools.size).toBe(6)
     const nodeCall = fake.tools.get(NODE_CALL_TOOL) as {
       execute: (args: unknown, exec: unknown) => Promise<unknown>
     }
@@ -212,6 +214,18 @@ describe('integrateNetwork', () => {
     )
     await expect(nodeCall.execute({ toolName: '', arguments: {} }, execContext)).rejects.toThrow(
       'requires a target toolName',
+    )
+    const nodeGateway = fake.tools.get(NODE_GATEWAY_TOOL) as {
+      execute: (args: unknown, exec: unknown) => Promise<unknown>
+    }
+    await expect(
+      nodeGateway.execute({ gateway: 'desktop', action: 'screenshot', arguments: {} }, execContext),
+    ).rejects.toMatchObject({ code: 'not-remote-callable' })
+    await expect(
+      nodeGateway.execute({ gateway: 'desktop', action: 'screenshot', arguments: {} }, { callId: 'c' }),
+    ).rejects.toThrow('requires an active Session')
+    await expect(nodeGateway.execute({ gateway: '', action: '', arguments: {} }, execContext)).rejects.toThrow(
+      'requires gateway and action',
     )
 
     current = { ...enabled, enabled: false }

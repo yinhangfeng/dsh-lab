@@ -1803,10 +1803,10 @@ approved (or immediately authorized when approval is not required).
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
-rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 7`
-and `protocolVersion: 9`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `tools.proxy`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`,
-`e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 8`
+and `protocolVersion: 10`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `tools.proxy`, `tools.gateway`, `fork.import`, `exec.stream`, `gateway.relay`,
+`gateway.punch`, `e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1832,13 +1832,14 @@ accepted; closing a stream sends SIGTERM to its daemon and escalates to SIGKILL 
 resolution follows symlinks (for example nvm's `bin/dsh`) to locate the nested daemon. Exec-host's
 local v8 frames are translated to JSON frames on the peer stream (`exec-wire.ts`), so peers with
 different V8 versions interoperate. The Host
-RPC surface (`tools.catalog`, `tools.execute`, `ping`, `fork.import`) uses the same encrypted
+RPC surface (`tools.catalog`, `tools.execute`, `tools.gateway`, `ping`, `fork.import`, `sessions.list`) uses the same encrypted
 stream transport; `fork_session`/`switch_machine` stay local.
 
 **Per-node tool catalogs.** `tools.catalog` accepts an optional `scope` (root `default` or a
 preset/agent scope resolved through the public `agentPresets.acquireScope` lease) and `ifVersion`
 returning `{ unchanged: true }` when the caller already has that catalog version. The result is a
-`NodeToolCatalog` with sorted descriptors classified as `bound` (existing `host: 'bound'` routing) or
+`NodeToolCatalog` with sorted descriptors classified as `bound` (existing `host: 'bound'` routing),
+`proxy` (explicit `remoteCallable` root tools), `gateway` (declared gateway family actions) or
 `fork-required` (all other host-local tools, including preset-scoped Computer Use), availability
 states, and a content-hash `catalogVersion`/summary. Presence carries only the optional lightweight
 `toolCatalog` summary; it is cached after an explicit catalog query and never triggers a scan while
@@ -1868,6 +1869,22 @@ Cancellation or peer-stream disconnect aborts the remote tool signal; cancellati
 leaves the Session or RPC stream hanging. Proxy attributions record the target node and tool plus
 `catalogVersion` and `execution: 'proxy'`, and the client conversation badge marks them as proxy.
 `tools.proxy` is advertised in the handshake capabilities so diagnostics show proxy support.
+
+**Node gateway actions.** A dev-kit-owned tool can opt in to a gateway family with the exported
+`defineGatewayTool(definition, { gateway, action?, tags?, availability?, availabilityReason? })`
+helper (defaults `action` to the tool name, `approval` to `none`, `remoteCallable: true`). Gateway
+tools stay fixed root/default-scope action entries; descriptors carry their `gateway` family and
+`gatewayAction` id, and family/action ids are lowercase stable identifiers (1–64 chars). The
+stable control-plane tool `dev_kit_node_gateway` (`gateway`, `action`, `arguments`, optional
+`node`, `timeoutMs`) verifies the remote catalog, records attribution with
+`execution: 'gateway'`, `gateway`, `gatewayAction`, `catalogVersion` and the underlying tool
+name, then sends `tools.gateway` over the encrypted peer stream. The node re-resolves the unique
+family action and runs that tool through the same `ctx.tools.execute` policy pipeline with the
+same JSON/size/timeout/cancellation/error-sanitization bounds as proxy calls; it never falls back
+locally. Stable errors include `gateway-unknown`, `gateway-action-unknown`, `gateway-ambiguous`,
+`not-remote-callable`, `needs-auth`, `needs-permission`, `timeout`, `cancelled` and the shared
+request/result codes. Client badges mark gateway attributions with the gateway label and
+family/action. `tools.gateway` is advertised in handshake capabilities and diagnostics.
 
 **Client.** One shared network store per page prefers Server-Sent Events from
 `GET dev-kit/api/network/events` (Session-cookie owner auth) and falls back to polling

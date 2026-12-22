@@ -30,6 +30,7 @@ import type { WorkspaceShareProvider } from './workspace-shares.js'
 import {
   NETWORK_CONTROL_TOOL_NAMES,
   NODE_CALL_TOOL_NAME,
+  NODE_GATEWAY_TOOL_NAME,
   buildToolDescriptor,
   catalogDigestInput,
   parseNodeToolCatalog,
@@ -52,6 +53,7 @@ import {
   validProxyTimeout,
   validProxyToolName,
 } from './proxy-policy.js'
+import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
 import {
   NETWORK_CAPABILITIES,
   NETWORK_PROTOCOL_VERSION,
@@ -93,6 +95,7 @@ import {
   type NetworkSessionState,
   type NetworkSessionView,
   type NodeCatalogSummary,
+  type NodeGatewayCallResult,
   type NodeToolCallErrorCode,
   type NodeToolCallRequest,
   type NodeToolCallResult,
@@ -799,8 +802,8 @@ export class NetworkService {
   async attribute(exec: Readonly<ToolExecution>): Promise<ToolAttribution | undefined> {
     const sessionId = exec.agent?.session?.id
     if (sessionId === undefined) return undefined
-    // Proxy calls record attribution themselves with the target node/tool and catalog version.
-    if (exec.name === NODE_CALL_TOOL_NAME) return undefined
+    // Proxy/gateway calls record attribution themselves with the target node/tool and catalog version.
+    if (exec.name === NODE_CALL_TOOL_NAME || exec.name === NODE_GATEWAY_TOOL_NAME) return undefined
     const state = this.sessionState(String(sessionId))
     const attribution: ToolAttribution = {
       callId: String(exec.callId),
@@ -856,7 +859,8 @@ export class NetworkService {
       if (message === 'identity-mismatch' || message === 'peer-identity-mismatch') {
         throw new NetworkError('peer-untrusted')
       }
-      if (message === 'stream-timeout' && body.method === 'tools.execute') throw new NetworkError('timeout')
+      if (message === 'stream-timeout' && (body.method === 'tools.execute' || body.method === 'tools.gateway'))
+        throw new NetworkError('timeout')
       throw new NetworkError('unavailable')
     }
     if (signal?.aborted) throw new NetworkError('cancelled')
@@ -967,6 +971,43 @@ export class NetworkService {
             {
               callId: request.callId,
               toolName: request.toolName,
+              arguments: request.arguments,
+              scope,
+              cwd: request.cwd ?? null,
+              timeoutMs,
+            },
+            signal,
+          )
+          return { ok: true, result: outcome }
+        }
+        case 'tools.gateway': {
+          const scope = request.scope === undefined ? 'default' : request.scope
+          if (!validToolScope(scope)) throw new NetworkError('invalid-request')
+          if (
+            !validProxyCallId(request.callId) ||
+            !validGatewayName(request.gateway) ||
+            !validGatewayActionName(request.action)
+          ) {
+            throw new NetworkError('invalid-request')
+          }
+          const timeoutMs = request.timeoutMs === undefined ? PROXY_TIMEOUT_DEFAULT_MS : request.timeoutMs
+          if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+          const argsSize = jsonByteLength(request.arguments)
+          if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) {
+            throw new NetworkError('invalid-request')
+          }
+          if (
+            request.cwd !== undefined &&
+            request.cwd !== null &&
+            (typeof request.cwd !== 'string' || request.cwd.length > 4096 || !isAbsoluteWorkspacePath(request.cwd))
+          ) {
+            throw new NetworkError('invalid-request')
+          }
+          const outcome = await this.executeLocalGatewayTool(
+            {
+              callId: request.callId,
+              gateway: request.gateway,
+              action: request.action,
               arguments: request.arguments,
               scope,
               cwd: request.cwd ?? null,
@@ -2045,24 +2086,18 @@ export class NetworkService {
   }
 
   /**
-   * Execute one explicit remoteCallable proxy tool on its own node through DSH's public
-   * tools.execute pipeline. Runs only in the root/default scope without an Agent context.
+   * Execute one resolved node tool through DSH's public tools.execute pipeline with
+   * bounded JSON output, timeout and cancellation. Callers validate catalog eligibility.
    */
-  private async executeLocalProxyTool(
-    request: NodeToolCallRequest,
+  private async executeToolPipeline(
+    input: {
+      callId: string
+      toolName: string
+      arguments: unknown
+      timeoutMs: number
+    },
     signal?: AbortSignal,
   ): Promise<NodeToolExecutionOutcome> {
-    const scope = request.scope ?? 'default'
-    const catalog = await this.toolCatalog(scope)
-    const entry = catalog.entries.find((candidate) => candidate.name === request.toolName)
-    if (entry === undefined) throw new NetworkError('tool-not-found')
-    if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
-    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
-    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
-    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
-    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
-    const timeoutMs = request.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
-    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
     if (signal?.aborted) throw new NetworkError('cancelled')
     const tools = this.ctx.tools as ProxyToolsFace | undefined
     if (typeof tools?.execute !== 'function') throw new NetworkError('unavailable')
@@ -2078,16 +2113,16 @@ export class NetworkService {
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, timeoutMs)
+    }, input.timeoutMs)
     timer.unref?.()
     try {
       const batch = await tools.execute({
         calls: [
           {
             type: 'tool-call',
-            id: request.callId as ToolCallId,
-            name: request.toolName,
-            arguments: JSON.stringify(request.arguments),
+            id: input.callId as ToolCallId,
+            name: input.toolName,
+            arguments: JSON.stringify(input.arguments),
           },
         ],
         signal: controller.signal,
@@ -2136,6 +2171,100 @@ export class NetworkService {
     }
   }
 
+  private checkCallableEntry(entry: NodeToolDescriptor): void {
+    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
+    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
+    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
+    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
+  }
+
+  /**
+   * Execute one explicit remoteCallable proxy tool on its own node through DSH's public
+   * tools.execute pipeline. Runs only in the root/default scope without an Agent context.
+   */
+  private async executeLocalProxyTool(
+    request: NodeToolCallRequest,
+    signal?: AbortSignal,
+  ): Promise<NodeToolExecutionOutcome> {
+    const scope = request.scope ?? 'default'
+    const catalog = await this.toolCatalog(scope)
+    const entry = catalog.entries.find((candidate) => candidate.name === request.toolName)
+    if (entry === undefined) throw new NetworkError('tool-not-found')
+    if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    this.checkCallableEntry(entry)
+    const timeoutMs = request.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
+    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    return this.executeToolPipeline(
+      {
+        callId: request.callId,
+        toolName: request.toolName,
+        arguments: request.arguments,
+        timeoutMs,
+      },
+      signal,
+    )
+  }
+
+  private resolveGatewayEntry(catalog: NodeToolCatalog, gateway: string, action: string): NodeToolDescriptor {
+    const family = catalog.entries.filter((entry) => entry.execution === 'gateway' && entry.gateway === gateway)
+    if (family.length === 0) throw new NetworkError('gateway-unknown')
+    const matches = family.filter((entry) => (entry.gatewayAction ?? entry.name) === action)
+    if (matches.length === 0) throw new NetworkError('gateway-action-unknown')
+    if (matches.length > 1) throw new NetworkError('gateway-ambiguous')
+    return matches[0]!
+  }
+
+  /**
+   * Execute one explicitly declared gateway action on the local node. Gateway tools are
+   * root/default-scope stable action entries; dispatch still uses the public tools
+   * pipeline so the same result/error/size bounds apply as proxy calls.
+   */
+  private async executeLocalGatewayTool(
+    request: {
+      callId: string
+      gateway: string
+      action: string
+      arguments: unknown
+      scope?: string
+      cwd?: string | null
+      timeoutMs?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<NodeToolExecutionOutcome> {
+    const scope = request.scope ?? 'default'
+    if (scope !== 'default') throw new NetworkError('not-remote-callable')
+    const catalog = await this.toolCatalog(scope)
+    const entry = this.resolveGatewayEntry(catalog, request.gateway, request.action)
+    if (!entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    this.checkCallableEntry(entry)
+    const timeoutMs = request.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
+    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    return this.executeToolPipeline(
+      {
+        callId: request.callId,
+        toolName: entry.name,
+        arguments: request.arguments,
+        timeoutMs,
+      },
+      signal,
+    )
+  }
+
+  private requireRemoteNode(sessionId: string, nodeId?: string): string {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
+    if (target === this.identity.nodeId) throw new NetworkError('not-remote-callable')
+    const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
+    if (snapshot !== undefined && (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')) {
+      throw new NetworkError('peer-untrusted')
+    }
+    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
+    const peer = this.peer(target)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    return target
+  }
+
   /**
    * Explicitly invoke one remoteCallable proxy tool on a peer node. Never falls back to
    * local execution; non-callable, approval-gated and unavailable tools fail with a stable code.
@@ -2162,27 +2291,14 @@ export class NetworkService {
     const callId = input.callId ?? randomUUID()
     if (!validProxyCallId(callId)) throw new NetworkError('invalid-request')
     if (input.signal?.aborted) throw new NetworkError('cancelled')
-    const target = input.nodeId ?? this.sessionState(sessionId).activeNode
-    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
-    if (target === this.identity.nodeId) throw new NetworkError('not-remote-callable')
-    const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
-    if (snapshot !== undefined && (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')) {
-      throw new NetworkError('peer-untrusted')
-    }
-    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    const peer = this.peer(target)
-    if (peer.status !== 'online') throw new NetworkError('node-offline')
-    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    const target = this.requireRemoteNode(sessionId, input.nodeId)
     // Proxy execution is root-scope only; sessions with an agent preset stay fork-required.
     const scope = input.scope ?? 'default'
     const catalog = await this.nodeTools(sessionId, target, scope)
     const entry = catalog.entries.find((candidate) => candidate.name === input.toolName)
     if (entry === undefined) throw new NetworkError('tool-not-found')
     if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
-    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
-    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
-    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
-    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
+    this.checkCallableEntry(entry)
     if (input.signal?.aborted) throw new NetworkError('cancelled')
     const cwd = this.workspaceFor(sessionId, target)
     await this.options.store.recordCall({
@@ -2222,6 +2338,93 @@ export class NetworkService {
       nodeId: target,
       toolName: input.toolName,
       execution: 'proxy',
+      catalogVersion: catalog.catalogVersion,
+      ...outcome,
+    }
+  }
+
+  /**
+   * Explicitly invoke one action in a remote node gateway family. The node pre-declares
+   * gateway tools through defineGatewayTool; failures use stable codes and never fall back locally.
+   */
+  async callNodeGateway(
+    sessionId: string,
+    input: {
+      gateway: string
+      action: string
+      arguments: unknown
+      nodeId?: string
+      scope?: string
+      timeoutMs?: number
+      callId?: string
+      signal?: AbortSignal
+    },
+  ): Promise<NodeGatewayCallResult> {
+    if (!this.config.enabled) throw new NetworkError('disabled')
+    if (!validGatewayName(input.gateway) || !validGatewayActionName(input.action)) {
+      throw new NetworkError('invalid-request')
+    }
+    if (input.scope !== undefined) {
+      if (!validToolScope(input.scope)) throw new NetworkError('invalid-request')
+      if (input.scope !== 'default') throw new NetworkError('not-remote-callable')
+    }
+    const timeoutMs = input.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
+    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    const argsSize = jsonByteLength(input.arguments)
+    if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) throw new NetworkError('invalid-request')
+    const callId = input.callId ?? randomUUID()
+    if (!validProxyCallId(callId)) throw new NetworkError('invalid-request')
+    if (input.signal?.aborted) throw new NetworkError('cancelled')
+    const target = this.requireRemoteNode(sessionId, input.nodeId)
+    const scope = 'default'
+    const catalog = await this.nodeTools(sessionId, target, scope)
+    const entry = this.resolveGatewayEntry(catalog, input.gateway, input.action)
+    if (!entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    this.checkCallableEntry(entry)
+    if (input.signal?.aborted) throw new NetworkError('cancelled')
+    const cwd = this.workspaceFor(sessionId, target)
+    await this.options.store.recordCall({
+      callId,
+      sessionId,
+      nodeId: target,
+      toolName: entry.name,
+      cwd,
+      at: this.now(),
+      catalogVersion: catalog.catalogVersion,
+      execution: 'gateway',
+      gateway: input.gateway,
+      gatewayAction: input.action,
+    })
+    this.notifyStateChanged(sessionId)
+    const response = await this.requestPeerRpc(
+      target,
+      {
+        method: 'tools.gateway',
+        callId,
+        gateway: input.gateway,
+        action: input.action,
+        arguments: input.arguments,
+        scope,
+        cwd,
+        timeoutMs,
+      },
+      timeoutMs + 2_000,
+      input.signal,
+    )
+    if (!response.ok) {
+      if (response.error !== undefined && isNodeToolCallErrorCode(response.error)) {
+        throw new NetworkError(response.error)
+      }
+      throw new NetworkError('unavailable')
+    }
+    const outcome = parseNodeToolExecutionOutcome(response.result)
+    if (outcome === undefined) throw new NetworkError('unavailable')
+    return {
+      nodeId: target,
+      toolName: entry.name,
+      execution: 'gateway',
+      gateway: input.gateway,
+      action: input.action,
       catalogVersion: catalog.catalogVersion,
       ...outcome,
     }

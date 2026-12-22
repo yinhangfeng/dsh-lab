@@ -839,8 +839,15 @@ export {
   FORK_SESSION_TOOL,
   NODE_TOOLS_TOOL,
   NODE_CALL_TOOL,
+  NODE_GATEWAY_TOOL,
 } from './network/index.js'
-export { defineRemoteTool, type RemoteToolPolicy } from './network/tool-catalog.js'
+export {
+  defineGatewayTool,
+  defineRemoteTool,
+  type GatewayToolPolicy,
+  type RemoteToolPolicy,
+} from './network/tool-catalog.js'
+export { validGatewayActionName, validGatewayName } from './network/gateway-policy.js'
 export { NetworkService, NetworkError } from './network/service.js'
 export { NetworkStore } from './network/store.js'
 export * from './network/types.js'

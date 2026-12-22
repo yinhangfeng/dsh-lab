@@ -650,6 +650,7 @@ export const text = {
     networkDiagnosticsTransport_relay: 'relay',
     networkCallNodeTitle: '{tool} ran on {node}',
     networkCallProxy: 'proxy',
+    networkCallGateway: 'gateway',
     moduleNetwork: 'Node network',
     networkSettingsHelp:
       'One node runs the embedded encrypted gateway; other nodes join it as members with an invite code. Peers prefer direct LAN/P2P links and fall back to the gateway relay. Changes take effect as soon as you save.',
@@ -1472,6 +1473,7 @@ export const text = {
     networkDiagnosticsTransport_relay: '中继',
     networkCallNodeTitle: '{tool} 在 {node} 上执行',
     networkCallProxy: '代理',
+    networkCallGateway: '网关',
     moduleNetwork: '节点网络',
     networkSettingsHelp:
       '由一台节点运行内嵌加密网关，其他节点粘贴邀请码作为成员加入。节点之间优先局域网 / P2P 直连，无法直连时经网关中继。保存后立即生效。',

@@ -37,13 +37,14 @@ import {
   type NodeToolExecution,
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
-import { NODE_CALL_TOOL_NAME, briefToolCatalog } from './tool-catalog.js'
+import { NODE_CALL_TOOL_NAME, NODE_GATEWAY_TOOL_NAME, briefToolCatalog } from './tool-catalog.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
 export const NETWORK_STATE_TOOL = 'dev_kit_network_state'
 export const NODE_TOOLS_TOOL = 'dev_kit_node_tools'
 export const NODE_CALL_TOOL = NODE_CALL_TOOL_NAME
+export const NODE_GATEWAY_TOOL = NODE_GATEWAY_TOOL_NAME
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
 
 export interface NetworkIntegrationOptions {
@@ -337,7 +338,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NODE_TOOLS_TOOL,
             host: 'independent',
             description:
-              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; proxy tools can be called with dev_kit_node_call, while fork-required tools must be used by forking the Session to that node.',
+              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; proxy tools can be called with dev_kit_node_call, gateway actions with dev_kit_node_gateway, while fork-required tools must be used by forking the Session to that node.',
             parameters: {
               node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
               scope: {
@@ -406,7 +407,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NODE_CALL_TOOL,
             host: 'independent',
             description:
-              'Execute one explicitly remote-callable proxy tool on an associated node (default: this Session active node). Inspect dev_kit_node_tools first: only tools whose execution is "proxy" and remoteCallable is true may be called. Tools that are fork-required, need approval/permission, or live in a preset scope are rejected; use fork_session for those.',
+              'Execute one explicitly remote-callable proxy tool on an associated node (default: this Session active node). Inspect dev_kit_node_tools first: only tools whose execution is "proxy" and remoteCallable is true may be called. Gateway actions use dev_kit_node_gateway instead. Tools that are fork-required, need approval/permission, or live in a preset scope are rejected; use fork_session for those.',
             parameters: {
               toolName: { type: 'string', required: true, description: 'Target tool name from the node catalog.' },
               arguments: {
@@ -439,6 +440,59 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined
               const result = await active.callNodeTool(String(sessionId), {
                 toolName,
+                arguments: args.arguments === undefined ? {} : args.arguments,
+                ...(node === undefined ? {} : { nodeId: node }),
+                ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                callId: String(exec.callId),
+                signal: exec.signal,
+              })
+              return { summary: JSON.stringify(result, null, 2) }
+            },
+          }),
+        ),
+        ctx.tools.register(
+          defineTool({
+            name: NODE_GATEWAY_TOOL,
+            host: 'independent',
+            description:
+              'Execute one action in a node gateway family on an associated node (default: this Session active node). Inspect dev_kit_node_tools first and pass the gateway family, action id, and action arguments of entries whose execution is "gateway" and remoteCallable is true. Gateway actions run on the target node through its registered gateway tool; unavailable, ambiguous, or non-remote-callable entries return stable errors without local fallback.',
+            parameters: {
+              gateway: { type: 'string', required: true, description: 'Gateway family id from the node catalog.' },
+              action: { type: 'string', required: true, description: 'Action id within the gateway family.' },
+              arguments: {
+                type: 'object',
+                additionalProperties: true,
+                description: 'JSON arguments object matching the action parameter schema (default: {}).',
+              },
+              node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
+              timeoutMs: {
+                type: 'number',
+                description: 'Optional timeout in milliseconds (100-120000, default 30000).',
+              },
+            },
+            output: {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  summary: { type: 'string', required: true, description: 'JSON gateway action execution result.' },
+                },
+              },
+              render: (_args, value) => [{ type: 'text', text: value.summary }],
+            },
+            execute: async (args, exec) => {
+              const sessionId = exec.agent?.session?.id
+              if (sessionId === undefined) throw new Error('dev_kit_node_gateway requires an active Session')
+              const gateway = typeof args.gateway === 'string' ? args.gateway : ''
+              const action = typeof args.action === 'string' ? args.action : ''
+              if (gateway === '' || action === '') {
+                throw new Error('dev_kit_node_gateway requires gateway and action')
+              }
+              const node = typeof args.node === 'string' && args.node !== '' ? args.node : undefined
+              const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined
+              const result = await active.callNodeGateway(String(sessionId), {
+                gateway,
+                action,
                 arguments: args.arguments === undefined ? {} : args.arguments,
                 ...(node === undefined ? {} : { nodeId: node }),
                 ...(timeoutMs === undefined ? {} : { timeoutMs }),

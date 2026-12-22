@@ -9,7 +9,12 @@ import { generateIdentity } from '../../src/network/crypto.js'
 import { PeerStream } from '../../src/network/peer-stream.js'
 import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
-import { defineRemoteTool, summarizeToolCatalog, type CatalogToolShape } from '../../src/network/tool-catalog.js'
+import {
+  defineGatewayTool,
+  defineRemoteTool,
+  summarizeToolCatalog,
+  type CatalogToolShape,
+} from '../../src/network/tool-catalog.js'
 import { PROXY_ARGUMENTS_MAX_BYTES, PROXY_RESULT_MAX_BYTES } from '../../src/network/proxy-policy.js'
 import {
   NETWORK_CAPABILITIES,
@@ -648,20 +653,20 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     ])
     const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
     expect(service.health()).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       ok: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 9,
+      protocolVersion: 10,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 9,
+      protocolVersion: 10,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -689,7 +694,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     const { service } = make({ ctx, now: () => 42 })
     const catalog = await service.toolCatalog()
     expect(catalog).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       nodeId: identity.nodeId,
       scope: 'default',
       generatedAt: 42,
@@ -712,7 +717,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
     await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
       ok: true,
-      result: { nodeId: identity.nodeId, schemaVersion: 7 },
+      result: { nodeId: identity.nodeId, schemaVersion: 8 },
     })
     await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
       ok: true,
@@ -774,7 +779,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(local.entries.map((entry) => entry.name)).toEqual(['bash'])
 
     const remoteCatalog = {
-      schemaVersion: 7,
+      schemaVersion: 8,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'c'.repeat(64),
@@ -848,7 +853,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(mock.requestRpc).not.toHaveBeenCalled()
 
     const remoteCatalog = {
-      schemaVersion: 7,
+      schemaVersion: 8,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'd'.repeat(64),
@@ -976,7 +981,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     }))
     const diagnostics = service.diagnostics()
     expect(diagnostics).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
@@ -996,7 +1001,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 9, compatible: true, rttMs: 7 }],
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 10, compatible: true, rttMs: 7 }],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')
@@ -1585,6 +1590,465 @@ describe('NetworkService proxy tool execution', () => {
     const pending = service.callNodeTool('s1', {
       nodeId: MAC_ID,
       toolName: 'echo',
+      arguments: {},
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(abortListener).toBeDefined())
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+  })
+})
+
+describe('NetworkService gateway execution', () => {
+  it('exposes gateway families and executes declared actions through the tools pipeline', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => {
+      const args = JSON.parse(input.calls[0]!.arguments) as { window?: number }
+      return {
+        results: [
+          {
+            callId: input.calls[0]!.id,
+            result: {
+              isError: false,
+              value: { action: input.calls[0]!.name, window: args.window ?? null },
+              content: [{ type: 'text', text: 'captured' }],
+            },
+          },
+        ],
+      }
+    })
+    const ctx = context({
+      tools: [
+        { name: 'dev_kit_node_gateway', description: 'control', parameters: {} },
+        defineGatewayTool(
+          { name: 'desktop_screen', description: 'screenshot', parameters: { type: 'object' } },
+          { gateway: 'desktop', action: 'screenshot' },
+        ),
+        defineGatewayTool(
+          { name: 'desktop_click', description: 'click', parameters: { type: 'object' } },
+          { gateway: 'desktop', action: 'click' },
+        ),
+        { name: 'desktop_raw', description: 'raw', parameters: {}, gateway: 'desktop', gatewayAction: 'raw' },
+        defineGatewayTool(
+          { name: 'desktop_auth', description: 'auth', parameters: {} },
+          { gateway: 'desktop', action: 'auth', availability: 'needs-auth' },
+        ),
+        defineGatewayTool({ name: 'dup_one', description: 'one', parameters: {} }, { gateway: 'dup', action: 'run' }),
+        defineGatewayTool({ name: 'dup_two', description: 'two', parameters: {} }, { gateway: 'dup', action: 'run' }),
+      ],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    expect(service.health().capabilities).toContain('tools.gateway')
+    const catalog = await service.toolCatalog()
+    expect(catalog.entries.find((entry) => entry.name === 'desktop_screen')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: true,
+      gateway: 'desktop',
+      gatewayAction: 'screenshot',
+      approval: 'none',
+    })
+    expect(catalog.entries.find((entry) => entry.name === 'desktop_raw')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: false,
+      gateway: 'desktop',
+      gatewayAction: 'raw',
+    })
+    expect(catalog.summary.byExecution.gateway).toBe(6)
+
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: 'gw-1',
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: { window: 7 },
+        cwd: null,
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      result: { isError: false, value: { action: 'desktop_screen', window: 7 }, text: 'captured' },
+    })
+    expect(toolsExecute.mock.calls[0]![0]).toMatchObject({
+      calls: [{ type: 'tool-call', id: 'gw-1', name: 'desktop_screen', arguments: '{"window":7}' }],
+      signal: expect.any(AbortSignal),
+    })
+
+    const invalid: unknown[] = [
+      { method: 'tools.gateway' },
+      { method: 'tools.gateway', callId: '', gateway: 'desktop', action: 'screenshot', arguments: {} },
+      { method: 'tools.gateway', callId: 'c', gateway: 'Desktop', action: 'screenshot', arguments: {} },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'Screenshot', arguments: {} },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: { bad: undefined } },
+      {
+        method: 'tools.gateway',
+        callId: 'c',
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
+      },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, cwd: 'rel' },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, timeoutMs: 50 },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, scope: '' },
+    ]
+    for (const request of invalid) {
+      await expect(service.handleRpcRequest(request)).resolves.toEqual({ ok: false, error: 'invalid-request' })
+    }
+    const requests: Array<[unknown, string]> = [
+      [
+        { method: 'tools.gateway', callId: 'c', gateway: 'missing', action: 'run', arguments: {}, cwd: null },
+        'gateway-unknown',
+      ],
+      [
+        { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'missing', arguments: {}, cwd: null },
+        'gateway-action-unknown',
+      ],
+      [
+        { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'raw', arguments: {}, cwd: null },
+        'not-remote-callable',
+      ],
+      [
+        { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'auth', arguments: {}, cwd: null },
+        'needs-auth',
+      ],
+      [
+        { method: 'tools.gateway', callId: 'c', gateway: 'dup', action: 'run', arguments: {}, cwd: null },
+        'gateway-ambiguous',
+      ],
+      [
+        {
+          method: 'tools.gateway',
+          callId: 'c',
+          gateway: 'desktop',
+          action: 'screenshot',
+          arguments: {},
+          scope: 'preset',
+          cwd: null,
+        },
+        'not-remote-callable',
+      ],
+    ]
+    for (const [request, error] of requests) {
+      await expect(service.handleRpcRequest(request)).resolves.toEqual({ ok: false, error })
+    }
+    expect(toolsExecute).toHaveBeenCalledTimes(1)
+  })
+
+  it('maps gateway action failures and aborts on timeout or cancellation', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => {
+      const name = input.calls[0]!.name
+      if (name === 'desktop_fail') {
+        return {
+          results: [
+            {
+              result: {
+                isError: true,
+                error: { message: 'denied\n    at secret (/private/a.ts:1:1)', info: { code: 'E_DENIED' } },
+              },
+            },
+          ],
+        }
+      }
+      if (name === 'desktop_slow') {
+        return new Promise<never>((_resolve, reject) => {
+          input.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return { results: [{ result: { isError: false, value: null, content: [] } }] }
+    })
+    const ctx = context({
+      tools: [
+        defineGatewayTool(
+          { name: 'desktop_fail', description: 'fail', parameters: {} },
+          { gateway: 'desktop', action: 'fail' },
+        ),
+        defineGatewayTool(
+          { name: 'desktop_slow', description: 'slow', parameters: {} },
+          { gateway: 'desktop', action: 'slow' },
+        ),
+      ],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: 'gw-fail',
+        gateway: 'desktop',
+        action: 'fail',
+        arguments: {},
+        cwd: null,
+      }),
+    ).resolves.toEqual({ ok: true, result: { isError: true, error: { code: 'E_DENIED', message: 'denied' } } })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: 'gw-timeout',
+        gateway: 'desktop',
+        action: 'slow',
+        arguments: {},
+        cwd: null,
+        timeoutMs: 100,
+      }),
+    ).resolves.toEqual({ ok: false, error: 'timeout' })
+    const controller = new AbortController()
+    const pending = service.handleRpcRequest(
+      { method: 'tools.gateway', callId: 'gw-cancel', gateway: 'desktop', action: 'slow', arguments: {}, cwd: null },
+      undefined,
+      controller.signal,
+    )
+    await vi.waitFor(() => expect(toolsExecute).toHaveBeenCalledTimes(3))
+    controller.abort()
+    await expect(pending).resolves.toEqual({ ok: false, error: 'cancelled' })
+  })
+
+  it('calls remote gateway actions, records attribution and rejects invalid targets', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([
+      descriptor('desktop_screen', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        gateway: 'desktop',
+        gatewayAction: 'screenshot',
+      }),
+      descriptor('desktop_fail', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        gateway: 'desktop',
+        gatewayAction: 'fail',
+      }),
+      descriptor('desktop_raw', {
+        execution: 'gateway',
+        remoteCallable: false,
+        gateway: 'desktop',
+        gatewayAction: 'raw',
+      }),
+      descriptor('desktop_auth', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        availability: 'needs-auth',
+        gateway: 'desktop',
+        gatewayAction: 'auth',
+      }),
+      descriptor('desktop_approved', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'node-local',
+        gateway: 'desktop',
+        gatewayAction: 'approved',
+      }),
+      descriptor('dup_one', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        gateway: 'dup',
+        gatewayAction: 'run',
+      }),
+      descriptor('dup_two', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        gateway: 'dup',
+        gatewayAction: 'run',
+      }),
+    ])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as { method?: string; action?: string }
+      if (request.method === 'tools.catalog') return { ok: true, result: catalog }
+      if (request.method === 'tools.gateway' && request.action === 'screenshot') {
+        return { ok: true, result: { isError: false, value: { captured: true }, text: 'captured' } }
+      }
+      if (request.method === 'tools.gateway' && request.action === 'fail') {
+        return { ok: true, result: { isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } } }
+      }
+      return { ok: true, result: { isError: false, value: null, text: '' } }
+    })
+    const { service, store } = make({
+      ctx: context({ tools: [] }),
+      engine: mock.engine,
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+      now: () => 99,
+    })
+
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: { window: 1 },
+        callId: 'gw-echo',
+      }),
+    ).resolves.toEqual({
+      nodeId: MAC_ID,
+      toolName: 'desktop_screen',
+      execution: 'gateway',
+      gateway: 'desktop',
+      action: 'screenshot',
+      catalogVersion: 'c'.repeat(64),
+      isError: false,
+      value: { captured: true },
+      text: 'captured',
+    })
+    expect(mock.requestRpc).toHaveBeenCalledTimes(2)
+    expect(mock.requestRpc).toHaveBeenLastCalledWith(
+      MAC_ID,
+      {
+        method: 'tools.gateway',
+        callId: 'gw-echo',
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: { window: 1 },
+        scope: 'default',
+        cwd: MAC_CWD,
+        timeoutMs: 30000,
+      },
+      32000,
+    )
+    expect(store.calls).toContainEqual({
+      callId: 'gw-echo',
+      sessionId: 's1',
+      nodeId: MAC_ID,
+      toolName: 'desktop_screen',
+      cwd: MAC_CWD,
+      at: 99,
+      catalogVersion: 'c'.repeat(64),
+      execution: 'gateway',
+      gateway: 'desktop',
+      gatewayAction: 'screenshot',
+    })
+    expect(
+      await service.attribute({
+        callId: 'gw-echo',
+        name: 'dev_kit_node_gateway',
+        agent: { session: { id: 's1' } },
+      } as never),
+    ).toBeUndefined()
+    expect(store.calls).toHaveLength(1)
+
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'fail',
+        arguments: {},
+        callId: 'gw-fail',
+      }),
+    ).resolves.toMatchObject({ isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } })
+
+    for (const [gateway, action, code] of [
+      ['missing', 'run', 'gateway-unknown'],
+      ['desktop', 'missing', 'gateway-action-unknown'],
+      ['desktop', 'raw', 'not-remote-callable'],
+      ['desktop', 'auth', 'needs-auth'],
+      ['desktop', 'approved', 'needs-approval'],
+      ['dup', 'run', 'gateway-ambiguous'],
+    ] as const) {
+      await expect(
+        service.callNodeGateway('s1', { nodeId: MAC_ID, gateway, action, arguments: {} }),
+      ).rejects.toMatchObject({ code })
+    }
+    const gatewayCalls = mock.requestRpc.mock.calls.filter(
+      ([, body]) => (body as { method?: string }).method === 'tools.gateway',
+    )
+    expect(gatewayCalls).toHaveLength(2)
+
+    await expect(
+      service.callNodeGateway('s1', { gateway: 'desktop', action: 'screenshot', arguments: {} }),
+    ).rejects.toMatchObject({ code: 'not-remote-callable' })
+    await expect(
+      service.callNodeGateway('s1', { nodeId: MAC_ID, gateway: 'Desktop', action: 'screenshot', arguments: {} }),
+    ).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: {},
+        scope: 'preset',
+      }),
+    ).rejects.toMatchObject({ code: 'not-remote-callable' })
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: {},
+        timeoutMs: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.setPeers([peer({ online: false })])
+    await expect(
+      service.callNodeGateway('s1', { nodeId: MAC_ID, gateway: 'desktop', action: 'screenshot', arguments: {} }),
+    ).rejects.toMatchObject({ code: 'node-offline' })
+  })
+
+  it('propagates remote gateway errors and cancellation', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([
+      descriptor('desktop_screen', {
+        execution: 'gateway',
+        remoteCallable: true,
+        approval: 'none',
+        gateway: 'desktop',
+        gatewayAction: 'screenshot',
+      }),
+    ])
+    const { service } = make({ engine: mock.engine, ctx: context({ tools: [] }) })
+    for (const [error, expected] of [
+      ['gateway-action-unknown', 'gateway-action-unknown'],
+      ['needs-auth', 'needs-auth'],
+      ['timeout', 'timeout'],
+      ['cancelled', 'cancelled'],
+      ['weird', 'unavailable'],
+    ] as const) {
+      mock.requestRpc.mockResolvedValueOnce({ ok: true, result: catalog })
+      mock.requestRpc.mockResolvedValueOnce({ ok: false, error })
+      await expect(
+        service.callNodeGateway('s1', { nodeId: MAC_ID, gateway: 'desktop', action: 'screenshot', arguments: {} }),
+      ).rejects.toMatchObject({ code: expected })
+    }
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: catalog })
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: { invalid: true } })
+    await expect(
+      service.callNodeGateway('s1', { nodeId: MAC_ID, gateway: 'desktop', action: 'screenshot', arguments: {} }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(
+      service.callNodeGateway('s1', {
+        nodeId: MAC_ID,
+        gateway: 'desktop',
+        action: 'screenshot',
+        arguments: {},
+        signal: aborted.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'cancelled' })
+
+    const controller = new AbortController()
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: catalog })
+    let abortListener: (() => void) | undefined
+    mock.requestRpc.mockImplementationOnce(
+      (_nodeId: string, _body: unknown, _timeoutMs?: number, signal?: AbortSignal) =>
+        new Promise<{ ok: boolean }>((_resolve, reject) => {
+          abortListener = () => reject(new Error('cancelled'))
+          signal?.addEventListener('abort', abortListener, { once: true })
+        }),
+    )
+    const pending = service.callNodeGateway('s1', {
+      nodeId: MAC_ID,
+      gateway: 'desktop',
+      action: 'screenshot',
       arguments: {},
       signal: controller.signal,
     })

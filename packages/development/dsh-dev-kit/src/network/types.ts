@@ -17,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 7
+export const NETWORK_SCHEMA_VERSION = 8
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 9
+export const NETWORK_PROTOCOL_VERSION = 10
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -33,6 +33,7 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'rpc.ping',
   'tools.catalog',
   'tools.proxy',
+  'tools.gateway',
   'fork.import',
   'fork.export',
   'sessions.list',
@@ -117,6 +118,10 @@ export interface NodeToolDescriptor {
   availabilityReason?: string
   tags?: string[]
   approval?: 'none' | 'node-local' | 'remote-prompt'
+  /** Gateway family id when execution is `gateway`. */
+  gateway?: string
+  /** Action id within the gateway family; defaults to a gateway tool's own name for display. */
+  gatewayAction?: string
 }
 
 export interface NodeToolSummary {
@@ -152,6 +157,8 @@ export interface NodeToolBriefEntry {
   execution: NodeToolExecution
   availability: NodeToolAvailability
   remoteCallable: boolean
+  gateway?: string
+  gatewayAction?: string
 }
 
 /** Compact model-facing result of dev_kit_node_tools; parameters stay in the full catalog. */
@@ -268,8 +275,11 @@ export interface ToolAttribution {
   at: number
   /** Catalog version on the executing node when the call was a proxy call. */
   catalogVersion?: string
-  /** Execution family recorded for the attributed call (proxy calls include this field). */
+  /** Execution family recorded for the attributed call (proxy/gateway calls include this field). */
   execution?: NodeToolExecution
+  /** Gateway family/action when execution is `gateway`. */
+  gateway?: string
+  gatewayAction?: string
 }
 
 /** Stable error codes for proxied tool execution; never carries node-local stack traces. */
@@ -291,6 +301,9 @@ export type NodeToolCallErrorCode =
   | 'timeout'
   | 'result-too-large'
   | 'result-unsupported'
+  | 'gateway-unknown'
+  | 'gateway-action-unknown'
+  | 'gateway-ambiguous'
 
 /** Request payload for `tools.execute`; only explicit remoteCallable proxy tools are eligible. */
 export interface NodeToolCallRequest {
@@ -312,6 +325,27 @@ export type NodeToolCallResult = NodeToolExecutionOutcome & {
   nodeId: string
   toolName: string
   execution: 'proxy'
+  catalogVersion: string
+}
+
+/** Request payload for `tools.gateway`; calls one declared action in a node gateway family. */
+export interface NodeGatewayCallRequest {
+  callId: string
+  gateway: string
+  action: string
+  arguments: unknown
+  scope?: string
+  cwd?: string | null
+  timeoutMs?: number
+}
+
+/** Client-side record of one completed or failed gateway call. */
+export type NodeGatewayCallResult = NodeToolExecutionOutcome & {
+  nodeId: string
+  toolName: string
+  execution: 'gateway'
+  gateway: string
+  action: string
   catalogVersion: string
 }
 
@@ -358,6 +392,7 @@ export type NetworkRpcRequest =
   | { method: 'ping' }
   | { method: 'tools.catalog'; scope?: string; ifVersion?: string }
   | ({ method: 'tools.execute' } & NodeToolCallRequest)
+  | ({ method: 'tools.gateway' } & NodeGatewayCallRequest)
   | { method: 'fork.import'; payload: ForkImportPayload; options?: ForkImportOptions }
   | { method: 'fork.export'; sharedId: string; sessionId: string; atSeq?: number }
   | { method: 'sessions.list'; sharedId: string }

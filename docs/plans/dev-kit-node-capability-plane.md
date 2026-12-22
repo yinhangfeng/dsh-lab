@@ -1,7 +1,7 @@
 # DevKit 节点能力与工具目录：状态驱动的多节点能力平面
 
-> 状态：**第一、二阶段已实现（节点工具目录、状态驱动发现、远端会话能力上下文、显式 opt-in 的代理工具执行）；第三阶段及以后仍为提案**。
-> 基线：`NETWORK_SCHEMA_VERSION = 7`、`NETWORK_PROTOCOL_VERSION = 9`（`feat/dev-kit-node-network`）。
+> 状态：**第一、二、三阶段已实现（节点工具目录、状态驱动发现、远端会话能力上下文、显式 opt-in 的代理工具执行、节点侧统一能力网关）；后续增强仍为提案**。
+> 基线：`NETWORK_SCHEMA_VERSION = 8`、`NETWORK_PROTOCOL_VERSION = 10`（`feat/dev-kit-node-network`）。
 > 代码位置：`packages/development/dsh-dev-kit/src/network/`；客户端：`src/client/network-*.ts(x)`、`settings.tsx`、`locale.ts`。
 > 约束：只开发 DSH 外挂能力，DSH 源码保持只读，仅使用公开扩展 API 和本仓库自有代码；未发布阶段不做旧协议兼容。
 
@@ -14,7 +14,8 @@
 - `createNetworkHostRegistry()` 只给 `definition.host === 'bound'` 的工具注入 `resolveHost`，`switch_machine` 等控制工具与 host-local 工具不参与路由；
 - 握手 `NETWORK_CAPABILITIES` 只描述协议能力（`exec.stream`、`tools.catalog` 等），不包含节点拥有哪些工具；
 - `tools.catalog` 已存在，但只读取根工具注册表，拿不到 Agent/preset 作用域内的工具（例如 mac desktop profile 的 `cua` / `cua_run_code`）；
-- `tools.execute` 曾为 501 占位（第二阶段已实现显式代理执行）；
+- `tools.execute` 曾为 501 占位（第二轮已实现显式代理执行）；
+- `tools.gateway` 已实现节点侧统一能力网关（第三阶段：`defineGatewayTool` + `dev_kit_node_gateway`）；
 - `switch_machine` 目前同时承担“控制入口”和“状态修改”两件事，切换后模型上下文与工具列表不会自动重算，模型只能靠工具返回值或再次查询 `dev_kit_network_state` 得知变化。
 
 问题不止于 mac Computer Use。任意节点都可能安装不同插件、启用不同 preset、连接不同 MCP/connector，或拥有不同的本机权限与账号授权状态。切到任一节点后，Agent 都应知道：
@@ -84,7 +85,7 @@
 ┌──────────────────────────── Session Host（当前会话所在节点）────────────────────────────┐
 │  固定控制面 tools                                                                       │
 │    dev_kit_network_state · switch_machine · fork_session · dev_kit_node_tools           │
-│    · dev_kit_node_call（显式调用 active node 的 proxy 工具）                              │
+│    · dev_kit_node_call（proxy）· dev_kit_node_gateway（gateway 动作）                   │
 │                                                                                         │
 │  Session State（唯一事实源）         Capability Context Builder       Catalog Cache     │
 │    mode / activeNode / workspace  ──► 紧凑能力摘要注入模型上下文        nodeId+scope+版本  │
@@ -92,7 +93,7 @@
 │         │ setSelection / switchByAgent / UI 路由                                        │
 │  Proxy Loader（仅 active node，按需装卸）                                                │
 │                                                                                         │
-│  Tool Dispatcher：bound → exec.stream │ proxy → tools.execute │ gateway(P3)              │
+│  Tool Dispatcher：bound → exec.stream │ proxy → tools.execute │ gateway → tools.gateway    │
 └───────────────────────────────────┬─────────────────────────────────────────────────────┘
                                     │ 加密 peer / mux stream（握手摘要 + RPC）
               ┌─────────────────────┴─────────────────────┐
@@ -104,6 +105,7 @@
    version/hash + 可用性                      version/hash + 可用性
   exec-host（bound）                         exec-host（bound）
   Proxy Executor（P2）                       Proxy Executor（P2）
+  Gateway Executor（P3）                     Gateway Executor（P3）
 ```
 
 > 纯本机会话中，上图 Session Host 内的 Capability Context Builder、Catalog Cache、Proxy Loader 与 Tool Dispatcher 都不参与会话执行；仅固定控制面工具存在。
@@ -147,17 +149,17 @@
 | --- | --- | --- | --- |
 | `bound` | 工具通过 DSH `host: 'bound'` + dev-kit 注入 `resolveHost` 路由，现有能力 | `exec.stream` | 保持现状 |
 | `proxy` | 节点本地工具显式声明 `remoteCallable: true` 且 `approval: 'none'`，参数/结果可序列化，无交互式审批/附件/本机 UI 依赖；仅 `default` 作用域 | `tools.execute` RPC | 已实现：`dev_kit_node_call` 调用，节点侧经 `ctx.tools.execute` 公开管线执行 |
-| `gateway` | 一组相关能力的统一网关入口（如桌面控制 `gcu` 风格），由节点侧服务实现动作分发 | `tools.execute` 或专用 gateway RPC | 第三阶段设计/实现；当前仅目录分类 |
+| `gateway` | 一组相关能力的统一网关入口（如桌面控制 `gcu` 风格），由节点侧服务实现动作分发 | `tools.gateway` RPC | 已实现：`defineGatewayTool` 声明 family/action，节点侧经 `ctx.tools.execute` 执行，Host 侧由 `dev_kit_node_gateway` 调用 |
 | `fork-required` | 依赖目标节点 Agent 上下文、preset、审批卡片、附件、截图、本机权限/账号授权的工具 | 通过 `fork_session` 在目标节点获得 | 目录标出并引导 fork |
 
 **分类规则（按顺序命中）：**
 
 1. 已注册为 `bound` 的现有工具保持 `bound`；
-2. 工具提供方或节点配置显式声明为某个 `gateway` 家族，归为 `gateway`；
+2. 工具提供方显式声明为某个 `gateway` 家族（建议使用 `defineGatewayTool` 同时声明 `gatewayAction`、`remoteCallable: true`、`approval: 'none'`），归为 `gateway`；仅 `default` 作用域且带合法 action 的条目可被远程调用；
 3. 工具提供方/策略显式 opt-in `remoteCallable`，且参数/输出协议、无交互审批、无节点本机附件依赖，归为 `proxy`；
 4. 其余 host-local 工具默认 `fork-required`（含 CUA 等依赖 Agent/preset、审批、截图和本机授权的工具）。
 
-“节点上存在这个工具”只说明目录条目的存在；只有 `execution === 'proxy' && remoteCallable === true && availability === 'ready'` 的工具才允许 `dev_kit_node_call` 调用。`fork-required` 工具调用时返回明确错误码与 fork 提示，而不是 `HOST_UNSUPPORTED` 之类的底层错误。
+“节点上存在这个工具”只说明目录条目的存在；只有 `execution === 'proxy' && remoteCallable === true && availability === 'ready'` 的工具允许 `dev_kit_node_call` 调用；只有 `execution === 'gateway' && remoteCallable === true && availability === 'ready'` 的动作允许 `dev_kit_node_gateway` 调用。`fork-required` 工具调用时返回明确错误码与 fork 提示，而不是 `HOST_UNSUPPORTED` 之类的底层错误。
 
 ## 5. Session 状态与切换生命周期
 
@@ -298,6 +300,23 @@ toolCatalog?: NodeCatalogSummary
 
 成功响应为结构化结果 `{ isError: false, value, text }` 或工具自身失败 `{ isError: true, error: { code, message } }`；传输/准入失败返回稳定错误码（`node-offline`、`tool-not-found`、`not-remote-callable`、`needs-auth`、`needs-permission`、`needs-approval`、`invalid-request`、`cancelled`、`timeout`、`result-too-large`、`result-unsupported`、`unavailable`），禁止把节点本地异常栈原样回传。参数为 256 KiB 内有限 JSON，结果 1 MiB 内且仅允许 text 内容块；超时 100ms–120s，默认 30s。
 
+`tools.gateway` 协议（第三阶段已实现）：
+
+```ts
+| {
+    method: 'tools.gateway'
+    callId: string
+    gateway: string        // 1-64 位小写稳定标识
+    action: string         // 1-64 位小写稳定标识
+    arguments: unknown
+    scope?: string         // 仅 default；其它作用域拒绝 not-remote-callable
+    cwd: string | null
+    timeoutMs?: number
+  }
+```
+
+节点侧从 `default` 目录解析唯一 `(gateway, gatewayAction)` 条目并复用 `ctx.tools.execute` 管线；成功/失败结果结构、256 KiB / 1 MiB / 100ms–120s 限制以及错误清洗与 `tools.execute` 一致。新增稳定错误码 `gateway-unknown`、`gateway-action-unknown`、`gateway-ambiguous`；成功归属记录额外写入 `execution: 'gateway'`、`gateway`、`gatewayAction` 与实际节点工具名。
+
 ## 7. 能力发现与调用策略
 
 ### 7.1 模型可见工具集
@@ -396,21 +415,23 @@ toolCatalog?: NodeCatalogSummary
 - 代理调用归属记录节点、目录版本与 execution；断连/取消不挂起会话；
 - 审批类工具仍只能 fork 到目标节点完成。
 
-### 第三阶段：统一能力网关（可选）
+### 第三阶段：统一能力网关（已实现）
 
-- 对模式相近的一族节点工具（桌面 GUI、浏览器、文件索引等）抽象统一 `gateway` 工具与动作 schema；
-- 节点侧服务封装平台差异、窗口绑定、权限与超时；控制面仍只暴露稳定入口；
-- 参考豆包工作 `omni_device_use` + `gcu` 的“稳定入口 + 设备侧执行服务”模式，但保留能力目录用于探测与诊断。
+- 节点侧工具通过 `defineGatewayTool(definition, { gateway, action? })` 显式声明家族与动作，目录条目带 `gateway` / `gatewayAction`；一族网关可由多个 DSH 工具动作组成，节点侧服务在工具内部封装平台差异、窗口绑定与权限检查；
+- 控制面固定暴露 `dev_kit_node_gateway`（`gateway` + `action` + `arguments`），通过 `tools.gateway` RPC 调用；节点侧按目录解析唯一动作并复用 `ctx.tools.execute` 公开策略管线；
+- 参数/结果大小、超时、取消、错误清洗与归属记录与代理执行共用同一套边界；审批/附件/权限提示类能力仍保持 `fork-required`；
+- `tools.gateway` 纳入必需能力声明并升级协议到 schema 8 / protocol 10；客户端徽标显示网关归属及 family/action。
 
 ## 11. 测试计划
 
 - **目录单元测试**：根作用域、preset/agent 作用域、重复名称、过滤控制面工具、目录版本变化与 `ifVersion` 命中；
 - **协议测试**：握手摘要解析、版本不匹配、缺少能力/额外能力、目录响应校验、schema 失配；
 - **纯本机会话回归测试（硬门禁）**：网络启用但会话从未切换时，工具列表只比基线多 dev-kit 固定控制工具，非 dev-kit 工具的名称/描述/schema/顺序不变；无节点能力上下文块；会话生命周期不触发 `tools.catalog`；从远端切回本机后上述状态完全恢复；
-- **状态切换测试**：UI 选择与 `switch_machine` 共用 `setSelection`；`fixed` 模式拒绝；切换后旧代理卸载、新目录加载、上下文摘要更新；切回本机时卸载代理并移除上下文；
+- **状态切换测试**：UI 选择与 `switch_machine` 共用 `setSelection`；`fixed` 模式拒绝；切换后替换旧节点目录缓存、刷新可调用能力摘要并更新上下文；切回本机时移除节点能力上下文并清理缓存；
 - **可用性测试**：`needs-auth` / `needs-permission` / `unavailable` 透传与离线缓存标记；不自动触发远端授权；
 - **fork 边界测试**：CUA 等 `fork-required` 工具列出但不可 `dev_kit_node_call`；错误提示引导 `fork_session`；
 - **代理执行测试（第二阶段，已覆盖）**：取消/超时/断连、错误码映射、归属记录、同名冲突；
+- **网关执行测试（第三阶段，已覆盖）**：家族/动作分类、未知/歧义/非远程动作拒绝、参数与结果边界、超时/取消、归属记录与客户端徽标；
 - **客户端测试**：`network-model` 解析新字段、选择器/诊断渲染新摘要、locale 文案覆盖；
 - 提交前通过 `pnpm check` 与 `pnpm test:coverage`。
 

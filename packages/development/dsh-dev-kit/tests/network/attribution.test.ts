@@ -5,7 +5,7 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 9,
+  protocolVersion: 10,
   pluginVersion: '0.4.4',
   capabilities: [
     'health',
@@ -13,6 +13,7 @@ const handshake = {
     'rpc.ping',
     'tools.catalog',
     'tools.proxy',
+    'tools.gateway',
     'fork.import',
     'exec.stream',
     'gateway.relay',
@@ -58,6 +59,18 @@ const calls: ToolAttribution[] = [
     catalogVersion: 'c'.repeat(64),
     execution: 'proxy',
   },
+  {
+    callId: 'call-4',
+    sessionId: 's1',
+    nodeId: 'mac',
+    toolName: 'desktop_screenshot',
+    cwd: '/work/mac-dsh-lab',
+    at: 4,
+    catalogVersion: 'c'.repeat(64),
+    execution: 'gateway',
+    gateway: 'desktop',
+    gatewayAction: 'screenshot',
+  },
 ]
 
 describe('tool-call node attribution badges', () => {
@@ -79,22 +92,28 @@ describe('tool-call node attribution badges', () => {
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-3">
         <div data-tool="echo"></div>
       </div>
+      <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-4">
+        <div data-tool="desktop_screenshot"></div>
+      </div>
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callmissing">
         <div data-tool="bash"></div>
       </div>
     `
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
     const badges = [...document.querySelectorAll<HTMLElement>('[data-dev-kit="network-call-node"]')]
-    expect(badges).toHaveLength(2)
+    expect(badges).toHaveLength(3)
     expect(badges[0]!.textContent).toBe('@MacBook')
     expect(badges[0]!.className).toBe('badge')
     expect(badges[0]!.title).toContain('MacBook')
     expect(badges[1]!.textContent).toBe('@MacBook · proxy')
     expect(badges[1]!.title).toContain('proxy')
+    expect(badges[2]!.textContent).toBe('@MacBook · gateway')
+    expect(badges[2]!.title).toContain('gateway')
+    expect(badges[2]!.title).toContain('desktop/screenshot')
     expect(
       document.querySelector('[data-chat-node-key="9:tool-callcall-1"] [data-dev-kit="network-call-node"]'),
     ).toBeNull()
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
-    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(2)
+    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(3)
   })
 })

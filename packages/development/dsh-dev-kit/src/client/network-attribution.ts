@@ -48,11 +48,21 @@ export function annotateNetworkCallRows(
       target.appendChild(badge)
     }
     const name = node?.name ?? call.nodeId
-    const text = call.execution === 'proxy' ? `@${name} · ${t('networkCallProxy')}` : `@${name}`
+    const executionLabel =
+      call.execution === 'proxy'
+        ? t('networkCallProxy')
+        : call.execution === 'gateway'
+          ? t('networkCallGateway')
+          : undefined
+    const text = executionLabel === undefined ? `@${name}` : `@${name} · ${executionLabel}`
     if (badge.textContent !== text) badge.textContent = text
     if (badge.className !== className) badge.className = className
     const baseTitle = t('networkCallNodeTitle').replace('{tool}', call.toolName).replace('{node}', name)
-    const title = call.execution === 'proxy' ? `${baseTitle} · ${t('networkCallProxy')}` : baseTitle
+    const gatewayDetail =
+      call.execution === 'gateway' && call.gateway !== undefined && call.gatewayAction !== undefined
+        ? ` · ${call.gateway}/${call.gatewayAction}`
+        : ''
+    const title = executionLabel === undefined ? baseTitle : `${baseTitle} · ${executionLabel}${gatewayDetail}`
     if (badge.title !== title) badge.title = title
   }
 }

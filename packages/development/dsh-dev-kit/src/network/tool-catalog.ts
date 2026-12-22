@@ -11,6 +11,7 @@ import {
   type NodeToolSource,
   type NodeToolSummary,
 } from './types.js'
+import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
 
 /** Dev Kit's own control tools never appear in the remote tool catalog. */
 export const NETWORK_CONTROL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -19,10 +20,14 @@ export const NETWORK_CONTROL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'dev_kit_network_state',
   'dev_kit_node_tools',
   'dev_kit_node_call',
+  'dev_kit_node_gateway',
 ])
 
 /** Fixed control-plane tool used to invoke an explicitly remote-callable proxy tool. */
 export const NODE_CALL_TOOL_NAME = 'dev_kit_node_call'
+
+/** Fixed control-plane tool used to dispatch one action in a node gateway family. */
+export const NODE_GATEWAY_TOOL_NAME = 'dev_kit_node_gateway'
 
 const TOOL_SOURCES: readonly NodeToolSource[] = ['host', 'agent', 'preset', 'mcp', 'connector']
 const TOOL_APPROVALS = ['none', 'node-local', 'remote-prompt'] as const
@@ -37,8 +42,10 @@ export interface RemoteToolPolicy {
   remoteCallable?: boolean
   approval?: NodeToolApproval
   tags?: string[]
-  /** Present only on gateway-family tools (Phase 3); marks them gateway rather than proxy. */
+  /** Gateway family id; marks the tool as a gateway action instead of a proxy/bound tool. */
   gateway?: string
+  /** Stable action id within the gateway family; omitted legacy declarations display the tool name. */
+  gatewayAction?: string
   availability?: NodeToolAvailability
   availabilityReason?: string
 }
@@ -58,10 +65,50 @@ export interface CatalogToolShape extends RemoteToolPolicy {
  */
 export function defineRemoteTool<T extends object>(
   definition: T,
-  policy: Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway'> = {},
+  policy: Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway' | 'gatewayAction'> = {},
 ): T & RemoteToolPolicy & { remoteCallable: true } {
   return Object.assign(definition, { approval: 'none', ...policy, remoteCallable: true }) as T &
     RemoteToolPolicy & { remoteCallable: true }
+}
+
+export type GatewayToolPolicy = Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway' | 'gatewayAction' | 'approval'> & {
+  /** Stable gateway family id (lowercase identifier). */
+  gateway: string
+  /** Action id within the family; defaults to the tool definition's own `name`. */
+  action?: string
+}
+
+/**
+ * Explicitly opt a dev-kit-owned tool definition in to a node gateway family. Each
+ * family member is one action; `dev_kit_node_gateway` dispatches `{ gateway, action }`
+ * to the matching tool through the node's public tools pipeline. Gateway tools never
+ * request remote approval UI; node-local permission checks stay inside the tool.
+ */
+export function defineGatewayTool<T extends object>(
+  definition: T,
+  policy: GatewayToolPolicy,
+): T & RemoteToolPolicy & { gateway: string; gatewayAction: string; remoteCallable: true; approval: 'none' } {
+  const action = policy.action ?? (definition as { name?: unknown }).name
+  if (!validGatewayName(policy.gateway)) {
+    throw new Error('gateway family must be a lowercase identifier (1-64 chars)')
+  }
+  if (!validGatewayActionName(action)) {
+    throw new Error('gateway action must be a lowercase identifier (1-64 chars)')
+  }
+  const { action: _action, ...rest } = policy
+  return Object.assign(definition, {
+    ...rest,
+    gateway: policy.gateway,
+    gatewayAction: action,
+    approval: 'none' as const,
+    remoteCallable: true as const,
+  }) as T &
+    RemoteToolPolicy & {
+      gateway: string
+      gatewayAction: string
+      remoteCallable: true
+      approval: 'none'
+    }
 }
 
 function readRemotePolicy(tool: CatalogToolShape): RemoteToolPolicy {
@@ -71,6 +118,7 @@ function readRemotePolicy(tool: CatalogToolShape): RemoteToolPolicy {
       current.remoteCallable !== undefined ||
       current.approval !== undefined ||
       current.gateway !== undefined ||
+      current.gatewayAction !== undefined ||
       current.tags !== undefined ||
       current.availability !== undefined
     ) {
@@ -98,9 +146,10 @@ export function validToolScope(value: unknown): value is string {
 }
 
 /**
- * Classification order: bound routing wins; gateway family is declared; an explicit
- * remoteCallable opt-in with approval 'none' becomes proxy only in the root/default scope.
- * Everything else (agent/preset context, approvals, local permissions) stays fork-required.
+ * Classification order: bound routing wins; a declared gateway family becomes gateway;
+ * an explicit remoteCallable opt-in with approval 'none' becomes proxy only in the
+ * root/default scope. Gateway remote dispatch also requires the same opt-in and a valid
+ * action id in the default scope. Everything else stays fork-required.
  */
 export function buildToolDescriptor(tool: CatalogToolShape, scope: string): NodeToolDescriptor {
   const policy = readRemotePolicy(tool)
@@ -109,13 +158,16 @@ export function buildToolDescriptor(tool: CatalogToolShape, scope: string): Node
     ? (policy.availability as NodeToolAvailability)
     : 'ready'
   const tags = normalizeTags(policy.tags)
-  const gateway = typeof policy.gateway === 'string' && policy.gateway.trim() !== ''
+  const gateway = validGatewayName(policy.gateway) ? policy.gateway : undefined
+  const gatewayAction = validGatewayActionName(policy.gatewayAction) ? policy.gatewayAction : undefined
   let execution: NodeToolExecution
   let remoteCallable = false
   if (tool.host === 'bound') {
     execution = 'bound'
-  } else if (gateway) {
+  } else if (gateway !== undefined) {
     execution = 'gateway'
+    remoteCallable =
+      scope === 'default' && gatewayAction !== undefined && policy.remoteCallable === true && approval === 'none'
   } else if (policy.remoteCallable === true && approval === 'none' && scope === 'default') {
     execution = 'proxy'
     remoteCallable = true
@@ -136,6 +188,8 @@ export function buildToolDescriptor(tool: CatalogToolShape, scope: string): Node
       : {}),
     ...(tags === undefined ? {} : { tags }),
     ...(approval === undefined ? {} : { approval }),
+    ...(execution === 'gateway' && gateway !== undefined ? { gateway } : {}),
+    ...(execution === 'gateway' && gatewayAction !== undefined ? { gatewayAction } : {}),
   }
 }
 
@@ -174,6 +228,8 @@ export function catalogDigestInput(entries: readonly NodeToolDescriptor[]): stri
         availabilityReason: entry.availabilityReason ?? null,
         tags: entry.tags ?? [],
         approval: entry.approval ?? null,
+        gateway: entry.gateway ?? null,
+        gatewayAction: entry.gatewayAction ?? null,
       })),
   )
 }
@@ -204,7 +260,8 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
     if (filter.execution !== undefined && entry.execution !== filter.execution) return false
     if (filter.availability !== undefined && entry.availability !== filter.availability) return false
     if (query !== undefined && query !== '') {
-      if (!entry.name.toLowerCase().includes(query) && !entry.description.toLowerCase().includes(query)) return false
+      const haystack = [entry.name, entry.description, entry.gateway ?? '', entry.gatewayAction ?? '']
+      if (!haystack.some((part) => part.toLowerCase().includes(query))) return false
     }
     return true
   })
@@ -213,6 +270,9 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
   const proxyReady = entries.filter(
     (entry) => entry.execution === 'proxy' && entry.remoteCallable && entry.availability === 'ready',
   )
+  const gatewayReady = entries.filter(
+    (entry) => entry.execution === 'gateway' && entry.remoteCallable && entry.availability === 'ready',
+  )
   const needsAuth = entries.filter(
     (entry) => entry.availability === 'needs-auth' || entry.availability === 'needs-permission',
   )
@@ -220,6 +280,11 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
   if (proxyReady.length > 0) {
     hints.push(
       `${proxyReady.length} proxy tool(s) are remotely callable through ${NODE_CALL_TOOL_NAME} (toolName + arguments).`,
+    )
+  }
+  if (gatewayReady.length > 0) {
+    hints.push(
+      `${gatewayReady.length} gateway action(s) are remotely callable through ${NODE_GATEWAY_TOOL_NAME} (gateway + action + arguments).`,
     )
   }
   if (forkRequired.length > 0) {
@@ -247,6 +312,8 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
       execution: entry.execution,
       availability: entry.availability,
       remoteCallable: entry.remoteCallable,
+      ...(entry.gateway === undefined ? {} : { gateway: entry.gateway }),
+      ...(entry.gatewayAction === undefined ? {} : { gatewayAction: entry.gatewayAction }),
     })),
     ...(hints.length === 0 ? {} : { hint: hints.join(' ') }),
   }
@@ -263,8 +330,11 @@ export interface CapabilityContextInput {
 
 const CONTEXT_NAME_LIMIT = 40
 
-function contextNames(entries: readonly NodeToolDescriptor[]): string {
-  const names = entries.map((entry) => entry.name)
+function contextNames(
+  entries: readonly NodeToolDescriptor[],
+  format: (entry: NodeToolDescriptor) => string = (entry) => entry.name,
+): string {
+  const names = entries.map(format)
   if (names.length <= CONTEXT_NAME_LIMIT) return names.join(', ')
   return `${names.slice(0, CONTEXT_NAME_LIMIT).join(', ')}, +${names.length - CONTEXT_NAME_LIMIT} more`
 }
@@ -289,14 +359,21 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   const summary = catalog.summary
   lines.push(
     `- catalogVersion: ${catalog.catalogVersion}; scope: ${catalog.scope}; catalog: ${input.catalogStatus}`,
-    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, fork-required ${summary.byExecution['fork-required']})`,
+    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, gateway ${summary.byExecution.gateway}, fork-required ${summary.byExecution['fork-required']})`,
   )
   const by = (predicate: (entry: NodeToolDescriptor) => boolean): string =>
     contextNames(catalog.entries.filter(predicate))
-  const callable = by(
+  const callable = contextNames(
+    catalog.entries.filter(
+      (entry) =>
+        (entry.execution === 'bound' ||
+          ((entry.execution === 'proxy' || entry.execution === 'gateway') && entry.remoteCallable)) &&
+        entry.availability === 'ready',
+    ),
     (entry) =>
-      (entry.execution === 'bound' || (entry.execution === 'proxy' && entry.remoteCallable)) &&
-      entry.availability === 'ready',
+      entry.execution === 'gateway' && entry.gateway !== undefined
+        ? `gateway:${entry.gateway}/${entry.gatewayAction ?? entry.name}`
+        : entry.name,
   )
   if (callable !== '') lines.push(`- callableNow: ${callable}`)
   const needsAuth = by((entry) => entry.availability === 'needs-auth')
@@ -306,7 +383,7 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   const forkRequired = by((entry) => entry.execution === 'fork-required')
   if (forkRequired !== '') lines.push(`- forkRequired: ${forkRequired}`)
   lines.push(
-    `- hint: use dev_kit_node_tools for details; proxy tools require ${NODE_CALL_TOOL_NAME}; fork-required tools require fork_session to the target node.`,
+    `- hint: use dev_kit_node_tools for details; proxy tools require ${NODE_CALL_TOOL_NAME}; gateway actions require ${NODE_GATEWAY_TOOL_NAME}; fork-required tools require fork_session to the target node.`,
   )
   return lines.join('\n')
 }
@@ -349,7 +426,12 @@ function parseDescriptor(value: unknown, expectedScope: string): NodeToolDescrip
     !NODE_TOOL_AVAILABILITIES.includes(value.availability as NodeToolAvailability) ||
     (value.availabilityReason !== undefined && typeof value.availabilityReason !== 'string') ||
     (value.tags !== undefined && !isStringArray(value.tags)) ||
-    (value.approval !== undefined && !TOOL_APPROVALS.includes(value.approval as (typeof TOOL_APPROVALS)[number]))
+    (value.approval !== undefined && !TOOL_APPROVALS.includes(value.approval as (typeof TOOL_APPROVALS)[number])) ||
+    (value.gateway !== undefined && !validGatewayName(value.gateway)) ||
+    (value.gatewayAction !== undefined && !validGatewayActionName(value.gatewayAction)) ||
+    (value.execution === 'gateway' && !validGatewayName(value.gateway)) ||
+    (value.execution !== 'gateway' && (value.gateway !== undefined || value.gatewayAction !== undefined)) ||
+    (value.gatewayAction !== undefined && value.gateway === undefined)
   )
     return undefined
   return {
@@ -366,6 +448,8 @@ function parseDescriptor(value: unknown, expectedScope: string): NodeToolDescrip
     ...(value.approval === undefined
       ? {}
       : { approval: value.approval as NonNullable<NodeToolDescriptor['approval']> }),
+    ...(value.gateway === undefined ? {} : { gateway: value.gateway }),
+    ...(value.gatewayAction === undefined ? {} : { gatewayAction: value.gatewayAction }),
   }
 }
 
