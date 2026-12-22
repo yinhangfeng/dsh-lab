@@ -548,7 +548,11 @@ describe('NetworkService workspaces, nodes and selection', () => {
       peer({ nodeId: '6666666666666666', displayName: 'Disabled', trustState: 'disabled' }),
     ])
     const { service } = make({ store, engine: mock.engine })
-    expect(service.view('s1').notes).toEqual(expect.arrayContaining(['node-offline', 'peer-incompatible']))
+    expect(service.view('s1').notes).toContain('node-offline')
+    expect(service.view('s1').notes).not.toContain('peer-incompatible')
+    store.sessions.set('s1', { mode: 'fixed', activeNode: '5555555555555555', updatedAt: 1 })
+    expect(service.view('s1').notes).toContain('peer-incompatible')
+    expect(service.view('s1').notes).not.toContain('node-offline')
     store.sessions.set('s1', { mode: 'fixed', activeNode: 'deadbeefdeadbeef', updatedAt: 1 })
     expect(service.sessionState('s1').activeNode).toBe(identity.nodeId)
     expect(service.view('s1').notes).toContain('node-unknown')

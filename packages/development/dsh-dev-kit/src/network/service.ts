@@ -776,8 +776,11 @@ export class NetworkService {
           notes.push('node-unknown')
         }
       } else {
-        if (activePeer.status === 'offline' || activePeer.status === 'unconfigured') notes.push('node-offline')
-        if (!activePeer.compatible) notes.push('peer-incompatible')
+        if (activePeer.status === 'offline' || activePeer.status === 'unconfigured') {
+          notes.push('node-offline')
+        } else if (!activePeer.compatible) {
+          notes.push('peer-incompatible')
+        }
       }
     }
     return {
