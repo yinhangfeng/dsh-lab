@@ -833,7 +833,14 @@ export * from './gwm/index.js'
 export { GwmConfigSchema, normalizeGwmConfig, type GwmConfig, type GwmSource } from './gwm/config.js'
 export { NetworkConfigSchema, normalizeNetworkConfig, normalizeSharedId, validSharedId } from './network/config.js'
 export { WorkspaceShareStore, SharedIdConflictError } from './network/workspace-shares.js'
-export { integrateNetwork, SWITCH_MACHINE_TOOL, FORK_SESSION_TOOL } from './network/index.js'
+export {
+  integrateNetwork,
+  SWITCH_MACHINE_TOOL,
+  FORK_SESSION_TOOL,
+  NODE_TOOLS_TOOL,
+  NODE_CALL_TOOL,
+} from './network/index.js'
+export { defineRemoteTool, type RemoteToolPolicy } from './network/tool-catalog.js'
 export { NetworkService, NetworkError } from './network/service.js'
 export { NetworkStore } from './network/store.js'
 export * from './network/types.js'

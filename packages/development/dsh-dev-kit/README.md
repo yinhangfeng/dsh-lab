@@ -1803,10 +1803,10 @@ approved (or immediately authorized when approval is not required).
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
-rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 6`
-and `protocolVersion: 8`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and
-`mux.stream`. Every health, directory and node view carries the complete handshake
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 7`
+and `protocolVersion: 9`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `tools.proxy`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`,
+`e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1832,8 +1832,8 @@ accepted; closing a stream sends SIGTERM to its daemon and escalates to SIGKILL 
 resolution follows symlinks (for example nvm's `bin/dsh`) to locate the nested daemon. Exec-host's
 local v8 frames are translated to JSON frames on the peer stream (`exec-wire.ts`), so peers with
 different V8 versions interoperate. The Host
-RPC surface (`tools.catalog`, `ping`, `fork.import`) uses the same encrypted stream transport;
-`tools.execute` remains a `501` stub and `fork_session`/`switch_machine` stay local.
+RPC surface (`tools.catalog`, `tools.execute`, `ping`, `fork.import`) uses the same encrypted
+stream transport; `fork_session`/`switch_machine` stay local.
 
 **Per-node tool catalogs.** `tools.catalog` accepts an optional `scope` (root `default` or a
 preset/agent scope resolved through the public `agentPresets.acquireScope` lease) and `ifVersion`
@@ -1848,6 +1848,26 @@ filters. `switch_machine` returns the compact brief plus hints, and Host injects
 `dev-kit:node-capability` system-prompt context only while a Session's active node is remote;
 switching back disposes it and clears the cached remote catalog. Sessions that never leave the
 local node receive no catalog scan, no extra context and no change to non-dev-kit tools.
+
+**Explicit proxy tool calls.** A dev-kit-owned or dev-kit-integrated tool opts in to proxy
+execution by declaring `remoteCallable: true` with `approval: 'none'` (or using the exported
+`defineRemoteTool(definition, { tags?, availability?, availabilityReason? })` helper). Only such
+tools in the root `default` scope are classified as `proxy` / `remoteCallable`; `bound` tools keep
+`exec.stream` routing, tools with an approval mode or a preset/agent scope stay `fork-required`,
+and the `gateway` classification is reserved for a declared gateway family. `dev_kit_node_call`
+(`toolName`, `arguments`, optional `node`, `timeoutMs`) is the stable control-plane entry: the
+calling Host fetches the node catalog, verifies `execution === 'proxy' && remoteCallable &&
+availability === 'ready'`, and sends `tools.execute` over the encrypted peer stream. The executing
+node re-checks its own catalog and runs the tool through `ctx.tools.execute` (normal DSH policy,
+guard and cancellation pipeline) with no Agent context. Arguments are limited to 256 KiB of finite
+JSON, results to 1 MiB of JSON/text content (non-text content blocks are rejected), timeouts range
+from 100 ms to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`,
+`tool-not-found`, `needs-auth`, `needs-permission`, `timeout`, `cancelled`, `result-too-large`,
+`result-unsupported`, `invalid-request`, `unavailable`) without returning node-local stacks.
+Cancellation or peer-stream disconnect aborts the remote tool signal; cancellation/timeout never
+leaves the Session or RPC stream hanging. Proxy attributions record the target node and tool plus
+`catalogVersion` and `execution: 'proxy'`, and the client conversation badge marks them as proxy.
+`tools.proxy` is advertised in the handshake capabilities so diagnostics show proxy support.
 
 **Client.** One shared network store per page prefers Server-Sent Events from
 `GET dev-kit/api/network/events` (Session-cookie owner auth) and falls back to polling

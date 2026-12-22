@@ -5,6 +5,7 @@ import {
   FORK_SESSION_TOOL,
   integrateNetwork,
   NETWORK_STATE_TOOL,
+  NODE_CALL_TOOL,
   NODE_TOOLS_TOOL,
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
@@ -193,7 +194,25 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
     expect(fake.tools.has(NODE_TOOLS_TOOL)).toBe(true)
-    expect(fake.tools.size).toBe(4)
+    expect(fake.tools.has(NODE_CALL_TOOL)).toBe(true)
+    expect(fake.tools.size).toBe(5)
+    const nodeCall = fake.tools.get(NODE_CALL_TOOL) as {
+      execute: (args: unknown, exec: unknown) => Promise<unknown>
+    }
+    const execContext = {
+      agent: { session: { id: 's1' } },
+      callId: 'call-1',
+      signal: new AbortController().signal,
+    }
+    await expect(nodeCall.execute({ toolName: 'echo', arguments: {} }, execContext)).rejects.toMatchObject({
+      code: 'not-remote-callable',
+    })
+    await expect(nodeCall.execute({ toolName: 'echo', arguments: {} }, { callId: 'c' })).rejects.toThrow(
+      'requires an active Session',
+    )
+    await expect(nodeCall.execute({ toolName: '', arguments: {} }, execContext)).rejects.toThrow(
+      'requires a target toolName',
+    )
 
     current = { ...enabled, enabled: false }
     fake.emit('loader/volatile-update', [['network']])

@@ -10,6 +10,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     'directory',
     'rpc.ping',
     'tools.catalog',
+    'tools.proxy',
     'fork.import',
     'exec.stream',
     'gateway.relay',
@@ -18,7 +19,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     'mux.stream',
   ]
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -39,7 +40,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         transport: 'local',
         workspace: '/work/dsh-lab',
         sharedId: 'dsh-lab',
-        protocolVersion: 8,
+        protocolVersion: 9,
         pluginVersion: '0.4.3',
         capabilities: caps,
         compatible: true,
@@ -53,7 +54,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         transport: 'lan',
         workspace: '/work/dsh-lab',
         sharedId: 'dsh-lab',
-        protocolVersion: 8,
+        protocolVersion: 9,
         pluginVersion: '0.4.3',
         capabilities: caps,
         compatible: true,
@@ -72,7 +73,7 @@ const json = (body: unknown, status = 200) =>
 
 function diagnosticsView() {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',

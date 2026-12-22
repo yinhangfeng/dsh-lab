@@ -17,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 6
+export const NETWORK_SCHEMA_VERSION = 7
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 8
+export const NETWORK_PROTOCOL_VERSION = 9
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -32,6 +32,7 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'directory',
   'rpc.ping',
   'tools.catalog',
+  'tools.proxy',
   'fork.import',
   'fork.export',
   'sessions.list',
@@ -265,6 +266,53 @@ export interface ToolAttribution {
   toolName: string
   cwd: string | null
   at: number
+  /** Catalog version on the executing node when the call was a proxy call. */
+  catalogVersion?: string
+  /** Execution family recorded for the attributed call (proxy calls include this field). */
+  execution?: NodeToolExecution
+}
+
+/** Stable error codes for proxied tool execution; never carries node-local stack traces. */
+export type NodeToolCallErrorCode =
+  | 'disabled'
+  | 'invalid-request'
+  | 'node-unknown'
+  | 'node-offline'
+  | 'peer-incompatible'
+  | 'peer-untrusted'
+  | 'preset-unavailable'
+  | 'not-remote-callable'
+  | 'tool-not-found'
+  | 'needs-auth'
+  | 'needs-permission'
+  | 'needs-approval'
+  | 'unavailable'
+  | 'cancelled'
+  | 'timeout'
+  | 'result-too-large'
+  | 'result-unsupported'
+
+/** Request payload for `tools.execute`; only explicit remoteCallable proxy tools are eligible. */
+export interface NodeToolCallRequest {
+  callId: string
+  toolName: string
+  arguments: unknown
+  scope?: string
+  cwd?: string | null
+  timeoutMs?: number
+}
+
+/** Tool outcome returned by the executing node; transport-level failures use NetworkRpcResponse.error. */
+export type NodeToolExecutionOutcome =
+  | { isError: false; value: unknown; text: string }
+  | { isError: true; error: { code: string; message: string } }
+
+/** Client-side record of one completed or failed proxy call. */
+export type NodeToolCallResult = NodeToolExecutionOutcome & {
+  nodeId: string
+  toolName: string
+  execution: 'proxy'
+  catalogVersion: string
 }
 
 /** One authorized member row known through the gateway. */
@@ -309,7 +357,7 @@ export interface NetworkHealth extends NetworkHandshake {
 export type NetworkRpcRequest =
   | { method: 'ping' }
   | { method: 'tools.catalog'; scope?: string; ifVersion?: string }
-  | { method: 'tools.execute'; toolName: string; arguments: unknown; cwd: string | null }
+  | ({ method: 'tools.execute' } & NodeToolCallRequest)
   | { method: 'fork.import'; payload: ForkImportPayload; options?: ForkImportOptions }
   | { method: 'fork.export'; sharedId: string; sessionId: string; atSeq?: number }
   | { method: 'sessions.list'; sharedId: string }

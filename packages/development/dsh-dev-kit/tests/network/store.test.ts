@@ -107,6 +107,34 @@ describe('NetworkStore', () => {
     expect(reloaded.recovered).toBe(false)
   })
 
+  it('round-trips proxy attribution metadata and rejects invalid persisted execution fields', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    const proxy = {
+      ...attribution('proxy-1', 's1', 20),
+      catalogVersion: 'c'.repeat(64),
+      execution: 'proxy' as const,
+    }
+    await store.recordCall(proxy)
+    const reloaded = new NetworkStore(
+      unit({ sessions: u.records.get('sessions:sessions'), calls: u.records.get('calls:calls') }) as never,
+    )
+    await reloaded.load()
+    expect(reloaded.listCalls('s1')).toEqual([proxy])
+
+    const malformed = unit({
+      calls: {
+        schemaVersion: 2,
+        calls: { bad: { ...attribution('bad', 's1', 1), execution: 'magic' } },
+      },
+    })
+    const recovered = new NetworkStore(malformed as never)
+    await recovered.load()
+    expect(recovered.recovered).toBe(true)
+    expect(recovered.listCalls('s1')).toEqual([])
+  })
+
   it('serializes concurrent writes so later operations see earlier ones', async () => {
     const u = unit()
     const store = new NetworkStore(u as never)

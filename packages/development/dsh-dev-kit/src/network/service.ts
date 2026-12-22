@@ -5,6 +5,7 @@ import { hostname as osHostname } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildForkSeed, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { createOrganizationInput, isNonOrdinaryOrigin, reduceOrganizationInput } from '../session-organization/input.js'
 import { projectPresetRoster, type PresetRegistryFace } from '../session-organization/presets-route.js'
 import {
@@ -28,6 +29,7 @@ import { NETWORK_PLUGIN_VERSION } from './version.js'
 import type { WorkspaceShareProvider } from './workspace-shares.js'
 import {
   NETWORK_CONTROL_TOOL_NAMES,
+  NODE_CALL_TOOL_NAME,
   buildToolDescriptor,
   catalogDigestInput,
   parseNodeToolCatalog,
@@ -36,6 +38,20 @@ import {
   validToolScope,
   type CatalogToolShape,
 } from './tool-catalog.js'
+import {
+  PROXY_ARGUMENTS_MAX_BYTES,
+  PROXY_RESULT_MAX_BYTES,
+  PROXY_TIMEOUT_DEFAULT_MS,
+  isJsonValue,
+  isNodeToolCallErrorCode,
+  jsonByteLength,
+  parseNodeToolExecutionOutcome,
+  sanitizeToolErrorCode,
+  sanitizeToolErrorMessage,
+  validProxyCallId,
+  validProxyTimeout,
+  validProxyToolName,
+} from './proxy-policy.js'
 import {
   NETWORK_CAPABILITIES,
   NETWORK_PROTOCOL_VERSION,
@@ -77,8 +93,12 @@ import {
   type NetworkSessionState,
   type NetworkSessionView,
   type NodeCatalogSummary,
+  type NodeToolCallErrorCode,
+  type NodeToolCallRequest,
+  type NodeToolCallResult,
   type NodeToolCatalog,
   type NodeToolDescriptor,
+  type NodeToolExecutionOutcome,
   type NetworkSharedWorkspace,
   type NetworkTransportDiagnostics,
   type PeerTrustState,
@@ -89,11 +109,31 @@ import {
 
 export class NetworkError extends Error {
   constructor(
-    readonly code: NetworkNote | 'invalid-request' | 'unavailable' | 'fork-no-completed-turn',
+    readonly code: NetworkNote | NodeToolCallErrorCode | 'fork-no-completed-turn' | 'not-implemented',
     message = code,
   ) {
     super(message)
   }
+}
+
+interface ProxyToolResultShape {
+  readonly isError?: unknown
+  readonly value?: unknown
+  readonly content?: unknown
+  readonly error?: { readonly message?: unknown; readonly info?: { readonly code?: unknown } }
+}
+
+interface ProxyToolBatchShape {
+  readonly results?: readonly { readonly result?: ProxyToolResultShape }[]
+}
+
+/** Structural slice of ctx.tools used for proxy execution through the public pipeline. */
+interface ProxyToolsFace {
+  getAll?: (scope?: object) => readonly CatalogToolShape[]
+  execute?: (input: {
+    calls: readonly { type: 'tool-call'; id: ToolCallId; name: string; arguments: string }[]
+    signal: AbortSignal
+  }) => Promise<ProxyToolBatchShape>
 }
 
 /** Minimal workspace registry face used by the network service. */
@@ -759,6 +799,8 @@ export class NetworkService {
   async attribute(exec: Readonly<ToolExecution>): Promise<ToolAttribution | undefined> {
     const sessionId = exec.agent?.session?.id
     if (sessionId === undefined) return undefined
+    // Proxy calls record attribution themselves with the target node/tool and catalog version.
+    if (exec.name === NODE_CALL_TOOL_NAME) return undefined
     const state = this.sessionState(String(sessionId))
     const attribution: ToolAttribution = {
       callId: String(exec.callId),
@@ -796,19 +838,28 @@ export class NetworkService {
     nodeId: string,
     body: NetworkRpcRequest,
     timeoutMs = 30_000,
+    signal?: AbortSignal,
   ): Promise<NetworkRpcResponse> {
+    if (signal?.aborted) throw new NetworkError('cancelled')
     if (this.engine === undefined) throw new NetworkError('unavailable')
     let raw: unknown
     try {
-      raw = await this.engine.requestRpc(nodeId, body, timeoutMs)
+      raw =
+        signal === undefined
+          ? await this.engine.requestRpc(nodeId, body, timeoutMs)
+          : await this.engine.requestRpc(nodeId, body, timeoutMs, signal)
     } catch (error) {
+      if (signal?.aborted) throw new NetworkError('cancelled')
       const message = errorMessageOf(error)
+      if (message === 'cancelled') throw new NetworkError('cancelled')
       if (message === 'node-offline') throw new NetworkError('node-offline')
       if (message === 'identity-mismatch' || message === 'peer-identity-mismatch') {
         throw new NetworkError('peer-untrusted')
       }
+      if (message === 'stream-timeout' && body.method === 'tools.execute') throw new NetworkError('timeout')
       throw new NetworkError('unavailable')
     }
+    if (signal?.aborted) throw new NetworkError('cancelled')
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('unavailable')
     const value = raw as Partial<NetworkRpcResponse>
     if (typeof value.ok !== 'boolean') throw new NetworkError('unavailable')
@@ -825,6 +876,12 @@ export class NetworkService {
   /** Handle one peer RPC stream: read JSON request, run locally, write one JSON response. */
   handleRpcStream(peerNodeId: string, stream: PeerStream): boolean {
     void (async () => {
+      const controller = new AbortController()
+      if (typeof stream.onClose === 'function') {
+        stream.onClose(() => {
+          if (!controller.signal.aborted) controller.abort()
+        })
+      }
       try {
         const data = await stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs: 30_000 })
         let request: unknown
@@ -833,7 +890,7 @@ export class NetworkService {
         } catch {
           throw new NetworkError('invalid-request')
         }
-        const response = await this.handleRpcRequest(request, peerNodeId)
+        const response = await this.handleRpcRequest(request, peerNodeId, controller.signal)
         if (!stream.isClosed) {
           stream.write(JSON.stringify(response))
           stream.end()
@@ -856,7 +913,11 @@ export class NetworkService {
     return true
   }
 
-  async handleRpcRequest(raw: unknown, authenticatedPeerNodeId?: string): Promise<NetworkRpcResponse> {
+  async handleRpcRequest(
+    raw: unknown,
+    authenticatedPeerNodeId?: string,
+    signal?: AbortSignal,
+  ): Promise<NetworkRpcResponse> {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       return { ok: false, error: 'invalid-request' }
     }
@@ -883,11 +944,38 @@ export class NetworkService {
           }
           return { ok: true, result: catalog }
         }
-        case 'tools.execute':
-          if (typeof request.toolName !== 'string' || request.toolName === '') {
+        case 'tools.execute': {
+          const scope = request.scope === undefined ? 'default' : request.scope
+          if (!validToolScope(scope)) throw new NetworkError('invalid-request')
+          if (!validProxyCallId(request.callId) || !validProxyToolName(request.toolName)) {
             throw new NetworkError('invalid-request')
           }
-          return { ok: false, error: 'not-implemented' }
+          const timeoutMs = request.timeoutMs === undefined ? PROXY_TIMEOUT_DEFAULT_MS : request.timeoutMs
+          if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+          const argsSize = jsonByteLength(request.arguments)
+          if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) {
+            throw new NetworkError('invalid-request')
+          }
+          if (
+            request.cwd !== undefined &&
+            request.cwd !== null &&
+            (typeof request.cwd !== 'string' || request.cwd.length > 4096 || !isAbsoluteWorkspacePath(request.cwd))
+          ) {
+            throw new NetworkError('invalid-request')
+          }
+          const outcome = await this.executeLocalProxyTool(
+            {
+              callId: request.callId,
+              toolName: request.toolName,
+              arguments: request.arguments,
+              scope,
+              cwd: request.cwd ?? null,
+              timeoutMs,
+            },
+            signal,
+          )
+          return { ok: true, result: outcome }
+        }
         case 'fork.import': {
           const result = await this.importFork(request.payload, authenticatedPeerNodeId)
           return { ok: true, result }
@@ -1954,6 +2042,189 @@ export class NetworkService {
       // Hosts without sessionQuery fall back to the unscoped catalog.
     }
     return 'default'
+  }
+
+  /**
+   * Execute one explicit remoteCallable proxy tool on its own node through DSH's public
+   * tools.execute pipeline. Runs only in the root/default scope without an Agent context.
+   */
+  private async executeLocalProxyTool(
+    request: NodeToolCallRequest,
+    signal?: AbortSignal,
+  ): Promise<NodeToolExecutionOutcome> {
+    const scope = request.scope ?? 'default'
+    const catalog = await this.toolCatalog(scope)
+    const entry = catalog.entries.find((candidate) => candidate.name === request.toolName)
+    if (entry === undefined) throw new NetworkError('tool-not-found')
+    if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
+    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
+    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
+    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
+    const timeoutMs = request.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
+    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    if (signal?.aborted) throw new NetworkError('cancelled')
+    const tools = this.ctx.tools as ProxyToolsFace | undefined
+    if (typeof tools?.execute !== 'function') throw new NetworkError('unavailable')
+
+    const controller = new AbortController()
+    let timedOut = false
+    let cancelled = false
+    const onAbort = (): void => {
+      cancelled = true
+      controller.abort()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    timer.unref?.()
+    try {
+      const batch = await tools.execute({
+        calls: [
+          {
+            type: 'tool-call',
+            id: request.callId as ToolCallId,
+            name: request.toolName,
+            arguments: JSON.stringify(request.arguments),
+          },
+        ],
+        signal: controller.signal,
+      })
+      if (timedOut) throw new NetworkError('timeout')
+      if (cancelled || signal?.aborted) throw new NetworkError('cancelled')
+      const result = batch?.results?.[0]?.result
+      if (result === undefined || typeof result !== 'object') throw new NetworkError('unavailable')
+      if (result.isError === true) {
+        return {
+          isError: true,
+          error: {
+            code: sanitizeToolErrorCode(result.error?.info?.code),
+            message: sanitizeToolErrorMessage(result.error?.message),
+          },
+        }
+      }
+      if (result.isError !== false) throw new NetworkError('unavailable')
+      const blocks = Array.isArray(result.content) ? result.content : []
+      if (
+        !blocks.every(
+          (block) =>
+            typeof block === 'object' &&
+            block !== null &&
+            (block as { type?: unknown }).type === 'text' &&
+            typeof (block as { text?: unknown }).text === 'string',
+        )
+      ) {
+        throw new NetworkError('result-unsupported')
+      }
+      const text = blocks.map((block) => (block as { text: string }).text).join('\n')
+      const value = result.value === undefined ? null : result.value
+      if (!isJsonValue(value)) throw new NetworkError('result-unsupported')
+      const outcome: NodeToolExecutionOutcome = { isError: false, value, text }
+      const size = jsonByteLength(outcome)
+      if (size === undefined || size > PROXY_RESULT_MAX_BYTES) throw new NetworkError('result-too-large')
+      return outcome
+    } catch (error) {
+      if (error instanceof NetworkError) throw error
+      if (timedOut) throw new NetworkError('timeout')
+      if (cancelled || signal?.aborted) throw new NetworkError('cancelled')
+      throw new NetworkError('unavailable')
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /**
+   * Explicitly invoke one remoteCallable proxy tool on a peer node. Never falls back to
+   * local execution; non-callable, approval-gated and unavailable tools fail with a stable code.
+   */
+  async callNodeTool(
+    sessionId: string,
+    input: {
+      toolName: string
+      arguments: unknown
+      nodeId?: string
+      scope?: string
+      timeoutMs?: number
+      callId?: string
+      signal?: AbortSignal
+    },
+  ): Promise<NodeToolCallResult> {
+    if (!this.config.enabled) throw new NetworkError('disabled')
+    if (!validProxyToolName(input.toolName)) throw new NetworkError('invalid-request')
+    if (input.scope !== undefined && !validToolScope(input.scope)) throw new NetworkError('invalid-request')
+    const timeoutMs = input.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
+    if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    const argsSize = jsonByteLength(input.arguments)
+    if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) throw new NetworkError('invalid-request')
+    const callId = input.callId ?? randomUUID()
+    if (!validProxyCallId(callId)) throw new NetworkError('invalid-request')
+    if (input.signal?.aborted) throw new NetworkError('cancelled')
+    const target = input.nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
+    if (target === this.identity.nodeId) throw new NetworkError('not-remote-callable')
+    const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
+    if (snapshot !== undefined && (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')) {
+      throw new NetworkError('peer-untrusted')
+    }
+    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
+    const peer = this.peer(target)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    // Proxy execution is root-scope only; sessions with an agent preset stay fork-required.
+    const scope = input.scope ?? 'default'
+    const catalog = await this.nodeTools(sessionId, target, scope)
+    const entry = catalog.entries.find((candidate) => candidate.name === input.toolName)
+    if (entry === undefined) throw new NetworkError('tool-not-found')
+    if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
+    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
+    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
+    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
+    if (input.signal?.aborted) throw new NetworkError('cancelled')
+    const cwd = this.workspaceFor(sessionId, target)
+    await this.options.store.recordCall({
+      callId,
+      sessionId,
+      nodeId: target,
+      toolName: input.toolName,
+      cwd,
+      at: this.now(),
+      catalogVersion: catalog.catalogVersion,
+      execution: 'proxy',
+    })
+    this.notifyStateChanged(sessionId)
+    const response = await this.requestPeerRpc(
+      target,
+      {
+        method: 'tools.execute',
+        callId,
+        toolName: input.toolName,
+        arguments: input.arguments,
+        scope,
+        cwd,
+        timeoutMs,
+      },
+      timeoutMs + 2_000,
+      input.signal,
+    )
+    if (!response.ok) {
+      if (response.error !== undefined && isNodeToolCallErrorCode(response.error)) {
+        throw new NetworkError(response.error)
+      }
+      throw new NetworkError('unavailable')
+    }
+    const outcome = parseNodeToolExecutionOutcome(response.result)
+    if (outcome === undefined) throw new NetworkError('unavailable')
+    return {
+      nodeId: target,
+      toolName: input.toolName,
+      execution: 'proxy',
+      catalogVersion: catalog.catalogVersion,
+      ...outcome,
+    }
   }
 
   /** Query one online, compatible node's tool catalog; defaults to the Session's active node and preset. */

@@ -133,7 +133,14 @@ function validAttribution(candidate: unknown): candidate is ToolAttribution {
     (value.cwd === null || typeof value.cwd === 'string') &&
     typeof value.at === 'number' &&
     Number.isSafeInteger(value.at) &&
-    value.at >= 0
+    value.at >= 0 &&
+    (value.catalogVersion === undefined ||
+      (typeof value.catalogVersion === 'string' &&
+        value.catalogVersion.length > 0 &&
+        value.catalogVersion.length <= 128)) &&
+    (value.execution === undefined ||
+      (typeof value.execution === 'string' &&
+        (['bound', 'proxy', 'gateway', 'fork-required'] as readonly string[]).includes(value.execution)))
   )
 }
 

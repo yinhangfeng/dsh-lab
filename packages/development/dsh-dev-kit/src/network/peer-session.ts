@@ -761,17 +761,33 @@ export class PeerSession {
     })
   }
 
-  async requestRpc(body: unknown, timeoutMs = 30_000): Promise<unknown> {
+  async requestRpc(body: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) throw networkError('cancelled')
     const stream = await this.openStream('rpc', Math.min(timeoutMs, 10_000))
-    const responsePromise = stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs })
-    stream.write(JSON.stringify(body))
-    stream.end()
-    const data = await responsePromise
-    if (data.length === 0) throw networkError('invalid-response')
+    if (signal?.aborted) {
+      stream.destroy(networkError('cancelled'))
+      throw networkError('cancelled')
+    }
+    const onAbort = (): void => {
+      stream.destroy(networkError('cancelled'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      return JSON.parse(data.toString('utf8')) as unknown
-    } catch {
-      throw networkError('invalid-response')
+      const responsePromise = stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs })
+      stream.write(JSON.stringify(body))
+      stream.end()
+      const data = await responsePromise
+      if (data.length === 0) throw networkError('invalid-response')
+      try {
+        return JSON.parse(data.toString('utf8')) as unknown
+      } catch {
+        throw networkError('invalid-response')
+      }
+    } catch (error) {
+      if (signal?.aborted) throw networkError('cancelled')
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
     }
   }
 

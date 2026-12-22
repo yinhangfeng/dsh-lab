@@ -9,12 +9,17 @@ import { generateIdentity } from '../../src/network/crypto.js'
 import { PeerStream } from '../../src/network/peer-stream.js'
 import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
+import { defineRemoteTool, summarizeToolCatalog, type CatalogToolShape } from '../../src/network/tool-catalog.js'
+import { PROXY_ARGUMENTS_MAX_BYTES, PROXY_RESULT_MAX_BYTES } from '../../src/network/proxy-policy.js'
 import {
   NETWORK_CAPABILITIES,
   NETWORK_PROTOCOL_VERSION,
+  NETWORK_SCHEMA_VERSION,
   type NetworkConfig,
   type NetworkSessionState,
   type NetworkSharedWorkspace,
+  type NodeToolCatalog,
+  type NodeToolDescriptor,
   type ToolAttribution,
 } from '../../src/network/types.js'
 
@@ -136,9 +141,16 @@ function peer(overrides: Partial<EnginePeerSnapshot> = {}): EnginePeerSnapshot {
   return merged
 }
 
+type MockRpc = (
+  nodeId: string,
+  body: unknown,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+) => Promise<{ ok: boolean; result?: unknown; error?: string }>
+
 function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
   let peers = initialPeers
-  const requestRpc = vi.fn(async (): Promise<{ ok: boolean; result?: unknown; error?: string }> => ({ ok: true }))
+  const requestRpc = vi.fn<MockRpc>(async () => ({ ok: true }))
   const openExecStream = vi.fn(
     async () =>
       new PeerStream(1, 'exec', {
@@ -227,11 +239,17 @@ function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
   }
 }
 
+type TestTool = CatalogToolShape
+
 function context(
   options: {
     cwd?: string
-    tools?: Array<{ name: string; description: string; parameters: unknown; host?: string }>
-    scopedTools?: Array<{ name: string; description: string; parameters: unknown; host?: string }>
+    tools?: TestTool[]
+    scopedTools?: TestTool[]
+    toolsExecute?: (input: {
+      calls: readonly { type: 'tool-call'; id: string; name: string; arguments: string }[]
+      signal: AbortSignal
+    }) => Promise<unknown>
     presets?: unknown
     agents?: Map<string, unknown>
     workspaces?: WorkspaceRegistryEntry[]
@@ -247,6 +265,7 @@ function context(
     },
     tools: {
       getAll: (scopeKey?: object) => (scopeKey === undefined ? (options.tools ?? []) : (options.scopedTools ?? [])),
+      ...(options.toolsExecute === undefined ? {} : { execute: options.toolsExecute }),
     },
     on: (name: string, listener: (...args: unknown[]) => void) => {
       let set = listeners.get(name)
@@ -629,20 +648,20 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     ])
     const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
     expect(service.health()).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       ok: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 8,
+      protocolVersion: 9,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 8,
+      protocolVersion: 9,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -670,7 +689,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     const { service } = make({ ctx, now: () => 42 })
     const catalog = await service.toolCatalog()
     expect(catalog).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       nodeId: identity.nodeId,
       scope: 'default',
       generatedAt: 42,
@@ -693,7 +712,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
     await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
       ok: true,
-      result: { nodeId: identity.nodeId, schemaVersion: 6 },
+      result: { nodeId: identity.nodeId, schemaVersion: 7 },
     })
     await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
       ok: true,
@@ -714,8 +733,14 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       error: 'invalid-request',
     })
     await expect(
-      service.handleRpcRequest({ method: 'tools.execute', toolName: 'bash', arguments: {}, cwd: null }),
-    ).resolves.toEqual({ ok: false, error: 'not-implemented' })
+      service.handleRpcRequest({
+        method: 'tools.execute',
+        callId: 'call-1',
+        toolName: 'bash',
+        arguments: {},
+        cwd: null,
+      }),
+    ).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
     await expect(service.handleRpcRequest({ method: 'unknown' })).resolves.toEqual({
       ok: false,
       error: 'invalid-request',
@@ -749,7 +774,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(local.entries.map((entry) => entry.name)).toEqual(['bash'])
 
     const remoteCatalog = {
-      schemaVersion: 6,
+      schemaVersion: 7,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'c'.repeat(64),
@@ -823,7 +848,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(mock.requestRpc).not.toHaveBeenCalled()
 
     const remoteCatalog = {
-      schemaVersion: 6,
+      schemaVersion: 7,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'd'.repeat(64),
@@ -951,7 +976,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     }))
     const diagnostics = service.diagnostics()
     expect(diagnostics).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
@@ -971,7 +996,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 8, compatible: true, rttMs: 7 }],
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 9, compatible: true, rttMs: 7 }],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')
@@ -1045,6 +1070,527 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       },
     })
     expect(service.sourceForks('s1')).toEqual([])
+  })
+})
+
+function descriptor(name: string, overrides: Partial<NodeToolDescriptor> = {}): NodeToolDescriptor {
+  return {
+    name,
+    description: `${name} tool`,
+    parameters: { type: 'object' },
+    source: 'host',
+    scope: 'default',
+    execution: 'fork-required',
+    remoteCallable: false,
+    availability: 'ready',
+    ...overrides,
+  }
+}
+
+function remoteCatalog(
+  entries: NodeToolDescriptor[],
+  catalogVersion = 'c'.repeat(64),
+  scope = 'default',
+): NodeToolCatalog {
+  return {
+    schemaVersion: NETWORK_SCHEMA_VERSION,
+    nodeId: MAC_ID,
+    scope,
+    catalogVersion,
+    generatedAt: 50,
+    entries,
+    summary: summarizeToolCatalog(entries),
+  }
+}
+
+interface FakeExecuteInput {
+  calls: readonly { type: 'tool-call'; id: string; name: string; arguments: string }[]
+  signal: AbortSignal
+}
+
+describe('NetworkService proxy tool execution', () => {
+  it('classifies explicit remoteCallable tools as proxy only in the default scope', async () => {
+    const ctx = context({
+      tools: [
+        { name: 'dev_kit_node_call', description: 'control', parameters: {} },
+        { name: 'bash', description: 'shell', parameters: {}, host: 'bound' },
+        { name: 'cua', description: 'computer use', parameters: {} },
+        defineRemoteTool({ name: 'echo', description: 'echo', parameters: { type: 'object' } }, { tags: ['text'] }),
+        {
+          name: 'approval',
+          description: 'needs approval',
+          parameters: {},
+          remoteCallable: true,
+          approval: 'node-local',
+        },
+        { name: 'gateway_probe', description: 'gateway', parameters: {}, gateway: 'search' },
+      ],
+    })
+    const { service } = make({ ctx })
+    const catalog = await service.toolCatalog()
+    expect(catalog.entries.map((entry) => entry.name)).toEqual(['approval', 'bash', 'cua', 'echo', 'gateway_probe'])
+    expect(catalog.entries.find((entry) => entry.name === 'echo')).toMatchObject({
+      execution: 'proxy',
+      remoteCallable: true,
+      approval: 'none',
+      availability: 'ready',
+      tags: ['text'],
+    })
+    expect(catalog.entries.find((entry) => entry.name === 'approval')).toMatchObject({
+      execution: 'fork-required',
+      remoteCallable: false,
+    })
+    expect(catalog.entries.find((entry) => entry.name === 'gateway_probe')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: false,
+    })
+    expect(catalog.summary.byExecution).toEqual({ bound: 1, proxy: 1, gateway: 1, 'fork-required': 2 })
+    expect(service.health().capabilities).toContain('tools.proxy')
+
+    const presetCtx = context({
+      tools: [defineRemoteTool({ name: 'echo', description: 'echo', parameters: {} })],
+      scopedTools: [defineRemoteTool({ name: 'echo', description: 'echo', parameters: {} })],
+      presets: { acquireScope: async () => ({ key: { key: 'preset-key' } }) },
+    })
+    const presetService = make({ ctx: presetCtx }).service
+    const presetCatalog = await presetService.toolCatalog('desktop')
+    expect(presetCatalog.entries[0]).toMatchObject({
+      name: 'echo',
+      scope: 'desktop',
+      execution: 'fork-required',
+      remoteCallable: false,
+    })
+  })
+
+  it('executes proxy tools through ctx.tools.execute and rejects invalid requests', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => ({
+      results: [
+        {
+          callId: input.calls[0]!.id,
+          result: { isError: false, value: { echo: 'ok' }, content: [{ type: 'text', text: 'hello' }] },
+        },
+      ],
+    }))
+    const ctx = context({
+      tools: [
+        defineRemoteTool({ name: 'echo', description: 'echo', parameters: { type: 'object' } }),
+        { name: 'bash', description: 'shell', parameters: {}, host: 'bound' },
+        { name: 'cua', description: 'computer use', parameters: {} },
+      ],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.execute',
+        callId: 'call-1',
+        toolName: 'echo',
+        arguments: { text: 'hi' },
+        cwd: null,
+      }),
+    ).resolves.toEqual({ ok: true, result: { isError: false, value: { echo: 'ok' }, text: 'hello' } })
+    expect(toolsExecute).toHaveBeenCalledTimes(1)
+    expect(toolsExecute.mock.calls[0]![0]).toMatchObject({
+      calls: [{ type: 'tool-call', id: 'call-1', name: 'echo', arguments: '{"text":"hi"}' }],
+      signal: expect.any(AbortSignal),
+    })
+
+    const invalid: unknown[] = [
+      { method: 'tools.execute' },
+      { method: 'tools.execute', callId: '', toolName: 'echo', arguments: {} },
+      { method: 'tools.execute', callId: 'c', toolName: '', arguments: {} },
+      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: { bad: undefined } },
+      {
+        method: 'tools.execute',
+        callId: 'c',
+        toolName: 'echo',
+        arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
+      },
+      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, cwd: 'relative/path' },
+      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, timeoutMs: 50 },
+      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, timeoutMs: 120_001 },
+    ]
+    for (const request of invalid) {
+      await expect(service.handleRpcRequest(request)).resolves.toEqual({ ok: false, error: 'invalid-request' })
+    }
+    await expect(
+      service.handleRpcRequest({ method: 'tools.execute', callId: 'c', toolName: 'missing', arguments: {}, cwd: null }),
+    ).resolves.toEqual({ ok: false, error: 'tool-not-found' })
+    await expect(
+      service.handleRpcRequest({ method: 'tools.execute', callId: 'c', toolName: 'cua', arguments: {}, cwd: null }),
+    ).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    await expect(
+      service.handleRpcRequest({ method: 'tools.execute', callId: 'c', toolName: 'bash', arguments: {}, cwd: null }),
+    ).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    expect(toolsExecute).toHaveBeenCalledTimes(1)
+  })
+
+  it('maps tool failures, bounds results and hides internal errors', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => {
+      const name = input.calls[0]!.name
+      if (name === 'fail') {
+        return {
+          results: [
+            {
+              result: {
+                isError: true,
+                error: {
+                  message: 'boom\n    at secret (/private/path.js:1:1)\n    at more',
+                  info: { name: 'ToolError', code: 'E_BAD' },
+                },
+                content: [],
+              },
+            },
+          ],
+        }
+      }
+      if (name === 'bad_code') {
+        return {
+          results: [{ result: { isError: true, error: { message: 'nope', info: { code: 'bad code!' } } } }],
+        }
+      }
+      if (name === 'throw') throw new Error('secret internal stack at /private/path')
+      if (name === 'image') {
+        return {
+          results: [
+            {
+              result: {
+                isError: false,
+                value: null,
+                content: [{ type: 'image', source: { mediaType: 'image/png', data: 'AAAA' } }],
+              },
+            },
+          ],
+        }
+      }
+      if (name === 'huge') {
+        return {
+          results: [
+            {
+              result: { isError: false, value: { blob: 'x'.repeat(PROXY_RESULT_MAX_BYTES) }, content: [] },
+            },
+          ],
+        }
+      }
+      if (name === 'nonjson') {
+        return {
+          results: [{ result: { isError: false, value: { bad: undefined }, content: [] } }],
+        }
+      }
+      return {
+        results: [
+          {
+            result: {
+              isError: false,
+              value: { lines: 2 },
+              content: [
+                { type: 'text', text: 'line one' },
+                { type: 'text', text: 'line two' },
+              ],
+            },
+          },
+        ],
+      }
+    })
+    const remoteTool = (name: string): CatalogToolShape =>
+      defineRemoteTool({ name, description: name, parameters: { type: 'object' } })
+    const ctx = context({
+      tools: ['fail', 'bad_code', 'throw', 'image', 'huge', 'nonjson', 'multi'].map(remoteTool),
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    const call = (
+      toolName: string,
+      timeoutMs?: number,
+      signal?: AbortSignal,
+    ): Promise<{ ok: boolean; result?: unknown; error?: string }> =>
+      service.handleRpcRequest(
+        {
+          method: 'tools.execute',
+          callId: `call-${toolName}`,
+          toolName,
+          arguments: {},
+          cwd: null,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        },
+        undefined,
+        signal,
+      )
+
+    await expect(call('fail')).resolves.toEqual({
+      ok: true,
+      result: { isError: true, error: { code: 'E_BAD', message: 'boom' } },
+    })
+    await expect(call('bad_code')).resolves.toEqual({
+      ok: true,
+      result: { isError: true, error: { code: 'tool-failed', message: 'nope' } },
+    })
+    await expect(call('throw')).resolves.toEqual({ ok: false, error: 'unavailable' })
+    await expect(call('image')).resolves.toEqual({ ok: false, error: 'result-unsupported' })
+    await expect(call('nonjson')).resolves.toEqual({ ok: false, error: 'result-unsupported' })
+    await expect(call('huge')).resolves.toEqual({ ok: false, error: 'result-too-large' })
+    await expect(call('multi')).resolves.toEqual({
+      ok: true,
+      result: { isError: false, value: { lines: 2 }, text: 'line one\nline two' },
+    })
+  })
+
+  it('returns timeout and cancelled without hanging, including peer stream disconnect', async () => {
+    const toolsExecute = vi.fn(
+      (input: FakeExecuteInput) =>
+        new Promise<never>((_resolve, reject) => {
+          input.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        }),
+    )
+    const ctx = context({
+      tools: [defineRemoteTool({ name: 'slow', description: 'slow', parameters: {} })],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.execute',
+        callId: 'call-timeout',
+        toolName: 'slow',
+        arguments: {},
+        cwd: null,
+        timeoutMs: 100,
+      }),
+    ).resolves.toEqual({ ok: false, error: 'timeout' })
+
+    const controller = new AbortController()
+    const pending = service.handleRpcRequest(
+      { method: 'tools.execute', callId: 'call-cancel', toolName: 'slow', arguments: {}, cwd: null },
+      undefined,
+      controller.signal,
+    )
+    await vi.waitFor(() => expect(toolsExecute).toHaveBeenCalledTimes(2))
+    controller.abort()
+    await expect(pending).resolves.toEqual({ ok: false, error: 'cancelled' })
+
+    let onClose: (() => void) | undefined
+    const written: string[] = []
+    let ended = false
+    const stream = {
+      isClosed: false,
+      collect: async () =>
+        Buffer.from(
+          JSON.stringify({
+            method: 'tools.execute',
+            callId: 'call-stream',
+            toolName: 'slow',
+            arguments: {},
+            cwd: null,
+          }),
+        ),
+      write: (chunk: string | Buffer) => {
+        written.push(String(chunk))
+        return true
+      },
+      end: () => {
+        ended = true
+        return true
+      },
+      onClose: (listener: () => void) => {
+        onClose = listener
+      },
+    }
+    expect(service.handleRpcStream(MAC_ID, stream as unknown as PeerStream)).toBe(true)
+    await vi.waitFor(() => expect(toolsExecute).toHaveBeenCalledTimes(3))
+    onClose?.()
+    await vi.waitFor(() => expect(ended).toBe(true))
+    expect(JSON.parse(written[0]!)).toEqual({ ok: false, error: 'cancelled' })
+  })
+
+  it('calls remote proxy tools, records attribution and rejects non-callable tools', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([
+      descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' }),
+      descriptor('fail', { execution: 'proxy', remoteCallable: true, approval: 'none' }),
+      descriptor('cua'),
+      descriptor('auth', {
+        execution: 'proxy',
+        remoteCallable: true,
+        approval: 'none',
+        availability: 'needs-auth',
+      }),
+      descriptor('perm', {
+        execution: 'proxy',
+        remoteCallable: true,
+        approval: 'none',
+        availability: 'needs-permission',
+      }),
+      descriptor('gone', {
+        execution: 'proxy',
+        remoteCallable: true,
+        approval: 'none',
+        availability: 'unavailable',
+      }),
+      descriptor('approved', { execution: 'proxy', remoteCallable: true, approval: 'node-local' }),
+    ])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as { method?: string; toolName?: string }
+      if (request.method === 'tools.catalog') return { ok: true, result: catalog }
+      if (request.method === 'tools.execute' && request.toolName === 'echo') {
+        return { ok: true, result: { isError: false, value: { echoed: true }, text: 'echoed' } }
+      }
+      if (request.method === 'tools.execute' && request.toolName === 'fail') {
+        return { ok: true, result: { isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } } }
+      }
+      return { ok: true, result: { isError: false, value: null, text: '' } }
+    })
+    const { service, store } = make({
+      ctx: context({ tools: [{ name: 'bash', description: 'shell', parameters: {}, host: 'bound' }] }),
+      engine: mock.engine,
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+      now: () => 99,
+    })
+
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: { text: 'hi' }, callId: 'call-echo' }),
+    ).resolves.toEqual({
+      nodeId: MAC_ID,
+      toolName: 'echo',
+      execution: 'proxy',
+      catalogVersion: 'c'.repeat(64),
+      isError: false,
+      value: { echoed: true },
+      text: 'echoed',
+    })
+    expect(mock.requestRpc).toHaveBeenCalledTimes(2)
+    expect(mock.requestRpc).toHaveBeenLastCalledWith(
+      MAC_ID,
+      {
+        method: 'tools.execute',
+        callId: 'call-echo',
+        toolName: 'echo',
+        arguments: { text: 'hi' },
+        scope: 'default',
+        cwd: MAC_CWD,
+        timeoutMs: 30000,
+      },
+      32000,
+    )
+    expect(store.calls).toContainEqual({
+      callId: 'call-echo',
+      sessionId: 's1',
+      nodeId: MAC_ID,
+      toolName: 'echo',
+      cwd: MAC_CWD,
+      at: 99,
+      catalogVersion: 'c'.repeat(64),
+      execution: 'proxy',
+    })
+    expect(
+      await service.attribute({
+        callId: 'call-echo',
+        name: 'dev_kit_node_call',
+        agent: { session: { id: 's1' } },
+      } as never),
+    ).toBeUndefined()
+    expect(store.calls).toHaveLength(1)
+
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'fail', arguments: {}, callId: 'call-fail' }),
+    ).resolves.toMatchObject({ isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } })
+
+    for (const [toolName, code] of [
+      ['cua', 'not-remote-callable'],
+      ['missing', 'tool-not-found'],
+      ['auth', 'needs-auth'],
+      ['perm', 'needs-permission'],
+      ['gone', 'unavailable'],
+      ['approved', 'needs-approval'],
+    ] as const) {
+      await expect(service.callNodeTool('s1', { nodeId: MAC_ID, toolName, arguments: {} })).rejects.toMatchObject({
+        code,
+      })
+    }
+    const executeCalls = mock.requestRpc.mock.calls.filter(
+      ([, body]) => (body as { method?: string }).method === 'tools.execute',
+    )
+    expect(executeCalls).toHaveLength(2)
+
+    await expect(service.callNodeTool('s1', { toolName: 'echo', arguments: {} })).rejects.toMatchObject({
+      code: 'not-remote-callable',
+    })
+    await expect(service.callNodeTool('s1', { nodeId: MAC_ID, toolName: '', arguments: {} })).rejects.toMatchObject({
+      code: 'invalid-request',
+    })
+    await expect(
+      service.callNodeTool('s1', {
+        nodeId: MAC_ID,
+        toolName: 'echo',
+        arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, timeoutMs: 1 }),
+    ).rejects.toMatchObject({ code: 'invalid-request' })
+    mock.setPeers([peer({ online: false })])
+    await expect(service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {} })).rejects.toMatchObject(
+      { code: 'node-offline' },
+    )
+  })
+
+  it('propagates remote proxy errors and cancellation', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' })])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      if ((body as { method?: string }).method === 'tools.catalog') return { ok: true, result: catalog }
+      return { ok: true, result: { isError: false, value: null, text: '' } }
+    })
+    const { service } = make({ engine: mock.engine, ctx: context({ tools: [] }) })
+
+    for (const [error, expected] of [
+      ['needs-auth', 'needs-auth'],
+      ['timeout', 'timeout'],
+      ['cancelled', 'cancelled'],
+      ['weird', 'unavailable'],
+    ] as const) {
+      const base = mock.requestRpc.getMockImplementation()
+      mock.requestRpc.mockImplementationOnce(async () => ({ ok: true, result: catalog }))
+      mock.requestRpc.mockImplementationOnce(async () => ({ ok: false, error }))
+      await expect(
+        service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {} }),
+      ).rejects.toMatchObject({
+        code: expected,
+      })
+      if (base !== undefined) mock.requestRpc.mockImplementation(base)
+    }
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: catalog })
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: { invalid: true } })
+    await expect(service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {} })).rejects.toMatchObject(
+      {
+        code: 'unavailable',
+      },
+    )
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, signal: aborted.signal }),
+    ).rejects.toMatchObject({ code: 'cancelled' })
+
+    const controller = new AbortController()
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: catalog })
+    let abortListener: (() => void) | undefined
+    mock.requestRpc.mockImplementationOnce(
+      (_nodeId: string, _body: unknown, _timeoutMs?: number, signal?: AbortSignal) =>
+        new Promise<{ ok: boolean }>((_resolve, reject) => {
+          abortListener = () => reject(new Error('cancelled'))
+          signal?.addEventListener('abort', abortListener, { once: true })
+        }),
+    )
+    const pending = service.callNodeTool('s1', {
+      nodeId: MAC_ID,
+      toolName: 'echo',
+      arguments: {},
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(abortListener).toBeDefined())
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
   })
 })
 

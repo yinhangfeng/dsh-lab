@@ -3,6 +3,7 @@ import {
   briefToolCatalog,
   buildToolDescriptor,
   catalogDigestInput,
+  defineRemoteTool,
   parseNodeCatalogSummary,
   parseNodeToolCatalog,
   renderNodeCapabilityContext,
@@ -18,7 +19,7 @@ function entry(name: string, overrides: Partial<CatalogToolShape> = {}): Catalog
 
 function catalog(entries: NodeToolDescriptor[], overrides: Partial<NodeToolCatalog> = {}): NodeToolCatalog {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     nodeId: 'node-a',
     scope: 'default',
     catalogVersion: 'a'.repeat(64),
@@ -148,6 +149,100 @@ describe('node tool catalog helpers', () => {
     expect(ready).toContain('fork-required 3')
   })
 
+  it('classifies explicit remoteCallable policies as proxy and keeps other tools fork-required', () => {
+    const echo = defineRemoteTool(
+      { name: 'echo', description: 'echo input', parameters: { type: 'object' } },
+      { tags: [' text ', 'text', '', 'x'.repeat(65)] },
+    )
+    expect(echo).toMatchObject({ remoteCallable: true, approval: 'none' })
+    expect(buildToolDescriptor(echo, 'default')).toEqual({
+      name: 'echo',
+      description: 'echo input',
+      parameters: { type: 'object' },
+      source: 'host',
+      scope: 'default',
+      execution: 'proxy',
+      remoteCallable: true,
+      availability: 'ready',
+      approval: 'none',
+      tags: ['text'],
+    })
+    expect(buildToolDescriptor(echo, 'desktop')).toMatchObject({
+      execution: 'fork-required',
+      remoteCallable: false,
+      scope: 'desktop',
+    })
+    expect(
+      buildToolDescriptor(
+        { name: 'approved', remoteCallable: true, approval: 'node-local' } as CatalogToolShape,
+        'default',
+      ),
+    ).toMatchObject({ execution: 'fork-required', remoteCallable: false, approval: 'node-local' })
+    expect(
+      buildToolDescriptor(
+        {
+          name: 'auth',
+          remoteCallable: true,
+          approval: 'none',
+          availability: 'needs-auth',
+          availabilityReason: 'login',
+        },
+        'default',
+      ),
+    ).toMatchObject({
+      execution: 'proxy',
+      remoteCallable: true,
+      availability: 'needs-auth',
+      availabilityReason: 'login',
+    })
+    expect(buildToolDescriptor({ name: 'gw', gateway: 'search' }, 'default')).toMatchObject({
+      execution: 'gateway',
+      remoteCallable: false,
+    })
+    expect(
+      buildToolDescriptor({ name: 'bound', host: 'bound', remoteCallable: true, approval: 'none' }, 'default'),
+    ).toMatchObject({ execution: 'bound', remoteCallable: false })
+    expect(
+      buildToolDescriptor(
+        {
+          name: 'origin',
+          origin: { name: 'origin', remoteCallable: true, approval: 'none' },
+        },
+        'default',
+      ),
+    ).toMatchObject({ execution: 'proxy', remoteCallable: true })
+    expect(
+      buildToolDescriptor(
+        {
+          name: 'invalid',
+          remoteCallable: true,
+          approval: 'magic',
+          availability: 'magic',
+          tags: 'nope',
+          availabilityReason: 5,
+        } as unknown as CatalogToolShape,
+        'default',
+      ),
+    ).toMatchObject({ execution: 'fork-required', remoteCallable: false, availability: 'ready' })
+
+    const proxy = buildToolDescriptor(echo, 'default')
+    const catalogWithProxy = catalog([proxy])
+    expect(parseNodeToolCatalog(catalogWithProxy, 'node-a')).toEqual(catalogWithProxy)
+    const brief = briefToolCatalog(catalogWithProxy)
+    expect(brief.hint).toContain('dev_kit_node_call')
+    const context = renderNodeCapabilityContext({
+      nodeId: 'node-a',
+      nodeName: 'Mac',
+      transport: 'lan',
+      workspaceLinked: true,
+      catalog: catalogWithProxy,
+      catalogStatus: 'ready',
+    })
+    expect(context).toContain('callableNow: echo')
+    expect(context).toContain('proxy 1')
+    expect(context).toContain('dev_kit_node_call')
+  })
+
   it('parses strict catalog summaries and catalogs', () => {
     const valid = catalog([buildToolDescriptor(entry('cua'), 'default')])
     expect(
@@ -168,7 +263,7 @@ describe('node tool catalog helpers', () => {
       parseNodeCatalogSummary({ version: 'v', scope: 'default', toolCount: 1, tags: [], updatedAt: NaN }),
     ).toBeUndefined()
 
-    expect(parseNodeToolCatalog(valid, 'node-a', 6)).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 7)).toEqual(valid)
     expect(parseNodeToolCatalog(valid, 'node-b')).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, schemaVersion: 5 })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, scope: '' })).toBeUndefined()

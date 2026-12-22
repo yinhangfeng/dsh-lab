@@ -1,7 +1,7 @@
 # DevKit 节点能力与工具目录：状态驱动的多节点能力平面
 
-> 状态：**第一阶段已实现（节点工具目录、状态驱动发现与远端会话能力上下文）；第二阶段及以后仍为提案**。
-> 基线：`NETWORK_SCHEMA_VERSION = 6`、`NETWORK_PROTOCOL_VERSION = 8`（`feat/dev-kit-node-network`）。
+> 状态：**第一、二阶段已实现（节点工具目录、状态驱动发现、远端会话能力上下文、显式 opt-in 的代理工具执行）；第三阶段及以后仍为提案**。
+> 基线：`NETWORK_SCHEMA_VERSION = 7`、`NETWORK_PROTOCOL_VERSION = 9`（`feat/dev-kit-node-network`）。
 > 代码位置：`packages/development/dsh-dev-kit/src/network/`；客户端：`src/client/network-*.ts(x)`、`settings.tsx`、`locale.ts`。
 > 约束：只开发 DSH 外挂能力，DSH 源码保持只读，仅使用公开扩展 API 和本仓库自有代码；未发布阶段不做旧协议兼容。
 
@@ -14,7 +14,7 @@
 - `createNetworkHostRegistry()` 只给 `definition.host === 'bound'` 的工具注入 `resolveHost`，`switch_machine` 等控制工具与 host-local 工具不参与路由；
 - 握手 `NETWORK_CAPABILITIES` 只描述协议能力（`exec.stream`、`tools.catalog` 等），不包含节点拥有哪些工具；
 - `tools.catalog` 已存在，但只读取根工具注册表，拿不到 Agent/preset 作用域内的工具（例如 mac desktop profile 的 `cua` / `cua_run_code`）；
-- `tools.execute` 仍是 501 占位；
+- `tools.execute` 曾为 501 占位（第二阶段已实现显式代理执行）；
 - `switch_machine` 目前同时承担“控制入口”和“状态修改”两件事，切换后模型上下文与工具列表不会自动重算，模型只能靠工具返回值或再次查询 `dev_kit_network_state` 得知变化。
 
 问题不止于 mac Computer Use。任意节点都可能安装不同插件、启用不同 preset、连接不同 MCP/connector，或拥有不同的本机权限与账号授权状态。切到任一节点后，Agent 都应知道：
@@ -84,7 +84,7 @@
 ┌──────────────────────────── Session Host（当前会话所在节点）────────────────────────────┐
 │  固定控制面 tools                                                                       │
 │    dev_kit_network_state · switch_machine · fork_session · dev_kit_node_tools           │
-│    （第二阶段按需加载 dev_kit_node_call）                                                │
+│    · dev_kit_node_call（显式调用 active node 的 proxy 工具）                              │
 │                                                                                         │
 │  Session State（唯一事实源）         Capability Context Builder       Catalog Cache     │
 │    mode / activeNode / workspace  ──► 紧凑能力摘要注入模型上下文        nodeId+scope+版本  │
@@ -92,7 +92,7 @@
 │         │ setSelection / switchByAgent / UI 路由                                        │
 │  Proxy Loader（仅 active node，按需装卸）                                                │
 │                                                                                         │
-│  Tool Dispatcher：bound → exec.stream │ proxy → tools.execute(P2) │ gateway(P3)         │
+│  Tool Dispatcher：bound → exec.stream │ proxy → tools.execute │ gateway(P3)              │
 └───────────────────────────────────┬─────────────────────────────────────────────────────┘
                                     │ 加密 peer / mux stream（握手摘要 + RPC）
               ┌─────────────────────┴─────────────────────┐
@@ -103,7 +103,7 @@
   Catalog Service                           Catalog Service
    version/hash + 可用性                      version/hash + 可用性
   exec-host（bound）                         exec-host（bound）
-  Remote Executor（P2）                      Remote Executor（P2）
+  Proxy Executor（P2）                       Proxy Executor（P2）
 ```
 
 > 纯本机会话中，上图 Session Host 内的 Capability Context Builder、Catalog Cache、Proxy Loader 与 Tool Dispatcher 都不参与会话执行；仅固定控制面工具存在。
@@ -120,7 +120,7 @@
 | `switch_machine` | `auto` 模式下切换 activeNode；`fixed` 模式拒绝 | 已有，改为薄状态入口 |
 | `fork_session` | 把会话 fork 到目标节点，保留目标节点本地能力与审批语义 | 已有 |
 | `dev_kit_node_tools` | 查询指定节点（默认 activeNode）的工具目录，可按 scope/关键词/执行方式过滤 | 新增 |
-| `dev_kit_node_call` | 第二阶段：调用标记为 `proxy` 且 `remoteCallable` 的节点工具 | 新增（P2） |
+| `dev_kit_node_call` | 调用标记为 `proxy` 且 `remoteCallable` 的节点工具（唯一代理入口，不批量注册远端工具） | 已实现 |
 
 `switch_machine` 不再自己维护一套“切换后的能力状态”，只调用统一的 `setSelection`；UI 选择器、HTTP 路由和模型工具全部走同一状态变更入口。
 
@@ -143,11 +143,11 @@
 
 ### 4.3 执行平面
 
-| 执行方式 | 语义 | 传输 | 第一阶段行为 |
+| 执行方式 | 语义 | 传输 | 当前行为 |
 | --- | --- | --- | --- |
 | `bound` | 工具通过 DSH `host: 'bound'` + dev-kit 注入 `resolveHost` 路由，现有能力 | `exec.stream` | 保持现状 |
-| `proxy` | 节点本地工具显式声明 `remoteCallable: true`，参数/结果可序列化，无交互式审批/附件/本机 UI 依赖 | 新增 `tools.execute` RPC | 只展示描述符；不允许调用，或明确 `not-implemented` |
-| `gateway` | 一组相关能力的统一网关入口（如桌面控制 `gcu` 风格），由节点侧服务实现动作分发 | `tools.execute` 或专用 gateway RPC | 第三阶段设计/实现 |
+| `proxy` | 节点本地工具显式声明 `remoteCallable: true` 且 `approval: 'none'`，参数/结果可序列化，无交互式审批/附件/本机 UI 依赖；仅 `default` 作用域 | `tools.execute` RPC | 已实现：`dev_kit_node_call` 调用，节点侧经 `ctx.tools.execute` 公开管线执行 |
+| `gateway` | 一组相关能力的统一网关入口（如桌面控制 `gcu` 风格），由节点侧服务实现动作分发 | `tools.execute` 或专用 gateway RPC | 第三阶段设计/实现；当前仅目录分类 |
 | `fork-required` | 依赖目标节点 Agent 上下文、preset、审批卡片、附件、截图、本机权限/账号授权的工具 | 通过 `fork_session` 在目标节点获得 | 目录标出并引导 fork |
 
 **分类规则（按顺序命中）：**
@@ -282,7 +282,7 @@ toolCatalog?: NodeCatalogSummary
 - `ifVersion` 与当前一致返回 `{ unchanged: true, catalogVersion }`，减少重复传输；
 - 未指定 `scope` 时返回 default 根作用域，或按请求节点当前可解析的会话 preset 解析（实现时明确默认，不静默猜）。
 
-`tools.execute`（第二阶段）协议草案：
+`tools.execute` 已实现协议：
 
 ```ts
 | {
@@ -292,17 +292,18 @@ toolCatalog?: NodeCatalogSummary
     arguments: unknown
     scope?: string
     cwd: string | null
+    timeoutMs?: number
   }
 ```
 
-响应必须携带结构化结果/错误码（`node-offline`、`not-remote-callable`、`needs-auth`、`needs-approval`、`invalid-request`、`cancelled`、`timeout`、`unavailable`），禁止把节点本地异常栈原样回传。
+成功响应为结构化结果 `{ isError: false, value, text }` 或工具自身失败 `{ isError: true, error: { code, message } }`；传输/准入失败返回稳定错误码（`node-offline`、`tool-not-found`、`not-remote-callable`、`needs-auth`、`needs-permission`、`needs-approval`、`invalid-request`、`cancelled`、`timeout`、`result-too-large`、`result-unsupported`、`unavailable`），禁止把节点本地异常栈原样回传。参数为 256 KiB 内有限 JSON，结果 1 MiB 内且仅允许 text 内容块；超时 100ms–120s，默认 30s。
 
 ## 7. 能力发现与调用策略
 
 ### 7.1 模型可见工具集
 
 - **固定本地**：DSH 本地原生工具 + dev-kit 控制面工具；
-- **动态加载**：当前 active node 的 `proxy` 工具（第二阶段），按需加载/卸载，或统一经 `dev_kit_node_call` 调用；
+- **动态加载**：当前 active node 的 `proxy` 工具统一经固定控制工具 `dev_kit_node_call` 调用（不批量注册远端工具），后续可按需评估 proxy loader；
 - **不进入当前工具列表**：其它节点的工具、`fork-required` 工具、`needs-auth` 工具、离线/不兼容/未受信任节点的目录。
 
 `dev_kit_node_tools` 返回结构按节点分组，包含调用建议：
@@ -318,7 +319,7 @@ toolCatalog?: NodeCatalogSummary
     { "name": "cua", "execution": "fork-required", "availability": "ready", "hint": "fork_session to mac" },
     { "name": "current_location", "execution": "fork-required", "availability": "needs-auth" }
   ],
-  "next": "fork-required 工具需 fork_session 到目标节点；proxy 工具在第二阶段开放调用"
+  "next": "proxy 工具可用 dev_kit_node_call 调用；fork-required 工具需 fork_session 到目标节点"
 }
 ```
 
@@ -340,7 +341,7 @@ toolCatalog?: NodeCatalogSummary
 规则：
 
 - `needs-auth` / `needs-permission` 只展示原因和节点侧处理建议，**不在会话 Host 侧远程触发授权弹窗**；
-- 需要交互授权/审批的工具一律 `fork-required` 或标为 `approval: node-local`，第二阶段前不允许远程调用；
+- 需要交互授权/审批的工具一律 `fork-required` 或标为 `approval: node-local`，不允许代理远程调用；
 - 目录缓存记录节点最后一次上报时间；节点离线标记 `offline`，不保留“可调用”假象，但 UI 可展示上次已知工具列表并标注来源时间。
 
 ## 8. UI 与诊断
@@ -355,9 +356,9 @@ toolCatalog?: NodeCatalogSummary
 
 按仓库未发布阶段约定，新增/改变 wire 字段不保留兼容路径：
 
-1. 提升 `NETWORK_SCHEMA_VERSION`（当前 5 → 6）与 `NETWORK_PROTOCOL_VERSION`（当前 7 → 8），按实际落地内容更新 `NETWORK_CAPABILITIES`；
+1. 提升 `NETWORK_SCHEMA_VERSION`（当前 7）与 `NETWORK_PROTOCOL_VERSION`（当前 9），按实际落地内容更新 `NETWORK_CAPABILITIES`（已包含 `tools.proxy`）；
 2. 更新手写校验/解析（handshake、presence、RPC request/response、directory/health/node view）与 `parseHandshake` 严格校验；
-3. 第二阶段新增 `tools.execute` RPC 与可选能力声明 `tools.proxy`（或按发布策略纳入必需能力列表），同步客户端解析与诊断；
+3. `tools.execute` RPC 与必需能力声明 `tools.proxy` 已落地，同步客户端解析与诊断；
 4. 更新 `packages/development/dsh-dev-kit/README.md`、`AGENTS.md` 与 `docs/plans/dev-kit-node-network-v2.md`（协议版本与工具契约）；
 5. 保持执行流 `exec.stream` 与现有 `bound` 路由行为不变。
 
@@ -381,13 +382,13 @@ toolCatalog?: NodeCatalogSummary
 - `dev_kit_node_tools` 可查在线可信节点；对离线/未信任/不兼容节点拒绝并返回稳定错误码；
 - 模型不再需要靠猜测或反复调用 `dev_kit_network_state` 判断 active node 能力。
 
-### 第二阶段：可显式 opt-in 的节点代理执行
+### 第二阶段：可显式 opt-in 的节点代理执行（已实现）
 
-- 实现 `tools.execute` RPC 与 `dev_kit_node_call` / proxy loader；
-- 节点侧显式声明 `remoteCallable` 的工具才可执行；默认拒绝 host UI、审批、附件类工具；
-- 增加超时、取消、连接断开、结果内容块大小限制、错误码映射；
-- 引入 `tools.proxy` 能力声明与诊断；
-- 评估是否需要把可代理工具按需注册到当前 Agent 工具列表（优先从统一调用入口开始，避免 schema 膨胀）。
+- 实现 `tools.execute` RPC 与固定入口 `dev_kit_node_call`；不批量注册远端工具，proxy loader 留作后续可选优化；
+- 工具定义显式声明 `remoteCallable: true` + `approval: 'none'`（导出 helper `defineRemoteTool`），且仅在根 `default` 作用域归为 `proxy`；`bound` 优先，审批/授权或 preset 作用域一律 `fork-required`；
+- 节点侧通过 `ctx.tools.execute` 公开管线执行，不构造 Agent；参数/结果限制、超时、取消与 peer 流断连（`AbortController`）已接通，错误码映射且不泄漏栈；
+- `tools.proxy` 纳入必需能力声明与诊断；归属记录增加 `catalogVersion` 与 `execution`，客户端徽标标记代理调用；
+- 未做：自动把 proxy 工具注册进 Agent 工具列表（当前统一走 `dev_kit_node_call`，避免 schema 膨胀与同名冲突）。
 
 验收：
 
@@ -409,7 +410,7 @@ toolCatalog?: NodeCatalogSummary
 - **状态切换测试**：UI 选择与 `switch_machine` 共用 `setSelection`；`fixed` 模式拒绝；切换后旧代理卸载、新目录加载、上下文摘要更新；切回本机时卸载代理并移除上下文；
 - **可用性测试**：`needs-auth` / `needs-permission` / `unavailable` 透传与离线缓存标记；不自动触发远端授权；
 - **fork 边界测试**：CUA 等 `fork-required` 工具列出但不可 `dev_kit_node_call`；错误提示引导 `fork_session`；
-- **代理执行测试（第二阶段）**：取消/超时/断连、错误码映射、归属记录、同名冲突；
+- **代理执行测试（第二阶段，已覆盖）**：取消/超时/断连、错误码映射、归属记录、同名冲突；
 - **客户端测试**：`network-model` 解析新字段、选择器/诊断渲染新摘要、locale 文案覆盖；
 - 提交前通过 `pnpm check` 与 `pnpm test:coverage`。
 
@@ -418,5 +419,5 @@ toolCatalog?: NodeCatalogSummary
 1. **Preset 作用域解析**：在未启动目标 Agent 的情况下，如何可靠枚举某 preset 的工具（尤其插件按 `scope: current_env` 动态注册时）需在实现前验证 DSH 公开扩展 API；必要时按活跃 Agent 快照 + preset 配置合并，并明确 `unknown scope` 语义。
 2. **目录变化频率**：插件/授权状态变化可能频繁；需要通过版本 hash 与握手轻量摘要避免频繁全量拉取和模型上下文抖动。
 3. **上下文注入 API**：dev-kit 需确认可用的会话级上下文/系统提示扩展点，避免做成全局提示导致 A 会话看到 B 会话的 active node。
-4. **远程审批与附件（第二阶段）**：审批 UI 展示端、同意记录存储端、截图/附件回流与会话日志归属需单独安全设计；在此之前全部归 `fork-required`。
+4. **远程审批与附件（后续）**：审批 UI 展示端、同意记录存储端、截图/附件回流与会话日志归属需单独安全设计；在此之前全部归 `fork-required`。
 5. **大目录 MCP**：工具数量多时 `dev_kit_node_tools` 必须支持过滤/分页/截断提示，不能一次性塞满上下文。

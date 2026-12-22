@@ -1575,7 +1575,7 @@ describe('node network settings DOM', () => {
     ...overrides,
   })
   const diagnosticsPayload = (overrides: Record<string, unknown> = {}) => ({
-    schemaVersion: 6,
+    schemaVersion: 7,
     generatedAt: 1,
     enabled: true,
     nodeId: 'win11',
@@ -1948,13 +1948,14 @@ describe('node network settings DOM', () => {
       lastError: null,
       consecutiveFailures: 0,
       execRegistered: true,
-      protocolVersion: 8,
+      protocolVersion: 9,
       pluginVersion: '0.4.4',
       capabilities: [
         'health',
         'directory',
         'rpc.ping',
         'tools.catalog',
+        'tools.proxy',
         'fork.import',
         'exec.stream',
         'gateway.relay',

@@ -37,12 +37,13 @@ import {
   type NodeToolExecution,
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
-import { briefToolCatalog } from './tool-catalog.js'
+import { NODE_CALL_TOOL_NAME, briefToolCatalog } from './tool-catalog.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
 export const NETWORK_STATE_TOOL = 'dev_kit_network_state'
 export const NODE_TOOLS_TOOL = 'dev_kit_node_tools'
+export const NODE_CALL_TOOL = NODE_CALL_TOOL_NAME
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
 
 export interface NetworkIntegrationOptions {
@@ -336,7 +337,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NODE_TOOLS_TOOL,
             host: 'independent',
             description:
-              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; fork-required tools must be used by forking the Session to that node.',
+              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; proxy tools can be called with dev_kit_node_call, while fork-required tools must be used by forking the Session to that node.',
             parameters: {
               node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
               scope: {
@@ -397,6 +398,54 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                   2,
                 ),
               }
+            },
+          }),
+        ),
+        ctx.tools.register(
+          defineTool({
+            name: NODE_CALL_TOOL,
+            host: 'independent',
+            description:
+              'Execute one explicitly remote-callable proxy tool on an associated node (default: this Session active node). Inspect dev_kit_node_tools first: only tools whose execution is "proxy" and remoteCallable is true may be called. Tools that are fork-required, need approval/permission, or live in a preset scope are rejected; use fork_session for those.',
+            parameters: {
+              toolName: { type: 'string', required: true, description: 'Target tool name from the node catalog.' },
+              arguments: {
+                type: 'object',
+                additionalProperties: true,
+                description: 'JSON arguments object matching the target tool parameter schema (default: {}).',
+              },
+              node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
+              timeoutMs: {
+                type: 'number',
+                description: 'Optional timeout in milliseconds (100-120000, default 30000).',
+              },
+            },
+            output: {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  summary: { type: 'string', required: true, description: 'JSON proxy tool execution result.' },
+                },
+              },
+              render: (_args, value) => [{ type: 'text', text: value.summary }],
+            },
+            execute: async (args, exec) => {
+              const sessionId = exec.agent?.session?.id
+              if (sessionId === undefined) throw new Error('dev_kit_node_call requires an active Session')
+              const toolName = typeof args.toolName === 'string' ? args.toolName : ''
+              if (toolName === '') throw new Error('dev_kit_node_call requires a target toolName')
+              const node = typeof args.node === 'string' && args.node !== '' ? args.node : undefined
+              const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined
+              const result = await active.callNodeTool(String(sessionId), {
+                toolName,
+                arguments: args.arguments === undefined ? {} : args.arguments,
+                ...(node === undefined ? {} : { nodeId: node }),
+                ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                callId: String(exec.callId),
+                signal: exec.signal,
+              })
+              return { summary: JSON.stringify(result, null, 2) }
             },
           }),
         ),

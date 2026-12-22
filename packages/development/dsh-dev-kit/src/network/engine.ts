@@ -1014,10 +1014,37 @@ export class PeerEngine {
     })
   }
 
-  async requestRpc(nodeId: string, body: unknown, timeoutMs = 30_000): Promise<unknown> {
+  async requestRpc(nodeId: string, body: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) throw new Error('cancelled')
     if (!this.desiredPeers.has(nodeId)) throw new Error('node-offline')
-    const session = await this.ensureSession(nodeId, Math.min(timeoutMs, 8_000))
-    return session.requestRpc(body, timeoutMs)
+    const session = await this.awaitAbortable(this.ensureSession(nodeId, Math.min(timeoutMs, 8_000)), signal)
+    if (signal === undefined) return session.requestRpc(body, timeoutMs)
+    return session.requestRpc(body, timeoutMs, signal)
+  }
+
+  private awaitAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal === undefined) return promise
+    if (signal.aborted) return Promise.reject(new Error('cancelled'))
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => {
+        cleanup()
+        reject(new Error('cancelled'))
+      }
+      const cleanup = (): void => {
+        signal.removeEventListener('abort', onAbort)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (value) => {
+          cleanup()
+          resolve(value)
+        },
+        (error: unknown) => {
+          cleanup()
+          reject(error)
+        },
+      )
+    })
   }
 
   async openExecStream(nodeId: string, timeoutMs = 10_000): Promise<PeerStream> {

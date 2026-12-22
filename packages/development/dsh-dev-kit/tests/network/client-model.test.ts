@@ -24,6 +24,7 @@ const CAPS = [
   'directory',
   'rpc.ping',
   'tools.catalog',
+  'tools.proxy',
   'fork.import',
   'exec.stream',
   'gateway.relay',
@@ -33,7 +34,7 @@ const CAPS = [
 ]
 
 const view: NetworkStateResponse = {
-  schemaVersion: 6,
+  schemaVersion: 7,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -54,7 +55,7 @@ const view: NetworkStateResponse = {
       transport: 'local',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 8,
+      protocolVersion: 9,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -68,7 +69,7 @@ const view: NetworkStateResponse = {
       transport: 'lan',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 8,
+      protocolVersion: 9,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -82,7 +83,7 @@ const view: NetworkStateResponse = {
 
 function diagnostics() {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
@@ -101,7 +102,7 @@ function diagnostics() {
         lastError: null,
         consecutiveFailures: 0,
         execRegistered: true,
-        protocolVersion: 8,
+        protocolVersion: 9,
         pluginVersion: '0.4.3',
         capabilities: CAPS,
         compatible: true,
@@ -365,7 +366,7 @@ describe('network selector model', () => {
 
   it('parses remote workspace session summaries defensively', () => {
     const remote = {
-      schemaVersion: 6,
+      schemaVersion: 7,
       enabled: true,
       workspaceId: 'ws-win',
       sharedId: 'dsh-lab',

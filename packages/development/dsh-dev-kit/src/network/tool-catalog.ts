@@ -18,25 +18,110 @@ export const NETWORK_CONTROL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'fork_session',
   'dev_kit_network_state',
   'dev_kit_node_tools',
+  'dev_kit_node_call',
 ])
+
+/** Fixed control-plane tool used to invoke an explicitly remote-callable proxy tool. */
+export const NODE_CALL_TOOL_NAME = 'dev_kit_node_call'
 
 const TOOL_SOURCES: readonly NodeToolSource[] = ['host', 'agent', 'preset', 'mcp', 'connector']
 const TOOL_APPROVALS = ['none', 'node-local', 'remote-prompt'] as const
+export type NodeToolApproval = (typeof TOOL_APPROVALS)[number]
 
-export interface CatalogToolShape {
+/**
+ * Extra fields a dev-kit-owned tool may declare on its DSH ToolDefinition to opt in to
+ * remote proxy execution. DSH itself ignores unknown fields; they are read from the
+ * registered definition (or its `origin` chain) when the node builds its catalog.
+ */
+export interface RemoteToolPolicy {
+  remoteCallable?: boolean
+  approval?: NodeToolApproval
+  tags?: string[]
+  /** Present only on gateway-family tools (Phase 3); marks them gateway rather than proxy. */
+  gateway?: string
+  availability?: NodeToolAvailability
+  availabilityReason?: string
+}
+
+export interface CatalogToolShape extends RemoteToolPolicy {
   name: string
   description?: string
   parameters?: unknown
   host?: string
+  origin?: CatalogToolShape
+}
+
+/**
+ * Explicitly opt a dev-kit-owned tool definition in to remote proxy execution.
+ * Defaults to approval: 'none' (the only approval mode eligible for proxy). Tools that
+ * need node UI, attachments or local permission prompts must stay host-local.
+ */
+export function defineRemoteTool<T extends object>(
+  definition: T,
+  policy: Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway'> = {},
+): T & RemoteToolPolicy & { remoteCallable: true } {
+  return Object.assign(definition, { approval: 'none', ...policy, remoteCallable: true }) as T &
+    RemoteToolPolicy & { remoteCallable: true }
+}
+
+function readRemotePolicy(tool: CatalogToolShape): RemoteToolPolicy {
+  let current: CatalogToolShape | undefined = tool
+  for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
+    if (
+      current.remoteCallable !== undefined ||
+      current.approval !== undefined ||
+      current.gateway !== undefined ||
+      current.tags !== undefined ||
+      current.availability !== undefined
+    ) {
+      return current
+    }
+    current = current.origin
+  }
+  return {}
+}
+
+function normalizeTags(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const tags = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed === '' || trimmed.length > 64) continue
+    tags.add(trimmed)
+  }
+  return tags.size === 0 ? undefined : [...tags].sort()
 }
 
 export function validToolScope(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256 && !value.includes('\0')
 }
 
-/** Phase 1 classification: existing bound tools keep routing; every other tool is fork-required. */
+/**
+ * Classification order: bound routing wins; gateway family is declared; an explicit
+ * remoteCallable opt-in with approval 'none' becomes proxy only in the root/default scope.
+ * Everything else (agent/preset context, approvals, local permissions) stays fork-required.
+ */
 export function buildToolDescriptor(tool: CatalogToolShape, scope: string): NodeToolDescriptor {
-  const execution: NodeToolExecution = tool.host === 'bound' ? 'bound' : 'fork-required'
+  const policy = readRemotePolicy(tool)
+  const approval = TOOL_APPROVALS.includes(policy.approval as NodeToolApproval) ? policy.approval : undefined
+  const availability = NODE_TOOL_AVAILABILITIES.includes(policy.availability as NodeToolAvailability)
+    ? (policy.availability as NodeToolAvailability)
+    : 'ready'
+  const tags = normalizeTags(policy.tags)
+  const gateway = typeof policy.gateway === 'string' && policy.gateway.trim() !== ''
+  let execution: NodeToolExecution
+  let remoteCallable = false
+  if (tool.host === 'bound') {
+    execution = 'bound'
+  } else if (gateway) {
+    execution = 'gateway'
+  } else if (policy.remoteCallable === true && approval === 'none' && scope === 'default') {
+    execution = 'proxy'
+    remoteCallable = true
+  } else {
+    execution = 'fork-required'
+  }
   return {
     name: tool.name,
     description: typeof tool.description === 'string' ? tool.description : '',
@@ -44,8 +129,13 @@ export function buildToolDescriptor(tool: CatalogToolShape, scope: string): Node
     source: 'host',
     scope,
     execution,
-    remoteCallable: false,
-    availability: 'ready',
+    remoteCallable,
+    availability,
+    ...(typeof policy.availabilityReason === 'string' && policy.availabilityReason !== ''
+      ? { availabilityReason: policy.availabilityReason }
+      : {}),
+    ...(tags === undefined ? {} : { tags }),
+    ...(approval === undefined ? {} : { approval }),
   }
 }
 
@@ -120,10 +210,18 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
   })
   const entries = matched.slice(0, TOOL_BRIEF_LIMIT)
   const forkRequired = entries.filter((entry) => entry.execution === 'fork-required')
+  const proxyReady = entries.filter(
+    (entry) => entry.execution === 'proxy' && entry.remoteCallable && entry.availability === 'ready',
+  )
   const needsAuth = entries.filter(
     (entry) => entry.availability === 'needs-auth' || entry.availability === 'needs-permission',
   )
   const hints: string[] = []
+  if (proxyReady.length > 0) {
+    hints.push(
+      `${proxyReady.length} proxy tool(s) are remotely callable through ${NODE_CALL_TOOL_NAME} (toolName + arguments).`,
+    )
+  }
   if (forkRequired.length > 0) {
     hints.push(
       'fork-required tools depend on the node Agent context or local permissions; use fork_session to use them on that node.',
@@ -191,11 +289,15 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   const summary = catalog.summary
   lines.push(
     `- catalogVersion: ${catalog.catalogVersion}; scope: ${catalog.scope}; catalog: ${input.catalogStatus}`,
-    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; fork-required ${summary.byExecution['fork-required']})`,
+    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, fork-required ${summary.byExecution['fork-required']})`,
   )
   const by = (predicate: (entry: NodeToolDescriptor) => boolean): string =>
     contextNames(catalog.entries.filter(predicate))
-  const callable = by((entry) => entry.execution !== 'fork-required' && entry.availability === 'ready')
+  const callable = by(
+    (entry) =>
+      (entry.execution === 'bound' || (entry.execution === 'proxy' && entry.remoteCallable)) &&
+      entry.availability === 'ready',
+  )
   if (callable !== '') lines.push(`- callableNow: ${callable}`)
   const needsAuth = by((entry) => entry.availability === 'needs-auth')
   if (needsAuth !== '') lines.push(`- needsAuth: ${needsAuth}`)
@@ -203,7 +305,9 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   if (needsPermission !== '') lines.push(`- needsPermission: ${needsPermission}`)
   const forkRequired = by((entry) => entry.execution === 'fork-required')
   if (forkRequired !== '') lines.push(`- forkRequired: ${forkRequired}`)
-  lines.push('- hint: use dev_kit_node_tools for details; fork-required tools require fork_session to the target node.')
+  lines.push(
+    `- hint: use dev_kit_node_tools for details; proxy tools require ${NODE_CALL_TOOL_NAME}; fork-required tools require fork_session to the target node.`,
+  )
   return lines.join('\n')
 }
 
