@@ -773,8 +773,9 @@
   }
 
   .trigger.trigger {
-    max-width: min(132px, 34vw);
-    padding-inline: 4px;
+    max-width: none;
+    gap: 1px;
+    padding-inline: 1px;
   }
 
   .forkBody {

@@ -545,6 +545,25 @@ describe('NetworkSelector', () => {
     store.dispose()
   })
 
+  it('renders an icon-only node selector trigger on narrow screens', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: media === '(max-width: 767px)',
+      media,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    }))
+    const store = createNetworkStore({ fetch: vi.fn(async () => json(view())), pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    expect(trigger.textContent).toBe('')
+    expect(trigger.querySelectorAll('svg')).toHaveLength(1)
+    store.dispose()
+  })
+
   it('moves the fork-origin entry into the node menu on narrow screens', async () => {
     vi.stubGlobal('matchMedia', (media: string) => ({
       matches: media === '(max-width: 767px)',

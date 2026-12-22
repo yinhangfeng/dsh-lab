@@ -5,6 +5,7 @@ import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronLeftOutlineRegular,
+  IconGlobeOutlineRegular,
   Menu,
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -319,8 +320,14 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
                 className={css.dot}
                 data-status={view.nodes.find((node) => node.id === view.activeNode)?.status ?? 'offline'}
               />
-              <span className={css.label}>{selectorLabel(view, t)}</span>
-              <IconChevronDownOutlineRegular size={12} />
+              {narrow ? (
+                <IconGlobeOutlineRegular size={12} />
+              ) : (
+                <>
+                  <span className={css.label}>{selectorLabel(view, t)}</span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </>
+              )}
             </Button>
           }
           items={items}
