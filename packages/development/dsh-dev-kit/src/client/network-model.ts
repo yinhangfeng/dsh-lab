@@ -603,16 +603,24 @@ export function nodeName(view: Pick<NetworkSessionView, 'nodes'>, nodeId: string
 }
 
 /**
- * Trigger label. A remote active node also shows the resolved path on that node so the
- * user can tell local execution from remote execution; an unmatched remote says so.
+ * Compact trigger label: mode and active node only. Remote workspace paths stay in
+ * the menu and tooltip so the composer toolbar keeps room for other controls.
  */
 export function selectorLabel(
-  view: Pick<NetworkSessionView, 'mode' | 'activeNode' | 'localNode' | 'nodes' | 'targetCwd' | 'workspaceLinked'>,
+  view: Pick<NetworkSessionView, 'mode' | 'activeNode' | 'localNode' | 'nodes'>,
   t: Translate = fallbackText,
 ): string {
   const name = nodeName(view, view.activeNode)
   const key = view.mode === 'auto' ? 'networkAutoCurrent' : 'networkFixedCurrent'
-  const base = t(key).replace('{node}', name)
+  return t(key).replace('{node}', name)
+}
+
+/** Full trigger description (visible label + remote workspace resolution) for tooltip/a11y. */
+export function selectorTitle(
+  view: Pick<NetworkSessionView, 'mode' | 'activeNode' | 'localNode' | 'nodes' | 'targetCwd' | 'workspaceLinked'>,
+  t: Translate = fallbackText,
+): string {
+  const base = selectorLabel(view, t)
   if (view.activeNode === view.localNode) return base
   if (view.workspaceLinked && typeof view.targetCwd === 'string' && view.targetCwd !== '') {
     return `${base} · ${view.targetCwd}`

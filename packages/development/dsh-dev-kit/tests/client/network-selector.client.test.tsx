@@ -151,7 +151,10 @@ describe('NetworkSelector', () => {
     expect(container.querySelector('[data-dev-kit="network-selector"]')).toBeNull()
 
     const trigger = await screen.findByRole('button', { name: /MacBook/ })
-    expect(trigger.textContent).toContain('Auto · MacBook · /work/dsh-lab')
+    expect(trigger.textContent).toBe('Auto · MacBook')
+    expect(trigger.getAttribute('title')).toBe('Auto · MacBook · /work/dsh-lab')
+    expect(trigger.getAttribute('aria-label')).toBe('Auto · MacBook · /work/dsh-lab')
+    expect(screen.queryByRole('button', { name: /Return to this machine/ })).toBeNull()
 
     fireEvent.click(trigger)
     const target = await screen.findByRole('menuitem', { name: /MacBook/ })
@@ -452,7 +455,7 @@ describe('NetworkSelector', () => {
     }
   })
 
-  it('returns to the local node in one click while a remote node is active', async () => {
+  it('returns to the local node from the menu without taking toolbar space', async () => {
     const remote = view({ mode: 'fixed', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
     const local = view({ mode: 'fixed', activeNode: 'win11' })
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -461,8 +464,10 @@ describe('NetworkSelector', () => {
     })
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    const back = await screen.findByRole('button', { name: 'Return to this machine (Win11 WSL)' })
-    fireEvent.click(back)
+    const trigger = await screen.findByRole('button', { name: /Fixed · MacBook/ })
+    expect(screen.queryByRole('menuitem', { name: 'Back to this machine' })).toBeNull()
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Back to this machine' }))
     await waitFor(() =>
       expect(
         fetch.mock.calls.some(
@@ -473,7 +478,31 @@ describe('NetworkSelector', () => {
         ),
       ).toBe(true),
     )
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Return to this machine/ })).toBeNull())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Fixed · Win11 WSL/ })).toBeTruthy())
+    store.dispose()
+  })
+
+  it('keeps auto mode when returning to the local node from the menu', async () => {
+    const remote = view({ mode: 'auto', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
+    const local = view({ mode: 'auto', activeNode: 'win11' })
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json(local)
+      return json(remote)
+    })
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Auto · MacBook/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Back to this machine' }))
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.some((call) => {
+          if (call[1]?.method !== 'POST') return false
+          const body = JSON.parse(String(call[1].body)) as Record<string, unknown>
+          return body.mode === 'auto' && body.activeNode === 'win11'
+        }),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: /Auto · Win11 WSL/ })).toBeTruthy())
     store.dispose()
   })
 

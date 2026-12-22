@@ -3,6 +3,7 @@ import {
   Button,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconChevronLeftOutlineRegular,
   Menu,
   Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -17,6 +18,7 @@ import {
   selectedMenuId,
   selectionPayload,
   selectorLabel,
+  selectorTitle,
   statusLabel,
   transportLabel,
 } from './network-model.ts'
@@ -118,8 +120,28 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     }
   }, [hasView, observedRoot, sessionId, t])
 
+  const returnToLocal = React.useCallback(async (): Promise<void> => {
+    if (!view || busy || view.activeNode === view.localNode) return
+    setBusy(true)
+    setSelectError(undefined)
+    // Returning to this machine must not pin the session when auto mode was active.
+    const result = await networkStore.select(
+      sessionId,
+      view.mode === 'auto'
+        ? { mode: 'auto', activeNode: view.localNode }
+        : { mode: 'fixed', activeNode: view.localNode },
+    )
+    setBusy(false)
+    if (!result.ok) setSelectError(t('networkSelectFailed'))
+  }, [busy, networkStore, sessionId, t, view])
+
   const choose = React.useCallback(
     async (id: string): Promise<void> => {
+      if (id === 'return-local') {
+        setOpen(false)
+        await returnToLocal()
+        return
+      }
       if (id === 'diagnostics') {
         setOpen(false)
         setDiagnosticsOpen(true)
@@ -147,17 +169,8 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
       setBusy(false)
       if (!result.ok) setSelectError(t('networkSelectFailed'))
     },
-    [busy, networkStore, sessionId, t, view],
+    [busy, networkStore, returnToLocal, sessionId, t, view],
   )
-
-  const returnToLocal = React.useCallback(async (): Promise<void> => {
-    if (!view || busy || view.activeNode === view.localNode) return
-    setBusy(true)
-    setSelectError(undefined)
-    const result = await networkStore.select(sessionId, { mode: 'fixed', activeNode: view.localNode })
-    setBusy(false)
-    if (!result.ok) setSelectError(t('networkSelectFailed'))
-  }, [busy, networkStore, sessionId, t, view])
 
   const submitFork = React.useCallback(async (): Promise<void> => {
     if (!forkTarget || forkBusy) return
@@ -182,12 +195,31 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     )
   }
 
+  const activeName = view.nodes.find((node) => node.id === view.activeNode)?.name ?? view.activeNode
+  const localNodeName = view.nodes.find((node) => node.local)?.name ?? view.localNode
   const forkCandidates = view.nodes.filter(canForkNode)
   const forkCandidateView = view.nodes.filter((node) => !node.local && node.status === 'online')
   const items = [
     ...(view.enabled ? [] : [{ type: 'label' as const, id: 'network-disabled', text: t('networkDisabled') }]),
     { type: 'label' as const, id: 'network-mode', text: t('networkTitle') },
     { id: 'auto', label: t('networkAutoOption'), disabled: !view.enabled },
+    ...(view.enabled && view.activeNode !== view.localNode
+      ? [
+          {
+            id: 'return-local',
+            label: (
+              <span
+                data-dev-kit="network-return-local"
+                title={t('networkReturnLocalTitle').replace('{node}', localNodeName)}
+              >
+                {t('networkReturnLocal')}
+              </span>
+            ),
+            icon: <IconChevronLeftOutlineRegular size={12} />,
+            disabled: busy,
+          },
+        ]
+      : []),
     { type: 'separator' as const, id: 'network-separator' },
     ...view.nodes.map((node) => {
       const label = (
@@ -226,8 +258,6 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
       : []),
   ]
 
-  const activeName = view.nodes.find((node) => node.id === view.activeNode)?.name ?? view.activeNode
-  const localNodeName = view.nodes.find((node) => node.local)?.name ?? view.localNode
   const shareNote =
     !view.workspaceLinked && view.activeNode !== view.localNode
       ? t('networkWorkspaceMissing').replace('{node}', activeName)
@@ -257,7 +287,8 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
               variant="ghost"
               size="sm"
               className={css.trigger}
-              aria-label={selectorLabel(view, t)}
+              aria-label={selectorTitle(view, t)}
+              title={selectorTitle(view, t)}
               aria-haspopup="menu"
               aria-expanded={open}
               disabled={busy}
@@ -290,20 +321,6 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           >
             {t('networkForkOriginBadge').replace('{node}', view.origin.source.nodeName)}
           </button>
-        ) : null}
-        {view.enabled && view.activeNode !== view.localNode ? (
-          <Button
-            data-dev-kit="network-return-local"
-            variant="ghost"
-            size="sm"
-            className={css.returnLocal}
-            disabled={busy}
-            aria-label={t('networkReturnLocalTitle').replace('{node}', localNodeName)}
-            title={t('networkReturnLocalTitle').replace('{node}', localNodeName)}
-            onClick={() => void returnToLocal()}
-          >
-            {t('networkReturnLocal')}
-          </Button>
         ) : null}
         {error ? (
           <span className={css.notice} role="alert" title={error}>

@@ -7,8 +7,10 @@
 }
 
 .trigger.trigger {
-  max-width: min(220px, 30vw);
+  max-width: min(176px, 28vw);
   min-width: 0;
+  gap: 4px;
+  padding-inline: 6px;
   color: var(--dsw-alias-label-primary);
 }
 
@@ -764,11 +766,6 @@
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
-.returnLocal {
-  flex: none;
-  white-space: nowrap;
-}
-
 @media (max-width: 767px) {
   .note,
   .notice {
@@ -776,7 +773,8 @@
   }
 
   .trigger.trigger {
-    max-width: min(170px, 40vw);
+    max-width: min(132px, 34vw);
+    padding-inline: 4px;
   }
 
   .forkBody {

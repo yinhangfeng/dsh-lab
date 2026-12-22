@@ -14,6 +14,7 @@ import {
   selectedMenuId,
   selectionPayload,
   selectorLabel,
+  selectorTitle,
   transportLabel,
 } from '../../src/client/network-model.js'
 import type { NetworkStateResponse } from '../../src/network/types.js'
@@ -183,8 +184,9 @@ describe('network selector model', () => {
 
   it('renders the current node, remote target path, transport, status and localized notes', () => {
     expect(selectorLabel(view)).toBe('Fixed · Win11 WSL')
-    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook · /work/dsh-lab')
-    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac', workspaceLinked: false, targetCwd: null })).toBe(
+    expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook')
+    expect(selectorTitle({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook · /work/dsh-lab')
+    expect(selectorTitle({ ...view, mode: 'auto', activeNode: 'mac', workspaceLinked: false, targetCwd: null })).toBe(
       'Auto · MacBook · no workspace match',
     )
     expect(nodeOptionLabel(view.nodes[0]!)).toBe('Win11 WSL · This machine')

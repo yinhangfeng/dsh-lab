@@ -63,7 +63,7 @@ export interface NetworkStore {
   invalidateAll(): void
   select(
     sessionId: string,
-    payload: { mode: 'auto' } | { mode: 'fixed'; activeNode: string },
+    payload: { mode: 'auto'; activeNode?: string } | { mode: 'fixed'; activeNode: string },
   ): Promise<NetworkSelectionResult>
   fork(sessionId: string, targetNode: string): Promise<NetworkForkOutcome>
   getDiagnosticsSnapshot(): NetworkDiagnosticsSnapshot
