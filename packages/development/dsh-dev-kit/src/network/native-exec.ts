@@ -7,6 +7,13 @@ import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
 import type { ToolDefinition, ToolRegistry, ToolExecutionInput, ToolHostTarget } from '@deepseek-ai/dsh-tools'
+import {
+  decodeExecFramePayload,
+  decodeV8FramePayload,
+  encodeExecFrame,
+  encodeV8Frame,
+  ExecFrameDecoder,
+} from './exec-wire.js'
 import type { NetworkExecHostDiagnostics } from './types.js'
 import type { NetworkService } from './service.js'
 import type { PeerStream } from './peer-stream.js'
@@ -51,7 +58,9 @@ function logDefault(ctx: Context, message: string): void {
 
 /**
  * Open an encrypted exec-host channel to a peer node through its PeerSession `exec` stream.
- * The first bytes written to `input` flow to the daemon stdin; daemon stdout arrives on `output`.
+ * Frames from the daemon arrive on `input`; bytes written to `output` flow to the daemon stdin.
+ * The exec-host protocol's v8 frames are translated to JSON on the peer stream so peers with different V8 versions
+ * interoperate.
  */
 export async function openExecChannel(
   service: Pick<NetworkService, 'openExecStream'>,
@@ -76,18 +85,24 @@ export async function openExecChannel(
   })
   // Callers may observe rejection from `ended`; silence unhandled rejection until then.
   ended.catch(() => undefined)
+  const incoming = new ExecFrameDecoder()
+  const outgoing = new ExecFrameDecoder()
+  const fail = (error: unknown): void => {
+    const reason = error instanceof Error ? error : new Error(String(error))
+    if (!peerStream.isClosed) peerStream.destroy(reason)
+    finish(reason)
+  }
   const finish = (error?: Error): void => {
     if (settled) return
     settled = true
     resolveEnded(error ?? new Error('execution host connection closed'))
-    if (!output.writableEnded) output.end()
-    if (!input.destroyed) input.destroy()
+    if (!input.writableEnded) input.end()
+    if (!output.destroyed) output.destroy()
   }
   const close = (): void => {
     signal.removeEventListener('abort', onAbort)
     if (!peerStream.isClosed) peerStream.destroy(new Error('exec-channel-closed'))
     finish(new Error('execution host connection closed'))
-    if (!output.destroyed) output.destroy()
   }
   const onAbort = (): void => close()
   if (signal.aborted) {
@@ -96,19 +111,33 @@ export async function openExecChannel(
   }
   signal.addEventListener('abort', onAbort, { once: true })
   peerStream.onData((chunk) => {
-    if (!output.destroyed) output.write(chunk)
+    if (input.destroyed) return
+    try {
+      for (const payload of incoming.push(chunk)) {
+        input.write(encodeV8Frame(decodeExecFramePayload(payload)))
+      }
+    } catch (error) {
+      fail(error)
+    }
   })
   peerStream.onEnd(() => {
-    if (!output.writableEnded) output.end()
+    if (!input.writableEnded) input.end()
   })
   peerStream.onClose((error) => {
     signal.removeEventListener('abort', onAbort)
     finish(error ?? new Error('execution host connection closed'))
   })
-  input.on('data', (chunk: Buffer) => {
-    if (!peerStream.isClosed) peerStream.write(chunk)
+  output.on('data', (chunk: Buffer) => {
+    if (peerStream.isClosed) return
+    try {
+      for (const payload of outgoing.push(chunk)) {
+        peerStream.write(encodeExecFrame(decodeV8FramePayload(payload)))
+      }
+    } catch (error) {
+      fail(error)
+    }
   })
-  input.on('end', () => {
+  output.on('end', () => {
     if (!peerStream.isClosed) peerStream.end()
   })
   input.on('error', () => {
@@ -342,15 +371,36 @@ export class NetworkExecBridge {
         this.log(`network exec host daemon: ${message}`)
       }
     })
+    const fromPeer = new ExecFrameDecoder()
+    const fromDaemon = new ExecFrameDecoder()
+    const failBridge = (error: unknown): void => {
+      const reason = error instanceof Error ? error : new Error(String(error))
+      this.log(`network exec stream bridge failed: ${reason.message}`)
+      if (!stream.isClosed) stream.destroy(reason)
+    }
     try {
       child.stdout.on('data', (chunk: Buffer) => {
-        if (!stream.isClosed) stream.write(chunk)
+        if (stream.isClosed) return
+        try {
+          for (const payload of fromDaemon.push(chunk)) {
+            stream.write(encodeExecFrame(decodeV8FramePayload(payload)))
+          }
+        } catch (error) {
+          failBridge(error)
+        }
       })
       child.stdout.on('end', () => {
         if (!stream.isClosed) stream.end()
       })
       stream.onData((chunk) => {
-        if (child.stdin.writable) child.stdin.write(chunk)
+        if (!child.stdin.writable) return
+        try {
+          for (const payload of fromPeer.push(chunk)) {
+            child.stdin.write(encodeV8Frame(decodeExecFramePayload(payload)))
+          }
+        } catch (error) {
+          failBridge(error)
+        }
       })
       stream.onEnd(() => {
         child.stdin.end()

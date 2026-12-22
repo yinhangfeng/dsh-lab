@@ -13,6 +13,13 @@ import {
   resolveDshPackage,
   type NativeExecTransport,
 } from '../../src/network/native-exec.js'
+import {
+  decodeExecFramePayload,
+  decodeV8FramePayload,
+  encodeExecFrame,
+  encodeV8Frame,
+  ExecFrameDecoder,
+} from '../../src/network/exec-wire.js'
 import { PeerStream, type PeerStreamHooks } from '../../src/network/peer-stream.js'
 import type { NetworkConfig } from '../../src/network/types.js'
 
@@ -51,6 +58,21 @@ function tool(host: ToolDefinition['host']): ToolDefinition {
     execute: async () => ({}),
   } as unknown as ToolDefinition
 }
+
+const ECHO_FRAME_DAEMON = [
+  'const { stdin, stdout } = process',
+  'let buffer = Buffer.alloc(0)',
+  "stdin.on('data', (chunk) => {",
+  '  buffer = Buffer.concat([buffer, chunk])',
+  '  while (buffer.length >= 4) {',
+  '    const size = buffer.readUInt32BE(0)',
+  '    if (buffer.length < 4 + size) break',
+  '    const frame = buffer.subarray(0, 4 + size)',
+  '    buffer = buffer.subarray(4 + size)',
+  '    stdout.write(frame)',
+  '  }',
+  '})',
+].join('\n')
 
 function pairedStreams(id = 1): { client: PeerStream; server: PeerStream } {
   const noop = (): void => undefined
@@ -149,22 +171,30 @@ describe('encrypted exec channels', () => {
     const service = { openExecStream: async () => pair.client }
     const controller = new AbortController()
     const channel = await openExecChannel(service as never, 'mac', controller.signal)
-    const chunks: string[] = []
-    channel.output.on('data', (chunk: Buffer) => chunks.push(chunk.toString()))
+    const request = { type: 'request', id: 1, method: 'echo', params: { text: 'ls' } }
+    const response = { type: 'result', id: 1, value: { text: 'ok' } }
+    const received: unknown[] = []
+    const fromPeer = new ExecFrameDecoder()
+    pair.server.onData((chunk) => {
+      for (const payload of fromPeer.push(chunk)) received.push(decodeExecFramePayload(payload))
+    })
+    const frames: unknown[] = []
+    const fromHost = new ExecFrameDecoder()
+    channel.input.on('data', (chunk: Buffer) => {
+      for (const payload of fromHost.push(chunk)) frames.push(decodeV8FramePayload(payload))
+    })
     const ended = channel.ended.catch((error: Error) => error)
-    ;(channel.input as unknown as { write: (chunk: string) => void }).write('ls\\n')
-    await vi.waitFor(() => expect(pair.server.isRemoteEnded).toBe(false))
-    const received: string[] = []
-    pair.server.onData((chunk) => received.push(chunk.toString()))
-    await vi.waitFor(() => expect(received).toContain('ls\\n'))
-    pair.server.write('ok')
-    await vi.waitFor(() => expect(chunks).toContain('ok'))
-    ;(channel.input as unknown as { end: () => void }).end()
+    channel.output.write(encodeV8Frame(request))
+    await vi.waitFor(() => expect(received).toEqual([request]))
+    pair.server.write(encodeExecFrame(response))
+    await vi.waitFor(() => expect(frames).toEqual([response]))
+    channel.output.end()
     await vi.waitFor(() => expect(pair.server.isRemoteEnded).toBe(true))
     pair.server.end()
     await vi.waitFor(() => expect(pair.client.isClosed).toBe(true))
     expect((await ended).message).toBe('execution host connection closed')
     channel.close()
+    expect(pair.client.isClosed).toBe(true)
     expect(pair.client.isClosed).toBe(true)
 
     const pair2 = pairedStreams(2)
@@ -216,7 +246,7 @@ describe('NetworkExecBridge', () => {
     }
     const bridge = new NetworkExecBridge({} as Context, service as never, {
       loadRegistry: async () => fakeRegistry,
-      resolveDaemon: () => ({ command: process.execPath, args: ['-e', ''] }),
+      resolveDaemon: () => ({ command: process.execPath, args: ['-e', ECHO_FRAME_DAEMON] }),
       setHosts: () => () => undefined,
       log: () => undefined,
     })
@@ -239,12 +269,16 @@ describe('NetworkExecBridge', () => {
     const pair = pairedStreams(3)
     await expect(registrations.size).toBe(0)
     expect(bridge.handleExecStream('other', pair.server)).toBe(true)
-    const output: string[] = []
-    pair.server.onData((chunk) => output.push(chunk.toString()))
-    pair.server.pushData(Buffer.from('echo-me\\n'))
-    await vi.waitFor(() => expect(output.join('')).toContain('echo-me'))
-    pair.server.pushEnd()
-    await vi.waitFor(() => expect(pair.client.isRemoteEnded).toBe(true))
+    const received: unknown[] = []
+    const decoder = new ExecFrameDecoder()
+    pair.client.onData((chunk) => {
+      for (const payload of decoder.push(chunk)) received.push(decodeExecFramePayload(payload))
+    })
+    const message = { type: 'request', id: 7, method: 'echo', params: { text: 'echo-me' } }
+    pair.client.write(encodeExecFrame(message))
+    await vi.waitFor(() => expect(received).toEqual([message]))
+    pair.client.end()
+    await vi.waitFor(() => expect(pair.client.isClosed).toBe(true))
 
     service.config.enabled = false
     await bridge.sync()
@@ -262,10 +296,7 @@ describe('NetworkExecBridge', () => {
         register: () => () => undefined,
         list: () => [],
       }),
-      resolveDaemon: () => ({
-        command: process.execPath,
-        args: ['-e', "process.stdout.write('ready-banner\\n'); process.stdin.pipe(process.stdout)"],
-      }),
+      resolveDaemon: () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] }),
       setHosts: () => () => undefined,
       maxExecConnections: 1,
       log: () => undefined,
