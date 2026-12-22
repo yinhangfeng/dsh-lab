@@ -2718,23 +2718,25 @@ describe('NetworkService preset correspondence and scoped execution', () => {
     ])
     const interactionResponses: unknown[] = []
     let service!: NetworkService
-    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
-      const request = body as Record<string, unknown>
-      if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
-      if (request.method === 'tools.execute') {
-        const interaction = await service.handleRpcRequest(
-          { method: 'interaction.ask', callId: request.callId, questions: [approvalQuestion] },
-          MAC_ID,
-        )
-        interactionResponses.push(interaction)
-        if (!interaction.ok) return { ok: false, error: interaction.error ?? 'needs-approval' }
-        return {
-          ok: true,
-          result: { isError: false, value: interaction.result, text: 'approved' },
+    mock.requestRpc.mockImplementation(
+      async (_nodeId: string, body: unknown): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+        const request = body as Record<string, unknown>
+        if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
+        if (request.method === 'tools.execute') {
+          const interaction = await service.handleRpcRequest(
+            { method: 'interaction.ask', callId: request.callId, questions: [approvalQuestion] },
+            MAC_ID,
+          )
+          interactionResponses.push(interaction)
+          if (!interaction.ok) return { ok: false, error: interaction.error ?? 'needs-approval' }
+          return {
+            ok: true,
+            result: { isError: false, value: interaction.result, text: 'approved' },
+          }
         }
-      }
-      return { ok: true }
-    })
+        return { ok: true }
+      },
+    )
     const store = memoryStore()
     const ctx = context({
       userQuestions,
@@ -2913,6 +2915,248 @@ describe('NetworkService preset correspondence and scoped execution', () => {
       MAC_ID,
     )
     expect(denied).toEqual({ ok: false, error: 'needs-approval' })
+  })
+
+  it('routes inherited root proxy entries in a matched preset catalog to default scope', async () => {
+    const standardCatalog = remoteCatalog(
+      [
+        descriptor('echo', { scope: 'standard', execution: 'proxy', remoteCallable: true, approval: 'none' }),
+        descriptor('cua_run_code', {
+          scope: 'standard',
+          execution: 'scoped-proxy',
+          remoteCallable: true,
+          approval: 'none',
+        }),
+      ],
+      '4'.repeat(64),
+      'standard',
+    )
+    const executeRequests: Array<Record<string, unknown>> = []
+    const mock = mockEngine([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      }),
+    ])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
+      if (request.method === 'tools.execute') {
+        executeRequests.push(request)
+        return { ok: true, result: { isError: false, value: { echoed: true }, text: 'echo-ok' } }
+      }
+      return { ok: true }
+    })
+    const { service } = make({
+      ctx: context({
+        presets: {
+          remoteExportList: async () => ({
+            presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_A }],
+          }),
+        },
+      }),
+      engine: mock.engine,
+    })
+    await service.refreshPresets(true)
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    const result = await service.callNodeTool('s1', { toolName: 'echo', arguments: { text: 'hi' } })
+    expect(result).toMatchObject({ execution: 'proxy', isError: false, text: 'echo-ok' })
+    expect(result).not.toHaveProperty('scope')
+    expect(executeRequests.at(-1)).toMatchObject({ method: 'tools.execute', scope: 'default' })
+    expect(executeRequests.at(-1)).not.toHaveProperty('callerPresetId')
+    expect(executeRequests.at(-1)).not.toHaveProperty('callerSessionId')
+  })
+
+  it('validates target preset roster and strict mount before listing or executing scoped tools', async () => {
+    const rt = scopedRuntime({ standard: [] })
+    ;(rt.presets as unknown as { compositionInventory: () => Promise<unknown[]> }).compositionInventory = vi.fn(
+      async () => [
+        { id: 'standard', isDefault: true, rows: [{ moduleName: 'x', enabled: true }] },
+        { id: 'broken', isDefault: false, broken: 'bad module', rows: [] },
+      ],
+    )
+    const ctx = context({
+      presets: rt.presets,
+      agentRuntime: rt.agentRuntime,
+      scopedToolsForAgent: rt.scopedToolsForAgent,
+      toolsExecute: rt.toolsExecute,
+    })
+    const { service } = make({ ctx, engine: mockEngine([peer()]).engine })
+    await expect(service.handleRpcRequest({ method: 'tools.catalog', scope: 'missing' }, MAC_ID)).resolves.toEqual({
+      ok: false,
+      error: 'preset-unavailable',
+    })
+    await expect(service.handleRpcRequest({ method: 'tools.catalog', scope: 'broken' }, MAC_ID)).resolves.toEqual({
+      ok: false,
+      error: 'preset-unavailable',
+    })
+    expect(rt.created).toHaveLength(0)
+    const ok = await service.handleRpcRequest({ method: 'tools.catalog', scope: 'standard' }, MAC_ID)
+    expect(ok.ok).toBe(true)
+    expect(rt.created).toHaveLength(1)
+
+    const badMount = scopedRuntime({ standard: [] })
+    badMount.presets.mount.mockResolvedValueOnce(undefined as never)
+    const badCtx = context({
+      presets: badMount.presets,
+      agentRuntime: badMount.agentRuntime,
+      scopedToolsForAgent: badMount.scopedToolsForAgent,
+      toolsExecute: badMount.toolsExecute,
+    })
+    const badService = make({ ctx: badCtx, engine: mockEngine([peer()]).engine }).service
+    await expect(badService.handleRpcRequest({ method: 'tools.catalog', scope: 'standard' }, MAC_ID)).resolves.toEqual({
+      ok: false,
+      error: 'preset-unavailable',
+    })
+  })
+
+  it('invalidates cached remote catalogs when an online peer preset or local preset roster changes', async () => {
+    const standardCatalog = remoteCatalog(
+      [
+        descriptor('cua_run_code', {
+          scope: 'standard',
+          execution: 'scoped-proxy',
+          remoteCallable: true,
+          approval: 'none',
+        }),
+      ],
+      'e'.repeat(64),
+      'standard',
+    )
+    const catalogRequests: Array<Record<string, unknown>> = []
+    const mock = mockEngine([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      }),
+    ])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') {
+        catalogRequests.push(request)
+        return { ok: true, result: standardCatalog }
+      }
+      return { ok: true }
+    })
+    let localDigest = DIGEST_A
+    const { service } = make({
+      ctx: context({
+        presets: {
+          remoteExportList: async () => ({
+            presets: [{ id: 'standard', isDefault: true, definitionDigest: localDigest }],
+          }),
+        },
+      }),
+      engine: mock.engine,
+    })
+    await service.refreshPresets(true)
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    await service.nodeTools('s1', MAC_ID)
+    await vi.waitFor(() => expect(service.cachedNodeTools('s1', MAC_ID)).toBeDefined())
+    const baseline = catalogRequests.length
+
+    mock.setPeers([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_B }],
+        }),
+      }),
+    ])
+    service.notifyPeersChanged()
+    expect(service.cachedNodeTools('s1', MAC_ID)).toBeUndefined()
+    await vi.waitFor(() => expect(catalogRequests.length).toBeGreaterThan(baseline))
+    expect(catalogRequests.at(-1)).not.toHaveProperty('ifVersion')
+    await vi.waitFor(() => expect(service.cachedNodeTools('s1', MAC_ID)).toBeDefined())
+
+    const afterPeer = catalogRequests.length
+    localDigest = DIGEST_B
+    await service.refreshPresets(true)
+    expect(service.cachedNodeTools('s1', MAC_ID)).toBeUndefined()
+    await vi.waitFor(() => expect(catalogRequests.length).toBeGreaterThan(afterPeer))
+  })
+
+  it('rejects duplicate pending target+callId calls and keeps interaction attached to the first caller agent', async () => {
+    const standardCatalog = remoteCatalog(
+      [
+        descriptor('cua_run_code', {
+          scope: 'standard',
+          execution: 'scoped-proxy',
+          remoteCallable: true,
+          approval: 'none',
+        }),
+      ],
+      'f'.repeat(64),
+      'standard',
+    )
+    const userQuestions = { ask: vi.fn(async () => ({ answers: [{ id: 'q1', selected: ['Allow'] }] })) }
+    const firstAgent = { id: 'first-agent' }
+    const secondAgent = { id: 'second-agent' }
+    const mock = mockEngine([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      }),
+    ])
+    let service!: NetworkService
+    let duplicateCode: unknown
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
+      if (request.method === 'tools.execute') {
+        duplicateCode = await service
+          .callNodeTool('s1', {
+            toolName: 'cua_run_code',
+            arguments: {},
+            callId: String(request.callId),
+            agent: secondAgent,
+          })
+          .then(
+            () => 'ok',
+            (error: { code?: unknown }) => error.code,
+          )
+        const interaction = await service.handleRpcRequest(
+          {
+            method: 'interaction.ask',
+            callId: request.callId,
+            questions: [{ id: 'q1', question: 'Allow?', options: [{ label: 'Allow' }] }],
+          },
+          MAC_ID,
+        )
+        if (!interaction.ok) return { ok: false, error: interaction.error ?? 'interaction-failed' }
+        return { ok: true, result: { isError: false, value: interaction.result, text: 'approved' } }
+      }
+      return { ok: true }
+    })
+    const { service: created } = make({
+      ctx: context({
+        userQuestions,
+        presets: {
+          remoteExportList: async () => ({
+            presets: [{ id: 'standard', isDefault: true, definitionDigest: DIGEST_A }],
+          }),
+        },
+      }),
+      engine: mock.engine,
+    })
+    service = created
+    await service.refreshPresets(true)
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    const result = await service.callNodeTool('s1', {
+      toolName: 'cua_run_code',
+      arguments: {},
+      callId: 'dup-call',
+      agent: firstAgent,
+    })
+    expect(result.isError).toBe(false)
+    expect(duplicateCode).toBe('invalid-request')
+    expect(userQuestions.ask).toHaveBeenCalledWith({
+      agent: firstAgent,
+      questions: [expect.objectContaining({ id: 'q1' })],
+      signal: expect.any(AbortSignal),
+    })
   })
 })
 

@@ -385,13 +385,22 @@ type ScopedInteractionEvent =
 - 删除 `src/network/cua-gateway.ts`；
 - 删除 `tests/network/cua-gateway.test.ts`；
 - 移除 `src/network/index.ts` 中的 CUA 网关注册、dispose、平台判断；
-- 回退 `package.json` 中仅为 CUA 网关加入的 `@deepseek-ai/dsh-session-data` peerDependency（若其它代码未使用）。
+- `@deepseek-ai/dsh-session-data` peerDependency 保留，用于通用 `ScopedToolExecutor` 的 `ArraySessionData` 内存临时会话后端。
 
 保留的结论：
 
 - 真实 DSH 上 `cua_run_code` 可通过内存 Agent 执行 `getCapabilities()` / `listApps()` 的验证结果；
 - 这部分能力将在新通用 `ScopedToolExecutor` 中用 `agentPresets.mount` 重新实现并重新做端到端验证；
 - 重新验证时不再出现 `node_cua_*` 工具，只走 `dev_kit_node_call`（`scoped-proxy`）或 `dev_kit_node_tools` 查看目录。
+
+### 10.1 实现加固（review 修复）
+
+- preset 目录中继承自 root 的 `proxy` 工具保持 `execution: 'proxy'`，调用时回退到目标 `default` 作用域并在目标重新校验 root 目录；
+- preset-scoped 分类保留原生 DSH 工具的默认可调用性，但显式 `remoteCallable: false` 或非 `'none'` 的 `approval` 保持 `fork-required`；
+- 目标节点在本机注册表可通告 preset 名册时，校验请求 scope 存在且未 broken；`agentPresets.mount` 必须返回匹配的字符串 `id`；认证 peer 仍被信任可请求本机任一可用 preset，`callerPresetId`/`callerSessionId` 是作用域与隔离键，不是独立用户授权；
+- 在线 peer 的 preset 通告或本机 preset 名册变化会使调用端对应远端目录缓存失效并刷新上下文；
+- scoped 临时 Agent 在无共享工作区时沿用 Agent 创建约定的目标默认 cwd（不自动绑定本机或调用端路径）；
+- 交互答案除 id 集合外还校验选项属于问题 `options`、无重复，且单选最多选一项。
 
 ## 11. 测试计划
 

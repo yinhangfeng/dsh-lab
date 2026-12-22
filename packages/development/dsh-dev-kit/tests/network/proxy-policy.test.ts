@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  NODE_TOOL_CALL_ERROR_CODES,
   PROXY_ARGUMENTS_MAX_BYTES,
   PROXY_ERROR_MESSAGE_MAX,
   PROXY_RESULT_MAX_BYTES,
@@ -59,6 +60,9 @@ describe('proxy tool policy helpers', () => {
     expect(validProxyTimeout('100')).toBe(false)
     expect(isNodeToolCallErrorCode('needs-auth')).toBe(true)
     expect(isNodeToolCallErrorCode('timeout')).toBe(true)
+    expect(isNodeToolCallErrorCode('preset-mismatch')).toBe(true)
+    expect(isNodeToolCallErrorCode('scoped-execution-unavailable')).toBe(true)
+    expect(new Set(NODE_TOOL_CALL_ERROR_CODES).size).toBe(NODE_TOOL_CALL_ERROR_CODES.length)
     expect(isNodeToolCallErrorCode('magic')).toBe(false)
     expect(isNodeToolCallErrorCode(1)).toBe(false)
   })

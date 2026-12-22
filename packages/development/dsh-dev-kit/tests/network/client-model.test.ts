@@ -234,6 +234,9 @@ describe('network selector model', () => {
     )
     expect(notesLabel([])).toBe('')
     expect(reasonLabel('workspace-share-missing')).toBe('shared workspace missing')
+    expect(reasonLabel('preset-mismatch')).toBe('preset scope does not match the caller')
+    expect(reasonLabel('scoped-execution-unavailable')).toBe('preset-scoped execution is unavailable on the node')
+    expect(reasonLabel('gateway-action-unknown')).toBe('gateway action not found')
     expect(reasonLabel('something-new')).toBe('unknown error')
   })
 

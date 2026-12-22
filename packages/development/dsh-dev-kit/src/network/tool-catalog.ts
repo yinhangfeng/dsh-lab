@@ -233,9 +233,13 @@ export function buildToolDescriptor(
     } else {
       execution = 'fork-required'
     }
+  } else if (policy.remoteCallable === false || (approval !== undefined && approval !== 'none')) {
+    // Native preset-scoped tools carry no DevKit policy and stay eligible; an explicit opt-out
+    // or a non-'none' approval policy (not bridged for scoped calls yet) stays host-local.
+    execution = 'fork-required'
   } else {
-    // Every preset/agent-scoped tool materializes only inside an Agent bound to the matched
-    // preset, so it is callable through the generic scoped proxy path when availability allows.
+    // Preset/agent-scoped tools materialize inside an Agent bound to the matched preset, so they
+    // are callable through the generic scoped proxy path when availability allows.
     execution = 'scoped-proxy'
     remoteCallable = availability === 'ready'
   }

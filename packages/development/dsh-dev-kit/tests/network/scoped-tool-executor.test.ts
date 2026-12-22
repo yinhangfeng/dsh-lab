@@ -28,6 +28,7 @@ function setup(options?: {
     ? never
     : ConstructorParameters<typeof ScopedToolExecutor>[1]['askCaller']
   listPlugins?: string[]
+  maxExecutors?: number
 }) {
   const questionListeners: QuestionListener[] = []
   const created: FakeAgent[] = []
@@ -101,7 +102,10 @@ function setup(options?: {
     },
   }
   const askCaller = options?.askCaller ?? vi.fn(async () => ({ answers: [{ id: 'q1', selected: ['Allow'] }] }))
-  const executor = new ScopedToolExecutor(ctx, { askCaller })
+  const executor = new ScopedToolExecutor(ctx, {
+    askCaller,
+    ...(options?.maxExecutors === undefined ? {} : { maxExecutors: options.maxExecutors }),
+  })
   executors.push(executor)
   return {
     ctx,
@@ -388,5 +392,157 @@ describe('ScopedToolExecutor', () => {
     expect(b.isError).toBe(false)
     expect(h.agents.createFromData).toHaveBeenCalledTimes(1)
     expect(h.presets.mount).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards an Agent whose aborted tool never settles so the next call gets a fresh Agent', async () => {
+    const h = setup({
+      execute: async (_input: any, agent: FakeAgent) => {
+        if (agent.id === 'agent-1') await new Promise(() => undefined)
+        return textResult('ok')
+      },
+    })
+    await expect(h.executor.execute(request({ callId: 'slow', timeoutMs: 20 }))).rejects.toMatchObject({
+      code: 'timeout',
+    })
+    await vi.waitFor(() => expect(h.disposed).toContain('agent-1'))
+    const second = await h.executor.execute(request({ callId: 'next' }))
+    expect(second.isError).toBe(false)
+    expect(h.created).toHaveLength(2)
+    expect(h.started.map((item) => item.agent.id)).toEqual(['agent-1', 'agent-2'])
+  })
+
+  it('coalesces concurrent listTools probes and invalidates pending probe creations', async () => {
+    const h = setup()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const original = h.agents.createFromData.getMockImplementation()!
+    h.agents.createFromData.mockImplementationOnce(async (data, creation) => {
+      await gate
+      return original(data, creation)
+    })
+    const first = h.executor.listTools('standard')
+    await vi.waitFor(() => expect(h.agents.createFromData).toHaveBeenCalledTimes(1))
+    const second = h.executor.listTools('standard')
+    release()
+    expect((await Promise.all([first, second])).map((items) => items.length)).toEqual([2, 2])
+    expect(h.agents.createFromData).toHaveBeenCalledTimes(1)
+    expect(h.tools.getAll).toHaveBeenCalledTimes(2)
+    expect(h.tools.getAll.mock.calls[0]?.[0]).toBe(h.created[0])
+    expect(h.tools.getAll.mock.calls[1]?.[0]).toBe(h.created[0])
+
+    const reset = setup()
+    let releaseReset!: () => void
+    const resetGate = new Promise<void>((resolve) => {
+      releaseReset = resolve
+    })
+    const originalReset = reset.agents.createFromData.getMockImplementation()!
+    reset.agents.createFromData.mockImplementationOnce(async (data, creation) => {
+      await resetGate
+      return originalReset(data, creation)
+    })
+    const pending = reset.executor.listTools('standard')
+    await vi.waitFor(() => expect(reset.agents.createFromData).toHaveBeenCalled())
+    await reset.executor.resetPresets()
+    releaseReset()
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.waitFor(() => expect(reset.created[0]?.disposed).toBe(1))
+  })
+
+  it('invalidates in-flight execution Agent creations on resetPresets and peer removal', async () => {
+    for (const invalidate of ['reset', 'peer'] as const) {
+      const h = setup()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const original = h.agents.createFromData.getMockImplementation()!
+      h.agents.createFromData.mockImplementationOnce(async (data, creation) => {
+        await gate
+        return original(data, creation)
+      })
+      const pending = h.executor.execute(request({ callerNodeId: 'peer-1', callId: invalidate }))
+      await vi.waitFor(() => expect(h.agents.createFromData).toHaveBeenCalled())
+      if (invalidate === 'reset') await h.executor.resetPresets()
+      else h.executor.retainPeers(new Set(['other-peer']))
+      release()
+      await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+      await vi.waitFor(() => expect(h.created[0]?.disposed).toBe(1))
+      expect(h.started).toHaveLength(0)
+    }
+  })
+
+  it('evicts the oldest idle execution and probe beyond configured cache bounds', async () => {
+    const bounded = setup({ maxExecutors: 1 })
+    await bounded.executor.execute(request({ callerSessionId: 's1' }))
+    await bounded.executor.execute(request({ callerSessionId: 's2' }))
+    await vi.waitFor(() => expect(bounded.created[0]?.disposed).toBe(1))
+    expect(bounded.created).toHaveLength(2)
+
+    const scopes: Record<string, string[]> = {}
+    for (let index = 0; index < 9; index += 1) scopes[`scope-${String(index)}`] = ['tool']
+    const probes = setup({ toolsByScope: scopes })
+    for (let index = 0; index < 9; index += 1) await probes.executor.listTools(`scope-${String(index)}`)
+    expect(probes.created).toHaveLength(9)
+    expect(probes.created[0]?.disposed).toBe(1)
+    await probes.executor.listTools('scope-0')
+    expect(probes.created).toHaveLength(10)
+  })
+
+  it('does not depend on tools.get, rejects non-JSON values and cancels a waiting question', async () => {
+    const fallback = setup({ toolsByScope: { standard: ['cua_run_code'] } })
+    delete (fallback.ctx.tools as { get?: unknown }).get
+    expect((await fallback.executor.execute(request())).isError).toBe(false)
+
+    const badValue = setup({
+      execute: async () => ({
+        results: [{ result: { isError: false, content: [{ type: 'text', text: 'bad' }], value: { bad: Number.NaN } } }],
+      }),
+    })
+    await expect(badValue.executor.execute(request())).rejects.toMatchObject({ code: 'result-unsupported' })
+
+    const controller = new AbortController()
+    const waiting = setup({
+      askCaller: vi.fn(async (_node: string, _call: string, _questions: unknown, signal: AbortSignal) => {
+        await new Promise((_resolve, reject) => {
+          if (signal.aborted) reject(new Error('aborted'))
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }),
+      execute: async (input: any) => {
+        await waiting.callQuestion({
+          agent: input.agent,
+          questions: [{ id: 'q1', question: 'Allow?', options: [{ label: 'Allow' }] }],
+          signal: input.signal,
+        })
+        return textResult('never')
+      },
+    })
+    const pending = waiting.executor.execute(request({ signal: controller.signal, timeoutMs: 5_000 }))
+    await vi.waitFor(() => expect(waiting.askCaller).toHaveBeenCalled())
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+  })
+
+  it('unregisters the question listener through off() when on() returns no disposer', async () => {
+    const listeners: QuestionListener[] = []
+    const off = vi.fn((name: string, listener: QuestionListener) => {
+      if (name !== 'user-questions/request') return
+      const index = listeners.indexOf(listener)
+      if (index >= 0) listeners.splice(index, 1)
+    })
+    const ctx: any = {
+      on: (name: string, listener: QuestionListener) => {
+        if (name === 'user-questions/request') listeners.push(listener)
+      },
+      off,
+    }
+    const executor = new ScopedToolExecutor(ctx, { askCaller: async () => ({ answers: [] }) })
+    executors.push(executor)
+    expect(listeners).toHaveLength(1)
+    await executor.close()
+    expect(off).toHaveBeenCalledWith('user-questions/request', expect.any(Function))
+    expect(listeners).toHaveLength(0)
   })
 })

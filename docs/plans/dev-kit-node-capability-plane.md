@@ -222,7 +222,7 @@ Node capability context (session-scoped)
 在 `src/network/types.ts` 增加/调整如下契约（字段名为提案，实现时统一导出并更新 README/AGENTS）：
 
 ```ts
-export type NodeToolExecution = 'bound' | 'proxy' | 'gateway' | 'fork-required'
+export type NodeToolExecution = 'bound' | 'proxy' | 'scoped-proxy' | 'gateway' | 'fork-required'
 export type NodeToolAvailability = 'ready' | 'needs-auth' | 'needs-permission' | 'unavailable'
 
 export interface NodeToolDescriptor {
@@ -426,7 +426,7 @@ toolCatalog?: NodeCatalogSummary
 - 节点侧工具通过 `defineGatewayTool(definition, { gateway, action? })` 显式声明家族与动作，目录条目带 `gateway` / `gatewayAction`；一族网关可由多个 DSH 工具动作组成，节点侧服务在工具内部封装平台差异、窗口绑定与权限检查；
 - 控制面固定暴露 `dev_kit_node_gateway`（`gateway` + `action` + `arguments`），通过 `tools.gateway` RPC 调用；节点侧按目录解析唯一动作并复用 `ctx.tools.execute` 公开策略管线；
 - 参数/结果大小、超时、取消、错误清洗与归属记录与代理执行共用同一套边界；审批/附件/权限提示类能力仍保持 `fork-required`；
-- `tools.gateway` 纳入必需能力声明并升级协议到 schema 8 / protocol 10；客户端徽标显示网关归属及 family/action。
+- `tools.gateway` 纳入必需能力声明（后续 preset 作用域阶段升级到 schema 9 / protocol 11）；客户端徽标显示网关归属及 family/action。
 
 ## 11. 测试计划
 

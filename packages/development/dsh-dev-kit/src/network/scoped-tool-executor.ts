@@ -26,6 +26,8 @@ const PROBE_TTL_MS = 5 * 60_000
 const MAX_EXECUTORS = 32
 const MAX_PROBES = 8
 const SWEEP_INTERVAL_MS = 60_000
+/** Bound how long an aborted tool call may keep an entry busy before the Agent is discarded. */
+export const ABORT_SETTLE_GRACE_MS = 100
 
 interface ProxyToolResultShape {
   readonly isError?: unknown
@@ -146,6 +148,34 @@ interface ActiveQuestionContext {
   readonly signal: AbortSignal
 }
 
+function validScopedCallerSessionId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256) return false
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(false)
+    }, ms)
+    timer.unref?.()
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(true)
+    }
+    promise.then(done, done)
+  })
+}
+
 function resource(holder: ScopedContextHolder, name: string): unknown {
   try {
     return typeof holder.get === 'function' ? holder.get(name) : undefined
@@ -166,6 +196,8 @@ export class ScopedToolExecutor {
   private readonly entries = new Map<string, ExecutionEntry>()
   private readonly creating = new Map<string, Promise<ExecutionEntry>>()
   private readonly probes = new Map<string, ProbeEntry>()
+  private readonly probeCreating = new Map<string, Promise<ProbeEntry>>()
+  private readonly peerEpochs = new Map<string, number>()
   private readonly activeQuestions = new Map<Agent, ActiveQuestionContext>()
   private readonly now: () => number
   private readonly log: (message: string) => void
@@ -173,8 +205,10 @@ export class ScopedToolExecutor {
   private readonly probeTtlMs: number
   private readonly maxExecutors: number
   private readonly sweepTimer: ReturnType<typeof setInterval>
-  private readonly stopQuestions: (() => void) | undefined
+  private stopQuestions: (() => void) | undefined
   private disposed = false
+  private presetEpoch = 0
+  private probeEpoch = 0
 
   constructor(
     private readonly ctx: Context,
@@ -187,6 +221,7 @@ export class ScopedToolExecutor {
     this.maxExecutors = options.maxExecutors ?? MAX_EXECUTORS
     const holder = ctx as unknown as {
       on?: (name: string, listener: UserQuestionAnswerer, options?: boolean | { prepend?: boolean }) => unknown
+      off?: (name: string, listener: UserQuestionAnswerer) => unknown
     }
     if (typeof holder.on === 'function') {
       try {
@@ -195,7 +230,25 @@ export class ScopedToolExecutor {
         // A temporary scoped Agent has no visible UI session, so claiming our active
         // executions first is required; every other request falls through via next().
         const stop = holder.on.call(ctx, 'user-questions/request', this.answerQuestion, { prepend: true })
-        if (typeof stop === 'function') this.stopQuestions = stop as () => void
+        if (typeof stop === 'function') {
+          const disposeListener = stop as () => void
+          this.stopQuestions = () => {
+            try {
+              disposeListener()
+            } catch {
+              // Listener removal is best effort.
+            }
+          }
+        } else if (typeof holder.off === 'function') {
+          const off = holder.off
+          this.stopQuestions = () => {
+            try {
+              off.call(ctx, 'user-questions/request', this.answerQuestion)
+            } catch {
+              // Listener removal is best effort.
+            }
+          }
+        }
       } catch {
         // A host without user-question events cannot forward remote questions; questions fail closed.
       }
@@ -249,9 +302,10 @@ export class ScopedToolExecutor {
         mode: 'create',
         setup: async (agentCtx) => {
           const mounted = await presets.mount!(agentCtx, scope)
-          if (mounted !== undefined && typeof mounted.id === 'string' && mounted.id !== scope) {
-            throw new Error('preset-mount-mismatch')
+          if (mounted === undefined || typeof mounted !== 'object' || typeof mounted.id !== 'string') {
+            throw new Error('preset-mount-invalid')
           }
+          if (mounted.id !== scope) throw new Error('preset-mount-mismatch')
         },
       })
       if (!handle?.agent || typeof handle.dispose !== 'function') {
@@ -292,6 +346,15 @@ export class ScopedToolExecutor {
     }
   }
 
+  private peerEpochOf(nodeId: string): number {
+    return this.peerEpochs.get(nodeId) ?? 0
+  }
+
+  private discardEntry(entry: ExecutionEntry): void {
+    if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+    void this.disposeEntry(entry)
+  }
+
   private evictIdleExecution(): void {
     while (this.entries.size >= this.maxExecutors) {
       let oldest: ExecutionEntry | undefined
@@ -316,9 +379,11 @@ export class ScopedToolExecutor {
     if (existing?.disposed === true) this.entries.delete(key)
     const pending = this.creating.get(key)
     if (pending !== undefined) return pending
+    const presetEpoch = this.presetEpoch
+    const peerEpoch = this.peerEpochOf(request.callerNodeId)
     const creation = (async (): Promise<ExecutionEntry> => {
       const handle = await this.createAgent(request.scope, request.cwd)
-      if (this.disposed) {
+      if (this.disposed || presetEpoch !== this.presetEpoch || peerEpoch !== this.peerEpochOf(request.callerNodeId)) {
         await handle.dispose().catch(() => undefined)
         throw new ScopedToolError('unavailable')
       }
@@ -341,13 +406,15 @@ export class ScopedToolExecutor {
     try {
       return await creation
     } finally {
-      this.creating.delete(key)
+      if (this.creating.get(key) === creation) this.creating.delete(key)
     }
   }
 
   /** Execute one tool in an ephemeral Agent bound to the matched preset, serialized per entry. */
   async execute(request: ScopedExecutionRequest): Promise<NodeToolExecutionOutcome> {
-    if (request.scope === 'default') throw new ScopedToolError('invalid-request')
+    if (request.scope === 'default' || !validScopedCallerSessionId(request.callerSessionId)) {
+      throw new ScopedToolError('invalid-request')
+    }
     if (request.signal?.aborted) throw new ScopedToolError('cancelled')
     const entry = await this.getEntry(request)
     entry.inFlight += 1
@@ -424,6 +491,14 @@ export class ScopedToolExecutor {
       let batch: ProxyToolBatchShape
       try {
         batch = await Promise.race([operation, abortPromise])
+      } catch (error) {
+        if (controller.signal.aborted) {
+          // Keep the per-key queue held until the tool operation unwinds. If it does not
+          // settle within the grace window, discard the Agent so the next call cannot share it.
+          const settled = await settlesWithin(operation, ABORT_SETTLE_GRACE_MS)
+          if (!settled) this.discardEntry(entry)
+        }
+        throw error
       } finally {
         stopAbortRace?.()
       }
@@ -514,17 +589,38 @@ export class ScopedToolExecutor {
       probe = existing
     } else {
       if (existing !== undefined) this.probes.delete(scope)
-      if (this.probes.size >= MAX_PROBES) {
-        const oldest = [...this.probes.values()].sort((left, right) => left.lastUsedAt - right.lastUsedAt)[0]
-        if (oldest !== undefined) {
-          this.probes.delete(oldest.scope)
-          await this.disposeProbe(oldest)
+      const pending = this.probeCreating.get(scope)
+      if (pending !== undefined) {
+        probe = await pending
+        if (this.disposed) throw new ScopedToolError('unavailable')
+      } else {
+        if (this.probes.size >= MAX_PROBES) {
+          const oldest = [...this.probes.values()].sort((left, right) => left.lastUsedAt - right.lastUsedAt)[0]
+          if (oldest !== undefined) {
+            this.probes.delete(oldest.scope)
+            await this.disposeProbe(oldest)
+          }
+        }
+        const epoch = this.probeEpoch
+        const creation = (async (): Promise<ProbeEntry> => {
+          const handle = await this.createAgent(scope)
+          if (this.disposed || epoch !== this.probeEpoch) {
+            await handle.dispose().catch(() => undefined)
+            throw new ScopedToolError('unavailable')
+          }
+          const probe: ProbeEntry = { scope, handle, lastUsedAt: this.now(), disposed: false }
+          this.probes.set(scope, probe)
+          return probe
+        })()
+        this.probeCreating.set(scope, creation)
+        try {
+          probe = await creation
+        } finally {
+          if (this.probeCreating.get(scope) === creation) this.probeCreating.delete(scope)
         }
       }
-      const handle = await this.createAgent(scope)
-      probe = { scope, handle, lastUsedAt: this.now(), disposed: false }
-      this.probes.set(scope, probe)
     }
+    if (this.disposed) throw new ScopedToolError('unavailable')
     const tools = this.tools()
     if (typeof tools?.getAll !== 'function') throw new ScopedToolError('unavailable')
     return tools.getAll(probe.handle.agent)
@@ -532,10 +628,14 @@ export class ScopedToolExecutor {
 
   /** Dispose execution entries and probes for a protocol/preset invalidation. */
   async resetPresets(): Promise<void> {
+    this.presetEpoch += 1
+    this.probeEpoch += 1
     const entries = Array.from(this.entries.values())
     this.entries.clear()
     const probes = Array.from(this.probes.values())
     this.probes.clear()
+    this.creating.clear()
+    this.probeCreating.clear()
     await Promise.allSettled([
       ...entries.map((entry) => this.disposeEntry(entry)),
       ...probes.map((probe) => this.disposeProbe(probe)),
@@ -544,11 +644,23 @@ export class ScopedToolExecutor {
 
   /** Drop execution agents belonging to peers that are no longer online/compatible. */
   retainPeers(onlinePeerIds: ReadonlySet<string>): void {
+    const affected = new Set<string>()
     for (const [key, entry] of Array.from(this.entries)) {
       if (onlinePeerIds.has(entry.callerNodeId)) continue
       this.entries.delete(key)
+      affected.add(entry.callerNodeId)
       void this.disposeEntry(entry)
     }
+    for (const key of Array.from(this.creating.keys())) {
+      const nodeId = key.split('\u0000')[0] ?? ''
+      if (onlinePeerIds.has(nodeId)) continue
+      this.creating.delete(key)
+      affected.add(nodeId)
+    }
+    for (const nodeId of [...this.peerEpochs.keys()]) {
+      if (!onlinePeerIds.has(nodeId)) affected.add(nodeId)
+    }
+    for (const nodeId of affected) this.peerEpochs.set(nodeId, this.peerEpochOf(nodeId) + 1)
   }
 
   private sweep(): void {
@@ -571,21 +683,29 @@ export class ScopedToolExecutor {
   async close(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.presetEpoch += 1
+    this.probeEpoch += 1
     clearInterval(this.sweepTimer)
     try {
       this.stopQuestions?.()
     } catch {
       // Listener removal is best effort.
     }
+    this.stopQuestions = undefined
     const entries = Array.from(this.entries.values())
     this.entries.clear()
     const probes = Array.from(this.probes.values())
     this.probes.clear()
+    const creating = [...this.creating.values()]
+    this.creating.clear()
+    const probeCreating = [...this.probeCreating.values()]
+    this.probeCreating.clear()
     this.activeQuestions.clear()
     await Promise.allSettled([
       ...entries.map((entry) => this.disposeEntry(entry)),
       ...probes.map((probe) => this.disposeProbe(probe)),
-      ...this.creating.values(),
+      ...creating,
+      ...probeCreating,
     ])
   }
 }

@@ -197,7 +197,16 @@ export function answerMatchesQuestions(
   if (answer.answers.length !== questions.length) return false
   const byId = new Map(answer.answers.map((item) => [item.id, item]))
   if (byId.size !== questions.length) return false
-  return questions.every((question) => byId.has(question.id))
+  return questions.every((question) => {
+    const item = byId.get(question.id)
+    if (item === undefined) return false
+    if (new Set(item.selected).size !== item.selected.length) return false
+    if (question.options === undefined) return true
+    const allowed = new Set(question.options.map((option) => option.label))
+    if (!item.selected.every((selected) => allowed.has(selected))) return false
+    if (question.multiSelect !== true && item.selected.length > 1) return false
+    return true
+  })
 }
 
 export function isJsonSafeQuestionPayload(value: unknown): boolean {

@@ -75,6 +75,35 @@ describe('node tool catalog helpers', () => {
     })
   })
 
+  it('respects explicit preset opt-outs and keeps inherited root proxy tools proxy', () => {
+    expect(buildToolDescriptor({ name: 'native_preset_tool' }, 'standard')).toMatchObject({
+      scope: 'standard',
+      execution: 'scoped-proxy',
+      remoteCallable: true,
+    })
+    expect(buildToolDescriptor({ name: 'preset_off', remoteCallable: false }, 'standard')).toMatchObject({
+      execution: 'fork-required',
+      remoteCallable: false,
+    })
+    expect(
+      buildToolDescriptor({ name: 'preset_approval', remoteCallable: true, approval: 'node-local' }, 'standard'),
+    ).toMatchObject({ execution: 'fork-required', remoteCallable: false })
+    expect(buildToolDescriptor({ name: 'preset_prompt', approval: 'remote-prompt' }, 'standard')).toMatchObject({
+      execution: 'fork-required',
+      remoteCallable: false,
+    })
+    expect(
+      buildToolDescriptor({ name: 'echo', remoteCallable: true, approval: 'none' }, 'standard', {
+        rootToolNames: new Set(['echo']),
+      }),
+    ).toMatchObject({
+      scope: 'standard',
+      execution: 'proxy',
+      remoteCallable: true,
+      approval: 'none',
+    })
+  })
+
   it('summarizes descriptors and produces deterministic digest input', () => {
     const bound = buildToolDescriptor(entry('bash', { host: 'bound' }), 'default')
     const cua = { ...buildToolDescriptor(entry('cua'), 'default'), tags: ['computer-use', 'desktop'] }

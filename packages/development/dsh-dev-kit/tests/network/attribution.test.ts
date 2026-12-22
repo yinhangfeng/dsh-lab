@@ -73,6 +73,18 @@ const calls: ToolAttribution[] = [
     gateway: 'desktop',
     gatewayAction: 'screenshot',
   },
+  {
+    callId: 'call-5',
+    sessionId: 's1',
+    nodeId: 'mac',
+    toolName: 'cua_run_code',
+    cwd: '/work/mac-dsh-lab',
+    at: 5,
+    catalogVersion: 'd'.repeat(64),
+    execution: 'scoped-proxy',
+    scope: 'standard',
+    presetStatus: 'matched',
+  },
 ]
 
 describe('tool-call node attribution badges', () => {
@@ -97,13 +109,16 @@ describe('tool-call node attribution badges', () => {
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-4">
         <div data-tool="desktop_screenshot"></div>
       </div>
+      <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-5">
+        <div data-tool="cua_run_code"></div>
+      </div>
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callmissing">
         <div data-tool="bash"></div>
       </div>
     `
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
     const badges = [...document.querySelectorAll<HTMLElement>('[data-dev-kit="network-call-node"]')]
-    expect(badges).toHaveLength(3)
+    expect(badges).toHaveLength(4)
     expect(badges[0]!.textContent).toBe('@MacBook')
     expect(badges[0]!.className).toBe('badge')
     expect(badges[0]!.title).toContain('MacBook')
@@ -112,10 +127,14 @@ describe('tool-call node attribution badges', () => {
     expect(badges[2]!.textContent).toBe('@MacBook · gateway')
     expect(badges[2]!.title).toContain('gateway')
     expect(badges[2]!.title).toContain('desktop/screenshot')
+    expect(badges[3]!.textContent).toBe('@MacBook · scoped proxy · standard')
+    expect(badges[3]!.title).toContain('scoped proxy')
+    expect(badges[3]!.title).toContain('standard')
+    expect(badges[3]!.title).toContain('matched')
     expect(
       document.querySelector('[data-chat-node-key="9:tool-callcall-1"] [data-dev-kit="network-call-node"]'),
     ).toBeNull()
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
-    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(3)
+    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(4)
   })
 })

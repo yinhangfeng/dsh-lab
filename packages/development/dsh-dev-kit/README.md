@@ -1846,6 +1846,10 @@ its local Session preset against the target node by identical preset id only —
 manual mapping or cross-id alias. Match status is `matched`, `drifted` (same id, different
 definition digest: warns `preset-drift` and calls remain allowed), `missing` (target has no
 such preset), `broken` (target preset failed to load) or `none` (no local Session preset).
+Peer preset advertisements and local preset rosters are fingerprinted: when an online peer's
+preset list/digests/broken state changes, or local presets change, affected caller-side catalog
+caches are dropped and capability contexts refresh on the next query instead of serving stale
+scope/summary data.
 When the target preset is missing or broken the node remains selectable, but only root-scope
 tools are exposed and preset-scoped tools are unavailable (`dev_kit_node_call` reports
 `preset-unavailable` for a requested preset tool); there is no fallback to another preset.
@@ -1855,10 +1859,14 @@ tools are exposed and preset-scoped tools are unavailable (`dev_kit_node_call` r
 Non-default scopes are materialized through the same ephemeral Agent path used for execution
 (probe Agent bound through `agentPresets.mount`), so dynamic agent-scoped tools such as CUA
 are listed accurately; when ephemeral Agent creation or the mounted preset is unavailable the
-call fails with `preset-unavailable` / `scoped-execution-unavailable`. Descriptors are sorted and classified as `bound` (existing
-`host: 'bound'` routing), `proxy` (explicit `remoteCallable` root tools), `scoped-proxy`
-(agent/preset-scoped tools in a non-default preset catalog), `gateway` (declared gateway
-family actions) or `fork-required` (all remaining host-local tools), with availability states
+call fails with `preset-unavailable` / `scoped-execution-unavailable`. A registry that exposes
+a local preset roster must contain the requested preset and it must not be marked broken; the
+strict `agentPresets.mount` result must return the same preset id. Descriptors are sorted and classified as `bound` (existing
+`host: 'bound'` routing), `proxy` (explicit `remoteCallable` root tools, including root tools
+inherited into a preset catalog), `scoped-proxy` (native agent/preset-scoped tools in a
+non-default preset catalog), `gateway` (declared gateway family actions) or `fork-required`
+(all remaining host-local tools, including preset-scoped tools that explicitly set
+`remoteCallable: false` or a non-`none` approval policy), with availability states
 and a content-hash `catalogVersion`/summary. Presence carries only the optional lightweight
 `toolCatalog` summary; it is cached after an explicit catalog query and never triggers a
 scan while refreshing presence. `dev_kit_node_tools` has no `scope` parameter: it resolves
@@ -1881,9 +1889,11 @@ the `gateway` classification is reserved for a declared gateway family. `dev_kit
 (`toolName`, `arguments`, optional `node`, `timeoutMs`) is the stable control-plane entry for
 both `proxy` and `scoped-proxy` entries: the calling Host fetches the automatically matched node
 catalog, verifies the entry is remoteCallable and ready, and sends `tools.execute` over the
-encrypted peer stream. For root `proxy` calls the executing node re-checks its own default
-catalog and runs the tool through `ctx.tools.execute` (normal DSH policy, guard and cancellation
-pipeline) with no Agent context. Arguments are limited to 256 KiB of finite JSON, results to
+encrypted peer stream. Inherited root `proxy` entries found in a matched preset catalog keep
+`execution: 'proxy'` attribution but are sent with `scope: 'default'` (no caller preset fields),
+so the target re-checks its own root/default catalog and runs the tool through
+`ctx.tools.execute` (normal DSH policy, guard and cancellation pipeline) with no Agent context.
+Arguments are limited to 256 KiB of finite JSON, results to
 1 MiB of JSON/text content (non-text content blocks are rejected), timeouts range from 100 ms
 to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`, `tool-not-found`,
 `preset-mismatch`, `preset-unavailable`, `scoped-execution-unavailable`, `needs-approval`,
@@ -1892,23 +1902,38 @@ to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`, 
 Cancellation or peer-stream disconnect aborts the remote tool signal; cancellation/timeout never
 leaves the Session or RPC stream hanging. Proxy attributions record the target node and tool plus
 `catalogVersion`, `execution`, and for scoped calls `scope`/`presetStatus`; the client
-conversation badge marks the execution family. `tools.proxy` and `tools.scoped` are advertised
+conversation badge marks the execution family (`proxy`, `scoped proxy` with preset scope, or
+`gateway`). `tools.proxy` and `tools.scoped` are advertised
 in the handshake capabilities so diagnostics show proxy/scoped support.
 
-**Preset-scoped tool execution.** Tools visible in a matched (or drifted) preset Agent catalog
-are classified as `scoped-proxy`. The caller and target enforce the correspondence end to end:
-the request carries `callerPresetId`, `callerSessionId` and, when the Session's workspace is
-shared on the target, `sharedId`; the target rejects `callerPresetId !== scope` with
-`preset-mismatch`, validates the peer shares `sharedId`, resolves the workspace path locally and
-runs the tool in a **generic, non-persistent, in-memory temporary Agent** created through the
-public `agentPresets.mount` API (detached Session data backed by `ArraySessionData`). It never
+**Preset-scoped tool execution.** Native tools visible only inside a matched (or drifted)
+preset Agent catalog are classified as `scoped-proxy`; preset-scoped tools that explicitly set
+`remoteCallable: false` or an approval policy other than `none` stay `fork-required` (the
+separate DSH approval waterfall is not bridged). Inherited root `proxy` tools keep proxy
+classification and route to the target root scope as described above. For `scoped-proxy`, the
+caller and target enforce the correspondence end to end: the request carries
+`callerPresetId`, `callerSessionId` and, when the Session's workspace is shared on the target,
+`sharedId`; the target rejects `callerPresetId !== scope` with `preset-mismatch`, verifies the
+scope exists and is not broken when its local preset registry can advertise a roster, validates
+the peer shares `sharedId`, resolves the workspace path locally and runs the tool in a
+**generic, non-persistent, in-memory temporary Agent** created through the public
+`agentPresets.mount` API (detached Session data backed by `ArraySessionData`, with the mount
+result required to return the same preset id). Without a shared workspace the temporary Agent
+uses the target's normal Agent-creation default cwd and never binds a caller-local path.
+Authenticated peers are trusted to invoke any local, non-broken preset scope they name with a
+matching `callerPresetId`; `callerSessionId` is a bounded isolation-key hint, not user
+authentication. It never
 writes a Session log, creates a user-visible or resumable remote Session, appears in
 `sessions.list`/sidebar, or copies caller history or credentials. (DSH's internal
 `sessionProjectionCache` may still checkpoint projection rows for any live Session, including a
 detached temporary one; those cache records are not Session logs and are not listed or
 resumable.) Execution Agents are keyed by
 `(callerNodeId, callerSessionId, preset, cwd)`, serialized per key, and evicted on idle TTL,
-peer offline, preset change or service dispose.
+peer offline, preset change or service dispose. Cancellation/timeout waits briefly for the
+underlying tool execution to settle while holding the key queue; if it does not settle within
+the grace window the Agent is discarded so the next same-key call gets a fresh Agent.
+Concurrent catalog probes share one in-flight mount, and pending mounts are invalidated by
+preset resets or peer removal.
 
 Interactive questions and approvals raised inside a remote temporary Agent through DSH's
 `user-questions/request` seam (including `userQuestions.ask` used by `ask_user_question` and CUA
@@ -1919,8 +1944,9 @@ normalizes/bounds the question payload and invokes the caller Session's
 Session UI. The answerer is registered with `{ prepend: true }` so it claims active temporary
 execution Agents before DSH's own forwarded-remote-event bridge (which otherwise forwards any
 Agent-scoped question to a nonexistent UI session and waits forever); unrelated requests call
-`next()`. The structured answer is validated against question ids and returned to the target
-Agent. Missing answerer, invalid/out-of-band answer, peer mismatch or UI denial fails closed as
+`next()`. The structured answer is validated against question ids, option labels and
+single/multi-select cardinality and returned to the target Agent. Missing answerer,
+invalid/out-of-band answer, peer mismatch or UI denial fails closed as
 `needs-approval`; cancellation propagates as `cancelled`. DSH's separate `approval/request`
 waterfall is turn-enclosed and used by node-local sandbox-escalation tools (`bash`/filesystem
 `bound` tools, which are not remotely callable); preset-scoped `scoped-proxy` tools use the

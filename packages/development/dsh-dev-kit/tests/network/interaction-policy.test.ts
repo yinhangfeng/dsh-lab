@@ -132,5 +132,35 @@ describe('remote interaction policy', () => {
         ],
       }),
     ).toBe(false)
+    expect(
+      answerMatchesQuestions(questions, {
+        answers: [
+          { id: 'q1', selected: ['Magic'] },
+          { id: 'q2', selected: [] },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      answerMatchesQuestions(questions, {
+        answers: [
+          { id: 'q1', selected: ['Allow', 'Allow'] },
+          { id: 'q2', selected: [] },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      answerMatchesQuestions(questions, {
+        answers: [
+          { id: 'q1', selected: ['Allow', 'Reject'] },
+          { id: 'q2', selected: [] },
+        ],
+      }),
+    ).toBe(false)
+    const multi = normalizeRemoteQuestions([{ ...question, multiSelect: true }])!
+    expect(
+      answerMatchesQuestions(multi, {
+        answers: [{ id: 'q1', selected: ['Allow', 'Reject'] }],
+      }),
+    ).toBe(true)
   })
 })

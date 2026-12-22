@@ -18,6 +18,8 @@ export const NODE_TOOL_CALL_ERROR_CODES: readonly NodeToolCallErrorCode[] = Obje
   'peer-incompatible',
   'peer-untrusted',
   'preset-unavailable',
+  'preset-mismatch',
+  'scoped-execution-unavailable',
   'not-remote-callable',
   'tool-not-found',
   'needs-auth',

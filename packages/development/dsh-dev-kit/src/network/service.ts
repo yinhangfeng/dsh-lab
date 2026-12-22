@@ -281,6 +281,33 @@ function errorMessageOf(error: unknown, fallback = 'network-error'): string {
   return (error instanceof Error && error.message !== '' ? error.message : fallback).slice(0, 200)
 }
 
+function callerCallKey(nodeId: string, callId: string): string {
+  return `${nodeId}\u0000${callId}`
+}
+
+function validCallerSessionId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256) return false
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
+function presetAdsFingerprint(ads: readonly NetworkPresetAd[]): string {
+  return JSON.stringify(
+    [...ads]
+      .map((ad) => ({
+        id: ad.id,
+        name: ad.name ?? null,
+        isDefault: ad.isDefault,
+        broken: ad.broken ?? null,
+        definitionDigest: ad.definitionDigest ?? null,
+      }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  )
+}
+
 function advertiseKeyFor(config: NetworkConfig): string {
   return JSON.stringify([config.enabled, config.role, config.gatewayUrl, config.gatewayBindHost, config.gatewayPort])
 }
@@ -337,7 +364,12 @@ export class NetworkService {
   private readonly sessionPresetCache = new Map<string, string | null>()
   private scopedExecutor: ScopedToolExecutor | undefined
   /** In-flight caller tool executions that may receive forwarded interactions from the target node. */
-  private readonly pendingCallerCalls = new Map<string, { agent: unknown; signal: AbortSignal; targetNodeId: string }>()
+  private readonly pendingCallerCalls = new Map<
+    string,
+    { agent: unknown; signal: AbortSignal; controller: AbortController; targetNodeId: string; sessionId: string }
+  >()
+  /** Last observed preset advertisement fingerprint per online compatible peer. */
+  private readonly peerPresetFingerprints = new Map<string, string>()
 
   constructor(
     private readonly ctx: Context,
@@ -571,15 +603,93 @@ export class NetworkService {
     }
   }
 
+  /** Clear cached catalogs and refresh capability context for Sessions targeting one node. */
+  private invalidateRemoteCachesForNode(nodeId: string): void {
+    const sessionIds = new Set<string>()
+    for (const [sessionId, catalogs] of [...this.sessionCatalogs]) {
+      let changed = false
+      for (const key of [...catalogs.keys()]) {
+        if (!key.startsWith(`${nodeId}\u0000`)) continue
+        catalogs.delete(key)
+        changed = true
+      }
+      if (catalogs.size === 0) this.sessionCatalogs.delete(sessionId)
+      if (changed) sessionIds.add(sessionId)
+    }
+    for (const sessionId of new Set([...this.sessionCapabilityScopes.keys(), ...this.capabilityContexts.keys()])) {
+      if (this.options.store.getSession(sessionId)?.activeNode === nodeId) sessionIds.add(sessionId)
+    }
+    for (const sessionId of sessionIds) {
+      this.clearSessionCatalogs(sessionId)
+      this.notifyStateChanged(sessionId)
+      void this.refreshSessionAfterPresetChange(sessionId).catch(() => undefined)
+    }
+  }
+
+  /** Local preset definitions/ads changed: caller-side remote scope matches may all be stale. */
+  private invalidateRemoteCachesForLocalPresetChange(): void {
+    const sessionIds = new Set<string>([
+      ...this.sessionCatalogs.keys(),
+      ...this.sessionCapabilityScopes.keys(),
+      ...this.capabilityContexts.keys(),
+    ])
+    for (const sessionId of sessionIds) {
+      const active = this.options.store.getSession(sessionId)?.activeNode
+      if (active === undefined || active === this.identity.nodeId) continue
+      this.clearSessionCatalogs(sessionId)
+      this.notifyStateChanged(sessionId)
+      void this.refreshSessionAfterPresetChange(sessionId).catch(() => undefined)
+    }
+  }
+
+  private hasRemoteCachesForNode(nodeId: string): boolean {
+    const prefix = `${nodeId}\u0000`
+    for (const catalogs of this.sessionCatalogs.values()) {
+      for (const key of catalogs.keys()) {
+        if (key.startsWith(prefix)) return true
+      }
+    }
+    for (const sessionId of new Set([...this.sessionCapabilityScopes.keys(), ...this.capabilityContexts.keys()])) {
+      if (this.options.store.getSession(sessionId)?.activeNode === nodeId) return true
+    }
+    return false
+  }
+
+  private invalidateChangedPeerPresetCaches(peers: readonly RuntimePeer[]): void {
+    const online = new Set<string>()
+    for (const peer of peers) {
+      if (!peer.known || peer.status !== 'online' || !peer.compatible) continue
+      online.add(peer.id)
+      const fingerprint = presetAdsFingerprint(peer.presets)
+      const previous = this.peerPresetFingerprints.get(peer.id)
+      this.peerPresetFingerprints.set(peer.id, fingerprint)
+      if (previous !== fingerprint && (previous !== undefined || this.hasRemoteCachesForNode(peer.id))) {
+        this.invalidateRemoteCachesForNode(peer.id)
+      }
+    }
+    for (const nodeId of [...this.peerPresetFingerprints.keys()]) {
+      if (!online.has(nodeId)) this.peerPresetFingerprints.delete(nodeId)
+    }
+  }
+
+  private abortPendingCallsForOfflinePeers(onlinePeerIds: ReadonlySet<string>): void {
+    for (const [key, pending] of [...this.pendingCallerCalls]) {
+      if (onlinePeerIds.has(pending.targetNodeId)) continue
+      this.pendingCallerCalls.delete(key)
+      pending.controller.abort()
+    }
+  }
+
   /** Called by the engine whenever peer presence/path/session state changes. */
   notifyPeersChanged(): void {
+    const peers = this.runtimePeers()
+    this.invalidateChangedPeerPresetCaches(peers)
     this.invalidateUnavailableRemoteCaches()
     const onlinePeerIds = new Set(
-      this.runtimePeers()
-        .filter((peer) => peer.known && peer.status === 'online' && peer.compatible)
-        .map((peer) => peer.id),
+      peers.filter((peer) => peer.known && peer.status === 'online' && peer.compatible).map((peer) => peer.id),
     )
     this.scopedExecutor?.retainPeers(onlinePeerIds)
+    this.abortPendingCallsForOfflinePeers(onlinePeerIds)
     for (const listener of [...this.peerListeners]) {
       try {
         listener()
@@ -790,6 +900,7 @@ export class NetworkService {
       this.localCatalogSnapshots.clear()
       const executor = this.scopedExecutor
       if (executor !== undefined) await executor.resetPresets().catch(() => undefined)
+      this.invalidateRemoteCachesForLocalPresetChange()
       try {
         this.engine?.publishPresence()
       } catch {
@@ -809,6 +920,21 @@ export class NetworkService {
     const ad = this.localPresetAds.find((candidate) => candidate.id === id)
     if (ad === undefined) return null
     return { id: ad.id, ...(ad.definitionDigest === undefined ? {} : { definitionDigest: ad.definitionDigest }) }
+  }
+
+  /**
+   * Target-side authorization for a named preset scope. The registry roster is authoritative
+   * when it can advertise presets; hosts without a roster rely on the strict mount check.
+   */
+  private async validateLocalScopedPreset(scope: string): Promise<void> {
+    if (scope === 'default') return
+    await this.refreshPresets()
+    const registry = this.presetRegistry()
+    const canAdvertise =
+      typeof registry?.compositionInventory === 'function' || typeof registry?.remoteExportList === 'function'
+    if (!canAdvertise) return
+    const ad = this.localPresetAds.find((candidate) => candidate.id === scope)
+    if (ad === undefined || ad.broken !== undefined) throw new NetworkError('preset-unavailable')
   }
 
   private defaultLocalPreset(): { id: string; definitionDigest?: string } | null {
@@ -2293,7 +2419,9 @@ export class NetworkService {
     this.offWorkspaceShares?.()
     this.offWorkspaceShares = undefined
     this.engine = undefined
+    for (const pending of this.pendingCallerCalls.values()) pending.controller.abort()
     this.pendingCallerCalls.clear()
+    this.peerPresetFingerprints.clear()
     this.sessionPresetCache.clear()
     this.localPresetAds = []
     const executor = this.scopedExecutor
@@ -2311,6 +2439,7 @@ export class NetworkService {
     const tools = this.ctx.tools as { getAll?: (scope?: object) => readonly CatalogToolShape[] } | undefined
     if (typeof tools?.getAll !== 'function') return []
     if (scope === 'default') return tools.getAll()
+    await this.validateLocalScopedPreset(scope)
     const executor = this.scopedExecutor
     if (executor !== undefined) {
       try {
@@ -2424,10 +2553,6 @@ export class NetworkService {
     return this.localCatalogSummary
   }
 
-  private async sessionToolScope(sessionId: string): Promise<string> {
-    return (await this.localSessionPreset(sessionId))?.id ?? 'default'
-  }
-
   /**
    * Execute one resolved node tool through DSH's public tools.execute pipeline with
    * bounded JSON output, timeout and cancellation. Callers validate catalog eligibility.
@@ -2522,8 +2647,9 @@ export class NetworkService {
   }
 
   private checkScopedCallableEntry(entry: NodeToolDescriptor): void {
-    // Structured questions/approvals inside preset-scoped tools are forwarded to the
-    // caller Session, so only local availability gates the call here.
+    // Structured user questions are forwarded to the caller Session, but the separate
+    // DSH approval waterfall is not bridged for scoped tools, so non-'none' stays rejected.
+    if (entry.approval !== undefined && entry.approval !== 'none') throw new NetworkError('needs-approval')
     if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
     if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
     if (entry.availability !== 'ready') throw new NetworkError('unavailable')
@@ -2574,13 +2700,8 @@ export class NetworkService {
     if (typeof request.callerPresetId !== 'string' || request.callerPresetId !== request.scope) {
       throw new NetworkError('preset-mismatch')
     }
-    if (
-      typeof request.callerSessionId !== 'string' ||
-      request.callerSessionId === '' ||
-      request.callerSessionId.length > 256
-    ) {
-      throw new NetworkError('invalid-request')
-    }
+    if (!validCallerSessionId(request.callerSessionId)) throw new NetworkError('invalid-request')
+    await this.validateLocalScopedPreset(request.scope)
     let cwd: string | undefined
     if (request.sharedId !== undefined) {
       if (typeof request.sharedId !== 'string') throw new NetworkError('invalid-request')
@@ -2663,7 +2784,7 @@ export class NetworkService {
     signal?: AbortSignal,
   ): Promise<NetworkRpcResponse> {
     if (peerNodeId === undefined) return { ok: false, error: 'needs-approval' }
-    const pending = this.pendingCallerCalls.get(callId)
+    const pending = this.pendingCallerCalls.get(callerCallKey(peerNodeId, callId))
     if (pending === undefined || pending.targetNodeId !== peerNodeId || pending.agent === undefined) {
       return { ok: false, error: 'needs-approval' }
     }
@@ -2828,13 +2949,17 @@ export class NetworkService {
     }
     if (input.signal?.aborted) throw new NetworkError('cancelled')
 
+    const pendingKey = callerCallKey(target, callId)
+    if (this.pendingCallerCalls.has(pendingKey)) throw new NetworkError('invalid-request')
     const pendingController = new AbortController()
     const abortPending = (): void => pendingController.abort()
     input.signal?.addEventListener('abort', abortPending, { once: true })
-    this.pendingCallerCalls.set(callId, {
+    this.pendingCallerCalls.set(pendingKey, {
       agent: input.agent,
       signal: pendingController.signal,
+      controller: pendingController,
       targetNodeId: target,
+      sessionId,
     })
     try {
       await this.options.store.recordCall({
@@ -2860,7 +2985,7 @@ export class NetworkService {
             callId,
             toolName: input.toolName,
             arguments: input.arguments,
-            scope,
+            scope: scoped ? scope : 'default',
             ...(scoped
               ? {
                   callerSessionId: sessionId,
@@ -2900,8 +3025,8 @@ export class NetworkService {
       }
     } finally {
       input.signal?.removeEventListener('abort', abortPending)
-      if (this.pendingCallerCalls.get(callId)?.signal === pendingController.signal) {
-        this.pendingCallerCalls.delete(callId)
+      if (this.pendingCallerCalls.get(pendingKey)?.signal === pendingController.signal) {
+        this.pendingCallerCalls.delete(pendingKey)
       }
     }
   }

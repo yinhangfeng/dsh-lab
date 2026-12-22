@@ -51,18 +51,26 @@ export function annotateNetworkCallRows(
     const executionLabel =
       call.execution === 'proxy'
         ? t('networkCallProxy')
-        : call.execution === 'gateway'
-          ? t('networkCallGateway')
-          : undefined
-    const text = executionLabel === undefined ? `@${name}` : `@${name} · ${executionLabel}`
+        : call.execution === 'scoped-proxy'
+          ? t('networkCallScopedProxy')
+          : call.execution === 'gateway'
+            ? t('networkCallGateway')
+            : undefined
+    const scopeDetail = call.execution === 'scoped-proxy' && call.scope !== undefined ? ` · ${call.scope}` : ''
+    const text = executionLabel === undefined ? `@${name}` : `@${name} · ${executionLabel}${scopeDetail}`
     if (badge.textContent !== text) badge.textContent = text
     if (badge.className !== className) badge.className = className
     const baseTitle = t('networkCallNodeTitle').replace('{tool}', call.toolName).replace('{node}', name)
+    const presetDetail =
+      call.execution === 'scoped-proxy' && call.presetStatus !== undefined ? ` · ${call.presetStatus}` : ''
     const gatewayDetail =
       call.execution === 'gateway' && call.gateway !== undefined && call.gatewayAction !== undefined
         ? ` · ${call.gateway}/${call.gatewayAction}`
         : ''
-    const title = executionLabel === undefined ? baseTitle : `${baseTitle} · ${executionLabel}${gatewayDetail}`
+    const title =
+      executionLabel === undefined
+        ? baseTitle
+        : `${baseTitle} · ${executionLabel}${scopeDetail}${presetDetail}${gatewayDetail}`
     if (badge.title !== title) badge.title = title
   }
 }
