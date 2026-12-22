@@ -61,14 +61,9 @@
   border-radius: 999px;
   font-size: 11px;
   line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  white-space: nowrap;
-}
-
-.callNode[data-local='false'] {
   color: var(--dsw-alias-brand-primary, #4d6bfe);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 12%, transparent);
+  white-space: nowrap;
 }
 
 .forkDialog {

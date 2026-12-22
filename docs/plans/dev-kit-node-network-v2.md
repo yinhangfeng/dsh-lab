@@ -83,7 +83,7 @@ UDP 路径空闲超时 8s 后降级到中继，重试/打洞节奏为 `[0, 3s, 8
 - **节点选择**：Session 级 `fixed`/`auto` 选择，仅可选择 online、兼容、受信节点；不可用原因本地化展示。
 - **工作区共享**：按本地保存的 `sharedId` 关联；路径由拥有节点解析，对端不提供目标路径。
 - **跨节点 Fork**：仅复制 Session 日志，不传输工作区文件；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，`fork.import` 的 `sourceNode` 必须与已认证 peer 身份一致，记录上限 256，句柄在 session/disposed 或模块卸载时释放。
-- **工具调用归属**：记录 `{ callId, sessionId, nodeId, toolName, cwd, at }`，客户端在对话流上渲染节点 badge。
+- **工具调用归属**：记录 `{ callId, sessionId, nodeId, toolName, cwd, at }`，客户端在对话流上仅对非本机节点渲染节点 badge；本机执行的调用不显示 badge。
 - **Native exec**：通过 PeerSession 的 `exec` 加密流（`exec.stream`）打开 exec-host channel，握手超时 10s，建立后无空闲超时，最多 16 个并发认证 exec 流；关闭时 SIGTERM 并在 5s 后 SIGKILL；`@deepseek-ai/dsh-exec-host` 为可选 peer 依赖，运行时动态解析并 realpath 解析符号链接 bin。
 - **RPC**：`ping`、`tools.catalog`、`fork.import` 走同一加密流；`tools.execute` 仍为 501 占位。
 

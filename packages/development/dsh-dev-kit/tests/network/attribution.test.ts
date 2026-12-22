@@ -57,10 +57,10 @@ describe('tool-call node attribution badges', () => {
     expect(callIdFromFlowNodeKey(null)).toBeUndefined()
   })
 
-  it('annotates rendered tool rows by call id and updates them idempotently', () => {
+  it('only annotates remote tool rows and hides local executions', () => {
     document.body.innerHTML = `
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-1">
-        <div data-tool="bash"></div>
+        <div data-tool="bash"><span data-dev-kit="network-call-node">stale</span></div>
       </div>
       <div data-chat-flow-kind="tool-call" data-chat-node-key="9:tool-callcall-2">
         <div data-tool="read_file"></div>
@@ -71,14 +71,14 @@ describe('tool-call node attribution badges', () => {
     `
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
     const badges = [...document.querySelectorAll<HTMLElement>('[data-dev-kit="network-call-node"]')]
-    expect(badges).toHaveLength(2)
-    expect(badges[0]!.textContent).toBe('@Win11')
-    expect(badges[0]!.dataset.local).toBe('true')
+    expect(badges).toHaveLength(1)
+    expect(badges[0]!.textContent).toBe('@MacBook')
     expect(badges[0]!.className).toBe('badge')
-    expect(badges[1]!.textContent).toBe('@MacBook')
-    expect(badges[1]!.dataset.local).toBe('false')
-    expect(badges[1]!.title).toContain('MacBook')
+    expect(badges[0]!.title).toContain('MacBook')
+    expect(
+      document.querySelector('[data-chat-node-key="9:tool-callcall-1"] [data-dev-kit="network-call-node"]'),
+    ).toBeNull()
     annotateNetworkCallRows(document, calls, nodes, fallbackText, 'badge')
-    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(2)
+    expect(document.querySelectorAll('[data-dev-kit="network-call-node"]')).toHaveLength(1)
   })
 })

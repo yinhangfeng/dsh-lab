@@ -37,18 +37,20 @@ export function annotateNetworkCallRows(
     if (call === undefined) continue
     const target = flowNode.querySelector<HTMLElement>('[data-tool]') ?? flowNode
     let badge = target.querySelector<HTMLElement>(':scope > [data-dev-kit="network-call-node"]')
+    const node = nodeById.get(call.nodeId)
+    if (node?.local === true) {
+      badge?.remove()
+      continue
+    }
     if (badge === null) {
       badge = doc.createElement('span')
       badge.dataset.devKit = 'network-call-node'
       target.appendChild(badge)
     }
-    const node = nodeById.get(call.nodeId)
     const name = node?.name ?? call.nodeId
     const text = `@${name}`
     if (badge.textContent !== text) badge.textContent = text
     if (badge.className !== className) badge.className = className
-    const local = node?.local === true ? 'true' : 'false'
-    if (badge.dataset.local !== local) badge.dataset.local = local
     const title = t('networkCallNodeTitle').replace('{tool}', call.toolName).replace('{node}', name)
     if (badge.title !== title) badge.title = title
   }
