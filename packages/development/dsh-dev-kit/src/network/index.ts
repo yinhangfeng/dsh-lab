@@ -37,7 +37,7 @@ import {
   type NodeToolExecution,
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
-import { NODE_CALL_TOOL_NAME, NODE_GATEWAY_TOOL_NAME, briefToolCatalog } from './tool-catalog.js'
+import { NODE_CALL_TOOL_NAME, NODE_GATEWAY_TOOL_NAME } from './tool-catalog.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
@@ -310,12 +310,11 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               const sessionId = exec.agent?.session?.id
               if (sessionId === undefined) throw new Error('switch_machine requires an active Session')
               const view = await active.switchByAgent(String(sessionId), args.node)
-              let nodeTools: ReturnType<typeof briefToolCatalog> | undefined
+              let nodeTools: Awaited<ReturnType<typeof active.nodeToolBrief>> | undefined
               let nodeToolsError: string | undefined
               if (view.activeNode !== view.localNode) {
                 try {
-                  const cached = active.cachedNodeTools(String(sessionId), view.activeNode)
-                  nodeTools = briefToolCatalog(cached ?? (await active.nodeTools(String(sessionId), view.activeNode)))
+                  nodeTools = await active.nodeToolBrief(String(sessionId), view.activeNode)
                 } catch (error) {
                   nodeToolsError = error instanceof NetworkError ? error.code : 'unavailable'
                 }
@@ -339,13 +338,9 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NODE_TOOLS_TOOL,
             host: 'independent',
             description:
-              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; proxy tools can be called with dev_kit_node_call, gateway actions with dev_kit_node_gateway, while fork-required tools must be used by forking the Session to that node.',
+              'Query the on-demand tool catalog for one associated node (default: this Session active node). The scope is chosen automatically: the Session preset is matched by identical preset id against the target node; if missing/broken only root tools are available. Results show each tool execution mode (bound / proxy / scoped-proxy / gateway / fork-required), availability, and preset match status (matched / drifted / missing / broken / none). Call proxy and scoped-proxy tools with dev_kit_node_call, gateway actions with dev_kit_node_gateway; fork-required tools depend on node-local context/permissions.',
             parameters: {
               node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
-              scope: {
-                type: 'string',
-                description: 'Optional preset/scope id; defaults to the Session preset or "default".',
-              },
               query: {
                 type: 'string',
                 description: 'Optional case-insensitive substring filter on tool name/description.',
@@ -375,7 +370,6 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               const sessionId = exec.agent?.session?.id
               if (sessionId === undefined) throw new Error('dev_kit_node_tools requires an active Session')
               const node = typeof args.node === 'string' && args.node !== '' ? args.node : undefined
-              const scope = typeof args.scope === 'string' && args.scope !== '' ? args.scope : undefined
               const query = typeof args.query === 'string' && args.query.trim() !== '' ? args.query : undefined
               const execution = args.execution
               if (execution !== undefined && !NODE_TOOL_EXECUTIONS.includes(execution as NodeToolExecution)) {
@@ -388,18 +382,12 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               ) {
                 throw new Error('dev_kit_node_tools received an invalid availability filter')
               }
-              const catalog = await active.nodeTools(String(sessionId), node, scope)
-              return {
-                summary: JSON.stringify(
-                  briefToolCatalog(catalog, {
-                    ...(query === undefined ? {} : { query }),
-                    ...(execution === undefined ? {} : { execution: execution as NodeToolExecution }),
-                    ...(availability === undefined ? {} : { availability: availability as NodeToolAvailability }),
-                  }),
-                  null,
-                  2,
-                ),
-              }
+              const brief = await active.nodeToolBrief(String(sessionId), node, {
+                ...(query === undefined ? {} : { query }),
+                ...(execution === undefined ? {} : { execution: execution as NodeToolExecution }),
+                ...(availability === undefined ? {} : { availability: availability as NodeToolAvailability }),
+              })
+              return { summary: JSON.stringify(brief, null, 2) }
             },
           }),
         ),
@@ -408,7 +396,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NODE_CALL_TOOL,
             host: 'independent',
             description:
-              'Execute one explicitly remote-callable proxy tool on an associated node (default: this Session active node). Inspect dev_kit_node_tools first: only tools whose execution is "proxy" and remoteCallable is true may be called. Gateway actions use dev_kit_node_gateway instead. Tools that are fork-required, need approval/permission, or live in a preset scope are rejected; use fork_session for those.',
+              'Execute one remote-callable tool on an associated node (default: this Session active node). Inspect dev_kit_node_tools first: only entries whose execution is "proxy" or "scoped-proxy" and remoteCallable is true may be called. Preset-scoped tools use the Session preset automatically matched (same preset id) on the target node; when the target preset is missing/broken only root proxy tools are available. Structured questions and approvals are forwarded to this Session UI. Gateway actions use dev_kit_node_gateway instead; fork-required tools depend on node-local context/permissions.',
             parameters: {
               toolName: { type: 'string', required: true, description: 'Target tool name from the node catalog.' },
               arguments: {
@@ -446,6 +434,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                 ...(timeoutMs === undefined ? {} : { timeoutMs }),
                 callId: String(exec.callId),
                 signal: exec.signal,
+                agent: exec.agent,
               })
               return { summary: JSON.stringify(result, null, 2) }
             },
@@ -658,6 +647,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
   const startRuntime = async (active: NetworkService, entry: ActiveNetworkRuntime): Promise<void> => {
     if (entry.started) return
     if (disposed || runtime !== entry) return
+    await active.refreshPresets(true).catch(() => undefined)
     try {
       await entry.engine.start()
     } catch (error) {
@@ -722,6 +712,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         pluginVersion: NETWORK_PLUGIN_VERSION,
         ...(gateway === undefined ? {} : { gateway }),
         getWorkspaces: () => active.sharedWorkspaces(),
+        getPresets: () => active.sharedPresetAds(),
         getToolCatalogSummary: () => active.cachedLocalCatalogSummary(),
         onRpcStream: (peerNodeId, stream) => active.handleRpcStream(peerNodeId, stream),
         onExecStream: (peerNodeId, stream) => execBridge?.handleExecStream(peerNodeId, stream) ?? false,

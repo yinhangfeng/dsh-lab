@@ -142,7 +142,17 @@ function validAttribution(candidate: unknown): candidate is ToolAttribution {
         value.catalogVersion.length <= 128)) &&
     (value.execution === undefined ||
       (typeof value.execution === 'string' &&
-        (['bound', 'proxy', 'gateway', 'fork-required'] as readonly string[]).includes(value.execution))) &&
+        (['bound', 'proxy', 'scoped-proxy', 'gateway', 'fork-required'] as readonly string[]).includes(
+          value.execution,
+        ))) &&
+    (value.scope === undefined ||
+      (typeof value.scope === 'string' &&
+        value.scope.length > 0 &&
+        value.scope.length <= 256 &&
+        !value.scope.includes('\u0000'))) &&
+    (value.presetStatus === undefined ||
+      (typeof value.presetStatus === 'string' &&
+        (['matched', 'drifted', 'missing', 'broken', 'none'] as readonly string[]).includes(value.presetStatus))) &&
     (value.gateway === undefined ||
       (typeof value.gateway === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(value.gateway))) &&
     (value.gatewayAction === undefined ||

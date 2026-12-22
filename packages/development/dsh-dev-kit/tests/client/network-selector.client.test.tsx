@@ -12,13 +12,14 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 8,
+    schemaVersion: 9,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
     activeNode: 'win11',
     localNode: 'win11',
     localCwd: '/work/dsh-lab',
+    agentPreset: 'standard',
     localWorkspaceId: 'ws-local',
     sharedId: 'dsh-lab',
     targetCwd: '/work/dsh-lab',
@@ -32,7 +33,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'self',
         transport: 'local',
         workspace: '/work/dsh-lab',
-        protocolVersion: 10,
+        protocolVersion: 11,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -40,6 +41,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.scoped',
+          'presets',
           'tools.gateway',
           'fork.import',
           'exec.stream',
@@ -48,6 +51,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'e2ee.peer',
           'mux.stream',
         ],
+        preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
         compatible: true,
       },
       {
@@ -58,7 +62,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: '/work/dsh-lab',
-        protocolVersion: 10,
+        protocolVersion: 11,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -66,6 +70,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.scoped',
+          'presets',
           'tools.gateway',
           'fork.import',
           'exec.stream',
@@ -74,6 +80,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'e2ee.peer',
           'mux.stream',
         ],
+        preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
         compatible: true,
       },
       {
@@ -84,7 +91,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: null,
-        protocolVersion: 10,
+        protocolVersion: 11,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -92,6 +99,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'rpc.ping',
           'tools.catalog',
           'tools.proxy',
+          'tools.scoped',
+          'presets',
           'tools.gateway',
           'fork.import',
           'exec.stream',
@@ -100,6 +109,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
           'e2ee.peer',
           'mux.stream',
         ],
+        preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
         compatible: true,
       },
     ],
@@ -253,7 +263,7 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 8,
+      schemaVersion: 9,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
@@ -272,7 +282,7 @@ describe('NetworkSelector', () => {
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 10,
+          protocolVersion: 11,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -280,6 +290,8 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'tools.proxy',
+            'tools.scoped',
+            'presets',
             'tools.gateway',
             'fork.import',
             'exec.stream',
@@ -303,7 +315,7 @@ describe('NetworkSelector', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 10,
+          protocolVersion: 11,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -311,6 +323,8 @@ describe('NetworkSelector', () => {
             'rpc.ping',
             'tools.catalog',
             'tools.proxy',
+            'tools.scoped',
+            'presets',
             'tools.gateway',
             'fork.import',
             'exec.stream',

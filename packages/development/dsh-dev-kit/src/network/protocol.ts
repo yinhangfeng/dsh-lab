@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
-import type { NetworkSharedWorkspace, NodeCatalogSummary } from './types.js'
+import type { NetworkPresetAd, NetworkSharedWorkspace, NodeCatalogSummary } from './types.js'
 import { parseNodeCatalogSummary } from './tool-catalog.js'
+import { parseNetworkPresetAds } from './preset-correspondence.js'
 import { sanitizeDisplayText } from './display-text.js'
 import { normalizeNetworkId, normalizeNodeId, normalizePublicKeyHex, verifySelfCertifyingNodeId } from './crypto.js'
 
@@ -228,6 +229,7 @@ export interface PeerPresence {
   pluginVersion: string
   capabilities: string[]
   workspaces: NetworkSharedWorkspace[]
+  presets: NetworkPresetAd[]
   toolCatalog?: NodeCatalogSummary
   endpoints: {
     udp4: UdpEndpoint | null
@@ -310,6 +312,7 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
   // Optional presence decorations degrade independently; a malformed catalog summary must not
   // hide the node's identity, path or handshake.
   const toolCatalog = record.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(record.toolCatalog)
+  const presets = parseNetworkPresetAds(record.presets)
   return {
     nodeId,
     displayName: sanitizeDisplayText(record.displayName, 128, nodeId.slice(0, 12)),
@@ -318,6 +321,7 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
     pluginVersion: record.pluginVersion.slice(0, 128),
     capabilities: [...new Set(record.capabilities as string[])],
     workspaces,
+    presets,
     ...(toolCatalog === undefined ? {} : { toolCatalog }),
     endpoints: { udp4, udp6, lan },
     natType: record.natType,

@@ -31,6 +31,7 @@ import {
   NETWORK_CONTROL_TOOL_NAMES,
   NODE_CALL_TOOL_NAME,
   NODE_GATEWAY_TOOL_NAME,
+  briefToolCatalog,
   buildToolDescriptor,
   catalogDigestInput,
   isDevKitReservedToolName,
@@ -40,8 +41,17 @@ import {
   summarizeToolCatalog,
   validToolScope,
   type CatalogToolShape,
+  type ToolCatalogFilter,
 } from './tool-catalog.js'
 import { sanitizeDisplayText } from './display-text.js'
+import {
+  matchPreset,
+  presetStatusAllowsScopedTools,
+  readLocalPresetAds,
+  type LocalPresetRegistryFace,
+} from './preset-correspondence.js'
+import { normalizeRemoteQuestions } from './interaction-policy.js'
+import { ScopedToolError, ScopedToolExecutor } from './scoped-tool-executor.js'
 import {
   PROXY_ARGUMENTS_MAX_BYTES,
   PROXY_RESULT_MAX_BYTES,
@@ -93,6 +103,8 @@ import {
   type NetworkNodeView,
   type NetworkNote,
   type NetworkPeerDiagnostics,
+  type NetworkPresetAd,
+  type NetworkPresetMatchView,
   type NetworkRpcRequest,
   type NetworkRpcResponse,
   type NetworkSessionState,
@@ -165,6 +177,7 @@ export interface RuntimePeer {
   readonly status: NetworkNodeStatus
   readonly transport: NetworkNodeTransport
   readonly workspaces: readonly NetworkSharedWorkspace[]
+  readonly presets: readonly NetworkPresetAd[]
   readonly known: boolean
   readonly protocolVersion: number
   readonly pluginVersion: string
@@ -190,6 +203,10 @@ interface CapabilityPromptContextFace {
 
 interface CapabilityAgentFace {
   readonly ctx?: { readonly systemPrompt?: CapabilityPromptContextFace }
+}
+
+interface UserQuestionsFace {
+  ask?: (input: { agent: unknown; questions: readonly unknown[]; signal: AbortSignal }) => Promise<unknown>
 }
 
 export interface ForkOrganizationSnapshotView {
@@ -313,6 +330,14 @@ export class NetworkService {
   private readonly identity: IdentityKeyPair
   private advertiseState: AdvertiseInfo
   private advertiseKey = ''
+  private localPresetAds: NetworkPresetAd[] = []
+  private presetRefreshInFlight: Promise<void> | undefined
+  private presetLastRefreshAt = 0
+  /** Live/cache of Session preset ids, used for synchronous session/node views. */
+  private readonly sessionPresetCache = new Map<string, string | null>()
+  private scopedExecutor: ScopedToolExecutor | undefined
+  /** In-flight caller tool executions that may receive forwarded interactions from the target node. */
+  private readonly pendingCallerCalls = new Map<string, { agent: unknown; signal: AbortSignal; targetNodeId: string }>()
 
   constructor(
     private readonly ctx: Context,
@@ -358,7 +383,17 @@ export class NetworkService {
       }
       listen('session/event', (session, event) => {
         const id = (session as { id?: unknown } | undefined)?.id
-        if (typeof id !== 'string' || !isForkNoticeEvent(event)) return
+        if (typeof id !== 'string') return
+        const typedEvent = event as { type?: unknown; data?: { agentPreset?: unknown } } | undefined
+        if (typedEvent?.type === 'agent-preset/selected') {
+          const preset = typedEvent.data?.agentPreset
+          this.sessionPresetCache.set(id, typeof preset === 'string' && validToolScope(preset) ? preset : null)
+          this.clearSessionCatalogs(id)
+          this.disposeCapabilityContext(id)
+          void this.refreshSessionAfterPresetChange(id)
+          return
+        }
+        if (!isForkNoticeEvent(event)) return
         this.forkNoticeQueued.delete(id)
         this.recordOriginNoticeInjected(id)
       })
@@ -368,6 +403,8 @@ export class NetworkService {
           const id = (agent as { session?: { id?: unknown } }).session?.id
           if (id !== undefined) {
             this.liveAgents.set(String(id), agent)
+            const preset = this.presetForLiveAgent(agent)
+            if (preset !== undefined) this.sessionPresetCache.set(String(id), preset)
             this.ensureCapabilityContext(String(id), agent)
           }
           void this.maybeInjectForkNotice(agent)
@@ -378,11 +415,17 @@ export class NetworkService {
         if (id !== undefined) {
           this.forkNoticeQueued.delete(String(id))
           this.liveAgents.delete(String(id))
+          this.sessionPresetCache.delete(String(id))
           this.disposeCapabilityContext(String(id))
           this.clearSessionCatalogs(String(id))
         }
       })
     }
+    this.scopedExecutor = new ScopedToolExecutor(ctx, {
+      log: this.log,
+      askCaller: (callerNodeId, callId, questions, signal) =>
+        this.forwardQuestionToCaller(callerNodeId, callId, questions, signal),
+    })
     const shares = options.workspaceShares
     if (shares !== undefined) {
       this.offWorkspaceShares = shares.subscribe(() => {
@@ -390,6 +433,9 @@ export class NetworkService {
         this.engine?.publishPresence()
       })
     }
+    queueMicrotask(() => {
+      if (!this.disposed) void this.refreshPresets(true)
+    })
   }
 
   setEngine(engine: PeerEngine | undefined): void {
@@ -528,6 +574,12 @@ export class NetworkService {
   /** Called by the engine whenever peer presence/path/session state changes. */
   notifyPeersChanged(): void {
     this.invalidateUnavailableRemoteCaches()
+    const onlinePeerIds = new Set(
+      this.runtimePeers()
+        .filter((peer) => peer.known && peer.status === 'online' && peer.compatible)
+        .map((peer) => peer.id),
+    )
+    this.scopedExecutor?.retainPeers(onlinePeerIds)
     for (const listener of [...this.peerListeners]) {
       try {
         listener()
@@ -571,6 +623,7 @@ export class NetworkService {
       if (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch') continue
       const presence = snapshot.presence
       const workspaces = normalizeSharedWorkspaces(presence?.workspaces ?? [])
+      const presets = presence?.presets ?? []
       const known = presence !== null
       const compatible = known ? snapshot.compatible : false
       const reason = known ? snapshot.incompatibleReason : (snapshot.incompatibleReason ?? 'handshake-missing')
@@ -580,6 +633,7 @@ export class NetworkService {
         status: !ready ? 'unconfigured' : snapshot.online ? 'online' : 'offline',
         transport: snapshot.sessionStatus === 'open' ? snapshot.transport : 'none',
         workspaces,
+        presets,
         known,
         protocolVersion: presence?.protocolVersion ?? 0,
         pluginVersion: presence?.pluginVersion ?? 'unknown',
@@ -691,10 +745,149 @@ export class NetworkService {
     return this.sharedWorkspaces().find((workspace) => workspace.sharedId === normalized)?.path
   }
 
+  private presetRegistry(): LocalPresetRegistryFace | undefined {
+    const holder = this.ctx as unknown as { get?: (name: string) => unknown; agentPresets?: unknown }
+    try {
+      return (holder.get?.('agentPresets') ?? holder.agentPresets) as LocalPresetRegistryFace | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Cached local preset advertisements; never scans preset definitions. */
+  sharedPresetAds(): NetworkPresetAd[] {
+    return this.localPresetAds.map((ad) => ({ ...ad }))
+  }
+
+  private presetForLiveAgent(agent: CapabilityAgentFace): string | null | undefined {
+    const session = (agent as { session?: unknown }).session
+    if (session === undefined) return undefined
+    const registry = this.presetRegistry()
+    try {
+      if (typeof registry?.presetForSession === 'function') {
+        const id = registry.presetForSession(session)
+        if (typeof id === 'string' && validToolScope(id)) return id
+        return null
+      }
+    } catch {
+      // Fall through to the session header.
+    }
+    const header = (session as { header?: { agentPreset?: unknown } }).header
+    return typeof header?.agentPreset === 'string' && validToolScope(header.agentPreset) ? header.agentPreset : null
+  }
+
+  /** Refresh local preset ads; publishes presence and resets scoped executors when they change. */
+  async refreshPresets(force = false): Promise<void> {
+    if (this.disposed) return
+    if (this.presetRefreshInFlight !== undefined) return this.presetRefreshInFlight
+    if (!force && this.now() - this.presetLastRefreshAt < 10_000) return
+    const task = (async () => {
+      const next = await readLocalPresetAds(this.presetRegistry())
+      this.presetLastRefreshAt = this.now()
+      const changed = JSON.stringify(next) !== JSON.stringify(this.localPresetAds)
+      if (!changed) return
+      this.localPresetAds = next
+      this.localCatalogSnapshots.clear()
+      const executor = this.scopedExecutor
+      if (executor !== undefined) await executor.resetPresets().catch(() => undefined)
+      try {
+        this.engine?.publishPresence()
+      } catch {
+        // Presence will be republished by the next periodic tick.
+      }
+      this.notifyStateChanged()
+    })()
+    this.presetRefreshInFlight = task
+    try {
+      await task
+    } finally {
+      if (this.presetRefreshInFlight === task) this.presetRefreshInFlight = undefined
+    }
+  }
+
+  private localPresetById(id: string): { id: string; definitionDigest?: string } | null {
+    const ad = this.localPresetAds.find((candidate) => candidate.id === id)
+    if (ad === undefined) return null
+    return { id: ad.id, ...(ad.definitionDigest === undefined ? {} : { definitionDigest: ad.definitionDigest }) }
+  }
+
+  private defaultLocalPreset(): { id: string; definitionDigest?: string } | null {
+    const ad = this.localPresetAds.find((candidate) => candidate.isDefault)
+    return ad === undefined ? null : this.localPresetById(ad.id)
+  }
+
+  /** Synchronously resolve the Session's effective local preset from live state, cache or default. */
+  private localSessionPresetSync(sessionId: string): { id: string; definitionDigest?: string } | null {
+    const live = this.agentForSession(sessionId)
+    if (live !== undefined) {
+      const id = this.presetForLiveAgent(live)
+      if (id === null) {
+        this.sessionPresetCache.set(sessionId, null)
+        return null
+      }
+      if (id !== undefined) {
+        this.sessionPresetCache.set(sessionId, id)
+        return this.localPresetById(id)
+      }
+    }
+    if (this.sessionPresetCache.has(sessionId)) {
+      const id = this.sessionPresetCache.get(sessionId)
+      return id === null || id === undefined ? null : this.localPresetById(id)
+    }
+    return this.defaultLocalPreset()
+  }
+
+  /** Resolve effective preset asynchronously, including persisted Sessions without a live Agent. */
+  private async localSessionPreset(sessionId: string): Promise<{ id: string; definitionDigest?: string } | null> {
+    const sync = this.localSessionPresetSync(sessionId)
+    if (sync !== null) return sync
+    if (this.sessionPresetCache.get(sessionId) === null) return null
+    try {
+      const projection = await this.readSessionProjection(sessionId)
+      if (projection.agentPreset !== undefined && validToolScope(projection.agentPreset)) {
+        this.sessionPresetCache.set(sessionId, projection.agentPreset)
+        return this.localPresetById(projection.agentPreset)
+      }
+    } catch {
+      // Hosts without sessionQuery use the synchronous view.
+    }
+    return this.defaultLocalPreset()
+  }
+
+  private presetMatchAgainst(
+    local: { id: string; definitionDigest?: string } | null,
+    ads: readonly NetworkPresetAd[],
+  ): NetworkPresetMatchView {
+    return matchPreset(local, ads)
+  }
+
+  /** Match a Session's effective local preset against one node's advertised presets. */
+  async presetMatch(sessionId: string, nodeId?: string): Promise<NetworkPresetMatchView> {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
+    const local = await this.localSessionPreset(sessionId)
+    if (target === this.identity.nodeId) return this.presetMatchAgainst(local, this.localPresetAds)
+    const peer = this.peer(target)
+    return this.presetMatchAgainst(local, peer.presets)
+  }
+
+  private async refreshSessionAfterPresetChange(sessionId: string): Promise<void> {
+    if (this.disposed) return
+    const state = this.sessionState(sessionId)
+    if (state.activeNode === this.identity.nodeId) return
+    this.ensureCapabilityContext(sessionId)
+    try {
+      await this.nodeTools(sessionId, state.activeNode)
+    } catch {
+      // Context reports loading; the next tool call can retry.
+    }
+  }
+
   nodes(sessionId: string | undefined): NetworkNodeView[] {
     const { config } = this.normalized()
     const localCwd = sessionId === undefined ? null : this.localCwd(sessionId)
     const sharedId = sessionId === undefined ? null : this.sessionSharedId(sessionId)
+    const localPreset = sessionId === undefined ? null : this.localSessionPresetSync(sessionId)
     const rows: NetworkNodeView[] = [
       {
         id: this.identity.nodeId,
@@ -711,6 +904,7 @@ export class NetworkService {
         compatible: true,
         rttMs: null,
         ...(this.localCatalogSummary === undefined ? {} : { toolCatalog: this.localCatalogSummary }),
+        preset: this.presetMatchAgainst(localPreset, this.localPresetAds),
       },
     ]
     for (const peer of this.runtimePeers()) {
@@ -732,6 +926,7 @@ export class NetworkService {
         ...(peer.incompatibleReason === undefined ? {} : { incompatibleReason: peer.incompatibleReason }),
         rttMs: peer.rttMs ?? null,
         ...(peer.toolCatalog === undefined ? {} : { toolCatalog: peer.toolCatalog }),
+        preset: this.presetMatchAgainst(localPreset, peer.presets),
       })
     }
     return rows
@@ -754,6 +949,7 @@ export class NetworkService {
     const state = this.sessionState(sessionId)
     const localCwd = this.localCwd(sessionId)
     const localWorkspace = this.localWorkspace(sessionId)
+    const localPreset = this.localSessionPresetSync(sessionId)
     const sharedId =
       localWorkspace !== undefined && this.options.workspaceShares !== undefined
         ? (this.options.workspaceShares.sharedIdFor(localWorkspace.id) ?? null)
@@ -791,6 +987,8 @@ export class NetworkService {
       activeNode: state.activeNode,
       localNode: this.identity.nodeId,
       localCwd,
+      agentPreset: localPreset?.id ?? null,
+      ...(localPreset?.definitionDigest === undefined ? {} : { presetDigest: localPreset.definitionDigest }),
       localWorkspaceId: localWorkspace?.id ?? null,
       sharedId,
       targetCwd,
@@ -1049,17 +1247,45 @@ export class NetworkService {
           if (typeof request.arguments !== 'object' || request.arguments === null || Array.isArray(request.arguments)) {
             throw new NetworkError('invalid-request')
           }
-          const outcome = await this.executeLocalProxyTool(
-            {
-              callId: request.callId,
-              toolName: request.toolName,
-              arguments: request.arguments,
-              scope,
-              timeoutMs,
-            },
-            signal,
-          )
+          if (request.callerPresetId !== undefined && typeof request.callerPresetId !== 'string') {
+            throw new NetworkError('invalid-request')
+          }
+          let outcome: NodeToolExecutionOutcome
+          if (scope === 'default') {
+            if (request.callerPresetId !== undefined && request.callerPresetId !== 'default') {
+              throw new NetworkError('preset-mismatch')
+            }
+            outcome = await this.executeLocalProxyTool(
+              {
+                callId: request.callId,
+                toolName: request.toolName,
+                arguments: request.arguments,
+                scope,
+                timeoutMs,
+              },
+              signal,
+            )
+          } else {
+            outcome = await this.executeLocalScopedTool(
+              {
+                callId: request.callId,
+                toolName: request.toolName,
+                arguments: request.arguments,
+                scope,
+                timeoutMs,
+                callerSessionId: request.callerSessionId,
+                callerPresetId: request.callerPresetId,
+                sharedId: request.sharedId,
+              },
+              authenticatedPeerNodeId,
+              signal,
+            )
+          }
           return { ok: true, result: outcome }
+        }
+        case 'interaction.ask': {
+          if (!validProxyCallId(request.callId)) throw new NetworkError('invalid-request')
+          return this.handleRemoteInteraction(authenticatedPeerNodeId, request.callId, request.questions, signal)
         }
         case 'tools.gateway': {
           const scope = request.scope === undefined ? 'default' : request.scope
@@ -2067,6 +2293,12 @@ export class NetworkService {
     this.offWorkspaceShares?.()
     this.offWorkspaceShares = undefined
     this.engine = undefined
+    this.pendingCallerCalls.clear()
+    this.sessionPresetCache.clear()
+    this.localPresetAds = []
+    const executor = this.scopedExecutor
+    this.scopedExecutor = undefined
+    if (executor !== undefined) await executor.close().catch(() => undefined)
     await Promise.allSettled([...this.forkImporting.values()])
     this.forkImporting.clear()
     this.forkImports.clear()
@@ -2079,6 +2311,22 @@ export class NetworkService {
     const tools = this.ctx.tools as { getAll?: (scope?: object) => readonly CatalogToolShape[] } | undefined
     if (typeof tools?.getAll !== 'function') return []
     if (scope === 'default') return tools.getAll()
+    const executor = this.scopedExecutor
+    if (executor !== undefined) {
+      try {
+        return await executor.listTools(scope)
+      } catch (error) {
+        if (error instanceof ScopedToolError) {
+          if (error.code === 'scoped-execution-unavailable' || error.code === 'unavailable') {
+            // Fall back to a cold preset scope lease on hosts without ephemeral Agent creation.
+          } else {
+            throw new NetworkError('preset-unavailable')
+          }
+        } else {
+          throw new NetworkError('preset-unavailable')
+        }
+      }
+    }
     const holder = this.ctx as unknown as { get?: (name: string) => unknown }
     const presets = holder.get?.('agentPresets') as PresetScopeRegistryFace | undefined
     if (typeof presets?.acquireScope !== 'function') throw new NetworkError('preset-unavailable')
@@ -2112,13 +2360,22 @@ export class NetworkService {
     const raw = await this.scopedTools(scope)
     const snapshot = this.localCatalogSnapshots.get(scope)
     if (snapshot !== undefined && sameToolSnapshot(snapshot.raw, raw)) return snapshot.catalog
+    let rootToolNames: ReadonlySet<string> | undefined
+    if (scope !== 'default') {
+      const rootRaw = await this.scopedTools('default')
+      rootToolNames = new Set(
+        rootRaw
+          .filter((tool) => typeof tool?.name === 'string' && tool.name !== '' && !isDevKitReservedToolName(tool.name))
+          .map((tool) => tool.name),
+      )
+    }
     const seen = new Set<string>()
     const entries: NodeToolDescriptor[] = []
     for (const tool of raw) {
       if (typeof tool?.name !== 'string' || tool.name === '' || isDevKitReservedToolName(tool.name)) continue
       if (seen.has(tool.name)) continue
       seen.add(tool.name)
-      entries.push(buildToolDescriptor(tool, scope))
+      entries.push(buildToolDescriptor(tool, scope, rootToolNames === undefined ? {} : { rootToolNames }))
     }
     entries.sort((left, right) => left.name.localeCompare(right.name))
     const catalogVersion = createHash('sha256').update(catalogDigestInput(entries)).digest('hex')
@@ -2149,6 +2406,9 @@ export class NetworkService {
       const previous = this.localCatalogSummary
       this.localCatalogSummary = nextSummary
       if (previous?.version !== nextSummary.version || previous?.scope !== nextSummary.scope) {
+        for (const key of [...this.localCatalogSnapshots.keys()]) {
+          if (key !== 'default') this.localCatalogSnapshots.delete(key)
+        }
         try {
           this.engine?.publishPresence()
         } catch {
@@ -2165,13 +2425,7 @@ export class NetworkService {
   }
 
   private async sessionToolScope(sessionId: string): Promise<string> {
-    try {
-      const projection = await this.readSessionProjection(sessionId)
-      if (projection.agentPreset !== undefined && validToolScope(projection.agentPreset)) return projection.agentPreset
-    } catch {
-      // Hosts without sessionQuery fall back to the unscoped catalog.
-    }
-    return 'default'
+    return (await this.localSessionPreset(sessionId))?.id ?? 'default'
   }
 
   /**
@@ -2267,6 +2521,14 @@ export class NetworkService {
     if (entry.availability !== 'ready') throw new NetworkError('unavailable')
   }
 
+  private checkScopedCallableEntry(entry: NodeToolDescriptor): void {
+    // Structured questions/approvals inside preset-scoped tools are forwarded to the
+    // caller Session, so only local availability gates the call here.
+    if (entry.availability === 'needs-auth') throw new NetworkError('needs-auth')
+    if (entry.availability === 'needs-permission') throw new NetworkError('needs-permission')
+    if (entry.availability !== 'ready') throw new NetworkError('unavailable')
+  }
+
   /**
    * Execute one explicit remoteCallable proxy tool on its own node through DSH's public
    * tools.execute pipeline. Runs only in the root/default scope without an Agent context.
@@ -2293,6 +2555,136 @@ export class NetworkService {
       },
       signal,
     )
+  }
+
+  private async executeLocalScopedTool(
+    request: {
+      callId: string
+      toolName: string
+      arguments: unknown
+      scope: string
+      timeoutMs: number
+      callerSessionId?: unknown
+      callerPresetId?: unknown
+      sharedId?: unknown
+    },
+    authenticatedPeerNodeId?: string,
+    signal?: AbortSignal,
+  ): Promise<NodeToolExecutionOutcome> {
+    if (typeof request.callerPresetId !== 'string' || request.callerPresetId !== request.scope) {
+      throw new NetworkError('preset-mismatch')
+    }
+    if (
+      typeof request.callerSessionId !== 'string' ||
+      request.callerSessionId === '' ||
+      request.callerSessionId.length > 256
+    ) {
+      throw new NetworkError('invalid-request')
+    }
+    let cwd: string | undefined
+    if (request.sharedId !== undefined) {
+      if (typeof request.sharedId !== 'string') throw new NetworkError('invalid-request')
+      const normalized = normalizeSharedId(request.sharedId)
+      if (normalized === undefined) throw new NetworkError('invalid-request')
+      if (authenticatedPeerNodeId !== undefined && !this.peerSharesWorkspace(authenticatedPeerNodeId, normalized)) {
+        throw new NetworkError('workspace-share-missing')
+      }
+      const resolved = this.resolveSharedWorkspace(normalized)
+      if (resolved === undefined) throw new NetworkError('workspace-share-missing')
+      cwd = resolved
+    }
+    const catalog = await this.toolCatalog(request.scope)
+    const entry = catalog.entries.find((candidate) => candidate.name === request.toolName)
+    if (entry === undefined) throw new NetworkError('tool-not-found')
+    if (entry.execution !== 'scoped-proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    this.checkScopedCallableEntry(entry)
+    if (signal?.aborted) throw new NetworkError('cancelled')
+    const executor = this.scopedExecutor
+    if (executor === undefined) throw new NetworkError('scoped-execution-unavailable')
+    try {
+      return await executor.execute({
+        callerNodeId: authenticatedPeerNodeId ?? this.identity.nodeId,
+        callerSessionId: request.callerSessionId,
+        scope: request.scope,
+        ...(cwd === undefined ? {} : { cwd }),
+        callId: request.callId,
+        toolName: request.toolName,
+        arguments: request.arguments,
+        timeoutMs: request.timeoutMs,
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch (error) {
+      if (error instanceof ScopedToolError) throw new NetworkError(error.code)
+      if (error instanceof NetworkError) throw error
+      throw new NetworkError('unavailable')
+    }
+  }
+
+  private userQuestions(): UserQuestionsFace | undefined {
+    const holder = this.ctx as unknown as { get?: (name: string) => unknown; userQuestions?: unknown }
+    try {
+      return (holder.get?.('userQuestions') ?? holder.userQuestions) as UserQuestionsFace | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private async forwardQuestionToCaller(
+    callerNodeId: string,
+    callId: string,
+    questions: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    try {
+      const response = await this.requestPeerRpc(
+        callerNodeId,
+        { method: 'interaction.ask', callId, questions },
+        10 * 60_000,
+        signal,
+      )
+      if (!response.ok) {
+        throw new ScopedToolError(response.error === 'cancelled' ? 'cancelled' : 'needs-approval')
+      }
+      const result = response.result as { answer?: unknown } | undefined
+      if (result === undefined || result.answer === undefined) throw new ScopedToolError('needs-approval')
+      return result.answer
+    } catch (error) {
+      if (error instanceof ScopedToolError) throw error
+      if (signal.aborted) throw new ScopedToolError('cancelled')
+      if (error instanceof NetworkError && error.code === 'cancelled') throw new ScopedToolError('cancelled')
+      throw new ScopedToolError('needs-approval')
+    }
+  }
+
+  private async handleRemoteInteraction(
+    peerNodeId: string | undefined,
+    callId: string,
+    rawQuestions: unknown,
+    signal?: AbortSignal,
+  ): Promise<NetworkRpcResponse> {
+    if (peerNodeId === undefined) return { ok: false, error: 'needs-approval' }
+    const pending = this.pendingCallerCalls.get(callId)
+    if (pending === undefined || pending.targetNodeId !== peerNodeId || pending.agent === undefined) {
+      return { ok: false, error: 'needs-approval' }
+    }
+    if (pending.signal.aborted || signal?.aborted === true) return { ok: false, error: 'cancelled' }
+    const questions = normalizeRemoteQuestions(rawQuestions)
+    if (questions === undefined) return { ok: false, error: 'invalid-request' }
+    const service = this.userQuestions()
+    if (typeof service?.ask !== 'function') return { ok: false, error: 'needs-approval' }
+    const controller = new AbortController()
+    const abort = (): void => controller.abort()
+    pending.signal.addEventListener('abort', abort, { once: true })
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const answer = await service.ask({ agent: pending.agent, questions, signal: controller.signal })
+      return { ok: true, result: { answer } }
+    } catch {
+      return { ok: false, error: pending.signal.aborted || Boolean(signal?.aborted) ? 'cancelled' : 'needs-approval' }
+    } finally {
+      pending.signal.removeEventListener('abort', abort)
+      signal?.removeEventListener('abort', abort)
+    }
   }
 
   private resolveGatewayEntry(catalog: NodeToolCatalog, gateway: string, action: string): NodeToolDescriptor {
@@ -2373,8 +2765,9 @@ export class NetworkService {
   }
 
   /**
-   * Explicitly invoke one remoteCallable proxy tool on a peer node. Never falls back to
-   * local execution; non-callable, approval-gated and unavailable tools fail with a stable code.
+   * Explicitly invoke one callable proxy/scoped-proxy tool on a peer node. Root tools use
+   * the default scope; preset-scoped tools execute only when the Session's preset matches
+   * (or drifts from) a preset advertised by the target node. Never falls back locally.
    */
   async callNodeTool(
     sessionId: string,
@@ -2382,10 +2775,13 @@ export class NetworkService {
       toolName: string
       arguments: unknown
       nodeId?: string
+      /** Legacy compatibility only: callers cannot choose a target preset scope. */
       scope?: string
       timeoutMs?: number
       callId?: string
       signal?: AbortSignal
+      /** Calling Session's live Agent, used only as the UI/approval answerer for forwarded questions. */
+      agent?: unknown
     },
   ): Promise<NodeToolCallResult> {
     if (!this.config.enabled) throw new NetworkError('disabled')
@@ -2405,64 +2801,108 @@ export class NetworkService {
     if (!validProxyCallId(callId)) throw new NetworkError('invalid-request')
     if (input.signal?.aborted) throw new NetworkError('cancelled')
     const target = this.requireRemoteNode(sessionId, input.nodeId)
-    // Proxy execution is root-scope only; sessions with an agent preset stay fork-required.
-    const scope = 'default'
-    const catalog = await this.nodeTools(sessionId, target, scope)
+    const match = await this.presetMatch(sessionId, target)
+    const catalog = await this.nodeTools(sessionId, target)
+    const scope = catalog.scope
     const entry = catalog.entries.find((candidate) => candidate.name === input.toolName)
-    if (entry === undefined) throw new NetworkError('tool-not-found')
-    if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
-    this.checkCallableEntry(entry)
+    if (entry === undefined) {
+      // With a missing/broken target preset the root catalog is still queryable,
+      // but preset-scoped tools cannot be resolved there. Report that explicitly
+      // instead of making the failure look like a typo in the tool name.
+      if (match.localPresetId !== null && !presetStatusAllowsScopedTools(match.status)) {
+        throw new NetworkError('preset-unavailable')
+      }
+      throw new NetworkError('tool-not-found')
+    }
+    if (entry.execution !== 'proxy' && entry.execution !== 'scoped-proxy') {
+      throw new NetworkError('not-remote-callable')
+    }
+    if (!entry.remoteCallable) throw new NetworkError('not-remote-callable')
+    const scoped = entry.execution === 'scoped-proxy'
+    if (scoped) {
+      if (scope === 'default') throw new NetworkError('not-remote-callable')
+      if (!presetStatusAllowsScopedTools(match.status)) throw new NetworkError('not-remote-callable')
+      this.checkScopedCallableEntry(entry)
+    } else {
+      this.checkCallableEntry(entry)
+    }
     if (input.signal?.aborted) throw new NetworkError('cancelled')
-    await this.options.store.recordCall({
-      callId,
-      sessionId,
-      nodeId: target,
-      toolName: input.toolName,
-      cwd: null,
-      at: this.now(),
-      catalogVersion: catalog.catalogVersion,
-      execution: 'proxy',
-      outcome: 'pending',
+
+    const pendingController = new AbortController()
+    const abortPending = (): void => pendingController.abort()
+    input.signal?.addEventListener('abort', abortPending, { once: true })
+    this.pendingCallerCalls.set(callId, {
+      agent: input.agent,
+      signal: pendingController.signal,
+      targetNodeId: target,
     })
-    this.notifyStateChanged(sessionId)
-    let response: NetworkRpcResponse
     try {
-      response = await this.requestPeerRpc(
-        target,
-        {
-          method: 'tools.execute',
-          callId,
-          toolName: input.toolName,
-          arguments: input.arguments,
-          scope,
-          timeoutMs,
-        },
-        timeoutMs + 2_000,
-        input.signal,
-      )
-    } catch (error) {
-      const code = error instanceof NetworkError ? error.code : 'unavailable'
-      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
-      throw error
-    }
-    if (!response.ok) {
-      const code =
-        response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
-      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
-      throw new NetworkError(code)
-    }
-    const outcome = parseNodeToolExecutionOutcome(response.result)
-    if (outcome === undefined) {
-      await this.settleCallOutcome(sessionId, callId, 'failed')
-      throw new NetworkError('unavailable')
-    }
-    await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
-    return {
-      nodeId: target,
-      toolName: input.toolName,
-      execution: 'proxy',
-      catalogVersion: catalog.catalogVersion,
-      ...outcome,
+      await this.options.store.recordCall({
+        callId,
+        sessionId,
+        nodeId: target,
+        toolName: input.toolName,
+        cwd: null,
+        at: this.now(),
+        catalogVersion: catalog.catalogVersion,
+        execution: entry.execution,
+        ...(scoped ? { scope, presetStatus: match.status } : {}),
+        outcome: 'pending',
+      })
+      this.notifyStateChanged(sessionId)
+      const sharedId = scoped ? this.sessionSharedId(sessionId) : null
+      let response: NetworkRpcResponse
+      try {
+        response = await this.requestPeerRpc(
+          target,
+          {
+            method: 'tools.execute',
+            callId,
+            toolName: input.toolName,
+            arguments: input.arguments,
+            scope,
+            ...(scoped
+              ? {
+                  callerSessionId: sessionId,
+                  callerPresetId: scope,
+                  ...(sharedId === null ? {} : { sharedId }),
+                }
+              : {}),
+            timeoutMs,
+          },
+          timeoutMs + 2_000,
+          input.signal,
+        )
+      } catch (error) {
+        const code = error instanceof NetworkError ? error.code : 'unavailable'
+        await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+        throw error
+      }
+      if (!response.ok) {
+        const code =
+          response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
+        await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+        throw new NetworkError(code)
+      }
+      const outcome = parseNodeToolExecutionOutcome(response.result)
+      if (outcome === undefined) {
+        await this.settleCallOutcome(sessionId, callId, 'failed')
+        throw new NetworkError('unavailable')
+      }
+      await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
+      return {
+        nodeId: target,
+        toolName: input.toolName,
+        execution: entry.execution,
+        catalogVersion: catalog.catalogVersion,
+        ...(scoped ? { scope, presetStatus: match.status } : {}),
+        ...outcome,
+      }
+    } finally {
+      input.signal?.removeEventListener('abort', abortPending)
+      if (this.pendingCallerCalls.get(callId)?.signal === pendingController.signal) {
+        this.pendingCallerCalls.delete(callId)
+      }
     }
   }
 
@@ -2503,7 +2943,7 @@ export class NetworkService {
     if (input.signal?.aborted) throw new NetworkError('cancelled')
     const target = this.requireRemoteNode(sessionId, input.nodeId)
     const scope = 'default'
-    const catalog = await this.nodeTools(sessionId, target, scope)
+    const catalog = await this.fetchNodeCatalog(sessionId, target, scope)
     const entry = this.resolveGatewayEntry(catalog, input.gateway, input.action)
     if (!entry.remoteCallable) throw new NetworkError('not-remote-callable')
     this.checkCallableEntry(entry)
@@ -2566,29 +3006,38 @@ export class NetworkService {
     }
   }
 
-  /** Query one online, compatible node's tool catalog; defaults to the Session's active node and preset. */
-  async nodeTools(
+  /** Resolve the caller Session's preset against a node and the target-side catalog scope. */
+  private async resolveNodeScope(
     sessionId: string,
-    nodeId?: string,
-    scope?: string,
+    target: string,
+  ): Promise<{ scope: string; match: NetworkPresetMatchView }> {
+    const local = await this.localSessionPreset(sessionId)
+    if (target === this.identity.nodeId) {
+      const match = this.presetMatchAgainst(local, this.localPresetAds)
+      const scope = presetStatusAllowsScopedTools(match.status) && local !== null ? local.id : 'default'
+      return { scope, match }
+    }
+    const peer = this.peer(target)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    const match = this.presetMatchAgainst(local, peer.presets)
+    const scope = presetStatusAllowsScopedTools(match.status) && local !== null ? local.id : 'default'
+    return { scope, match }
+  }
+
+  /** Fetch one node catalog for an explicit resolved scope, with Session cache/ifVersion. */
+  private async fetchNodeCatalog(
+    sessionId: string,
+    target: string,
+    resolvedScope: string,
     selectionGeneration?: number,
   ): Promise<NodeToolCatalog> {
-    const target = nodeId ?? this.sessionState(sessionId).activeNode
-    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
-    if (scope !== undefined && !validToolScope(scope)) throw new NetworkError('invalid-request')
-    if (target !== this.identity.nodeId) {
-      const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
-      if (
-        snapshot !== undefined &&
-        (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
-      ) {
-        throw new NetworkError('peer-untrusted')
-      }
+    if (!validToolScope(resolvedScope)) throw new NetworkError('invalid-request')
+    const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
+    if (snapshot !== undefined && (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')) {
+      throw new NetworkError('peer-untrusted')
     }
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    const sessionScope = await this.sessionToolScope(sessionId)
-    const resolvedScope = scope ?? sessionScope
-    const isSessionScope = resolvedScope === sessionScope
     if (target === this.identity.nodeId) return this.toolCatalog(resolvedScope)
     const peer = this.peer(target)
     if (peer.status !== 'online') throw new NetworkError('node-offline')
@@ -2609,13 +3058,56 @@ export class NetworkService {
       if (cached === undefined || cached.catalogVersion !== unchanged.catalogVersion) {
         throw new NetworkError('unavailable')
       }
-      this.rememberSessionCatalog(sessionId, target, cached, isSessionScope, selectionGeneration)
+      this.rememberSessionCatalog(sessionId, target, cached, true, selectionGeneration)
       return cached
     }
     const catalog = parseNodeToolCatalog(response.result, target, NETWORK_SCHEMA_VERSION, resolvedScope)
     if (catalog === undefined) throw new NetworkError('unavailable')
-    this.rememberSessionCatalog(sessionId, target, catalog, isSessionScope, selectionGeneration)
+    this.rememberSessionCatalog(sessionId, target, catalog, true, selectionGeneration)
     return catalog
+  }
+
+  /** Query one online, compatible node's tool catalog using the Session's auto-matched preset scope. */
+  async nodeTools(sessionId: string, nodeId?: string, selectionGeneration?: number): Promise<NodeToolCatalog> {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
+    const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
+    if (snapshot !== undefined && (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')) {
+      throw new NetworkError('peer-untrusted')
+    }
+    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
+    const { scope } = await this.resolveNodeScope(sessionId, target)
+    return this.fetchNodeCatalog(sessionId, target, scope, selectionGeneration)
+  }
+
+  /** Brief catalog + preset correspondence for model-facing dev_kit_node_tools. */
+  async nodeToolBrief(
+    sessionId: string,
+    nodeId?: string,
+    filter: ToolCatalogFilter = {},
+  ): Promise<ReturnType<typeof briefToolCatalog>> {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    const catalog = await this.nodeTools(sessionId, target)
+    const match = await this.presetMatch(sessionId, target)
+    const brief = briefToolCatalog(catalog, filter)
+    const warnings = match.status === 'drifted' ? ['preset-drift'] : undefined
+    const presetHints: string[] = []
+    if (match.status === 'drifted') {
+      presetHints.push('preset-drift: target preset definition differs from the local preset; calls are still allowed.')
+    } else if (match.status === 'missing') {
+      presetHints.push('preset-missing: target lacks the Session preset; only root-scope tools are available.')
+    } else if (match.status === 'broken') {
+      presetHints.push('preset-broken: target Session preset failed to load; only root-scope tools are available.')
+    }
+    const hint = [brief.hint, ...presetHints]
+      .filter((part): part is string => part !== undefined && part !== '')
+      .join(' ')
+    return {
+      ...brief,
+      ...(hint === '' ? {} : { hint }),
+      preset: match,
+      ...(warnings === undefined ? {} : { warnings }),
+    }
   }
 
   /** Return the already-fetched catalog for a node/Session scope without another RPC. */
@@ -2701,6 +3193,7 @@ export class NetworkService {
       workspaceLinked: view.workspaceLinked,
       ...(catalogForNode === undefined ? {} : { catalog: catalogForNode }),
       catalogStatus,
+      presetMatch: node.preset,
     })
   }
 
@@ -2769,7 +3262,7 @@ export class NetworkService {
     if (!this.isSelectionCurrent(sessionId, generation)) return
     this.ensureCapabilityContext(sessionId)
     try {
-      await this.nodeTools(sessionId, target, undefined, generation)
+      await this.nodeTools(sessionId, target, generation)
     } catch {
       // The switch still succeeds; the capability block reports loading and dev_kit_node_tools can retry.
     }
@@ -2821,6 +3314,7 @@ export class NetworkService {
       nodeId: this.identity.nodeId,
       displayName: config.displayName,
       workspaces: this.sharedWorkspaces(),
+      presets: this.sharedPresetAds(),
       ...currentHandshake(this.pluginVersion),
     }
   }

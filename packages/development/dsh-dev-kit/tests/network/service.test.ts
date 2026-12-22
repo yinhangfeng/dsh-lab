@@ -1,13 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PeerEngine, EnginePeerSnapshot } from '../../src/network/engine.js'
 import type { PeerPresence } from '../../src/network/protocol.js'
 import { generateIdentity } from '../../src/network/crypto.js'
 import { PeerStream } from '../../src/network/peer-stream.js'
-import { NetworkError, NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
+import { NetworkService, type WorkspaceRegistryEntry } from '../../src/network/service.js'
 import type { WorkspaceShareProvider } from '../../src/network/workspace-shares.js'
 import {
   defineGatewayTool,
@@ -119,6 +116,7 @@ function presence(overrides: Partial<PeerPresence> = {}): PeerPresence {
     pluginVersion: '0.4.3',
     capabilities: [...NETWORK_CAPABILITIES],
     workspaces: [{ sharedId: 'dsh-lab', path: MAC_CWD, title: 'dsh-lab' }],
+    presets: [],
     endpoints: png(),
     natType: 'unknown',
     updatedAt: 1,
@@ -260,9 +258,13 @@ function context(
     scopedTools?: TestTool[]
     toolsExecute?: (input: {
       calls: readonly { type: 'tool-call'; id: string; name: string; arguments: string }[]
+      agent?: unknown
       signal: AbortSignal
     }) => Promise<unknown>
+    scopedToolsForAgent?: (agent: { preset?: string }) => TestTool[]
+    agentRuntime?: Record<string, unknown>
     presets?: unknown
+    userQuestions?: unknown
     agents?: Map<string, unknown>
     workspaces?: WorkspaceRegistryEntry[]
     registry?: boolean
@@ -276,7 +278,18 @@ function context(
       get: (id: string) => (id === 's1' ? { header: { cwd: options.cwd ?? WIN_CWD } } : undefined),
     },
     tools: {
-      getAll: (scopeKey?: object) => (scopeKey === undefined ? (options.tools ?? []) : (options.scopedTools ?? [])),
+      getAll: (scopeKey?: object) => {
+        if (scopeKey === undefined) return options.tools ?? []
+        if (options.scopedToolsForAgent !== undefined)
+          return options.scopedToolsForAgent(scopeKey as { preset?: string })
+        return options.scopedTools ?? []
+      },
+      ...(options.scopedToolsForAgent === undefined
+        ? {}
+        : {
+            get: (name: string, scopeKey?: object) =>
+              options.scopedToolsForAgent!(scopeKey as { preset?: string }).find((tool) => tool.name === name),
+          }),
       ...(options.toolsExecute === undefined ? {} : { execute: options.toolsExecute }),
     },
     on: (name: string, listener: (...args: unknown[]) => void) => {
@@ -289,7 +302,14 @@ function context(
       return () => set?.delete(listener)
     },
     __emit: (name: string, ...args: unknown[]) => {
-      for (const listener of [...(listeners.get(name) ?? [])]) listener(...args)
+      for (const listener of Array.from(listeners.get(name) ?? [])) listener(...args)
+    },
+    __askQuestion: async (request: unknown) => {
+      const listener = Array.from(listeners.get('user-questions/request') ?? [])[0]
+      if (listener === undefined) throw new Error('no user-question listener')
+      return await listener(request, async () => {
+        throw new Error('no answerer')
+      })
     },
   }
   if (options.registry !== false) {
@@ -298,19 +318,19 @@ function context(
         ? registry
         : name === 'agentPresets'
           ? options.presets
-          : name === 'agents' && options.agents !== undefined
-            ? { get: (id: unknown) => options.agents?.get(String(id)) }
-            : undefined
+          : name === 'userQuestions'
+            ? options.userQuestions
+            : name === 'agents' && (options.agents !== undefined || options.agentRuntime !== undefined)
+              ? {
+                  ...(options.agents === undefined ? {} : { get: (id: unknown) => options.agents?.get(String(id)) }),
+                  ...(options.agentRuntime ?? {}),
+                }
+              : undefined
   }
   return ctx as unknown as Context
 }
 
 const identity = generateIdentity()
-const tempRoots: string[] = []
-afterEach(async () => {
-  for (const root of tempRoots.splice(0)) await rm(root, { recursive: true, force: true })
-})
-
 function make(
   options: {
     config?: Partial<NetworkConfig>
@@ -678,20 +698,20 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     ])
     const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
     expect(service.health()).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       ok: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 10,
+      protocolVersion: 11,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 10,
+      protocolVersion: 11,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -721,7 +741,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     const { service } = make({ ctx, now: () => 42 })
     const catalog = await service.toolCatalog()
     expect(catalog).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       nodeId: identity.nodeId,
       scope: 'default',
       generatedAt: 42,
@@ -731,7 +751,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       ],
       summary: {
         total: 2,
-        byExecution: { bound: 1, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byExecution: { bound: 1, proxy: 0, 'scoped-proxy': 0, gateway: 0, 'fork-required': 1 },
         byAvailability: { ready: 2, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
       },
     })
@@ -745,7 +765,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
     await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
       ok: true,
-      result: { nodeId: identity.nodeId, schemaVersion: 8 },
+      result: { nodeId: identity.nodeId, schemaVersion: 9 },
     })
     await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
       ok: true,
@@ -793,7 +813,9 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(acquireScope).toHaveBeenCalledWith('desktop')
     expect(dispose).toHaveBeenCalledTimes(1)
     expect(catalog.scope).toBe('desktop')
-    expect(catalog.entries).toMatchObject([{ name: 'cua', scope: 'desktop', execution: 'fork-required' }])
+    expect(catalog.entries).toMatchObject([
+      { name: 'cua', scope: 'desktop', execution: 'scoped-proxy', remoteCallable: true },
+    ])
     expect(service.cachedLocalCatalogSummary()).toBeUndefined()
   })
 
@@ -808,7 +830,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(local.entries.map((entry) => entry.name)).toEqual(['bash'])
 
     const remoteCatalog = {
-      schemaVersion: 8,
+      schemaVersion: 9,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'c'.repeat(64),
@@ -827,7 +849,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       ],
       summary: {
         total: 1,
-        byExecution: { bound: 0, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byExecution: { bound: 0, proxy: 0, 'scoped-proxy': 0, gateway: 0, 'fork-required': 1 },
         byAvailability: { ready: 1, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
         tags: [],
       },
@@ -849,31 +871,34 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     mock.setPeers([peer({ trustState: 'disabled' })])
     await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-untrusted' })
     mock.setPeers([peer()])
-    mock.requestRpc.mockResolvedValueOnce({ ok: false, error: 'preset-unavailable' })
-    await expect(service.nodeTools('s1', MAC_ID, 'missing')).rejects.toMatchObject({ code: 'preset-unavailable' })
     mock.requestRpc.mockResolvedValueOnce({ ok: true, result: { ...remoteCatalog, nodeId: '9999999999999999' } })
     await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
   })
 
-  it('caches remote catalogs per scope, uses ifVersion and invalidates them when the peer drops', async () => {
+  it('caches remote catalogs per resolved preset scope, uses ifVersion and invalidates them when the peer drops', async () => {
+    const DIGEST = 'a'.repeat(64)
     const mock = mockEngine([peer()])
     const defaultCatalog = remoteCatalog(
       [descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' })],
       'd'.repeat(64),
     )
-    const desktopCatalog = remoteCatalog([descriptor('cua', { scope: 'desktop' })], 'e'.repeat(64), 'desktop')
+    const standardCatalog = remoteCatalog(
+      [descriptor('cua', { scope: 'standard', execution: 'scoped-proxy', remoteCallable: true })],
+      'e'.repeat(64),
+      'standard',
+    )
     const requests: Array<{ scope?: string; ifVersion?: string }> = []
     mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
       const request = body as { method?: string; scope?: string; ifVersion?: string }
       if (request.method !== 'tools.catalog') return { ok: true }
       requests.push(request)
-      if (request.scope === 'desktop' && request.ifVersion === desktopCatalog.catalogVersion) {
+      if (request.scope === 'standard' && request.ifVersion === standardCatalog.catalogVersion) {
         return {
           ok: true,
-          result: { unchanged: true, scope: 'desktop', catalogVersion: desktopCatalog.catalogVersion },
+          result: { unchanged: true, scope: 'standard', catalogVersion: standardCatalog.catalogVersion },
         }
       }
-      return { ok: true, result: request.scope === 'desktop' ? desktopCatalog : defaultCatalog }
+      return { ok: true, result: request.scope === 'standard' ? standardCatalog : defaultCatalog }
     })
     const registrations: Array<{ text: string | (() => string) }> = []
     const agent = {
@@ -886,27 +911,44 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
         },
       },
     }
-    const ctx = context({ agents: new Map([['s1', agent]]) })
+    const ctx = context({
+      agents: new Map([['s1', agent]]),
+      presets: {
+        remoteExportList: async () => ({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST }],
+        }),
+      },
+    })
     const { service } = make({ ctx, engine: mock.engine })
+    await service.refreshPresets(true)
     await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
     expect(requests).toEqual([{ method: 'tools.catalog', scope: 'default' }])
     expect(service.cachedNodeTools('s1', MAC_ID)?.catalogVersion).toBe(defaultCatalog.catalogVersion)
     const text = () =>
       typeof registrations[0]!.text === 'function' ? registrations[0]!.text() : registrations[0]!.text
     expect(text()).toContain(`catalogVersion: ${defaultCatalog.catalogVersion}`)
+    expect(text()).toContain('preset: standard (missing')
 
-    await expect(service.nodeTools('s1', MAC_ID, 'desktop')).resolves.toEqual(desktopCatalog)
-    expect(requests.at(-1)).toEqual({ method: 'tools.catalog', scope: 'desktop' })
-    await expect(service.nodeTools('s1', MAC_ID, 'desktop')).resolves.toEqual(desktopCatalog)
+    mock.setPeers([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST }],
+        }),
+      }),
+    ])
+    service.notifyPeersChanged()
+    await expect(service.nodeTools('s1', MAC_ID)).resolves.toEqual(standardCatalog)
+    expect(requests.at(-1)).toEqual({ method: 'tools.catalog', scope: 'standard' })
+    await expect(service.nodeTools('s1', MAC_ID)).resolves.toEqual(standardCatalog)
     expect(requests.at(-1)).toEqual({
       method: 'tools.catalog',
-      scope: 'desktop',
-      ifVersion: desktopCatalog.catalogVersion,
+      scope: 'standard',
+      ifVersion: standardCatalog.catalogVersion,
     })
-    expect(service.cachedNodeTools('s1', MAC_ID)?.catalogVersion).toBe(defaultCatalog.catalogVersion)
-    expect(text()).toContain(`catalogVersion: ${defaultCatalog.catalogVersion}`)
-    expect(text()).toContain('scope: default')
-    expect(text()).not.toContain(desktopCatalog.catalogVersion)
+    expect(service.cachedNodeTools('s1', MAC_ID)?.catalogVersion).toBe(standardCatalog.catalogVersion)
+    expect(text()).toContain(`catalogVersion: ${standardCatalog.catalogVersion}`)
+    expect(text()).toContain('scope: standard')
+    expect(text()).toContain('preset: standard (matched)')
 
     mock.setPeers([peer({ online: false })])
     service.notifyPeersChanged()
@@ -981,7 +1023,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(mock.requestRpc).not.toHaveBeenCalled()
 
     const remoteCatalog = {
-      schemaVersion: 8,
+      schemaVersion: 9,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'd'.repeat(64),
@@ -1000,7 +1042,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       ],
       summary: {
         total: 1,
-        byExecution: { bound: 0, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byExecution: { bound: 0, proxy: 0, 'scoped-proxy': 0, gateway: 0, 'fork-required': 1 },
         byAvailability: { ready: 1, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
         tags: [],
       },
@@ -1109,7 +1151,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     }))
     const diagnostics = service.diagnostics()
     expect(diagnostics).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
@@ -1129,7 +1171,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 10, compatible: true, rttMs: 7 }],
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 11, compatible: true, rttMs: 7 }],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')
@@ -1277,11 +1319,16 @@ describe('NetworkService proxy tool execution', () => {
       execution: 'gateway',
       remoteCallable: false,
     })
-    expect(catalog.summary.byExecution).toEqual({ bound: 1, proxy: 1, gateway: 1, 'fork-required': 2 })
+    expect(catalog.summary.byExecution).toEqual({
+      bound: 1,
+      proxy: 1,
+      'scoped-proxy': 0,
+      gateway: 1,
+      'fork-required': 2,
+    })
     expect(service.health().capabilities).toContain('tools.proxy')
 
     const presetCtx = context({
-      tools: [defineRemoteTool({ name: 'echo', description: 'echo', parameters: {} })],
       scopedTools: [defineRemoteTool({ name: 'echo', description: 'echo', parameters: {} })],
       presets: { acquireScope: async () => ({ key: { key: 'preset-key' } }) },
     })
@@ -1290,8 +1337,8 @@ describe('NetworkService proxy tool execution', () => {
     expect(presetCatalog.entries[0]).toMatchObject({
       name: 'echo',
       scope: 'desktop',
-      execution: 'fork-required',
-      remoteCallable: false,
+      execution: 'scoped-proxy',
+      remoteCallable: true,
     })
   })
 
@@ -1425,7 +1472,7 @@ describe('NetworkService proxy tool execution', () => {
         ...(scope === undefined ? {} : { scope }),
       })
 
-    await expect(execute('echo', 'desktop')).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    await expect(execute('echo', 'desktop')).resolves.toEqual({ ok: false, error: 'preset-mismatch' })
     await expect(execute('auth')).resolves.toEqual({ ok: false, error: 'needs-auth' })
     await expect(execute('perm')).resolves.toEqual({ ok: false, error: 'needs-permission' })
     await expect(execute('down')).resolves.toEqual({ ok: false, error: 'unavailable' })
@@ -2360,6 +2407,512 @@ describe('NetworkService gateway execution', () => {
     await vi.waitFor(() => expect(abortListener).toBeDefined())
     controller.abort()
     await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+  })
+})
+
+// Keep an explicit reference so accidental edits cannot leave helpers unused.
+void (null as unknown as NetworkSharedWorkspace | undefined)
+
+interface ScopedFakeAgent {
+  id: string
+  preset?: string
+  session: { id: string; header: Record<string, unknown> }
+  disposed: number
+}
+
+function scopedRuntime(
+  scopes: Record<string, TestTool[]>,
+  options: {
+    execute?: (input: {
+      calls: readonly { type: 'tool-call'; id: string; name: string; arguments: string }[]
+      agent?: unknown
+      signal: AbortSignal
+    }) => Promise<unknown>
+  } = {},
+) {
+  let seq = 0
+  const created: ScopedFakeAgent[] = []
+  const started: Array<{ agent: ScopedFakeAgent; call: { id: string; name: string; arguments: string } }> = []
+  const presets = {
+    mount: vi.fn(async (agentCtx: { fakeAgent?: ScopedFakeAgent }, id?: string) => {
+      if (id === undefined || !(id in scopes)) throw new Error('preset missing')
+      if (agentCtx?.fakeAgent !== undefined) agentCtx.fakeAgent.preset = id
+      return { id }
+    }),
+  }
+  const agentRuntime = {
+    createFromData: vi.fn(async (data: any, creation: any) => {
+      seq += 1
+      const agent: ScopedFakeAgent = {
+        id: `scoped-agent-${String(seq)}`,
+        session: { id: String(data.header.id), header: data.header },
+        disposed: 0,
+      }
+      created.push(agent)
+      await creation.setup?.({ fakeAgent: agent })
+      if (agent.preset === undefined) agent.preset = String(data.header.agentPreset ?? '')
+      return {
+        agent,
+        dispose: async () => {
+          agent.disposed += 1
+        },
+      }
+    }),
+    withInitiator: vi.fn(async (_agent: unknown, operation: () => Promise<unknown>) => await operation()),
+  }
+  const scopedToolsForAgent = (agent: { preset?: string }) => scopes[agent?.preset ?? ''] ?? []
+  const toolsExecute = vi.fn(async (input: any) => {
+    const call = input.calls[0] as { id: string; name: string; arguments: string }
+    started.push({ agent: input.agent, call })
+    if (options.execute !== undefined) return await options.execute(input)
+    return {
+      results: [
+        {
+          result: { isError: false, content: [{ type: 'text', text: `ran:${call.name}` }], value: { ran: call.name } },
+        },
+      ],
+    }
+  })
+  return { presets, agentRuntime, scopedToolsForAgent, toolsExecute, created, started }
+}
+
+const DIGEST_A = 'a'.repeat(64)
+const DIGEST_B = 'b'.repeat(64)
+
+describe('NetworkService preset correspondence and scoped execution', () => {
+  it('builds scoped catalogs through ephemeral Agents and executes only with matching callerPresetId/workspace', async () => {
+    const cuaTool = defineRemoteTool({
+      name: 'cua_run_code',
+      description: 'Run code in computer use',
+      parameters: { type: 'object' },
+    })
+    const ptcTool = defineRemoteTool({ name: 'ptc_only', description: 'ptc tool', parameters: { type: 'object' } })
+    const rt = scopedRuntime({ standard: [cuaTool], ptc: [ptcTool] })
+    const ctx = context({
+      tools: [defineRemoteTool({ name: 'echo', description: 'root echo', parameters: { type: 'object' } })],
+      presets: rt.presets,
+      agentRuntime: rt.agentRuntime,
+      scopedToolsForAgent: rt.scopedToolsForAgent,
+      toolsExecute: rt.toolsExecute,
+    })
+    const { service } = make({
+      ctx,
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+      engine: mockEngine([peer()]).engine,
+    })
+
+    const catalog = await service.toolCatalog('standard')
+    expect(catalog.scope).toBe('standard')
+    expect(catalog.entries).toEqual([
+      expect.objectContaining({
+        name: 'cua_run_code',
+        execution: 'scoped-proxy',
+        remoteCallable: true,
+        scope: 'standard',
+      }),
+    ])
+    expect(rt.created).toHaveLength(1)
+    expect(rt.created[0]!.session.header).toMatchObject({ agentPreset: 'standard' })
+    expect(rt.presets.mount).toHaveBeenCalledWith(expect.objectContaining({ fakeAgent: rt.created[0] }), 'standard')
+    await expect(service.toolCatalog('missing')).rejects.toMatchObject({ code: 'preset-unavailable' })
+    expect(rt.created).toHaveLength(2)
+
+    const result = await service.handleRpcRequest(
+      {
+        method: 'tools.execute',
+        callId: 'call-1',
+        toolName: 'cua_run_code',
+        arguments: { code: 'return 1' },
+        scope: 'standard',
+        callerSessionId: 'caller-s1',
+        callerPresetId: 'standard',
+        timeoutMs: 5_000,
+      },
+      MAC_ID,
+    )
+    expect(result).toEqual({
+      ok: true,
+      result: { isError: false, value: { ran: 'cua_run_code' }, text: 'ran:cua_run_code' },
+    })
+    expect(rt.created).toHaveLength(3)
+    const executionAgent = rt.created[2]!
+    expect(executionAgent.session.header).toMatchObject({ agentPreset: 'standard' })
+    expect(executionAgent.session.header.cwd).toBeUndefined()
+    expect(rt.toolsExecute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: executionAgent,
+        calls: [expect.objectContaining({ id: 'call-1', name: 'cua_run_code', arguments: '{"code":"return 1"}' })],
+      }),
+    )
+
+    const shared = await service.handleRpcRequest(
+      {
+        method: 'tools.execute',
+        callId: 'call-2',
+        toolName: 'cua_run_code',
+        arguments: {},
+        scope: 'standard',
+        callerSessionId: 'caller-s1',
+        callerPresetId: 'standard',
+        sharedId: 'dsh-lab',
+        timeoutMs: 5_000,
+      },
+      MAC_ID,
+    )
+    expect(shared.ok).toBe(true)
+    expect(rt.created).toHaveLength(4)
+    expect(rt.created[3]!.session.header).toMatchObject({ agentPreset: 'standard', cwd: WIN_CWD })
+
+    const expectError = async (body: Record<string, unknown>, error: string) =>
+      await expect(
+        service.handleRpcRequest(
+          {
+            method: 'tools.execute',
+            callId: 'c',
+            toolName: 'cua_run_code',
+            arguments: {},
+            scope: 'standard',
+            timeoutMs: 1_000,
+            callerSessionId: 'caller-s1',
+            callerPresetId: 'standard',
+            ...body,
+          },
+          MAC_ID,
+        ),
+      ).resolves.toEqual({ ok: false, error })
+    await expectError({ callerPresetId: 'ptc' }, 'preset-mismatch')
+    await expectError({ callerPresetId: undefined }, 'preset-mismatch')
+    await expectError({ scope: 'ptc' }, 'preset-mismatch')
+    await expectError({ callerSessionId: '' }, 'invalid-request')
+    await expectError({ callerSessionId: undefined }, 'invalid-request')
+    await expectError({ sharedId: 'other-share' }, 'workspace-share-missing')
+    await expectError({ sharedId: 'x'.repeat(65) }, 'invalid-request')
+    await expectError({ toolName: 'missing-tool' }, 'tool-not-found')
+  })
+
+  it('keeps root proxy calls available with preset warnings for missing and drifted presets', async () => {
+    const defaultCatalog = remoteCatalog(
+      [
+        descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' }),
+        descriptor('cua', { execution: 'fork-required', remoteCallable: false }),
+      ],
+      '1'.repeat(64),
+    )
+    const standardCatalog = remoteCatalog(
+      [
+        descriptor('cua_run_code', {
+          scope: 'standard',
+          execution: 'scoped-proxy',
+          remoteCallable: true,
+          approval: 'none',
+        }),
+      ],
+      '2'.repeat(64),
+      'standard',
+    )
+    const remoteCalls: Array<Record<string, unknown>> = []
+    const mock = mockEngine([peer()])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') {
+        return { ok: true, result: request.scope === 'standard' ? standardCatalog : defaultCatalog }
+      }
+      if (request.method === 'tools.execute') {
+        remoteCalls.push(request)
+        return {
+          ok: true,
+          result: { isError: false, value: { echoed: true }, text: 'echo-ok' },
+        }
+      }
+      return { ok: true }
+    })
+    const ctx = context({
+      presets: {
+        remoteExportList: async () => ({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      },
+    })
+    const { service } = make({ ctx, engine: mock.engine })
+    await service.refreshPresets(true)
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+
+    const missing = await service.nodeToolBrief('s1', MAC_ID)
+    expect(missing.preset).toEqual({
+      status: 'missing',
+      localPresetId: 'standard',
+      localDigest: DIGEST_A,
+    })
+    expect(missing.warnings).toBeUndefined()
+    expect(missing.hint).toContain('preset-missing')
+    expect(missing.hint).toContain('only root-scope tools')
+    expect(missing.tools.map((entry) => entry.name)).toEqual(['echo', 'cua'])
+
+    await expect(
+      service.callNodeTool('s1', { toolName: 'cua_run_code', arguments: { code: 'x' }, nodeId: MAC_ID }),
+    ).rejects.toMatchObject({ code: 'preset-unavailable' })
+
+    const echoResult = await service.callNodeTool('s1', { toolName: 'echo', arguments: { text: 'hi' } })
+    expect(echoResult).toMatchObject({ isError: false, execution: 'proxy', text: 'echo-ok' })
+    expect(remoteCalls.at(-1)).not.toHaveProperty('callerPresetId')
+
+    mock.setPeers([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST_B }],
+        }),
+      }),
+    ])
+    service.notifyPeersChanged()
+    const drifted = await service.nodeToolBrief('s1', MAC_ID)
+    expect(drifted.preset).toMatchObject({ status: 'drifted', warning: 'preset-drift' })
+    expect(drifted.warnings).toEqual(['preset-drift'])
+    expect(drifted.hint).toContain('preset-drift')
+    expect(drifted.tools).toEqual([expect.objectContaining({ name: 'cua_run_code', execution: 'scoped-proxy' })])
+    const scopedResult = await service.callNodeTool('s1', {
+      toolName: 'cua_run_code',
+      arguments: { code: 'x' },
+      nodeId: MAC_ID,
+    })
+    expect(scopedResult).toMatchObject({
+      isError: false,
+      execution: 'scoped-proxy',
+      scope: 'standard',
+      presetStatus: 'drifted',
+    })
+    expect(remoteCalls.at(-1)).toMatchObject({
+      method: 'tools.execute',
+      scope: 'standard',
+      callerSessionId: 's1',
+      callerPresetId: 'standard',
+    })
+  })
+
+  it('forwards caller-side approvals through the Session UI, records scoped attribution and fails closed without an answerer', async () => {
+    const standardCatalog = remoteCatalog(
+      [
+        descriptor('cua_run_code', {
+          scope: 'standard',
+          execution: 'scoped-proxy',
+          remoteCallable: true,
+          approval: 'none',
+        }),
+      ],
+      '3'.repeat(64),
+      'standard',
+    )
+    const approvalQuestion = {
+      id: 'q1',
+      question: 'Allow control?',
+      detail: 'needs system input',
+      options: [{ label: 'Allow' }, { label: 'Reject' }],
+      intent: { kind: 'approval', approve: 'Allow', reject: 'Reject' },
+    }
+    const userQuestions = { ask: vi.fn(async () => ({ answers: [{ id: 'q1', selected: ['Allow'] }] })) }
+    const mock = mockEngine([
+      peer({
+        presence: presence({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      }),
+    ])
+    const interactionResponses: unknown[] = []
+    let service!: NetworkService
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
+      if (request.method === 'tools.execute') {
+        const interaction = await service.handleRpcRequest(
+          { method: 'interaction.ask', callId: request.callId, questions: [approvalQuestion] },
+          MAC_ID,
+        )
+        interactionResponses.push(interaction)
+        if (!interaction.ok) return { ok: false, error: interaction.error ?? 'needs-approval' }
+        return {
+          ok: true,
+          result: { isError: false, value: interaction.result, text: 'approved' },
+        }
+      }
+      return { ok: true }
+    })
+    const store = memoryStore()
+    const ctx = context({
+      userQuestions,
+      presets: {
+        remoteExportList: async () => ({
+          presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST_A }],
+        }),
+      },
+    })
+    service = make({ ctx, engine: mock.engine, store }).service
+    await service.refreshPresets(true)
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    const callerAgent = { id: 'caller-agent', session: { id: 's1' } }
+    const result = await service.callNodeTool('s1', {
+      toolName: 'cua_run_code',
+      arguments: { code: 'x' },
+      agent: callerAgent,
+    })
+    expect(interactionResponses).toEqual([
+      { ok: true, result: { answer: { answers: [{ id: 'q1', selected: ['Allow'] }] } } },
+    ])
+    expect(userQuestions.ask).toHaveBeenCalledWith({
+      agent: callerAgent,
+      questions: [expect.objectContaining({ id: 'q1', intent: approvalQuestion.intent })],
+      signal: expect.any(AbortSignal),
+    })
+    expect(result).toMatchObject({
+      isError: false,
+      execution: 'scoped-proxy',
+      scope: 'standard',
+      presetStatus: 'matched',
+      text: 'approved',
+    })
+    expect(store.calls.at(-1)).toMatchObject({
+      callId: expect.any(String),
+      toolName: 'cua_run_code',
+      execution: 'scoped-proxy',
+      scope: 'standard',
+      presetStatus: 'matched',
+      outcome: 'ok',
+    })
+
+    // Another call where the target asks via a different peer identity fails closed before UI.
+    let wrongPeerResponse: unknown
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      if (request.method === 'tools.catalog') return { ok: true, result: standardCatalog }
+      if (request.method === 'tools.execute') {
+        wrongPeerResponse = await service.handleRpcRequest(
+          { method: 'interaction.ask', callId: request.callId, questions: [approvalQuestion] },
+          OFF_ID,
+        )
+        return { ok: false, error: 'needs-approval' }
+      }
+      return { ok: true }
+    })
+    await expect(
+      service.callNodeTool('s1', { toolName: 'cua_run_code', arguments: {}, agent: callerAgent }),
+    ).rejects.toMatchObject({ code: 'needs-approval' })
+    expect(wrongPeerResponse).toEqual({ ok: false, error: 'needs-approval' })
+    expect(userQuestions.ask).toHaveBeenCalledTimes(1)
+
+    // Missing answerer also fails closed as needs-approval.
+    const noUi = make({
+      ctx: context({
+        presets: {
+          remoteExportList: async () => ({
+            presets: [{ id: 'standard', name: 'Standard', isDefault: true, definitionDigest: DIGEST_A }],
+          }),
+        },
+      }),
+      engine: mock.engine,
+    }).service
+    await noUi.refreshPresets(true)
+    await noUi.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: standardCatalog })
+    mock.requestRpc.mockImplementationOnce(async (_nodeId: string, body: unknown) => {
+      const request = body as Record<string, unknown>
+      const interaction = await noUi.handleRpcRequest(
+        { method: 'interaction.ask', callId: request.callId, questions: [approvalQuestion] },
+        MAC_ID,
+      )
+      expect(interaction).toEqual({ ok: false, error: 'needs-approval' })
+      return { ok: false, error: 'needs-approval' }
+    })
+    await expect(
+      noUi.callNodeTool('s1', { toolName: 'cua_run_code', arguments: {}, agent: callerAgent }),
+    ).rejects.toMatchObject({ code: 'needs-approval' })
+  })
+
+  it('forwards scoped Agent questions from the target service to the caller node RPC and maps denial errors', async () => {
+    const cuaTool = defineRemoteTool({
+      name: 'cua_run_code',
+      description: 'CUA',
+      parameters: { type: 'object' },
+    })
+    const approvalQuestion = {
+      id: 'q1',
+      question: 'Allow control?',
+      detail: 'needs system input',
+      options: [{ label: 'Allow' }, { label: 'Reject' }],
+      intent: { kind: 'approval', approve: 'Allow', reject: 'Reject' },
+    }
+    let ctx!: Context
+    const rt = scopedRuntime(
+      { standard: [cuaTool] },
+      {
+        execute: async (input) => {
+          const answer = await (
+            ctx as unknown as { __askQuestion: (request: unknown) => Promise<unknown> }
+          ).__askQuestion({
+            agent: input.agent,
+            questions: [approvalQuestion],
+            signal: input.signal,
+          })
+          return {
+            results: [
+              { result: { isError: false, content: [{ type: 'text', text: JSON.stringify(answer) }], value: answer } },
+            ],
+          }
+        },
+      },
+    )
+    const mock = mockEngine([peer()])
+    ctx = context({
+      presets: rt.presets,
+      agentRuntime: rt.agentRuntime,
+      scopedToolsForAgent: rt.scopedToolsForAgent,
+      toolsExecute: rt.toolsExecute,
+    })
+    const { service } = make({ ctx, engine: mock.engine })
+    mock.requestRpc.mockResolvedValueOnce({
+      ok: true,
+      result: { answer: { answers: [{ id: 'q1', selected: ['Allow'] }] } },
+    })
+    const result = await service.handleRpcRequest(
+      {
+        method: 'tools.execute',
+        callId: 'call-ask',
+        toolName: 'cua_run_code',
+        arguments: {},
+        scope: 'standard',
+        callerSessionId: 'caller-s1',
+        callerPresetId: 'standard',
+        timeoutMs: 5_000,
+      },
+      MAC_ID,
+    )
+    expect(result).toEqual({
+      ok: true,
+      result: {
+        isError: false,
+        value: { answers: [{ id: 'q1', selected: ['Allow'] }] },
+        text: '{"answers":[{"id":"q1","selected":["Allow"]}]}',
+      },
+    })
+    expect(mock.requestRpc).toHaveBeenCalledWith(
+      MAC_ID,
+      { method: 'interaction.ask', callId: 'call-ask', questions: [expect.objectContaining({ id: 'q1' })] },
+      10 * 60_000,
+      expect.any(AbortSignal),
+    )
+
+    mock.requestRpc.mockResolvedValueOnce({ ok: false, error: 'needs-approval' })
+    const denied = await service.handleRpcRequest(
+      {
+        method: 'tools.execute',
+        callId: 'call-deny',
+        toolName: 'cua_run_code',
+        arguments: {},
+        scope: 'standard',
+        callerSessionId: 'caller-s1',
+        callerPresetId: 'standard',
+        timeoutMs: 5_000,
+      },
+      MAC_ID,
+    )
+    expect(denied).toEqual({ ok: false, error: 'needs-approval' })
   })
 })
 

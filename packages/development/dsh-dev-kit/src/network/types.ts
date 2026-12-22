@@ -17,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 8
+export const NETWORK_SCHEMA_VERSION = 9
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 10
+export const NETWORK_PROTOCOL_VERSION = 11
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -34,6 +34,8 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'tools.catalog',
   'tools.proxy',
   'tools.gateway',
+  'tools.scoped',
+  'presets',
   'fork.import',
   'fork.export',
   'sessions.list',
@@ -97,7 +99,27 @@ export type NetworkNodeStatus = 'self' | 'online' | 'offline' | 'unconfigured'
 
 export type NetworkNodeTransport = 'local' | 'lan' | 'p2p' | 'relay' | 'none'
 
-export const NODE_TOOL_EXECUTIONS = ['bound', 'proxy', 'gateway', 'fork-required'] as const
+export interface NetworkPresetAd {
+  id: string
+  name?: string
+  isDefault: boolean
+  broken?: string
+  /** Local definition contract digest; used only for drift warnings, never as an identity or security boundary. */
+  definitionDigest?: string
+}
+
+export type NetworkPresetMatchStatus = 'matched' | 'drifted' | 'missing' | 'broken' | 'none'
+
+export interface NetworkPresetMatchView {
+  status: NetworkPresetMatchStatus
+  localPresetId: string | null
+  localDigest?: string
+  remotePresetId?: string
+  remoteDigest?: string
+  warning?: 'preset-drift'
+}
+
+export const NODE_TOOL_EXECUTIONS = ['bound', 'proxy', 'scoped-proxy', 'gateway', 'fork-required'] as const
 export type NodeToolExecution = (typeof NODE_TOOL_EXECUTIONS)[number]
 
 export const NODE_TOOL_AVAILABILITIES = ['ready', 'needs-auth', 'needs-permission', 'unavailable'] as const
@@ -170,6 +192,8 @@ export interface NodeToolBrief {
   summary: NodeToolSummary
   tools: NodeToolBriefEntry[]
   hint?: string
+  preset?: NetworkPresetMatchView
+  warnings?: string[]
 }
 
 /** Node row consumed by the selector and by the model context. */
@@ -195,6 +219,8 @@ export interface NetworkNodeView {
   rttMs?: number | null
   /** Cached summary of this node's catalog; absent until queried at least once. */
   toolCatalog?: NodeCatalogSummary
+  /** Match between this Session's effective preset and this node's advertised presets. */
+  preset: NetworkPresetMatchView
 }
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
@@ -206,6 +232,10 @@ export interface NetworkSessionView {
   activeNode: string
   localNode: string
   localCwd: string | null
+  /** Effective local preset id for this Session; null when no preset registry/default exists. */
+  agentPreset: string | null
+  /** Local definition contract digest of `agentPreset`, when available. */
+  presetDigest?: string
   /** DSH Workspace.id owning this Session on the local node, when resolvable. */
   localWorkspaceId: string | null
   /** Shared id of the Session's local workspace; null when the workspace is not shared. */
@@ -283,6 +313,10 @@ export interface ToolAttribution {
   /** Gateway family/action when execution is `gateway`. */
   gateway?: string
   gatewayAction?: string
+  /** Resolved executor scope for scoped-proxy calls. */
+  scope?: string
+  /** Preset correspondence status at call time for scoped-proxy calls. */
+  presetStatus?: NetworkPresetMatchStatus
   /** Result status for proxy/gateway attempts; pending until the RPC settles. */
   outcome?: ToolAttributionOutcome
 }
@@ -296,6 +330,8 @@ export type NodeToolCallErrorCode =
   | 'peer-incompatible'
   | 'peer-untrusted'
   | 'preset-unavailable'
+  | 'preset-mismatch'
+  | 'scoped-execution-unavailable'
   | 'not-remote-callable'
   | 'tool-not-found'
   | 'needs-auth'
@@ -317,6 +353,12 @@ export interface NodeToolCallRequest {
   arguments: unknown
   scope?: string
   timeoutMs?: number
+  /** Logical shared workspace id used to resolve the ephemeral Agent cwd on the target node. */
+  sharedId?: string
+  /** Calling Session id; used only to isolate target execution agents. */
+  callerSessionId?: string
+  /** Caller-side scope echo; target rejects mismatch between scope and this value. */
+  callerPresetId?: string
 }
 
 /** Tool outcome returned by the executing node; transport-level failures use NetworkRpcResponse.error. */
@@ -328,8 +370,10 @@ export type NodeToolExecutionOutcome =
 export type NodeToolCallResult = NodeToolExecutionOutcome & {
   nodeId: string
   toolName: string
-  execution: 'proxy'
+  execution: 'proxy' | 'scoped-proxy'
   catalogVersion: string
+  scope?: string
+  presetStatus?: NetworkPresetMatchStatus
 }
 
 /** Request payload for `tools.gateway`; calls one declared action in a node gateway family. */
@@ -388,6 +432,7 @@ export interface NetworkHealth extends NetworkHandshake {
   nodeId: string
   displayName: string
   workspaces: NetworkSharedWorkspace[]
+  presets: NetworkPresetAd[]
 }
 
 /** Owned-peer RPC methods. */
@@ -399,6 +444,7 @@ export type NetworkRpcRequest =
   | { method: 'fork.import'; payload: ForkImportPayload; options?: ForkImportOptions }
   | { method: 'fork.export'; sharedId: string; sessionId: string; atSeq?: number }
   | { method: 'sessions.list'; sharedId: string }
+  | { method: 'interaction.ask'; callId: string; questions: unknown }
 
 export interface NetworkRpcResponse {
   ok: boolean

@@ -408,6 +408,7 @@ export class GatewayServer {
       pluginVersion: message.pluginVersion,
       capabilities: message.capabilities,
       workspaces: normalizeSharedWorkspaces(message.workspaces),
+      presets: message.presets,
       endpoints: message.endpoints,
       natType: message.natType,
       updatedAt: now,

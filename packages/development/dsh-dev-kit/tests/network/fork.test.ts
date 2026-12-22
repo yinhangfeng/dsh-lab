@@ -53,6 +53,7 @@ function presence(overrides: Partial<PeerPresence> = {}): PeerPresence {
     pluginVersion: '0.4.3',
     capabilities: [...NETWORK_CAPABILITIES],
     workspaces: [{ sharedId: 'dsh-lab', path: '/work/mac', title: 'dsh-lab' }],
+    presets: [],
     endpoints: { udp4: null, udp6: null, lan: [] },
     natType: 'unknown',
     updatedAt: 1,
@@ -136,7 +137,7 @@ function events() {
 
 function payload(overrides: Partial<ForkImportPayload> = {}): ForkImportPayload {
   return {
-    schemaVersion: 8,
+    schemaVersion: 9,
     atSeq: 2,
     inheritedEventCount: 3,
     sourceNode: SOURCE_ID,
@@ -249,7 +250,7 @@ describe('NetworkService.forkToNode', () => {
       {
         method: 'fork.import',
         payload: {
-          schemaVersion: 8,
+          schemaVersion: 9,
           atSeq: 2,
           inheritedEventCount: 3,
           sourceNode: identity.nodeId,

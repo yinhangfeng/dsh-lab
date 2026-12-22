@@ -5,7 +5,7 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 10,
+  protocolVersion: 11,
   pluginVersion: '0.4.4',
   capabilities: [
     'health',
@@ -32,6 +32,7 @@ const nodes: NetworkNodeView[] = [
     status: 'self',
     transport: 'local',
     workspace: '/work/dsh-lab',
+    preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
     ...handshake,
   },
   {
@@ -42,6 +43,7 @@ const nodes: NetworkNodeView[] = [
     status: 'online',
     transport: 'lan',
     workspace: '/work/mac-dsh-lab',
+    preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
     ...handshake,
   },
 ]

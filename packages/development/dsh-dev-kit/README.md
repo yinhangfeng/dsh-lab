@@ -1803,10 +1803,11 @@ approved (or immediately authorized when approval is not required).
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
-rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 8`
-and `protocolVersion: 10`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `tools.proxy`, `tools.gateway`, `fork.import`, `fork.export`, `sessions.list`,
-`exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 9`
+and `protocolVersion: 11`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `tools.proxy`, `tools.scoped`, `presets`, `tools.gateway`, `fork.import`,
+`fork.export`, `sessions.list`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer`
+and `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1835,40 +1836,96 @@ different V8 versions interoperate. The Host
 RPC surface (`tools.catalog`, `tools.execute`, `tools.gateway`, `ping`, `fork.import`, `sessions.list`) uses the same encrypted
 stream transport; `fork_session`/`switch_machine` stay local.
 
-**Per-node tool catalogs.** `tools.catalog` accepts an optional `scope` (root `default` or a
-preset/agent scope resolved through the public `agentPresets.acquireScope` lease) and `ifVersion`
-returning `{ unchanged: true }` when the caller already has that catalog version. The result is a
-`NodeToolCatalog` with sorted descriptors classified as `bound` (existing `host: 'bound'` routing),
-`proxy` (explicit `remoteCallable` root tools), `gateway` (declared gateway family actions) or
-`fork-required` (all other host-local tools, including preset-scoped Computer Use), availability
-states, and a content-hash `catalogVersion`/summary. Presence carries only the optional lightweight
-`toolCatalog` summary; it is cached after an explicit catalog query and never triggers a scan while
-refreshing presence. `dev_kit_node_tools` queries one associated online, compatible, trusted node
-(default: the Session's active node) with optional `scope`, `query`, `execution` and `availability`
-filters. `switch_machine` returns the compact brief plus hints, and Host injects a scoped
-`dev-kit:node-capability` system-prompt context only while a Session's active node is remote;
-switching back disposes it and clears the cached remote catalog. Sessions that never leave the
-local node receive no catalog scan, no extra context and no change to non-dev-kit tools.
+**Per-node tool catalogs and preset correspondence.** A Session's execution context across
+nodes is resolved by two independent correspondences: workspace `sharedId` (paths are always
+resolved by the owning node) and the Session's effective Agent preset. Each node advertises
+lightweight preset ads in presence/health (`presets`: `id`, optional `name`, `isDefault`,
+`broken`, and a `definitionDigest` computed from the preset's module composition order,
+enabled/condition/fiber state; preset definitions are never transmitted). The caller matches
+its local Session preset against the target node by identical preset id only — there is no
+manual mapping or cross-id alias. Match status is `matched`, `drifted` (same id, different
+definition digest: warns `preset-drift` and calls remain allowed), `missing` (target has no
+such preset), `broken` (target preset failed to load) or `none` (no local Session preset).
+When the target preset is missing or broken the node remains selectable, but only root-scope
+tools are exposed and preset-scoped tools are unavailable (`dev_kit_node_call` reports
+`preset-unavailable` for a requested preset tool); there is no fallback to another preset.
+
+`tools.catalog` accepts an optional internal `scope` (root `default` or a local preset id) and
+`ifVersion`, returning `{ unchanged: true }` when the caller already has that catalog version.
+Non-default scopes are materialized through the same ephemeral Agent path used for execution
+(probe Agent bound through `agentPresets.mount`), so dynamic agent-scoped tools such as CUA
+are listed accurately; when ephemeral Agent creation or the mounted preset is unavailable the
+call fails with `preset-unavailable` / `scoped-execution-unavailable`. Descriptors are sorted and classified as `bound` (existing
+`host: 'bound'` routing), `proxy` (explicit `remoteCallable` root tools), `scoped-proxy`
+(agent/preset-scoped tools in a non-default preset catalog), `gateway` (declared gateway
+family actions) or `fork-required` (all remaining host-local tools), with availability states
+and a content-hash `catalogVersion`/summary. Presence carries only the optional lightweight
+`toolCatalog` summary; it is cached after an explicit catalog query and never triggers a
+scan while refreshing presence. `dev_kit_node_tools` has no `scope` parameter: it resolves
+the Session preset automatically and accepts only `node`, `query`, `execution` and
+`availability` filters. Its brief includes preset match status and `preset-drift` warnings
+(or a root-only hint for missing/broken presets). `switch_machine` returns the compact brief
+plus hints, and Host injects a scoped `dev-kit:node-capability` system-prompt context only
+while a Session's active node is remote; switching back disposes it and clears the cached
+remote catalog. The context's `callableNow` line lists only remotely callable `proxy` /
+`scoped-proxy` / `gateway` entries (node-local `bound` tools are not advertised as remotely
+callable). Sessions that never leave the local node receive no catalog scan, no extra
+context and no change to non-dev-kit tools.
 
 **Explicit proxy tool calls.** A dev-kit-owned or dev-kit-integrated tool opts in to proxy
 execution by declaring `remoteCallable: true` with `approval: 'none'` (or using the exported
 `defineRemoteTool(definition, { tags?, availability?, availabilityReason? })` helper). Only such
-tools in the root `default` scope are classified as `proxy` / `remoteCallable`; `bound` tools keep
-`exec.stream` routing, tools with an approval mode or a preset/agent scope stay `fork-required`,
-and the `gateway` classification is reserved for a declared gateway family. `dev_kit_node_call`
-(`toolName`, `arguments`, optional `node`, `timeoutMs`) is the stable control-plane entry: the
-calling Host fetches the node catalog, verifies `execution === 'proxy' && remoteCallable &&
-availability === 'ready'`, and sends `tools.execute` over the encrypted peer stream. The executing
-node re-checks its own catalog and runs the tool through `ctx.tools.execute` (normal DSH policy,
-guard and cancellation pipeline) with no Agent context. Arguments are limited to 256 KiB of finite
-JSON, results to 1 MiB of JSON/text content (non-text content blocks are rejected), timeouts range
-from 100 ms to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`,
-`tool-not-found`, `needs-auth`, `needs-permission`, `timeout`, `cancelled`, `result-too-large`,
+`remoteCallable` tools in the root `default` scope are classified as `proxy` / `remoteCallable`;
+`bound` tools keep `exec.stream` routing, tools with an approval mode stay `fork-required`, and
+the `gateway` classification is reserved for a declared gateway family. `dev_kit_node_call`
+(`toolName`, `arguments`, optional `node`, `timeoutMs`) is the stable control-plane entry for
+both `proxy` and `scoped-proxy` entries: the calling Host fetches the automatically matched node
+catalog, verifies the entry is remoteCallable and ready, and sends `tools.execute` over the
+encrypted peer stream. For root `proxy` calls the executing node re-checks its own default
+catalog and runs the tool through `ctx.tools.execute` (normal DSH policy, guard and cancellation
+pipeline) with no Agent context. Arguments are limited to 256 KiB of finite JSON, results to
+1 MiB of JSON/text content (non-text content blocks are rejected), timeouts range from 100 ms
+to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`, `tool-not-found`,
+`preset-mismatch`, `preset-unavailable`, `scoped-execution-unavailable`, `needs-approval`,
+`needs-auth`, `needs-permission`, `timeout`, `cancelled`, `result-too-large`,
 `result-unsupported`, `invalid-request`, `unavailable`) without returning node-local stacks.
 Cancellation or peer-stream disconnect aborts the remote tool signal; cancellation/timeout never
 leaves the Session or RPC stream hanging. Proxy attributions record the target node and tool plus
-`catalogVersion` and `execution: 'proxy'`, and the client conversation badge marks them as proxy.
-`tools.proxy` is advertised in the handshake capabilities so diagnostics show proxy support.
+`catalogVersion`, `execution`, and for scoped calls `scope`/`presetStatus`; the client
+conversation badge marks the execution family. `tools.proxy` and `tools.scoped` are advertised
+in the handshake capabilities so diagnostics show proxy/scoped support.
+
+**Preset-scoped tool execution.** Tools visible in a matched (or drifted) preset Agent catalog
+are classified as `scoped-proxy`. The caller and target enforce the correspondence end to end:
+the request carries `callerPresetId`, `callerSessionId` and, when the Session's workspace is
+shared on the target, `sharedId`; the target rejects `callerPresetId !== scope` with
+`preset-mismatch`, validates the peer shares `sharedId`, resolves the workspace path locally and
+runs the tool in a **generic, non-persistent, in-memory temporary Agent** created through the
+public `agentPresets.mount` API (detached Session data backed by `ArraySessionData`). It never
+writes a Session log, creates a user-visible or resumable remote Session, appears in
+`sessions.list`/sidebar, or copies caller history or credentials. (DSH's internal
+`sessionProjectionCache` may still checkpoint projection rows for any live Session, including a
+detached temporary one; those cache records are not Session logs and are not listed or
+resumable.) Execution Agents are keyed by
+`(callerNodeId, callerSessionId, preset, cwd)`, serialized per key, and evicted on idle TTL,
+peer offline, preset change or service dispose.
+
+Interactive questions and approvals raised inside a remote temporary Agent through DSH's
+`user-questions/request` seam (including `userQuestions.ask` used by `ask_user_question` and CUA
+application/system-input consent) are never auto-approved or auto-rejected on the target: the
+target sends an authenticated reverse `interaction.ask` RPC to the calling node, which
+normalizes/bounds the question payload and invokes the caller Session's
+`ctx.userQuestions.ask({ agent, questions, signal })` so the card appears in the **caller's**
+Session UI. The answerer is registered with `{ prepend: true }` so it claims active temporary
+execution Agents before DSH's own forwarded-remote-event bridge (which otherwise forwards any
+Agent-scoped question to a nonexistent UI session and waits forever); unrelated requests call
+`next()`. The structured answer is validated against question ids and returned to the target
+Agent. Missing answerer, invalid/out-of-band answer, peer mismatch or UI denial fails closed as
+`needs-approval`; cancellation propagates as `cancelled`. DSH's separate `approval/request`
+waterfall is turn-enclosed and used by node-local sandbox-escalation tools (`bash`/filesystem
+`bound` tools, which are not remotely callable); preset-scoped `scoped-proxy` tools use the
+question seam or remain unavailable. No `node_cua_*` tools, platform checks, CUA-specific
+approval logic or preset-specific prompt sections exist.
 
 **Node gateway actions.** A dev-kit-owned tool can opt in to a gateway family with the exported
 `defineGatewayTool(definition, { gateway, action?, tags?, availability?, availabilityReason? })`
@@ -1898,7 +1955,9 @@ store at a 3 s cadence only while the settings page is visible and enabled (or t
 diagnostics dialog is open) and stop when hidden, unmounted or disabled. The selector shows
 local/LAN/P2P/relay/no-path transport, peer trust state, RTT and key fingerprint, offers
 cross-node Fork for compatible online peers and one-click return to the local node, and disables
-incompatible or untrusted nodes. Leaving a network clears role to `member`, gateway URL, network
+incompatible or untrusted nodes. Online node labels also surface preset correspondence
+(`preset differs · calls allowed`, `preset missing/broken · root tools only`), and the scoped
+Session view exposes `agentPreset`/`presetDigest`. Leaving a network clears role to `member`, gateway URL, network
 id and join key while keeping `enabled` and workspace shares. Owner diagnostics report gateway
 listener state, invite, members, gateway client state, transport/NAT endpoints, associated nodes
 with trust/protocol/error details and exec-host state. Selection and Fork errors are localized

@@ -133,7 +133,7 @@ describe('network routes', () => {
     const initial = await fetch(`${base}${NETWORK_STATE_ROUTE}?sessionId=s1`, { headers: owner })
     expect(initial.status).toBe(200)
     await expect(initial.json()).resolves.toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       enabled: true,
       sessionId: 's1',
       mode: 'fixed',
@@ -246,7 +246,7 @@ describe('network routes', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as Record<string, unknown>
     expect(body).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       enabled: true,
       nodeId,
       displayName: 'Win11 WSL',
@@ -344,7 +344,7 @@ describe('network routes', () => {
 
   it('serves owner-only remote Session summaries and pull-fork with strict request validation', async () => {
     const snapshot = {
-      schemaVersion: 8,
+      schemaVersion: 9,
       enabled: true,
       workspaceId: 'ws-win',
       sharedId: 'dsh-lab',

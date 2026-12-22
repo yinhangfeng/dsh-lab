@@ -27,7 +27,7 @@ function entry(name: string, overrides: Partial<CatalogToolShape> = {}): Catalog
 
 function catalog(entries: NodeToolDescriptor[], overrides: Partial<NodeToolCatalog> = {}): NodeToolCatalog {
   return {
-    schemaVersion: 8,
+    schemaVersion: 9,
     nodeId: 'node-a',
     scope: 'default',
     catalogVersion: 'a'.repeat(64),
@@ -58,10 +58,10 @@ describe('node tool catalog helpers', () => {
       availability: 'ready',
     })
     expect(buildToolDescriptor(entry('cua'), 'desktop')).toMatchObject({
-      execution: 'fork-required',
+      execution: 'scoped-proxy',
       scope: 'desktop',
       availability: 'ready',
-      remoteCallable: false,
+      remoteCallable: true,
     })
     expect(buildToolDescriptor({ name: 'bare' }, 'default')).toEqual({
       name: 'bare',
@@ -86,7 +86,7 @@ describe('node tool catalog helpers', () => {
     const summary = summarizeToolCatalog([cua, high, bound])
     expect(summary).toEqual({
       total: 3,
-      byExecution: { bound: 1, proxy: 0, gateway: 0, 'fork-required': 2 },
+      byExecution: { bound: 1, proxy: 0, 'scoped-proxy': 0, gateway: 0, 'fork-required': 2 },
       byAvailability: { ready: 2, 'needs-auth': 1, 'needs-permission': 0, unavailable: 0 },
       tags: ['browser', 'computer-use', 'desktop'],
     })
@@ -150,7 +150,7 @@ describe('node tool catalog helpers', () => {
       catalogStatus: 'stale',
     })
     expect(ready).toContain('catalog: stale')
-    expect(ready).toContain('callableNow: bash')
+    expect(ready).not.toContain('callableNow:')
     expect(ready).toContain('needsAuth: connector')
     expect(ready).toContain('needsPermission: screen')
     expect(ready).toContain('forkRequired: cua, connector, screen')
@@ -176,8 +176,8 @@ describe('node tool catalog helpers', () => {
       tags: ['text'],
     })
     expect(buildToolDescriptor(echo, 'desktop')).toMatchObject({
-      execution: 'fork-required',
-      remoteCallable: false,
+      execution: 'scoped-proxy',
+      remoteCallable: true,
       scope: 'desktop',
     })
     expect(
@@ -360,7 +360,7 @@ describe('node tool catalog helpers', () => {
       parseNodeCatalogSummary({ version: 'v', scope: 'default', toolCount: 1, tags: [], updatedAt: NaN }),
     ).toBeUndefined()
 
-    expect(parseNodeToolCatalog(valid, 'node-a', 8)).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 9)).toEqual(valid)
     expect(parseNodeToolCatalog(valid, 'node-b')).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, schemaVersion: 5 })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, scope: '' })).toBeUndefined()
@@ -545,9 +545,9 @@ describe('node tool catalog helpers', () => {
     expect(forkOnly).toMatchObject({ execution: 'fork-required', remoteCallable: false })
 
     const valid = catalog([buildToolDescriptor(entry('echo'), 'default')])
-    expect(parseNodeToolCatalog(valid, 'node-a', 8, 'default')).toEqual(valid)
-    expect(parseNodeToolCatalog(valid, 'node-a', 8, 'desktop')).toBeUndefined()
-    expect(parseNodeToolCatalog(valid, 'node-a', 9)).toBeUndefined()
+    expect(parseNodeToolCatalog(valid, 'node-a', 9, 'default')).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 9, 'desktop')).toBeUndefined()
+    expect(parseNodeToolCatalog(valid, 'node-a', 10)).toBeUndefined()
 
     expect(
       parseNodeToolCatalogUnchanged({ unchanged: true, scope: 'default', catalogVersion: 'v1' }, 'default'),

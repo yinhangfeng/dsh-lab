@@ -7,6 +7,8 @@ import type {
   NetworkDiagnostics,
   NetworkStateResponse,
   NetworkNodeView,
+  NetworkPresetMatchStatus,
+  NetworkPresetMatchView,
   NetworkSessionView,
   NetworkNote,
   NetworkNodeTransport,
@@ -57,6 +59,28 @@ function isNullableNumber(value: unknown): value is number | null {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+const PRESET_MATCH_STATUSES: readonly NetworkPresetMatchStatus[] = ['matched', 'drifted', 'missing', 'broken', 'none']
+
+function parsePresetMatch(value: unknown): NetworkPresetMatchView | undefined {
+  if (!isRecord(value) || !PRESET_MATCH_STATUSES.includes(value.status as NetworkPresetMatchStatus)) return undefined
+  if (!isNullableString(value.localPresetId)) return undefined
+  if (
+    (value.localDigest !== undefined && typeof value.localDigest !== 'string') ||
+    (value.remotePresetId !== undefined && typeof value.remotePresetId !== 'string') ||
+    (value.remoteDigest !== undefined && typeof value.remoteDigest !== 'string') ||
+    (value.warning !== undefined && value.warning !== 'preset-drift')
+  )
+    return undefined
+  return {
+    status: value.status as NetworkPresetMatchStatus,
+    localPresetId: value.localPresetId,
+    ...(value.localDigest === undefined ? {} : { localDigest: value.localDigest }),
+    ...(value.remotePresetId === undefined ? {} : { remotePresetId: value.remotePresetId }),
+    ...(value.remoteDigest === undefined ? {} : { remoteDigest: value.remoteDigest }),
+    ...(value.warning === undefined ? {} : { warning: value.warning }),
+  }
 }
 
 const PEER_STATUSES = ['self', 'online', 'offline', 'unconfigured'] as const
@@ -547,10 +571,13 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
       (node.incompatibleReason !== undefined && typeof node.incompatibleReason !== 'string')
     )
       return undefined
+    const preset = parsePresetMatch(node.preset)
+    if (preset === undefined) return undefined
     const toolCatalog = node.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(node.toolCatalog)
-    const { toolCatalog: _rawToolCatalog, ...nodeRest } = node
+    const { toolCatalog: _rawToolCatalog, preset: _rawPreset, ...nodeRest } = node
     nodes.push({
       ...(nodeRest as unknown as NetworkNodeView),
+      preset,
       ...(toolCatalog === undefined ? {} : { toolCatalog }),
     })
   }
@@ -560,6 +587,8 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
     !requiredNullableString(record.targetCwd) ||
     !requiredNullableString(record.sharedId) ||
     !requiredNullableString(record.localWorkspaceId) ||
+    !requiredNullableString(record.agentPreset) ||
+    (record.presetDigest !== undefined && typeof record.presetDigest !== 'string') ||
     typeof record.workspaceLinked !== 'boolean' ||
     (record.calls as unknown[]).some((call) => typeof call !== 'object' || call === null)
   )
@@ -657,7 +686,12 @@ export function nodeOptionLabel(node: NetworkNodeView, t: Translate = fallbackTe
     node.toolCatalog === undefined
       ? withTransport
       : `${withTransport} · ${t('networkToolCatalogCount').replace('{count}', String(node.toolCatalog.toolCount))}`
-  return node.compatible ? withTools : `${withTools} · ${t('networkIncompatible')}`
+  const withCompatibility = node.compatible ? withTools : `${withTools} · ${t('networkIncompatible')}`
+  if (node.status !== 'online') return withCompatibility
+  if (node.preset.status === 'drifted') return `${withCompatibility} · ${t('networkPresetDrifted')}`
+  if (node.preset.status === 'missing') return `${withCompatibility} · ${t('networkPresetMissing')}`
+  if (node.preset.status === 'broken') return `${withCompatibility} · ${t('networkPresetBroken')}`
+  return withCompatibility
 }
 
 const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {

@@ -35,13 +35,14 @@ const CAPS = [
 ]
 
 const view: NetworkStateResponse = {
-  schemaVersion: 8,
+  schemaVersion: 9,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
   activeNode: 'win11',
   localNode: 'win11',
   localCwd: '/work/dsh-lab',
+  agentPreset: 'standard',
   localWorkspaceId: 'ws-local',
   sharedId: 'dsh-lab',
   targetCwd: '/work/dsh-lab',
@@ -56,10 +57,11 @@ const view: NetworkStateResponse = {
       transport: 'local',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 10,
+      protocolVersion: 11,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
+      preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
     },
     {
       id: 'mac',
@@ -70,10 +72,11 @@ const view: NetworkStateResponse = {
       transport: 'lan',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 10,
+      protocolVersion: 11,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
+      preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' },
     },
   ],
   notes: [],
@@ -84,7 +87,7 @@ const view: NetworkStateResponse = {
 
 function diagnostics() {
   return {
-    schemaVersion: 8,
+    schemaVersion: 9,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
@@ -103,7 +106,7 @@ function diagnostics() {
         lastError: null,
         consecutiveFailures: 0,
         execRegistered: true,
-        protocolVersion: 10,
+        protocolVersion: 11,
         pluginVersion: '0.4.3',
         capabilities: CAPS,
         compatible: true,
@@ -307,6 +310,7 @@ describe('network selector model', () => {
       protocolVersion: 99,
       pluginVersion: '9.9.9',
       capabilities: ['health'],
+      preset: { status: 'missing' as const, localPresetId: 'standard' },
     }
     expect(canChooseNode(incompatible)).toBe(false)
     expect(canForkNode(incompatible)).toBe(false)
@@ -368,7 +372,7 @@ describe('network selector model', () => {
 
   it('parses remote workspace session summaries defensively', () => {
     const remote = {
-      schemaVersion: 8,
+      schemaVersion: 9,
       enabled: true,
       workspaceId: 'ws-win',
       sharedId: 'dsh-lab',
@@ -479,5 +483,88 @@ describe('network selector model', () => {
     expect(parseForkPullResult({ ...base, alreadyExisted: 'yes' })).toBeUndefined()
     expect(parseForkPullResult({ ...rich, origin: null })).toBeUndefined()
     expect(parseForkPullResult({ ...rich, categoryId: 3 })).toBeUndefined()
+  })
+})
+
+describe('network preset state model', () => {
+  it('parses preset correspondence on nodes and the local Session preset', () => {
+    const drifted = {
+      ...view,
+      agentPreset: 'standard',
+      presetDigest: 'a'.repeat(64),
+      nodes: [
+        view.nodes[0]!,
+        {
+          ...view.nodes[1]!,
+          preset: {
+            status: 'drifted',
+            localPresetId: 'standard',
+            localDigest: 'a'.repeat(64),
+            remotePresetId: 'standard',
+            remoteDigest: 'b'.repeat(64),
+            warning: 'preset-drift',
+          },
+        },
+      ],
+    }
+    expect(parseNetworkState(drifted)).toMatchObject({
+      agentPreset: 'standard',
+      presetDigest: 'a'.repeat(64),
+      nodes: [
+        { preset: { status: 'matched', localPresetId: 'standard', remotePresetId: 'standard' } },
+        { preset: { status: 'drifted', warning: 'preset-drift', remoteDigest: 'b'.repeat(64) } },
+      ],
+    })
+    expect(parseNetworkState({ ...view, agentPreset: null })).toMatchObject({ agentPreset: null })
+    expect(parseNetworkState({ ...view, agentPreset: undefined })).toBeUndefined()
+    expect(parseNetworkState({ ...view, presetDigest: 1 })).toBeUndefined()
+    expect(
+      parseNetworkState({ ...view, nodes: [{ ...view.nodes[0]!, preset: undefined }, view.nodes[1]!] }),
+    ).toBeUndefined()
+    expect(
+      parseNetworkState({
+        ...view,
+        nodes: [{ ...view.nodes[0]!, preset: { status: 'weird', localPresetId: null } }, view.nodes[1]!],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseNetworkState({
+        ...view,
+        nodes: [{ ...view.nodes[0]!, preset: { status: 'missing', localPresetId: 5 } }, view.nodes[1]!],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseNetworkState({
+        ...view,
+        nodes: [
+          { ...view.nodes[0]!, preset: { status: 'matched', localPresetId: null, warning: 'other' } },
+          view.nodes[1]!,
+        ],
+      }),
+    ).toBeUndefined()
+  })
+
+  it('labels online preset drift/missing/broken states without misleading offline nodes', () => {
+    const t = ((key: string) => key) as never
+    const baseNode = view.nodes[1]!
+    expect(nodeOptionLabel(baseNode, t)).not.toContain('networkPreset')
+    expect(
+      nodeOptionLabel(
+        {
+          ...baseNode,
+          preset: { status: 'drifted', localPresetId: 'standard', remotePresetId: 'standard' },
+        },
+        t,
+      ),
+    ).toContain('networkPresetDrifted')
+    expect(nodeOptionLabel({ ...baseNode, preset: { status: 'missing', localPresetId: 'standard' } }, t)).toContain(
+      'networkPresetMissing',
+    )
+    expect(nodeOptionLabel({ ...baseNode, preset: { status: 'broken', localPresetId: 'standard' } }, t)).toContain(
+      'networkPresetBroken',
+    )
+    expect(
+      nodeOptionLabel({ ...baseNode, status: 'offline', preset: { status: 'missing', localPresetId: 'standard' } }, t),
+    ).not.toContain('networkPresetMissing')
   })
 })

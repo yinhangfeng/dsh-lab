@@ -1,7 +1,7 @@
 # DevKit 节点能力与工具目录：状态驱动的多节点能力平面
 
-> 状态：**第一、二、三阶段已实现（节点工具目录、状态驱动发现、远端会话能力上下文、显式 opt-in 的代理工具执行、节点侧统一能力网关）；后续增强仍为提案**。
-> 基线：`NETWORK_SCHEMA_VERSION = 8`、`NETWORK_PROTOCOL_VERSION = 10`（`feat/dev-kit-node-network`）。
+> 状态：**历史阶段设计（第一、二、三阶段）；schema/protocol 已升级到 9/11，preset 对应与通用 Agent-scoped 工具执行见 [preset 对应设计](./dev-kit-node-preset-correspondence.md)，其中关于 CUA 一律 `fork-required` 的描述已被取代。**
+> 基线：`NETWORK_SCHEMA_VERSION = 8`、`NETWORK_PROTOCOL_VERSION = 10`（`feat/dev-kit-node-network`，历史）。
 > 代码位置：`packages/development/dsh-dev-kit/src/network/`；客户端：`src/client/network-*.ts(x)`、`settings.tsx`、`locale.ts`。
 > 约束：只开发 DSH 外挂能力，DSH 源码保持只读，仅使用公开扩展 API 和本仓库自有代码；未发布阶段不做旧协议兼容。
 

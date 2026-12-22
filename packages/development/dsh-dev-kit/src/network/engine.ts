@@ -30,6 +30,7 @@ import {
   type NetworkGatewayMemberDiagnostics,
   type NetworkNodeTransport,
   type NetworkPeerDiagnostics,
+  type NetworkPresetAd,
   type NetworkSharedWorkspace,
   type PeerTrustState,
 } from './types.js'
@@ -43,6 +44,8 @@ export interface PeerEngineOptions {
   pluginVersion: string
   gateway?: GatewayServer
   getWorkspaces: () => NetworkSharedWorkspace[]
+  /** Cached local preset advertisements; presence refresh must not scan preset definitions. */
+  getPresets?: () => NetworkPresetAd[]
   /** Cached summary only; engines must never trigger a tool scan from presence refresh. */
   getToolCatalogSummary?: () => NodeCatalogSummary | undefined
   onRpcStream: (peerNodeId: string, stream: PeerStream) => boolean
@@ -456,6 +459,7 @@ export class PeerEngine {
       pluginVersion: this.options.pluginVersion,
       capabilities: [...NETWORK_CAPABILITIES],
       workspaces: this.options.getWorkspaces(),
+      presets: this.options.getPresets?.() ?? [],
       ...(toolCatalog === undefined ? {} : { toolCatalog }),
       endpoints: this.udp.endpoints,
       natType: this.udp.gatewayNatType,
@@ -641,6 +645,7 @@ export class PeerEngine {
       pluginVersion: this.options.pluginVersion,
       capabilities: [...NETWORK_CAPABILITIES],
       workspaces: presence.workspaces,
+      presets: presence.presets,
       endpoints: presence.endpoints,
       natType: presence.natType,
       ts,

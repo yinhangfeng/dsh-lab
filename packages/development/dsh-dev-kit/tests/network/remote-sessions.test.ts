@@ -67,6 +67,7 @@ function presence(overrides: Partial<PeerPresence> = {}): PeerPresence {
     pluginVersion: '0.4.4',
     capabilities: [...NETWORK_CAPABILITIES, 'sessions.list', 'fork.export'],
     workspaces: [{ sharedId: 'dsh-lab', path: '/work/mac', title: 'dsh-lab' }],
+    presets: [],
     endpoints: { udp4: null, udp6: null, lan: [] },
     natType: 'unknown',
     updatedAt: 1,

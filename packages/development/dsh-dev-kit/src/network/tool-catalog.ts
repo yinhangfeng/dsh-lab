@@ -10,6 +10,7 @@ import {
   type NodeToolExecution,
   type NodeToolSource,
   type NodeToolSummary,
+  type NetworkPresetMatchView,
 } from './types.js'
 import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
 import { isJsonValue, jsonByteLength } from './proxy-policy.js'
@@ -199,7 +200,16 @@ export function validToolScope(value: unknown): value is string {
  * root/default scope. Gateway remote dispatch also requires the same opt-in and a valid
  * action id in the default scope. Everything else stays fork-required.
  */
-export function buildToolDescriptor(tool: CatalogToolShape, scope: string): NodeToolDescriptor {
+export interface ToolDescriptorOptions {
+  /** Tool names visible in the root/default scope; used to distinguish root tools inherited into a preset scope. */
+  rootToolNames?: ReadonlySet<string>
+}
+
+export function buildToolDescriptor(
+  tool: CatalogToolShape,
+  scope: string,
+  options: ToolDescriptorOptions = {},
+): NodeToolDescriptor {
   const policy = readRemotePolicy(tool)
   const approval = TOOL_APPROVALS.includes(policy.approval as NodeToolApproval) ? policy.approval : undefined
   const availability = NODE_TOOL_AVAILABILITIES.includes(policy.availability as NodeToolAvailability)
@@ -216,11 +226,18 @@ export function buildToolDescriptor(tool: CatalogToolShape, scope: string): Node
     execution = 'gateway'
     remoteCallable =
       scope === 'default' && gatewayAction !== undefined && policy.remoteCallable === true && approval === 'none'
-  } else if (policy.remoteCallable === true && approval === 'none' && scope === 'default') {
-    execution = 'proxy'
-    remoteCallable = true
+  } else if (scope === 'default' || options.rootToolNames?.has(tool.name) === true) {
+    if (policy.remoteCallable === true && approval === 'none') {
+      execution = 'proxy'
+      remoteCallable = true
+    } else {
+      execution = 'fork-required'
+    }
   } else {
-    execution = 'fork-required'
+    // Every preset/agent-scoped tool materializes only inside an Agent bound to the matched
+    // preset, so it is callable through the generic scoped proxy path when availability allows.
+    execution = 'scoped-proxy'
+    remoteCallable = availability === 'ready'
   }
   const description = typeof tool.description === 'string' ? tool.description.slice(0, TOOL_DESCRIPTION_MAX) : ''
   return {
@@ -315,6 +332,9 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
   const proxyReady = entries.filter(
     (entry) => entry.execution === 'proxy' && entry.remoteCallable && entry.availability === 'ready',
   )
+  const scopedReady = entries.filter(
+    (entry) => entry.execution === 'scoped-proxy' && entry.remoteCallable && entry.availability === 'ready',
+  )
   const gatewayReady = entries.filter(
     (entry) => entry.execution === 'gateway' && entry.remoteCallable && entry.availability === 'ready',
   )
@@ -325,6 +345,11 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
   if (proxyReady.length > 0) {
     hints.push(
       `${proxyReady.length} proxy tool(s) are remotely callable through ${NODE_CALL_TOOL_NAME} (toolName + arguments).`,
+    )
+  }
+  if (scopedReady.length > 0) {
+    hints.push(
+      `${scopedReady.length} preset-scoped tool(s) are remotely callable through ${NODE_CALL_TOOL_NAME} using the matched Session preset.`,
     )
   }
   if (gatewayReady.length > 0) {
@@ -373,6 +398,7 @@ export interface CapabilityContextInput {
   status?: string
   catalog?: NodeToolCatalog
   catalogStatus: 'ready' | 'loading' | 'stale'
+  presetMatch?: NetworkPresetMatchView
 }
 
 const CONTEXT_NAME_LIMIT = 40
@@ -398,6 +424,15 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
     `- activeNode: ${nodeName} (${nodeId})`,
     `- transport: ${transport}; compatible: ${compatible}; workspaceLinked: ${input.workspaceLinked ? 'yes' : 'no'}${status}`,
   ]
+  if (input.presetMatch !== undefined) {
+    const match = input.presetMatch
+    const presetId = match.localPresetId === null ? 'none' : sanitizeDisplayText(match.localPresetId, 128, 'preset')
+    lines.push(
+      match.status === 'drifted'
+        ? `- preset: ${presetId} (drifted: definition differs from the target node; calls remain allowed)`
+        : `- preset: ${presetId} (${match.status})`,
+    )
+  }
   const catalog = input.catalog
   if (catalog === undefined) {
     lines.push(
@@ -411,15 +446,15 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   const summary = catalog.summary
   lines.push(
     `- catalogVersion: ${sanitizeDisplayText(catalog.catalogVersion, 128)}; scope: ${sanitizeDisplayText(catalog.scope, 128)}; catalog: ${input.catalogStatus}`,
-    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, gateway ${summary.byExecution.gateway}, fork-required ${summary.byExecution['fork-required']})`,
+    `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, scoped-proxy ${summary.byExecution['scoped-proxy']}, gateway ${summary.byExecution.gateway}, fork-required ${summary.byExecution['fork-required']})`,
   )
   const by = (predicate: (entry: NodeToolDescriptor) => boolean): string =>
     contextNames(catalog.entries.filter(predicate))
   const callable = contextNames(
     catalog.entries.filter(
       (entry) =>
-        (entry.execution === 'bound' ||
-          ((entry.execution === 'proxy' || entry.execution === 'gateway') && entry.remoteCallable)) &&
+        (entry.execution === 'proxy' || entry.execution === 'scoped-proxy' || entry.execution === 'gateway') &&
+        entry.remoteCallable &&
         entry.availability === 'ready',
     ),
     (entry) =>
@@ -435,7 +470,7 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   const forkRequired = by((entry) => entry.execution === 'fork-required')
   if (forkRequired !== '') lines.push(`- forkRequired: ${forkRequired}`)
   lines.push(
-    `- hint: use dev_kit_node_tools for details; proxy tools require ${NODE_CALL_TOOL_NAME}; gateway actions require ${NODE_GATEWAY_TOOL_NAME}; fork-required tools require fork_session to the target node.`,
+    `- hint: use dev_kit_node_tools for details; proxy and scoped-proxy tools require ${NODE_CALL_TOOL_NAME}; gateway actions require ${NODE_GATEWAY_TOOL_NAME}; fork-required tools depend on node-local context/permissions.`,
   )
   return lines.join('\n')
 }

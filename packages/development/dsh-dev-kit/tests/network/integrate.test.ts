@@ -208,8 +208,14 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(NODE_GATEWAY_TOOL)).toBe(true)
     expect(fake.tools.size).toBe(6)
     const nodeCall = fake.tools.get(NODE_CALL_TOOL) as {
+      parameters: { properties?: Record<string, unknown> }
       execute: (args: unknown, exec: unknown) => Promise<unknown>
     }
+    const nodeTools = fake.tools.get(NODE_TOOLS_TOOL) as {
+      parameters: { properties?: Record<string, unknown> }
+    }
+    expect(Object.keys(nodeTools.parameters.properties ?? {})).toEqual(['node', 'query', 'execution', 'availability'])
+    expect(Object.keys(nodeCall.parameters.properties ?? {})).toEqual(['toolName', 'arguments', 'node', 'timeoutMs'])
     const execContext = {
       agent: { session: { id: 's1' } },
       callId: 'call-1',
