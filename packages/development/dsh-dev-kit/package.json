@@ -8,6 +8,11 @@
   },
   "license": "MIT",
   "description": "DSH development extensions: recent task directories with file, native terminal and code-server launch actions",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yinhangfeng/dsh-lab.git",
+    "directory": "packages/development/dsh-dev-kit"
+  },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
