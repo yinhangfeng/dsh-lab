@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   Button,
+  IconBranchOutlineRegular,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronLeftOutlineRegular,
@@ -25,6 +26,7 @@ import {
 import { sharedNetworkStore, useNetworkDiagnostics, useNetworkSession, type NetworkStore } from './network-store.ts'
 import { annotateNetworkCallRows } from './network-attribution.ts'
 import { findChatRoot } from './outline/dom-anchor.ts'
+import { useNarrowLayout } from './viewport.ts'
 import css from './NetworkSelector.module.css'
 
 const FORK_IMPORT_CAPABILITY = 'fork.import'
@@ -57,6 +59,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
   const [forkResult, setForkResult] = React.useState<ForkResult>()
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
   const [originOpen, setOriginOpen] = React.useState(false)
+  const narrow = useNarrowLayout()
   const diagnosticsSnapshot = useNetworkDiagnostics(networkStore, diagnosticsOpen && view?.enabled === true)
   const diagnostics = diagnosticsSnapshot.diagnostics
   const diagnosticsLoading =
@@ -146,6 +149,11 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
         setOpen(false)
         setDiagnosticsOpen(true)
         networkStore.refreshDiagnostics()
+        return
+      }
+      if (id === 'origin') {
+        setOpen(false)
+        setOriginOpen(true)
         return
       }
       if (id === 'fork') {
@@ -256,6 +264,19 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           { id: 'diagnostics', label: t('networkDiagnosticsAction'), disabled: busy },
         ]
       : []),
+    ...(narrow && view.origin
+      ? [
+          {
+            id: 'origin',
+            label: (
+              <span data-dev-kit="network-origin-menu">
+                {t('networkForkOriginTitle')} · {view.origin.source.nodeName}
+              </span>
+            ),
+            icon: <IconBranchOutlineRegular size={14} />,
+          },
+        ]
+      : []),
   ]
 
   const shareNote =
@@ -310,7 +331,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           portal
           listClassName={css.nodeMenu}
         />
-        {view.origin ? (
+        {view.origin && !narrow ? (
           <button
             type="button"
             className={css.originBadge}

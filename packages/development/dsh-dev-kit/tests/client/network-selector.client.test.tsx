@@ -534,4 +534,40 @@ describe('NetworkSelector', () => {
     expect(dialog.textContent).toContain('Linux Box')
     store.dispose()
   })
+
+  it('moves the fork-origin entry into the node menu on narrow screens', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: media === '(max-width: 767px)',
+      media,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    }))
+    const origin = {
+      sessionId: 's1',
+      source: { nodeId: 'mac', nodeName: 'MacBook Pro', sessionId: 'remote-root', title: 'Remote plan', atSeq: 4 },
+      ancestors: [],
+      sharedId: 'dsh-lab',
+      sourceCwd: '/work/mac',
+      targetCwd: '/work/win',
+      sourceCategory: '网络',
+      sourcePreset: 'coding',
+      createdAt: 500,
+      noticeInjected: true,
+    }
+    const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    expect(screen.queryByRole('button', { name: 'Forked from MacBook Pro' })).toBeNull()
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Fork origin · MacBook Pro/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Fork origin')
+    expect(dialog.textContent).toContain('/work/mac')
+    expect(dialog.textContent).toContain('/work/win')
+    store.dispose()
+  })
 })

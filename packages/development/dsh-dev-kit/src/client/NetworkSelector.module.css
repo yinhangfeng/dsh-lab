@@ -872,9 +872,6 @@
   margin-top: 4px;
 }
 @media (max-width: 767px) {
-  .originBadge {
-    max-width: 96px;
-  }
   .originRow {
     grid-template-columns: 88px minmax(0, 1fr);
   }
