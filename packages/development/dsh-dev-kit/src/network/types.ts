@@ -22,7 +22,7 @@ export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 5
+export const NETWORK_PROTOCOL_VERSION = 6
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([

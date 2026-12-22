@@ -1938,7 +1938,7 @@ describe('node network settings DOM', () => {
       lastError: null,
       consecutiveFailures: 0,
       execRegistered: true,
-      protocolVersion: 5,
+      protocolVersion: 6,
       pluginVersion: '0.4.4',
       capabilities: [
         'health',

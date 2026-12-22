@@ -1804,7 +1804,7 @@ approved (or immediately authorized when approval is not required).
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
 rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 4`
-and `protocolVersion: 5`; required capabilities are `health`, `directory`, `rpc.ping`,
+and `protocolVersion: 6`; required capabilities are `health`, `directory`, `rpc.ping`,
 `tools.catalog`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and
 `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
@@ -1829,7 +1829,9 @@ listener; a 10-second handshake timeout bounds connection setup while an establi
 idle timeout so long executions survive. Up to 16 concurrent authenticated exec streams are
 accepted; closing a stream sends SIGTERM to its daemon and escalates to SIGKILL after 5 seconds.
 `@deepseek-ai/dsh-exec-host` remains an optional peer dependency resolved at runtime; package
-resolution follows symlinks (for example nvm's `bin/dsh`) to locate the nested daemon. The Host
+resolution follows symlinks (for example nvm's `bin/dsh`) to locate the nested daemon. Exec-host's
+local v8 frames are translated to JSON frames on the peer stream (`exec-wire.ts`), so peers with
+different V8 versions interoperate. The Host
 RPC surface (`tools.catalog`, `ping`, `fork.import`) uses the same encrypted stream transport;
 `tools.execute` remains a `501` stub and `fork_session`/`switch_machine` stay local.
 

@@ -72,7 +72,7 @@ UDP 路径空闲超时 8s 后降级到中继，重试/打洞节奏为 `[0, 3s, 8
 
 未发布阶段严格拒绝不兼容节点，不做降级迁移：
 
-- `NETWORK_SCHEMA_VERSION = 4`，`NETWORK_PROTOCOL_VERSION = 5`；
+- `NETWORK_SCHEMA_VERSION = 4`，`NETWORK_PROTOCOL_VERSION = 6`；
 - 必需能力：`health`、`directory`、`rpc.ping`、`tools.catalog`、`fork.import`、`exec.stream`、`gateway.relay`、`gateway.punch`、`e2ee.peer`、`mux.stream`；
 - 每个节点视图/health/directory 携带完整 `{ protocolVersion, pluginVersion, capabilities }`；`pluginVersion` 由构建注入 `__DSH_PACKAGE_VERSION__`；
 - 缺失、非法、版本不匹配或缺少必需能力分别报 `handshake-missing`、`protocol-invalid`、`protocol-mismatch`、`plugin-version-invalid`、`capabilities-invalid`、`capabilities-mismatch`；
@@ -84,7 +84,7 @@ UDP 路径空闲超时 8s 后降级到中继，重试/打洞节奏为 `[0, 3s, 8
 - **工作区共享**：按本地保存的 `sharedId` 关联；路径由拥有节点解析，对端不提供目标路径。
 - **跨节点 Fork**：仅复制 Session 日志，不传输工作区文件；目标侧以 `sourceNode + sourceSession + atSeq` 幂等，`fork.import` 的 `sourceNode` 必须与已认证 peer 身份一致，记录上限 256，句柄在 session/disposed 或模块卸载时释放。
 - **工具调用归属**：记录 `{ callId, sessionId, nodeId, toolName, cwd, at }`，客户端在对话流上仅对非本机节点渲染节点 badge；本机执行的调用不显示 badge。
-- **Native exec**：通过 PeerSession 的 `exec` 加密流（`exec.stream`）打开 exec-host channel，握手超时 10s，建立后无空闲超时，最多 16 个并发认证 exec 流；关闭时 SIGTERM 并在 5s 后 SIGKILL；`@deepseek-ai/dsh-exec-host` 为可选 peer 依赖，运行时动态解析并 realpath 解析符号链接 bin。
+- **Native exec**：通过 PeerSession 的 `exec` 加密流（`exec.stream`）打开 exec-host channel，握手超时 10s，建立后无空闲超时，最多 16 个并发认证 exec 流；关闭时 SIGTERM 并在 5s 后 SIGKILL；`@deepseek-ai/dsh-exec-host` 为可选 peer 依赖，运行时动态解析并 realpath 解析符号链接 bin。跨节点 exec 流使用 JSON 帧（`exec-wire.ts`）转码，v8 帧仅保留在单机 Host 与 exec-host daemon 之间。
 - **RPC**：`ping`、`tools.catalog`、`fork.import` 走同一加密流；`tools.execute` 仍为 501 占位。
 
 ## 7. 路由与存储

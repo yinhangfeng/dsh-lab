@@ -32,7 +32,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'self',
         transport: 'local',
         workspace: '/work/dsh-lab',
-        protocolVersion: 5,
+        protocolVersion: 6,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -56,7 +56,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: '/work/dsh-lab',
-        protocolVersion: 5,
+        protocolVersion: 6,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -80,7 +80,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: null,
-        protocolVersion: 5,
+        protocolVersion: 6,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -246,7 +246,7 @@ describe('NetworkSelector', () => {
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 5,
+          protocolVersion: 6,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -275,7 +275,7 @@ describe('NetworkSelector', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 5,
+          protocolVersion: 6,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',

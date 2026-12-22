@@ -609,7 +609,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 5,
+      protocolVersion: 6,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
@@ -617,7 +617,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 5,
+      protocolVersion: 6,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -749,7 +749,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 5, compatible: true, rttMs: 7 }],
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 6, compatible: true, rttMs: 7 }],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')
