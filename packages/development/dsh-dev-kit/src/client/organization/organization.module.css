@@ -836,8 +836,11 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
-  padding-top: 12px;
+  margin-top: 4px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
 }
 .shareHeader {
   margin: 0;
@@ -845,11 +848,6 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
-}
-.shareActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .shareStatus {
   margin: 0;

@@ -417,9 +417,9 @@ export function createClientPlugin() {
         },
       ),
     )
-    ctx.slots.inject('conversation.session.header.utilities', () =>
+    ctx.slots.inject('conversation.input.left', () =>
       ctx.slots.register(
-        { name: 'conversation.session.header.utilities', id: 'dev-kit:network-selector', order: 10, locale: NS },
+        { name: 'conversation.input.left', id: 'dev-kit:network-selector', order: 30, locale: NS },
         (props) => h(NetworkSelector, { sessionId: props.sessionId, t }),
       ),
     )

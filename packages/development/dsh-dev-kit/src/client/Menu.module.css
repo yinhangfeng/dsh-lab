@@ -462,6 +462,32 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+.settingsInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+.settingsInput:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+.settingsInput:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.settingsInput[readonly] {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 .settingsRows {
   display: flex;
@@ -509,7 +535,341 @@
 .networkRowActions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+.networkCard {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 14px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+}
+.networkCard h4,
+.networkAdvanced h4 {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.networkSectionHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.networkSectionTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.networkHelp {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.networkCard .settingsError {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+.networkCard .settingsWarning {
+  margin: 0;
+  color: var(--dsw-alias-state-warn-primary, #f5a623);
+  overflow-wrap: anywhere;
+}
+.networkInfoPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+}
+.networkInfoPanel p {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.networkStatusLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.networkStatusDot {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-secondary);
+}
+.networkStatusDot[data-status='authorized'],
+.networkStatusDot[data-status='running'] {
+  background: var(--dsw-alias-status-success, #30a46c);
+}
+.networkStatusDot[data-status='connecting'],
+.networkStatusDot[data-status='pending'],
+.networkStatusDot[data-status='paused'] {
+  background: var(--dsw-alias-status-warning, #f5a623);
+}
+.networkStatusDot[data-status='offline'],
+.networkStatusDot[data-status='revoked'],
+.networkStatusDot[data-status='identity-mismatch'],
+.networkStatusDot[data-status='stopped'] {
+  background: var(--dsw-alias-status-danger, #e5484d);
+}
+.networkInviteBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.networkInviteInput.networkInviteInput {
+  width: 100%;
+  height: auto;
+  min-height: 58px;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 18px;
+}
+.networkInviteFooter {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.networkCopyButton.networkCopyButton {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+}
+.networkJoin {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.networkSubsection {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.networkList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.networkListItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
+}
+.networkListMain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.networkListTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.networkListTitle strong {
+  font-weight: 600;
+}
+.networkSelfTag {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #30a46c) 11%, transparent);
+  color: var(--dsw-alias-state-success-primary, #30a46c);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.networkId {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.networkItemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.networkBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.networkBadge[data-state='authorized'],
+.networkBadge[data-state='running'],
+.networkBadge[data-trust-state='trusted'],
+.networkBadge[data-trust-state='pinned'] {
+  color: var(--dsw-alias-state-success-primary, #30a46c);
+}
+.networkBadge[data-state='pending'],
+.networkBadge[data-state='paused'],
+.networkBadge[data-trust-state='identity-mismatch'] {
+  color: var(--dsw-alias-state-warn-primary, #f5a623);
+}
+.networkBadge[data-state='revoked'],
+.networkBadge[data-state='stopped'],
+.networkBadge[data-trust-state='disabled'] {
+  color: var(--dsw-alias-state-error-primary, #e5484d);
+}
+.networkListActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.networkFingerprint {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.networkNote {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.networkCard .networkNote {
+  font-size: 12px;
+  line-height: 18px;
+}
+.networkEmpty {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.networkCard .networkEmpty {
+  font-size: 12px;
+  line-height: 18px;
+}
+.networkAdvanced {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.networkAdvancedToggle.networkAdvancedToggle {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.networkAdvancedToggle svg {
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 0.14s ease;
+}
+.networkAdvancedToggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.networkLeaveRow {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.networkDangerButton.networkDangerButton {
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+.networkDangerSolid.networkDangerSolid {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-state-error-primary);
+  color: #fff;
+}
+@media (hover: hover) {
+  .networkDangerSolid.networkDangerSolid:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, #000);
+  }
+}
+.networkConfirmDialog.networkConfirmDialog {
+  width: min(420px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+}
+.networkConfirmBody {
+  margin: 0 !important;
+  color: var(--dsw-alias-label-secondary) !important;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 .settingsSubgroup .settingsError {
   color: var(--dsw-alias-state-error-primary);
@@ -517,6 +877,13 @@
 @media (max-width: 767px) {
   .settingsRow {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .networkListActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .networkInviteFooter {
+    justify-content: flex-start;
   }
 }
 .settingsSelect {

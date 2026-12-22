@@ -296,7 +296,9 @@ describe('NetworkService.forkToNode', () => {
         session: { agentPreset: '' },
       }),
     })
-    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(noTurnEnd.service.forkToNode('s1', MAC_ID)).rejects.toMatchObject({
+      code: 'fork-no-completed-turn',
+    })
     await expect(noTurnEnd.service.forkToNode('s1', MAC_ID, -1)).rejects.toMatchObject({ code: 'invalid-request' })
     await expect(noTurnEnd.service.forkToNode('s1', MAC_ID, 1.5)).rejects.toMatchObject({
       code: 'invalid-request',

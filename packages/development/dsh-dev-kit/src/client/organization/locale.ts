@@ -44,6 +44,7 @@ const en = {
   entryPresetBlankHint:
     'A preset-specific start can use a separate blank Session; an existing draft is never overwritten.',
   editWorkspace: 'Edit workspace',
+  save: 'Save',
   workspaceDefaults: 'Defaults for new sessions in {name}',
   workspaceDefaultsHint: 'A category overrides either field when it sets one.',
   workspaceShareTitle: 'Node sharing',
@@ -52,8 +53,7 @@ const en = {
   workspaceShareIdPlaceholder: 'Defaults to the workspace name',
   workspaceShareHelp:
     'Nodes that enable sharing with the same shared ID associate this workspace automatically. Changing the workspace name later does not change a saved shared ID. Workspace tools and Fork work only when both ends share the same ID.',
-  workspaceShareSave: 'Save sharing',
-  workspaceShareSaving: 'Saving…',
+  workspaceShareSaveHint: 'Sharing settings are saved together with the workspace.',
   workspaceShareSaved: 'Sharing settings saved.',
   workspaceShareLinked: 'Linked nodes: {nodes}',
   workspaceShareSuggestion: 'Matches online node(s): {nodes}',
@@ -246,6 +246,7 @@ export const ORGANIZATION_COPY = {
     entryScopeHint: '仅从 DevKit 分类或工作区入口新建时生效，官方“新会话”按钮不使用这些配置。',
     entryPresetBlankHint: '指定预设可能使用独立的空白会话，不会覆盖已有草稿。',
     editWorkspace: '编辑工作区',
+    save: '保存',
     workspaceDefaults: '{name}的新会话默认值',
     workspaceDefaultsHint: '分类设置了自己的值时，会覆盖这里对应的字段。',
     workspaceShareTitle: '节点共享',
@@ -254,8 +255,7 @@ export const ORGANIZATION_COPY = {
     workspaceShareIdPlaceholder: '默认使用工作区名称',
     workspaceShareHelp:
       '两个节点为工作区启用共享并填写相同的共享 ID 后会自动关联。之后修改工作区名称不会改变已保存的共享 ID。只有两端共享 ID 一致时，工作区工具与 Fork 才会生效。',
-    workspaceShareSave: '保存共享',
-    workspaceShareSaving: '正在保存…',
+    workspaceShareSaveHint: '共享设置会随工作区一起保存。',
     workspaceShareSaved: '共享设置已保存。',
     workspaceShareLinked: '已关联节点：{nodes}',
     workspaceShareSuggestion: '匹配在线节点：{nodes}',

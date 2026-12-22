@@ -3101,9 +3101,7 @@ describe('workspace → category → Session hierarchy', () => {
     const prompt = screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.entryPrompt })
     expect((prompt as HTMLTextAreaElement).value).toBe('旧的')
     fireEvent.change(prompt, { target: { value: '新的默认' } })
-    fireEvent.click(
-      within(screen.getByRole('dialog')).getByRole('button', { name: ORGANIZATION_COPY.en.editWorkspace }),
-    )
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: ORGANIZATION_COPY.en.save }))
     await flush()
     const operation = vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0]
     expect(operation).toMatchObject({ action: 'set-defaults', workspaceId: 'ws', expectedRevision: 'one' })
@@ -3171,8 +3169,11 @@ describe('workspace → category → Session hierarchy', () => {
 
       fireEvent.click(screen.getByRole('checkbox', { name: enable }))
       expect(screen.queryByRole('combobox', { name: ORGANIZATION_COPY.en.workspaceShareId })).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.workspaceShareSave }))
-      await waitFor(() => expect(screen.getByText(ORGANIZATION_COPY.en.workspaceShareSaved)).toBeTruthy())
+      const dialog = screen.getByRole('dialog')
+      expect(within(dialog).queryByRole('button', { name: /save sharing/i })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: ORGANIZATION_COPY.en.save }))
+      await waitFor(() => expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'POST')).toBe(true))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       const postCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')
       expect(String(postCall?.[0])).toMatch(/\/dev-kit\/api\/network\/workspaces$/)
       expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
@@ -3180,6 +3181,48 @@ describe('workspace → category → Session hierarchy', () => {
         shared: false,
         sharedId: '',
       })
+      expect(h.c.mutate).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'set-defaults', workspaceId: 'ws', expectedRevision: 'one' }),
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the workspace dialog open and skips defaults when saving sharing fails', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: 'shared-id-conflict' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(
+        JSON.stringify({ schemaVersion: 1, networkEnabled: true, workspaces: [], sharedIdOptions: [] }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const h = harness()
+      mount(h.props)
+      openCategoryMenu()
+      fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.editWorkspace }))
+      const enable = ORGANIZATION_COPY.en.workspaceShareEnable
+      await waitFor(() =>
+        expect((screen.getByRole('checkbox', { name: enable }) as HTMLInputElement).disabled).toBe(false),
+      )
+      fireEvent.click(screen.getByRole('checkbox', { name: enable }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: ORGANIZATION_COPY.en.save }))
+      await screen.findByText(ORGANIZATION_COPY.en.workspaceShareConflict)
+      expect(screen.getByRole('dialog')).toBeTruthy()
+      expect(h.c.mutate).not.toHaveBeenCalled()
+      expect((screen.getByRole('button', { name: ORGANIZATION_COPY.en.save }) as HTMLButtonElement).disabled).toBe(
+        false,
+      )
     } finally {
       vi.unstubAllGlobals()
     }

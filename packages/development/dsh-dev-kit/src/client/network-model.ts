@@ -395,6 +395,7 @@ const REASON_KEYS: Record<string, LocaleKey> = {
   'invite-invalid': 'networkInviteInvalid',
   'invite-network-invalid': 'networkInviteNetworkInvalid',
   'invite-join-key-invalid': 'networkInviteJoinKeyInvalid',
+  'fork-no-completed-turn': 'networkForkNoCompletedTurn',
 }
 
 /** Translate one Host error code into user-facing text instead of showing the raw code. */

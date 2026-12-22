@@ -155,6 +155,7 @@ describe('NetworkSelector', () => {
     fireEvent.click(trigger)
     const target = await screen.findByRole('menuitem', { name: /MacBook/ })
     expect(target.textContent).toContain('/work/dsh-lab')
+    expect(target.querySelector('[title="Workspace path: /work/dsh-lab"]')?.textContent).toContain('/work/dsh-lab')
     fireEvent.click(target)
     await waitFor(() =>
       expect(calls.some((call) => call.init?.method === 'POST' && String(call.init.body).includes('"mac"'))).toBe(true),
@@ -182,6 +183,21 @@ describe('NetworkSelector', () => {
     // Raw Host codes never reach the user; the localized reason is shown instead.
     await screen.findByText('Fork failed: shared workspace missing')
     expect(screen.queryByText(/workspace-share-missing/)).toBeNull()
+    store.dispose()
+  })
+
+  it('explains that a session without a completed turn cannot be forked yet', async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json({ error: 'fork-no-completed-turn' }, 409)
+      return json(view())
+    })
+    const store = createNetworkStore({ fetch, pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fork' }))
+    await screen.findByText('Fork failed: no completed turn yet — finish one turn before forking')
+    expect(screen.queryByText(/fork-no-completed-turn/)).toBeNull()
     store.dispose()
   })
 
@@ -358,6 +374,11 @@ describe('NetworkSelector', () => {
     expect(dialog.textContent).toContain('unavailable')
     expect(dialog.textContent).toContain('registry-unavailable')
     expect(dialog.textContent).toContain('retry scheduled')
+    const capabilities = dialog.querySelector('[data-dev-kit="network-diagnostics-capabilities"]')
+    expect(capabilities?.textContent).toContain('capabilities:')
+    expect(capabilities?.textContent).toContain('gateway.relay')
+    expect(capabilities?.textContent).toContain('mux.stream')
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
     store.dispose()
   })
 

@@ -1746,7 +1746,7 @@ describe('node network settings DOM', () => {
     render(<DevKitSettings form={f.form} t={t} />)
     const section = region(en.moduleNetwork)
     expect(role(section).getAttribute('data-dev-kit-network-role')).toBe('gateway')
-    const invite = section.querySelector('[data-dev-kit-network-invite]') as HTMLInputElement
+    const invite = section.querySelector('[data-dev-kit-network-invite]') as HTMLTextAreaElement
     await waitFor(() => expect(invite.value).toBe(`dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`))
     expect(section.textContent).toContain('Effective advertise URL: http://192.0.2.20:39871')
     await waitFor(() => expect(section.querySelector('[data-dev-kit-network-member="mac"]')).not.toBeNull())
@@ -1842,6 +1842,16 @@ describe('node network settings DOM', () => {
     await waitFor(() => expect(section.textContent).toContain('NAT: cone · public endpoint: 198.51.100.20:39871'))
 
     fireEvent.click(section.querySelector('[data-dev-kit-network-leave]')!)
+    const confirmDialog = await screen.findByRole('dialog', { name: en.networkLeaveConfirmTitle })
+    expect(confirmDialog.textContent).toContain(en.networkLeaveConfirmBody)
+    expect(f.form.mutate).not.toHaveBeenCalled()
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: en.cancel }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(f.form.mutate).not.toHaveBeenCalled()
+
+    fireEvent.click(section.querySelector('[data-dev-kit-network-leave]')!)
+    const confirmedDialog = await screen.findByRole('dialog', { name: en.networkLeaveConfirmTitle })
+    fireEvent.click(within(confirmedDialog).getByRole('button', { name: en.networkLeaveConfirmAction }))
     await waitFor(() => expect(f.form.mutate).toHaveBeenCalledTimes(1))
     const [ops, revision] = vi.mocked(f.form.mutate).mock.calls[0] as unknown as [
       readonly { op: string; path: string[]; value: unknown }[],

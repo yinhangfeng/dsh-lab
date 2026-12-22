@@ -355,7 +355,7 @@ describe('header apply registration', () => {
     client.apply(ctx)
     expect(registrations.map((item) => item.descriptor.name)).toEqual([
       'conversation.session.header.utilities',
-      'conversation.session.header.utilities',
+      'conversation.input.left',
       'sidebar.workspaces.session.menu.item',
       'shell.overlay',
       'conversation.composer.dock',

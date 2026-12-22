@@ -2610,9 +2610,10 @@ function WorkspaceDefaultsDialog({
   const [sharedIdOptions, setSharedIdOptions] = React.useState<readonly WorkspaceSharedIdOption[]>([])
   const [otherShares, setOtherShares] = React.useState<readonly { workspaceId: string; sharedId: string }[]>([])
   const shareListId = React.useId()
-  const [shareSaving, setShareSaving] = React.useState(false)
+  const [saving, setSaving] = React.useState(false)
   const [shareError, setShareError] = React.useState<string>()
   const [shareSaved, setShareSaved] = React.useState(false)
+  const busy = disabled || saving
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -2645,63 +2646,66 @@ function WorkspaceDefaultsDialog({
 
   const draft = entryFields(prompt, agentPreset)
   const valid = validWorkspaceDefaults(draft)
-  const commit = () => {
-    if (disabled || !valid) return
-    void submit({
+  const normalizedSharedId = sharedId.trim()
+  const matchingSharedIdOption = sharedIdOptions.find((option) => option.sharedId === normalizedSharedId)
+  const localSharedIdConflict =
+    normalizedSharedId !== '' && otherShares.some((row) => row.sharedId === normalizedSharedId)
+  const shareDirty = shareAvailable && (shared !== savedShared || (shared && normalizedSharedId !== savedSharedId))
+  const commit = async (): Promise<void> => {
+    if (busy || !valid) return
+    if (shareAvailable && shared && !validSharedIdInput(sharedId)) {
+      setShareError(t('workspaceShareInvalidId'))
+      return
+    }
+    setSaving(true)
+    setShareError(undefined)
+    setShareSaved(false)
+    if (shareDirty) {
+      const result = await saveWorkspaceShare({
+        workspaceId,
+        shared,
+        sharedId: shared ? normalizedSharedId : '',
+      })
+      if (!result.ok) {
+        setSaving(false)
+        if (result.error === 'shared-id-conflict') setShareError(t('workspaceShareConflict'))
+        else if (result.error === 'invalid-shared-id') setShareError(t('workspaceShareInvalidId'))
+        else setShareError(t('workspaceShareFailed').replace('{reason}', result.error))
+        return
+      }
+      const entry = result.snapshot.workspaces.find((row) => row.workspaceId === workspaceId)
+      const nextShared = entry !== undefined
+      setShared(nextShared)
+      setSavedShared(nextShared)
+      setSharedId(nextShared ? entry.sharedId : '')
+      setSavedSharedId(nextShared ? entry.sharedId : '')
+      setLinkedNodes(entry?.linkedNodes ?? [])
+      setSharedIdOptions(result.snapshot.sharedIdOptions)
+      setOtherShares(
+        result.snapshot.workspaces
+          .filter((row) => row.workspaceId !== workspaceId)
+          .map((row) => ({ workspaceId: row.workspaceId, sharedId: row.sharedId })),
+      )
+      setShareSaved(true)
+    }
+    const saved = await submit({
       action: 'set-defaults',
       requestId: organizationRequestId(),
       workspaceId,
       defaults: draft,
       expectedRevision: revision,
     })
+    if (!saved) setSaving(false)
   }
-  const normalizedSharedId = sharedId.trim()
-  const matchingSharedIdOption = sharedIdOptions.find((option) => option.sharedId === normalizedSharedId)
-  const localSharedIdConflict =
-    normalizedSharedId !== '' && otherShares.some((row) => row.sharedId === normalizedSharedId)
-  const shareDirty = shareAvailable && (shared !== savedShared || (shared && normalizedSharedId !== savedSharedId))
-  const saveShare = async (): Promise<void> => {
-    if (disabled || shareSaving || !shareAvailable || !shareDirty) return
-    if (shared && !validSharedIdInput(sharedId)) {
-      setShareError(t('workspaceShareInvalidId'))
-      return
-    }
-    setShareSaving(true)
-    setShareError(undefined)
-    setShareSaved(false)
-    const result = await saveWorkspaceShare({
-      workspaceId,
-      shared,
-      sharedId: shared ? normalizedSharedId : '',
-    })
-    if (!result.ok) {
-      setShareSaving(false)
-      if (result.error === 'shared-id-conflict') setShareError(t('workspaceShareConflict'))
-      else if (result.error === 'invalid-shared-id') setShareError(t('workspaceShareInvalidId'))
-      else setShareError(t('workspaceShareFailed').replace('{reason}', result.error))
-      return
-    }
-    const entry = result.snapshot.workspaces.find((row) => row.workspaceId === workspaceId)
-    const nextShared = entry !== undefined
-    setShared(nextShared)
-    setSavedShared(nextShared)
-    setSharedId(nextShared ? entry.sharedId : '')
-    setSavedSharedId(nextShared ? entry.sharedId : '')
-    setLinkedNodes(entry?.linkedNodes ?? [])
-    setSharedIdOptions(result.snapshot.sharedIdOptions)
-    setOtherShares(
-      result.snapshot.workspaces
-        .filter((row) => row.workspaceId !== workspaceId)
-        .map((row) => ({ workspaceId: row.workspaceId, sharedId: row.sharedId })),
-    )
-    setShareSaving(false)
-    setShareSaved(true)
+  const requestClose = (): void => {
+    if (saving) return
+    close()
   }
 
   return (
     <Modal
       open
-      onClose={close}
+      onClose={requestClose}
       closeLabel={t('close')}
       title={t('editWorkspace')}
       description={t('workspaceDefaults', { name })}
@@ -2709,11 +2713,11 @@ function WorkspaceDefaultsDialog({
       contentClassName={css.dialogContent}
       footer={
         <>
-          <Button disabled={disabled} onClick={close}>
+          <Button disabled={busy} onClick={requestClose}>
             {t('cancel')}
           </Button>
-          <Button variant="primary" disabled={disabled || !valid} onClick={commit}>
-            {disabled ? t('busy') : t('editWorkspace')}
+          <Button variant="primary" disabled={busy || !valid} onClick={() => void commit()}>
+            {busy ? t('busy') : t('save')}
           </Button>
         </>
       }
@@ -2726,7 +2730,7 @@ function WorkspaceDefaultsDialog({
             data-modal-autofocus
             value={prompt}
             maxLength={ORGANIZATION_LIMITS.prompt}
-            disabled={disabled}
+            disabled={busy}
             placeholder={t('entryPromptPlaceholder')}
             aria-label={t('entryPrompt')}
             onChange={(event) => setPrompt(event.target.value)}
@@ -2742,7 +2746,7 @@ function WorkspaceDefaultsDialog({
           controller={presets}
           value={agentPreset}
           onChange={setAgentPreset}
-          disabled={disabled}
+          disabled={busy}
           t={t}
           labels={presetPickerLabels(t, true)}
         />
@@ -2759,7 +2763,7 @@ function WorkspaceDefaultsDialog({
             <>
               <Checkbox
                 checked={shared}
-                disabled={disabled || !shareLoaded || shareSaving}
+                disabled={busy || !shareLoaded}
                 label={t('workspaceShareEnable')}
                 onChange={(next) => {
                   setShared(next)
@@ -2776,7 +2780,7 @@ function WorkspaceDefaultsDialog({
                     value={sharedId}
                     maxLength={64}
                     placeholder={defaultSharedId(name)}
-                    disabled={disabled || shareSaving}
+                    disabled={busy}
                     aria-label={t('workspaceShareId')}
                     aria-invalid={!validSharedIdInput(sharedId) || undefined}
                     list={shareListId}
@@ -2806,6 +2810,7 @@ function WorkspaceDefaultsDialog({
                 </p>
               ) : null}
               <p className={css.hint}>{t('workspaceShareHelp')}</p>
+              <p className={css.hint}>{t('workspaceShareSaveHint')}</p>
               {shared ? (
                 linkedNodes.length > 0 ? (
                   <p className={css.shareStatus}>
@@ -2825,15 +2830,6 @@ function WorkspaceDefaultsDialog({
                   {t('workspaceShareSaved')}
                 </p>
               ) : null}
-              <div className={css.shareActions}>
-                <Button
-                  size="sm"
-                  disabled={disabled || shareSaving || !shareDirty || !shareLoaded}
-                  onClick={() => void saveShare()}
-                >
-                  {shareSaving ? t('workspaceShareSaving') : t('workspaceShareSave')}
-                </Button>
-              </div>
             </>
           )}
         </section>

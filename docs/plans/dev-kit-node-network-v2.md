@@ -110,8 +110,9 @@ Owner 路由（Session cookie）：
 ## 8. 客户端
 
 - 共享 store（`src/client/network-store.ts`）：优先 SSE 推送，回退轮询（启用 4s / 禁用 15s，隐藏页暂停，单 in-flight，按 generation 丢弃过期响应）；diagnostics 仅在设置页可见启用或诊断弹窗打开时 3s 轮询。
-- 设置页：未配置引导（创建网关 / 粘贴邀请码加入）、不完整提示、Gateway 视图（邀请复制、待审批开关、成员状态与 approve/pause/revoke/remove、peer trust 动作）、Member 视图（网关地址、连接状态/错误、NAT/公网端点摘要、trust 动作、离开网络）；高级折叠区展示全部原始字段。
-- 节点选择器：本地/LAN/P2P/relay/no path 标签、trust 状态、RTT、公钥指纹、不可用原因、跨节点 Fork（仅在线兼容且有共享工作区的远端节点）与诊断弹窗。
+- 设置页：未配置引导（创建网关 / 粘贴邀请码加入）、不完整提示、Gateway 视图（邀请复制、待审批开关、成员状态与 approve/pause/revoke/remove、peer trust 动作）、Member 视图（网关地址、连接状态/错误、NAT/公网端点摘要、trust 动作、离开网络需二次确认）；卡片化布局并补齐网络输入框/列表/状态样式，高级折叠区展示全部原始字段。
+- 节点选择器：位于输入框工具行（`conversation.input.left`），节点菜单展示本地/LAN/P2P/relay/no path 标签、trust 状态、RTT、公钥指纹、不可用原因、当前节点匹配的工作区路径（tooltip 标注“工作区路径”）、跨节点 Fork（仅在线兼容且有共享工作区的远端节点）与诊断弹窗；诊断弹窗卡片分区、长文本折行、能力 chips。
+- 工作区编辑弹窗：移除独立“保存共享”按钮，节点共享设置随主“保存”按钮与默认值一并提交，共享保存失败时阻断默认值提交并保留弹窗。
 - 离开网络：role 置回 `member`，清空 `gatewayUrl/networkId/joinKey`，保留 `enabled` 与工作区共享。
 - 客户端 `hostUrl` 路由白名单必须包含 `gateway/members` 与 `trust`。
 

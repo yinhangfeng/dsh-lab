@@ -60,7 +60,7 @@ import {
 
 export class NetworkError extends Error {
   constructor(
-    readonly code: NetworkNote | 'invalid-request' | 'unavailable',
+    readonly code: NetworkNote | 'invalid-request' | 'unavailable' | 'fork-no-completed-turn',
     message = code,
   ) {
     super(message)
@@ -795,7 +795,7 @@ export class NetworkService {
     for (let index = events.length - 1; index >= 0; index -= 1) {
       if (events[index]?.type === 'turn/end') return events[index]!.seq
     }
-    throw new NetworkError('invalid-request')
+    throw new NetworkError('fork-no-completed-turn')
   }
 
   /** Fork this node's Session onto an associated peer using DSH's native seeded-fork log. */

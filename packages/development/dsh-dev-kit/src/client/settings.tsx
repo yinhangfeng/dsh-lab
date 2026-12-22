@@ -11,7 +11,9 @@ import { SearchableModelPicker } from './organization/SearchableModelPicker.tsx'
 import {
   Button,
   Checkbox,
+  IconCheckOutlineRegular,
   IconChevronRightOutlineRegular,
+  IconCopyOutlineRegular,
   Input,
   Modal,
   SegmentedControl,
@@ -968,6 +970,7 @@ export function DevKitSettings({
   const [networkInviteInput, setNetworkInviteInput] = React.useState('')
   const [networkInviteCopied, setNetworkInviteCopied] = React.useState(false)
   const [networkAdvancedOpen, setNetworkAdvancedOpen] = React.useState(false)
+  const [networkLeaveConfirming, setNetworkLeaveConfirming] = React.useState(false)
   /** Whether the user layer itself carries this leaf; that presence, not a value, marks it overridden. */
   const userCarries = (path: readonly string[]): boolean => {
     let node: unknown = snapshot.user
@@ -1891,8 +1894,9 @@ export function DevKitSettings({
       if (live.current && saved) setNetworkInviteInput('')
     })
   }
-  const networkLeave = (): void => {
+  const confirmNetworkLeave = (): void => {
     if (disabled) return
+    setNetworkLeaveConfirming(false)
     void networkApply({
       networkEnabled: false,
       networkRole: 'member',
@@ -1913,7 +1917,7 @@ export function DevKitSettings({
   const networkJoinControls = () =>
     h(
       'div',
-      { key: 'network-join', className: css.settingsSubgroup, 'data-dev-kit-network-join': true },
+      { key: 'network-join', className: css.networkJoin, 'data-dev-kit-network-join': true },
       h('h4', null, t('networkJoinTitle')),
       h(
         'label',
@@ -2044,86 +2048,107 @@ export function DevKitSettings({
     if (networkPeers.length === 0) return null
     return h(
       'div',
-      { key: 'network-trust', className: css.settingsSubgroup, 'data-dev-kit-network-trust': true },
+      { key: 'network-trust', className: css.networkSubsection, 'data-dev-kit-network-trust': true },
       h('h4', null, t('networkTrustTitle')),
       h(
         'ul',
-        { className: css.diagnosticsList },
+        { className: css.networkList },
         networkPeers.map((peer) =>
           h(
             'li',
-            { key: peer.nodeId, 'data-dev-kit-network-trust-peer': peer.nodeId },
-            h('strong', null, peer.name || peer.nodeId),
-            ` (${peer.nodeId}) · `,
-            h('span', { 'data-trust-state': peer.trustState }, t(`networkTrustState_${peer.trustState}` as LocaleKey)),
-            peer.publicKeyFingerprint ? ` · ${peer.publicKeyFingerprint}` : '',
-            ' ',
-            peer.trustState === 'identity-mismatch'
-              ? [
-                  h(
-                    Button,
-                    {
-                      key: 'repin',
-                      variant: 'ghost',
-                      size: 'sm',
-                      disabled,
-                      'data-dev-kit-network-trust-action': `repin:${peer.nodeId}`,
-                      onClick: () =>
-                        void networkAdminPost('dev-kit/api/network/trust', {
-                          action: 'repin',
-                          nodeId: peer.nodeId,
-                        }),
-                    },
-                    t('networkTrustRepinAction'),
-                  ),
-                  h(
-                    Button,
-                    {
-                      key: 'disable',
-                      variant: 'ghost',
-                      size: 'sm',
-                      disabled,
-                      'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
-                      onClick: () =>
-                        void networkAdminPost('dev-kit/api/network/trust', {
-                          action: 'disable',
-                          nodeId: peer.nodeId,
-                        }),
-                    },
-                    t('networkTrustDisableAction'),
-                  ),
-                ]
-              : peer.trustState === 'disabled'
-                ? h(
-                    Button,
-                    {
-                      variant: 'ghost',
-                      size: 'sm',
-                      disabled,
-                      'data-dev-kit-network-trust-action': `enable:${peer.nodeId}`,
-                      onClick: () =>
-                        void networkAdminPost('dev-kit/api/network/trust', {
-                          action: 'enable',
-                          nodeId: peer.nodeId,
-                        }),
-                    },
-                    t('networkTrustEnableAction'),
-                  )
-                : h(
-                    Button,
-                    {
-                      variant: 'ghost',
-                      size: 'sm',
-                      disabled,
-                      'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
-                      onClick: () =>
-                        void networkAdminPost('dev-kit/api/network/trust', {
-                          action: 'disable',
-                          nodeId: peer.nodeId,
-                        }),
-                    },
-                    t('networkTrustDisableAction'),
-                  ),
+            { key: peer.nodeId, className: css.networkListItem, 'data-dev-kit-network-trust-peer': peer.nodeId },
+            h(
+              'div',
+              { className: css.networkListMain },
+              h(
+                'div',
+                { className: css.networkListTitle },
+                h('strong', null, peer.name || peer.nodeId),
+                h('span', { className: css.networkId }, `(${peer.nodeId})`),
+              ),
+              h(
+                'div',
+                { className: css.networkItemMeta },
+                h(
+                  'span',
+                  { className: css.networkBadge, 'data-trust-state': peer.trustState },
+                  t(`networkTrustState_${peer.trustState}` as LocaleKey),
+                ),
+                peer.publicKeyFingerprint
+                  ? h('code', { className: css.networkFingerprint }, peer.publicKeyFingerprint)
+                  : null,
+              ),
+            ),
+            h(
+              'div',
+              { className: css.networkListActions },
+              peer.trustState === 'identity-mismatch'
+                ? [
+                    h(
+                      Button,
+                      {
+                        key: 'repin',
+                        variant: 'ghost',
+                        size: 'sm',
+                        disabled,
+                        'data-dev-kit-network-trust-action': `repin:${peer.nodeId}`,
+                        onClick: () =>
+                          void networkAdminPost('dev-kit/api/network/trust', {
+                            action: 'repin',
+                            nodeId: peer.nodeId,
+                          }),
+                      },
+                      t('networkTrustRepinAction'),
+                    ),
+                    h(
+                      Button,
+                      {
+                        key: 'disable',
+                        variant: 'ghost',
+                        size: 'sm',
+                        disabled,
+                        'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
+                        onClick: () =>
+                          void networkAdminPost('dev-kit/api/network/trust', {
+                            action: 'disable',
+                            nodeId: peer.nodeId,
+                          }),
+                      },
+                      t('networkTrustDisableAction'),
+                    ),
+                  ]
+                : peer.trustState === 'disabled'
+                  ? h(
+                      Button,
+                      {
+                        variant: 'ghost',
+                        size: 'sm',
+                        disabled,
+                        'data-dev-kit-network-trust-action': `enable:${peer.nodeId}`,
+                        onClick: () =>
+                          void networkAdminPost('dev-kit/api/network/trust', {
+                            action: 'enable',
+                            nodeId: peer.nodeId,
+                          }),
+                      },
+                      t('networkTrustEnableAction'),
+                    )
+                  : h(
+                      Button,
+                      {
+                        variant: 'ghost',
+                        size: 'sm',
+                        disabled,
+                        'data-dev-kit-network-trust-action': `disable:${peer.nodeId}`,
+                        onClick: () =>
+                          void networkAdminPost('dev-kit/api/network/trust', {
+                            action: 'disable',
+                            nodeId: peer.nodeId,
+                          }),
+                      },
+                      t('networkTrustDisableAction'),
+                    ),
+            ),
           ),
         ),
       ),
@@ -2133,9 +2158,13 @@ export function DevKitSettings({
     if (networkUnconfigured) {
       return h(
         'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'unconfigured' },
-        h('h4', null, t('networkUnconfiguredTitle')),
-        h('p', null, t('networkUnconfiguredHelp')),
+        { key: 'network-role', className: css.networkCard, 'data-dev-kit-network-role': 'unconfigured' },
+        h(
+          'div',
+          { className: css.networkSectionHeader },
+          h('h4', null, t('networkUnconfiguredTitle')),
+          h('p', { className: css.networkHelp }, t('networkUnconfiguredHelp')),
+        ),
         h(
           'div',
           { className: css.networkRowActions },
@@ -2158,12 +2187,16 @@ export function DevKitSettings({
     if (networkIncomplete) {
       return h(
         'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'incomplete' },
-        h('h4', null, t('networkIncompleteTitle')),
+        { key: 'network-role', className: css.networkCard, 'data-dev-kit-network-role': 'incomplete' },
         h(
-          'p',
-          { className: css.settingsWarning, role: 'alert', 'data-dev-kit-network-token-missing': true },
-          t('networkIncompleteWarning'),
+          'div',
+          { className: css.networkSectionHeader },
+          h('h4', null, t('networkIncompleteTitle')),
+          h(
+            'p',
+            { className: css.settingsWarning, role: 'alert', 'data-dev-kit-network-token-missing': true },
+            t('networkIncompleteWarning'),
+          ),
         ),
         networkJoinControls(),
         networkActionErrorNode,
@@ -2172,48 +2205,80 @@ export function DevKitSettings({
     if (networkGatewayView) {
       return h(
         'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'gateway' },
-        h('h4', null, t('networkGatewayTitle')),
-        h('p', null, t('networkGatewayHelp')),
-        h(
-          'p',
-          { 'data-dev-kit-network-effective-advertise': true },
-          t('networkEffectiveAdvertise').replace('{url}', networkEffectiveAdvertise || '—'),
-        ),
-        networkGateway?.running === false
-          ? h(
-              'p',
-              { className: css.settingsError, role: 'alert', 'data-dev-kit-network-gateway-error': true },
-              t('networkGatewayError').replace(
-                '{error}',
-                networkGateway.lastError ?? t('networkDiagnosticsGatewayStopped'),
-              ),
-            )
-          : null,
-        h('label', { className: css.settingsField }, h('span', null, t('networkInvite'))),
+        { key: 'network-role', className: css.networkCard, 'data-dev-kit-network-role': 'gateway' },
         h(
           'div',
-          { className: css.networkRowActions },
-          h('input', {
-            id: 'dev-kit-network-invite',
-            className: css.settingsInput,
-            type: 'text',
-            readOnly: true,
-            value: networkInvite,
-            placeholder: networkInvite === '' ? t('networkInviteUnavailable') : '',
-            'aria-label': t('networkInvite'),
-            'data-dev-kit-network-invite': true,
-          }),
+          { className: css.networkSectionHeader },
           h(
-            Button,
-            {
-              variant: 'ghost',
-              size: 'sm',
-              disabled: networkInvite === '',
-              'data-dev-kit-network-copy-invite': true,
-              onClick: () => void copyNetworkInvite(),
-            },
-            networkInviteCopied ? t('networkInviteCopied') : t('networkCopyInvite'),
+            'div',
+            { className: css.networkSectionTitle },
+            h('h4', null, t('networkGatewayTitle')),
+            networkGateway
+              ? h(
+                  'span',
+                  { className: css.networkBadge, 'data-state': networkGateway.running ? 'running' : 'stopped' },
+                  networkGateway.running
+                    ? t('networkDiagnosticsGatewayRunning')
+                    : t('networkDiagnosticsGatewayStopped'),
+                )
+              : null,
+          ),
+          h('p', { className: css.networkHelp }, t('networkGatewayHelp')),
+        ),
+        h(
+          'div',
+          { className: css.networkInfoPanel },
+          h(
+            'p',
+            { 'data-dev-kit-network-effective-advertise': true },
+            t('networkEffectiveAdvertise').replace('{url}', networkEffectiveAdvertise || '—'),
+          ),
+          networkGateway?.running === false
+            ? h(
+                'p',
+                { className: css.settingsError, role: 'alert', 'data-dev-kit-network-gateway-error': true },
+                t('networkGatewayError').replace(
+                  '{error}',
+                  networkGateway.lastError ?? t('networkDiagnosticsGatewayStopped'),
+                ),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { className: css.settingsField },
+          h('label', { htmlFor: 'dev-kit-network-invite' }, t('networkInvite')),
+          h(
+            'div',
+            { className: css.networkInviteBox },
+            h('textarea', {
+              id: 'dev-kit-network-invite',
+              className: `${css.settingsInput} ${css.networkInviteInput}`,
+              rows: 2,
+              readOnly: true,
+              spellCheck: false,
+              value: networkInvite,
+              placeholder: networkInvite === '' ? t('networkInviteUnavailable') : '',
+              'aria-label': t('networkInvite'),
+              'data-dev-kit-network-invite': true,
+            }),
+            h(
+              'div',
+              { className: css.networkInviteFooter },
+              h(
+                Button,
+                {
+                  variant: 'outline',
+                  size: 'sm',
+                  className: css.networkCopyButton,
+                  icon: h(networkInviteCopied ? IconCheckOutlineRegular : IconCopyOutlineRegular, { size: 12 }),
+                  disabled: networkInvite === '',
+                  'data-dev-kit-network-copy-invite': true,
+                  onClick: () => void copyNetworkInvite(),
+                },
+                networkInviteCopied ? t('networkInviteCopied') : t('networkCopyInvite'),
+              ),
+            ),
           ),
         ),
         toggle(
@@ -2221,30 +2286,56 @@ export function DevKitSettings({
           'networkPendingApproval',
           !value.networkEnabled || value.networkRole !== 'gateway',
         ),
-        h('h4', null, t('networkMembers')),
-        networkMembers.length === 0
-          ? h('small', null, t('networkMembersEmpty'))
-          : h(
-              'ul',
-              { className: css.diagnosticsList, 'data-dev-kit-network-members': true },
-              networkMembers.map((member) =>
-                h(
-                  'li',
-                  { key: member.nodeId, 'data-dev-kit-network-member': member.nodeId },
-                  h('strong', null, member.displayName || member.nodeId),
-                  ` (${member.nodeId}) · `,
+        h(
+          'div',
+          { className: css.networkSubsection },
+          h('h4', null, t('networkMembers')),
+          networkMembers.length === 0
+            ? h('p', { className: css.networkEmpty }, t('networkMembersEmpty'))
+            : h(
+                'ul',
+                { className: css.networkList, 'data-dev-kit-network-members': true },
+                networkMembers.map((member) =>
                   h(
-                    'span',
-                    { 'data-state': member.state, 'data-online': member.online ? 'true' : 'false' },
-                    `${t(`networkMemberState_${member.state}` as LocaleKey)} · ${
-                      member.online ? t('networkMemberOnline') : t('networkMemberOffline')
-                    }`,
+                    'li',
+                    {
+                      key: member.nodeId,
+                      className: css.networkListItem,
+                      'data-dev-kit-network-member': member.nodeId,
+                    },
+                    h(
+                      'div',
+                      { className: css.networkListMain },
+                      h(
+                        'div',
+                        { className: css.networkListTitle },
+                        h('strong', null, member.displayName || member.nodeId),
+                        h('span', { className: css.networkId }, `(${member.nodeId})`),
+                        member.nodeId === networkDiagnostics?.nodeId
+                          ? h('span', { className: css.networkSelfTag }, t('networkMemberSelf'))
+                          : null,
+                      ),
+                      h(
+                        'span',
+                        {
+                          className: css.networkBadge,
+                          'data-state': member.state,
+                          'data-online': member.online ? 'true' : 'false',
+                        },
+                        `${t(`networkMemberState_${member.state}` as LocaleKey)} · ${
+                          member.online ? t('networkMemberOnline') : t('networkMemberOffline')
+                        }`,
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: css.networkListActions },
+                      ...networkMemberActionButtons(member, member.nodeId === networkDiagnostics?.nodeId),
+                    ),
                   ),
-                  ' ',
-                  ...networkMemberActionButtons(member, member.nodeId === networkDiagnostics?.nodeId),
                 ),
               ),
-            ),
+        ),
         networkTrustSection(),
         networkActionErrorNode,
       )
@@ -2252,53 +2343,110 @@ export function DevKitSettings({
     if (networkMemberView) {
       const clientState = networkClient?.state ?? 'offline'
       return h(
-        'div',
-        { key: 'network-role', className: css.settingsSubgroup, 'data-dev-kit-network-role': 'member' },
-        h('h4', null, t('networkNodeTitle')),
-        h('p', null, t('networkNodeHelp')),
-        h(
-          'p',
-          { 'data-dev-kit-network-gateway-url': true },
-          t('networkGatewayAddress').replace('{url}', networkGatewayUrlValue),
-        ),
-        h(
-          'p',
-          { 'data-dev-kit-network-client-status': true, 'data-status': clientState },
-          t('networkClientStatus').replace('{status}', t(`networkClientState_${clientState}` as LocaleKey)),
-        ),
-        networkClient?.lastError
-          ? h(
-              'p',
-              { className: css.settingsError, role: 'alert' },
-              t('networkClientError').replace('{error}', networkClient.lastError),
-            )
-          : null,
-        networkDiagnostics
-          ? h(
-              'p',
-              { className: css.note },
-              t('networkTransportSummary')
-                .replace('{nat}', networkDiagnostics.transport.natType)
-                .replace('{endpoint}', networkDiagnostics.transport.publicEndpoint ?? '—'),
-            )
-          : null,
-        networkTrustSection(),
+        React.Fragment,
+        { key: 'network-role' },
         h(
           'div',
-          { className: css.networkRowActions },
+          { className: css.networkCard, 'data-dev-kit-network-role': 'member' },
           h(
-            Button,
-            {
-              variant: 'ghost',
-              size: 'sm',
-              disabled,
-              'data-dev-kit-network-leave': true,
-              onClick: networkLeave,
-            },
-            t('networkLeaveAction'),
+            'div',
+            { className: css.networkSectionHeader },
+            h('h4', null, t('networkNodeTitle')),
+            h('p', { className: css.networkHelp }, t('networkNodeHelp')),
           ),
+          h(
+            'div',
+            { className: css.networkInfoPanel },
+            h(
+              'p',
+              { 'data-dev-kit-network-gateway-url': true },
+              t('networkGatewayAddress').replace('{url}', networkGatewayUrlValue),
+            ),
+            h(
+              'p',
+              {
+                className: css.networkStatusLine,
+                'data-dev-kit-network-client-status': true,
+                'data-status': clientState,
+              },
+              h('span', {
+                className: css.networkStatusDot,
+                'data-status': clientState,
+                'aria-hidden': true,
+              }),
+              t('networkClientStatus').replace('{status}', t(`networkClientState_${clientState}` as LocaleKey)),
+            ),
+          ),
+          networkClient?.lastError
+            ? h(
+                'p',
+                { className: css.settingsError, role: 'alert' },
+                t('networkClientError').replace('{error}', networkClient.lastError),
+              )
+            : null,
+          networkDiagnostics
+            ? h(
+                'p',
+                { className: css.networkNote },
+                t('networkTransportSummary')
+                  .replace('{nat}', networkDiagnostics.transport.natType)
+                  .replace('{endpoint}', networkDiagnostics.transport.publicEndpoint ?? '—'),
+              )
+            : null,
+          networkTrustSection(),
+          h(
+            'div',
+            { className: css.networkLeaveRow },
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                className: css.networkDangerButton,
+                disabled,
+                'data-dev-kit-network-leave': true,
+                onClick: () => setNetworkLeaveConfirming(true),
+              },
+              t('networkLeaveAction'),
+            ),
+          ),
+          networkActionErrorNode,
         ),
-        networkActionErrorNode,
+        h(
+          Modal,
+          {
+            open: networkLeaveConfirming,
+            onClose: () => {
+              if (!disabled) setNetworkLeaveConfirming(false)
+            },
+            closeLabel: t('close'),
+            title: t('networkLeaveConfirmTitle'),
+            className: css.networkConfirmDialog,
+            footer: [
+              h(
+                Button,
+                {
+                  key: 'cancel',
+                  disabled,
+                  onClick: () => setNetworkLeaveConfirming(false),
+                },
+                t('cancel'),
+              ),
+              h(
+                Button,
+                {
+                  key: 'leave',
+                  className: `${css.networkDangerButton} ${css.networkDangerSolid}`,
+                  disabled,
+                  'data-dev-kit-network-leave-confirm': true,
+                  onClick: confirmNetworkLeave,
+                },
+                t('networkLeaveConfirmAction'),
+              ),
+            ],
+          },
+          h('p', { key: 'body', className: css.networkConfirmBody }, t('networkLeaveConfirmBody')),
+        ),
       )
     }
     return null
@@ -2340,7 +2488,7 @@ export function DevKitSettings({
           'div',
           {
             key: 'network-advanced',
-            className: css.settingsSubgroup,
+            className: css.networkAdvanced,
             'data-dev-kit-network-advanced': true,
             'data-dev-kit-error-fields': networkAdvancedFields.join(' '),
           },
@@ -2349,6 +2497,8 @@ export function DevKitSettings({
             {
               variant: 'ghost',
               size: 'sm',
+              className: css.networkAdvancedToggle,
+              icon: h(IconChevronRightOutlineRegular, { size: 12 }),
               'aria-expanded': networkAdvancedVisible,
               'data-dev-kit-network-advanced-toggle': true,
               onClick: () => setNetworkAdvancedOpen((open) => !open),
@@ -2358,7 +2508,7 @@ export function DevKitSettings({
           networkAdvancedVisible
             ? h(
                 'div',
-                { className: css.settingsSubgroup },
+                { className: css.networkCard },
                 h('h4', null, t('networkAdvancedTitle')),
                 field(
                   'networkDisplayName',
