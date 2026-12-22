@@ -608,10 +608,7 @@ describe('remote workspace session listing and pull-fork', () => {
     expect(JSON.stringify(notice.message)).toContain('MacBook Pro')
     expect(JSON.stringify(notice.message)).toContain(root)
     expect(handlers['session/event']).toBeTypeOf('function')
-    handlers['session/event']!(
-      { id: notice.sessionId },
-      { seq: 3, type: 'user/message', data: { message: notice.message } },
-    )
+    handlers['session/event']!({ id: notice.sessionId }, { seq: 3, type: 'user/message', data: notice.message })
     await vi.waitFor(() => expect(store.origins.get('child-1')?.noticeInjected).toBe(true))
 
     const retried = await service.pullForkFromNode({

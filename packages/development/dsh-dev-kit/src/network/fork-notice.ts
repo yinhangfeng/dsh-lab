@@ -18,8 +18,10 @@ export function isForkNoticeEvent(event: unknown): boolean {
   if (typeof event !== 'object' || event === null) return false
   const record = event as Record<string, unknown>
   if (record.type !== 'user/message') return false
-  const data = record.data as { message?: { source?: { kind?: unknown } } } | undefined
-  return data?.message?.source?.kind === FORK_NOTICE_SOURCE_KIND
+  const data = record.data as { source?: { kind?: unknown }; message?: { source?: { kind?: unknown } } } | undefined
+  // Persisted user/message events carry the message fields directly in `data`;
+  // some older hand-built fixtures wrapped them under `data.message`.
+  return data?.source?.kind === FORK_NOTICE_SOURCE_KIND || data?.message?.source?.kind === FORK_NOTICE_SOURCE_KIND
 }
 
 function bounded(value: string, max: number): string {
