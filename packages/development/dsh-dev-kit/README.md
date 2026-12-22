@@ -1803,8 +1803,8 @@ approved (or immediately authorized when approval is not required).
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
-rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 4`
-and `protocolVersion: 6`; required capabilities are `health`, `directory`, `rpc.ping`,
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 6`
+and `protocolVersion: 8`; required capabilities are `health`, `directory`, `rpc.ping`,
 `tools.catalog`, `fork.import`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and
 `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
@@ -1834,6 +1834,20 @@ local v8 frames are translated to JSON frames on the peer stream (`exec-wire.ts`
 different V8 versions interoperate. The Host
 RPC surface (`tools.catalog`, `ping`, `fork.import`) uses the same encrypted stream transport;
 `tools.execute` remains a `501` stub and `fork_session`/`switch_machine` stay local.
+
+**Per-node tool catalogs.** `tools.catalog` accepts an optional `scope` (root `default` or a
+preset/agent scope resolved through the public `agentPresets.acquireScope` lease) and `ifVersion`
+returning `{ unchanged: true }` when the caller already has that catalog version. The result is a
+`NodeToolCatalog` with sorted descriptors classified as `bound` (existing `host: 'bound'` routing) or
+`fork-required` (all other host-local tools, including preset-scoped Computer Use), availability
+states, and a content-hash `catalogVersion`/summary. Presence carries only the optional lightweight
+`toolCatalog` summary; it is cached after an explicit catalog query and never triggers a scan while
+refreshing presence. `dev_kit_node_tools` queries one associated online, compatible, trusted node
+(default: the Session's active node) with optional `scope`, `query`, `execution` and `availability`
+filters. `switch_machine` returns the compact brief plus hints, and Host injects a scoped
+`dev-kit:node-capability` system-prompt context only while a Session's active node is remote;
+switching back disposes it and clears the cached remote catalog. Sessions that never leave the
+local node receive no catalog scan, no extra context and no change to non-dev-kit tools.
 
 **Client.** One shared network store per page prefers Server-Sent Events from
 `GET dev-kit/api/network/events` (Session-cookie owner auth) and falls back to polling

@@ -138,7 +138,7 @@ function peer(overrides: Partial<EnginePeerSnapshot> = {}): EnginePeerSnapshot {
 
 function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
   let peers = initialPeers
-  const requestRpc = vi.fn(async () => ({ ok: true }))
+  const requestRpc = vi.fn(async (): Promise<{ ok: boolean; result?: unknown; error?: string }> => ({ ok: true }))
   const openExecStream = vi.fn(
     async () =>
       new PeerStream(1, 'exec', {
@@ -230,21 +230,46 @@ function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
 function context(
   options: {
     cwd?: string
-    tools?: Array<{ name: string; description: string; parameters: unknown }>
+    tools?: Array<{ name: string; description: string; parameters: unknown; host?: string }>
+    scopedTools?: Array<{ name: string; description: string; parameters: unknown; host?: string }>
+    presets?: unknown
+    agents?: Map<string, unknown>
     workspaces?: WorkspaceRegistryEntry[]
     registry?: boolean
   } = {},
 ) {
   const workspaces = options.workspaces ?? [{ id: 'ws-win', path: WIN_CWD, title: 'dsh-lab', sessionIds: ['s1'] }]
   const registry = { list: () => workspaces }
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
   const ctx: Record<string, unknown> = {
     sessions: {
       get: (id: string) => (id === 's1' ? { header: { cwd: options.cwd ?? WIN_CWD } } : undefined),
     },
-    tools: { getAll: () => options.tools ?? [] },
+    tools: {
+      getAll: (scopeKey?: object) => (scopeKey === undefined ? (options.tools ?? []) : (options.scopedTools ?? [])),
+    },
+    on: (name: string, listener: (...args: unknown[]) => void) => {
+      let set = listeners.get(name)
+      if (set === undefined) {
+        set = new Set()
+        listeners.set(name, set)
+      }
+      set.add(listener)
+      return () => set?.delete(listener)
+    },
+    __emit: (name: string, ...args: unknown[]) => {
+      for (const listener of [...(listeners.get(name) ?? [])]) listener(...args)
+    },
   }
   if (options.registry !== false) {
-    ctx.get = (name: string) => (name === 'workspaceRegistry' ? registry : undefined)
+    ctx.get = (name: string) =>
+      name === 'workspaceRegistry'
+        ? registry
+        : name === 'agentPresets'
+          ? options.presets
+          : name === 'agents' && options.agents !== undefined
+            ? { get: (id: unknown) => options.agents?.get(String(id)) }
+            : undefined
   }
   return ctx as unknown as Context
 }
@@ -604,20 +629,20 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     ])
     const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
     expect(service.health()).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       ok: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 7,
+      protocolVersion: 8,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 7,
+      protocolVersion: 8,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -631,25 +656,58 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(make().service.refreshHealth(aborted.signal)).resolves.toHaveLength(1)
   })
 
-  it('catalog excludes control tools and RPC handles ping, catalog, execute and invalid requests', async () => {
+  it('catalog classifies tools, excludes control tools and RPC handles catalog/versioning/execute', async () => {
     const ctx = context({
       tools: [
-        { name: 'bash', description: 'shell', parameters: { type: 'object' } },
+        { name: 'cua', description: 'computer use', parameters: { type: 'object' } },
+        { name: 'bash', description: 'shell', parameters: { type: 'object' }, host: 'bound' },
         { name: 'switch_machine', description: 'control', parameters: {} },
         { name: 'fork_session', description: 'control', parameters: {} },
         { name: 'dev_kit_network_state', description: 'control', parameters: {} },
+        { name: 'dev_kit_node_tools', description: 'control', parameters: {} },
       ],
     })
-    const { service } = make({ ctx })
-    expect(service.toolCatalog()).toEqual([{ name: 'bash', description: 'shell', parameters: { type: 'object' } }])
+    const { service } = make({ ctx, now: () => 42 })
+    const catalog = await service.toolCatalog()
+    expect(catalog).toMatchObject({
+      schemaVersion: 6,
+      nodeId: identity.nodeId,
+      scope: 'default',
+      generatedAt: 42,
+      entries: [
+        { name: 'bash', description: 'shell', execution: 'bound', availability: 'ready', remoteCallable: false },
+        { name: 'cua', description: 'computer use', execution: 'fork-required', availability: 'ready' },
+      ],
+      summary: {
+        total: 2,
+        byExecution: { bound: 1, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byAvailability: { ready: 2, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
+      },
+    })
+    expect(catalog.catalogVersion).toMatch(/^[0-9a-f]{64}$/)
+    expect(service.cachedLocalCatalogSummary()).toMatchObject({
+      version: catalog.catalogVersion,
+      scope: 'default',
+      toolCount: 2,
+    })
     await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
     await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
       ok: true,
-      result: { nodeId: identity.nodeId, schemaVersion: 5 },
+      result: { nodeId: identity.nodeId, schemaVersion: 6 },
     })
     await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
       ok: true,
-      result: [{ name: 'bash', description: 'shell', parameters: { type: 'object' } }],
+      result: catalog,
+    })
+    await expect(
+      service.handleRpcRequest({ method: 'tools.catalog', ifVersion: catalog.catalogVersion }),
+    ).resolves.toEqual({
+      ok: true,
+      result: { unchanged: true, scope: 'default', catalogVersion: catalog.catalogVersion },
+    })
+    await expect(service.handleRpcRequest({ method: 'tools.catalog', scope: 'missing-preset' })).resolves.toEqual({
+      ok: false,
+      error: 'preset-unavailable',
     })
     await expect(service.handleRpcRequest({ method: 'tools.execute' })).resolves.toEqual({
       ok: false,
@@ -662,6 +720,170 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       ok: false,
       error: 'invalid-request',
     })
+  })
+
+  it('resolves preset-scoped catalogs through a leased agentPresets scope', async () => {
+    const dispose = vi.fn(async () => undefined)
+    const acquireScope = vi.fn(async () => ({ key: { key: 'preset-key' }, [Symbol.asyncDispose]: dispose }))
+    const ctx = context({
+      tools: [{ name: 'bash', description: 'shell', parameters: {}, host: 'bound' }],
+      scopedTools: [{ name: 'cua', description: 'computer use', parameters: {} }],
+      presets: { acquireScope },
+    })
+    const { service } = make({ ctx })
+    const catalog = await service.toolCatalog('desktop')
+    expect(acquireScope).toHaveBeenCalledWith('desktop')
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(catalog.scope).toBe('desktop')
+    expect(catalog.entries).toMatchObject([{ name: 'cua', scope: 'desktop', execution: 'fork-required' }])
+  })
+
+  it('queries local and remote node catalogs with node/online/schema checks', async () => {
+    const mock = mockEngine([peer()])
+    const ctx = context({
+      tools: [{ name: 'bash', description: 'shell', parameters: {}, host: 'bound' }],
+    })
+    const { service } = make({ ctx, engine: mock.engine })
+    const local = await service.nodeTools('s1', identity.nodeId)
+    expect(local.nodeId).toBe(identity.nodeId)
+    expect(local.entries.map((entry) => entry.name)).toEqual(['bash'])
+
+    const remoteCatalog = {
+      schemaVersion: 6,
+      nodeId: MAC_ID,
+      scope: 'default',
+      catalogVersion: 'c'.repeat(64),
+      generatedAt: 50,
+      entries: [
+        {
+          name: 'cua',
+          description: 'computer use',
+          parameters: { type: 'object' },
+          source: 'preset',
+          scope: 'default',
+          execution: 'fork-required',
+          remoteCallable: false,
+          availability: 'ready',
+        },
+      ],
+      summary: {
+        total: 1,
+        byExecution: { bound: 0, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byAvailability: { ready: 1, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
+        tags: [],
+      },
+    }
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: remoteCatalog })
+    await expect(service.nodeTools('s1', MAC_ID)).resolves.toEqual(remoteCatalog)
+    expect(mock.requestRpc).toHaveBeenCalledWith(MAC_ID, { method: 'tools.catalog', scope: 'default' }, 30000)
+
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: remoteCatalog })
+    await expect(service.nodeTools('s1')).resolves.toEqual(remoteCatalog)
+    expect(mock.requestRpc).toHaveBeenLastCalledWith(MAC_ID, { method: 'tools.catalog', scope: 'default' }, 30000)
+
+    await expect(service.nodeTools('s1', 'deadbeefdeadbeef')).rejects.toMatchObject({ code: 'node-unknown' })
+    mock.setPeers([peer({ online: false })])
+    await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    mock.setPeers([peer({ compatible: false })])
+    await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-incompatible' })
+    mock.setPeers([peer({ trustState: 'disabled' })])
+    await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'peer-untrusted' })
+    mock.setPeers([peer()])
+    mock.requestRpc.mockResolvedValueOnce({ ok: false, error: 'preset-unavailable' })
+    await expect(service.nodeTools('s1', MAC_ID, 'missing')).rejects.toMatchObject({ code: 'preset-unavailable' })
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: { ...remoteCatalog, nodeId: '9999999999999999' } })
+    await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('injects a session-scoped capability context only while the active node is remote', async () => {
+    const mock = mockEngine([peer()])
+    const dispose = vi.fn()
+    const registrations: Array<{ name: string; order: number; interpolate?: boolean; text: string | (() => string) }> =
+      []
+    const agent = {
+      ctx: {
+        systemPrompt: {
+          context: vi.fn((input: (typeof registrations)[number]) => {
+            registrations.push(input)
+            return dispose
+          }),
+        },
+      },
+    }
+    const agents = new Map<string, unknown>([['s1', agent]])
+    const ctx = context({
+      agents,
+      tools: [{ name: 'bash', description: 'shell', parameters: {}, host: 'bound' }],
+    })
+    const { service } = make({ ctx, engine: mock.engine })
+
+    ;(ctx as unknown as { __emit: (name: string, payload: unknown) => void }).__emit('agent/created', { agent })
+    expect(registrations).toHaveLength(0)
+    expect(mock.requestRpc).not.toHaveBeenCalled()
+
+    const remoteCatalog = {
+      schemaVersion: 6,
+      nodeId: MAC_ID,
+      scope: 'default',
+      catalogVersion: 'd'.repeat(64),
+      generatedAt: 50,
+      entries: [
+        {
+          name: 'cua',
+          description: 'computer use',
+          parameters: { type: 'object' },
+          source: 'preset',
+          scope: 'default',
+          execution: 'fork-required',
+          remoteCallable: false,
+          availability: 'ready',
+        },
+      ],
+      summary: {
+        total: 1,
+        byExecution: { bound: 0, proxy: 0, gateway: 0, 'fork-required': 1 },
+        byAvailability: { ready: 1, 'needs-auth': 0, 'needs-permission': 0, unavailable: 0 },
+        tags: [],
+      },
+    }
+    mock.requestRpc.mockResolvedValueOnce({ ok: true, result: remoteCatalog })
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    expect(registrations).toHaveLength(1)
+    expect(registrations[0]).toMatchObject({ name: 'dev-kit:node-capability', order: 205, interpolate: false })
+    const text = typeof registrations[0]!.text === 'function' ? registrations[0]!.text() : registrations[0]!.text
+    expect(text).toContain('activeNode: MacBook Pro')
+    expect(text).toContain('forkRequired: cua')
+    expect(text).toContain(`catalogVersion: ${'d'.repeat(64)}`)
+
+    await service.setSelection('s1', { mode: 'fixed', activeNode: identity.nodeId })
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(service.cachedLocalCatalogSummary()).toBeUndefined()
+    expect(service.view('s1').nodes.find((node) => node.local)?.toolCatalog).toBeUndefined()
+  })
+
+  it('keeps a loading capability context when the first remote catalog fetch fails', async () => {
+    const mock = mockEngine([peer()])
+    const registrations: Array<{ text: string | (() => string) }> = []
+    const agent = {
+      ctx: {
+        systemPrompt: {
+          context: vi.fn((input: { text: string | (() => string) }) => {
+            registrations.push(input)
+            return () => undefined
+          }),
+        },
+      },
+    }
+    const ctx = context({ agents: new Map([['s1', agent]]) })
+    const { service } = make({ ctx, engine: mock.engine })
+    mock.requestRpc.mockRejectedValueOnce(new Error('offline'))
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })).resolves.toMatchObject({
+      activeNode: MAC_ID,
+    })
+    expect(registrations).toHaveLength(1)
+    const text = typeof registrations[0]!.text === 'function' ? registrations[0]!.text() : registrations[0]!.text
+    expect(text).toContain('catalog: loading')
   })
 
   it('handles peer RPC streams and writes safe error responses', async () => {
@@ -729,7 +951,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     }))
     const diagnostics = service.diagnostics()
     expect(diagnostics).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
@@ -749,7 +971,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 7, compatible: true, rttMs: 7 }],
+      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 8, compatible: true, rttMs: 7 }],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')

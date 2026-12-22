@@ -1,5 +1,6 @@
 import { isIP } from 'node:net'
-import type { NetworkSharedWorkspace } from './types.js'
+import type { NetworkSharedWorkspace, NodeCatalogSummary } from './types.js'
+import { parseNodeCatalogSummary } from './tool-catalog.js'
 import { normalizeNetworkId, normalizeNodeId, normalizePublicKeyHex, verifySelfCertifyingNodeId } from './crypto.js'
 
 export const NETWORK_GATEWAY_WS_ROUTE = '/dev-kit/api/network/gateway/ws'
@@ -226,6 +227,7 @@ export interface PeerPresence {
   pluginVersion: string
   capabilities: string[]
   workspaces: NetworkSharedWorkspace[]
+  toolCatalog?: NodeCatalogSummary
   endpoints: {
     udp4: UdpEndpoint | null
     udp6: UdpEndpoint | null
@@ -304,6 +306,8 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
   }
   if (typeof record.natType !== 'string') return undefined
   if (typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) return undefined
+  const toolCatalog = record.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(record.toolCatalog)
+  if (record.toolCatalog !== undefined && toolCatalog === undefined) return undefined
   return {
     nodeId,
     displayName: record.displayName.slice(0, 128),
@@ -312,6 +316,7 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
     pluginVersion: record.pluginVersion.slice(0, 128),
     capabilities: [...new Set(record.capabilities as string[])],
     workspaces,
+    ...(toolCatalog === undefined ? {} : { toolCatalog }),
     endpoints: { udp4, udp6, lan },
     natType: record.natType,
     updatedAt: record.updatedAt,

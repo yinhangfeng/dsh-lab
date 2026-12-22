@@ -70,6 +70,7 @@ function harness(options: Options = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   const routes: string[] = []
+  const shellContributors: Array<{ resolve: (execution: { agent?: unknown }) => Record<string, string> }> = []
   const unit = options.unit ?? memoryUnit()
   const states = memoryUnit()
   // The repository reference record is a third owned unit; giving it its own medium
@@ -147,7 +148,12 @@ function harness(options: Options = {}) {
   ctx.set('workingDirectory', { get: () => undefined })
   // The docs convention publishes its directory here; a fake keeps the activation
   // path real without pulling in the real shell environment plugin.
-  ctx.set('shellEnv', { register: vi.fn(() => () => {}) })
+  ctx.set('shellEnv', {
+    register: vi.fn((contributor: { resolve: (execution: { agent?: unknown }) => Record<string, string> }) => {
+      shellContributors.push(contributor)
+      return () => {}
+    }),
+  })
   ctx.set('storage', {
     backend: {
       get: () => ({
@@ -168,7 +174,7 @@ function harness(options: Options = {}) {
       }),
     },
   })
-  return { ctx, routes, unit }
+  return { ctx, routes, unit, shellContributors }
 }
 
 const activate = async (ctx: Context, config: Parameters<typeof apply>[1] = {}, capture?: (scope: Context) => void) => {
@@ -195,6 +201,30 @@ const activate = async (ctx: Context, config: Parameters<typeof apply>[1] = {}, 
 }
 
 describe('plugin activation is fault isolated', () => {
+  it('publishes the boot config table through webserver/index-inject', async () => {
+    const { ctx } = harness()
+    await activate(ctx)
+    const table: unknown[] = []
+    ;(ctx as unknown as { emit: (name: string, ...args: unknown[]) => void }).emit('webserver/index-inject', table)
+    expect(table).toMatchObject([
+      {
+        kind: 'global',
+        name: '__DSH_DEV_KIT__',
+        value: { officialSidebar: false, hideSessionTab: false },
+      },
+    ])
+  })
+
+  it('resolves docs env contributor readers on demand and reports an unavailable directory', async () => {
+    const { ctx, shellContributors } = harness()
+    await activate(ctx)
+    expect(shellContributors).toHaveLength(1)
+    const result = shellContributors[0]!.resolve({
+      agent: { session: { header: { id: 'agent-session' } } },
+    })
+    expect(result).toEqual({})
+  })
+
   it('registers the directory and asset routes on a healthy Host', async () => {
     const { ctx, routes } = harness()
     await activate(ctx)

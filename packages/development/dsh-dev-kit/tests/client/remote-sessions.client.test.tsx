@@ -28,7 +28,7 @@ const json = (body: unknown, status = 200) =>
 
 function remoteList(overrides: Record<string, unknown> = {}) {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     enabled: true,
     workspaceId: 'ws-win',
     sharedId: 'dsh-lab',

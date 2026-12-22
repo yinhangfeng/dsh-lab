@@ -5,6 +5,7 @@ import {
   FORK_SESSION_TOOL,
   integrateNetwork,
   NETWORK_STATE_TOOL,
+  NODE_TOOLS_TOOL,
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
 import {
@@ -191,6 +192,8 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
+    expect(fake.tools.has(NODE_TOOLS_TOOL)).toBe(true)
+    expect(fake.tools.size).toBe(4)
 
     current = { ...enabled, enabled: false }
     fake.emit('loader/volatile-update', [['network']])
@@ -207,6 +210,7 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
+    expect(fake.tools.has(NODE_TOOLS_TOOL)).toBe(true)
 
     await dispose()
     expect(fake.routes.size).toBe(0)

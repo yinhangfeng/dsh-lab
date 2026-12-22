@@ -17,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 5
+export const NETWORK_SCHEMA_VERSION = 6
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 7
+export const NETWORK_PROTOCOL_VERSION = 8
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -95,6 +95,75 @@ export type NetworkNodeStatus = 'self' | 'online' | 'offline' | 'unconfigured'
 
 export type NetworkNodeTransport = 'local' | 'lan' | 'p2p' | 'relay' | 'none'
 
+export const NODE_TOOL_EXECUTIONS = ['bound', 'proxy', 'gateway', 'fork-required'] as const
+export type NodeToolExecution = (typeof NODE_TOOL_EXECUTIONS)[number]
+
+export const NODE_TOOL_AVAILABILITIES = ['ready', 'needs-auth', 'needs-permission', 'unavailable'] as const
+export type NodeToolAvailability = (typeof NODE_TOOL_AVAILABILITIES)[number]
+
+export type NodeToolSource = 'host' | 'agent' | 'preset' | 'mcp' | 'connector'
+
+/** One discoverable tool on a node, scoped to the node's root or a preset/agent scope. */
+export interface NodeToolDescriptor {
+  name: string
+  description: string
+  parameters: unknown
+  source: NodeToolSource
+  scope: string
+  execution: NodeToolExecution
+  remoteCallable: boolean
+  availability: NodeToolAvailability
+  availabilityReason?: string
+  tags?: string[]
+  approval?: 'none' | 'node-local' | 'remote-prompt'
+}
+
+export interface NodeToolSummary {
+  total: number
+  byExecution: Record<NodeToolExecution, number>
+  byAvailability: Record<NodeToolAvailability, number>
+  tags: string[]
+}
+
+/** Full on-demand catalog for one node and one scope; never broadcast in presence. */
+export interface NodeToolCatalog {
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
+  nodeId: string
+  scope: string
+  catalogVersion: string
+  generatedAt: number
+  entries: NodeToolDescriptor[]
+  summary: NodeToolSummary
+}
+
+/** Lightweight presence/node-view hint; full entries remain available only through tools.catalog. */
+export interface NodeCatalogSummary {
+  version: string
+  scope: string
+  toolCount: number
+  tags: string[]
+  updatedAt: number
+}
+
+export interface NodeToolBriefEntry {
+  name: string
+  description: string
+  execution: NodeToolExecution
+  availability: NodeToolAvailability
+  remoteCallable: boolean
+}
+
+/** Compact model-facing result of dev_kit_node_tools; parameters stay in the full catalog. */
+export interface NodeToolBrief {
+  nodeId: string
+  scope: string
+  catalogVersion: string
+  catalogTotal: number
+  summary: NodeToolSummary
+  tools: NodeToolBriefEntry[]
+  hint?: string
+}
+
 /** Node row consumed by the selector and by the model context. */
 export interface NetworkNodeView {
   id: string
@@ -116,6 +185,8 @@ export interface NetworkNodeView {
   incompatibleReason?: string
   /** Latest measured RTT on the active peer path. */
   rttMs?: number | null
+  /** Cached summary of this node's catalog; absent until queried at least once. */
+  toolCatalog?: NodeCatalogSummary
 }
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
@@ -237,7 +308,7 @@ export interface NetworkHealth extends NetworkHandshake {
 /** Owned-peer RPC methods. */
 export type NetworkRpcRequest =
   | { method: 'ping' }
-  | { method: 'tools.catalog' }
+  | { method: 'tools.catalog'; scope?: string; ifVersion?: string }
   | { method: 'tools.execute'; toolName: string; arguments: unknown; cwd: string | null }
   | { method: 'fork.import'; payload: ForkImportPayload; options?: ForkImportOptions }
   | { method: 'fork.export'; sharedId: string; sessionId: string; atSeq?: number }

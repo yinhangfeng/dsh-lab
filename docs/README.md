@@ -17,6 +17,7 @@
 ## 待实现方案（提案，非现行契约）
 
 - [DevKit 节点网络 v2：单端口、自动配置与 Hub 中继](plans/dev-kit-node-network-v2.md)
+- [DevKit 节点能力与工具目录：状态驱动的多节点能力平面](plans/dev-kit-node-capability-plane.md)
 
 ## 事实归属
 

@@ -234,7 +234,7 @@ describe('wire, mux, handshake and presence codecs', () => {
       nodeId: identity.nodeId,
       displayName: 'Node A',
       publicKeyHex: identity.publicKeyHex,
-      protocolVersion: 7,
+      protocolVersion: 8,
       pluginVersion: '1.0.0',
       capabilities: ['a', 'a'],
       workspaces: [
@@ -272,6 +272,10 @@ describe('wire, mux, handshake and presence codecs', () => {
     expect(parsePeerPresence({ ...presence, endpoints: { ...presence.endpoints, lan: ['bad'] } })).toBeUndefined()
     expect(parsePeerPresence({ ...presence, natType: 1 })).toBeUndefined()
     expect(parsePeerPresence({ ...presence, updatedAt: 'now' })).toBeUndefined()
+    const summary = { version: 'v1', scope: 'default', toolCount: 3, tags: ['computer-use'], updatedAt: 2 }
+    expect(parsePeerPresence({ ...presence, toolCatalog: summary })).toMatchObject({ toolCatalog: summary })
+    expect(parsePeerPresence({ ...presence, toolCatalog: { ...summary, version: '' } })).toBeUndefined()
+    expect(parsePeerPresence({ ...presence, toolCatalog: { ...summary, toolCount: -1 } })).toBeUndefined()
   })
 })
 

@@ -12,7 +12,7 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -32,7 +32,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'self',
         transport: 'local',
         workspace: '/work/dsh-lab',
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -56,7 +56,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: '/work/dsh-lab',
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -80,7 +80,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: null,
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -247,7 +247,7 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 5,
+      schemaVersion: 6,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
@@ -266,7 +266,7 @@ describe('NetworkSelector', () => {
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 7,
+          protocolVersion: 8,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -295,7 +295,7 @@ describe('NetworkSelector', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 7,
+          protocolVersion: 8,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',

@@ -1,6 +1,7 @@
 import { fallbackText, type LocaleKey, type Translate } from './locale.ts'
 import { hostUrl } from './directory-store.ts'
 import { NETWORK_SCHEMA_VERSION } from '../network/types.js'
+import { parseNodeCatalogSummary } from '../network/tool-catalog.js'
 import type {
   ForkResult,
   NetworkDiagnostics,
@@ -546,7 +547,12 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
       (node.incompatibleReason !== undefined && typeof node.incompatibleReason !== 'string')
     )
       return undefined
-    nodes.push(node as unknown as NetworkNodeView)
+    const toolCatalog = node.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(node.toolCatalog)
+    if (node.toolCatalog !== undefined && toolCatalog === undefined) return undefined
+    nodes.push({
+      ...(node as unknown as NetworkNodeView),
+      ...(toolCatalog === undefined ? {} : { toolCatalog }),
+    })
   }
   const requiredNullableString = (value: unknown): boolean => value === null || typeof value === 'string'
   if (
@@ -647,7 +653,11 @@ export function nodeOptionLabel(node: NetworkNodeView, t: Translate = fallbackTe
   const base = `${node.name} · ${statusLabel(node.status, t)}`
   const withTransport =
     node.transport === 'local' || node.transport === 'none' ? base : `${base} · ${transportLabel(node.transport, t)}`
-  return node.compatible ? withTransport : `${withTransport} · ${t('networkIncompatible')}`
+  const withTools =
+    node.toolCatalog === undefined
+      ? withTransport
+      : `${withTransport} · ${t('networkToolCatalogCount').replace('{count}', String(node.toolCatalog.toolCount))}`
+  return node.compatible ? withTools : `${withTools} · ${t('networkIncompatible')}`
 }
 
 const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {

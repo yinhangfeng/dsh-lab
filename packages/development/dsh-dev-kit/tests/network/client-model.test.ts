@@ -33,7 +33,7 @@ const CAPS = [
 ]
 
 const view: NetworkStateResponse = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -54,7 +54,7 @@ const view: NetworkStateResponse = {
       transport: 'local',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 7,
+      protocolVersion: 8,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -68,7 +68,7 @@ const view: NetworkStateResponse = {
       transport: 'lan',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 7,
+      protocolVersion: 8,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -82,7 +82,7 @@ const view: NetworkStateResponse = {
 
 function diagnostics() {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
@@ -101,7 +101,7 @@ function diagnostics() {
         lastError: null,
         consecutiveFailures: 0,
         execRegistered: true,
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: CAPS,
         compatible: true,
@@ -147,6 +147,25 @@ function diagnostics() {
 describe('network selector model', () => {
   it('parses valid Host state and rejects malformed shapes', () => {
     expect(parseNetworkState(view)).toEqual(view)
+    const withCatalog = {
+      ...view,
+      nodes: [
+        view.nodes[0]!,
+        {
+          ...view.nodes[1]!,
+          toolCatalog: { version: 'v1', scope: 'default', toolCount: 7, tags: ['computer-use'], updatedAt: 12 },
+        },
+      ],
+    }
+    expect(parseNetworkState(withCatalog)).toEqual(withCatalog)
+    expect(
+      parseNetworkState({
+        ...view,
+        nodes: [
+          { ...view.nodes[1]!, toolCatalog: { version: '', scope: 'default', toolCount: 1, tags: [], updatedAt: 1 } },
+        ],
+      }),
+    ).toBeUndefined()
     expect(parseNetworkState({ ...view, schemaVersion: 3 })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ id: 'x' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: undefined })).toBeUndefined()
@@ -193,6 +212,12 @@ describe('network selector model', () => {
     expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online · LAN')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'p2p' })).toBe('MacBook · online · P2P')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'none' })).toBe('MacBook · online')
+    expect(
+      nodeOptionLabel({
+        ...view.nodes[1]!,
+        toolCatalog: { version: 'v1', scope: 'default', toolCount: 7, tags: [], updatedAt: 1 },
+      }),
+    ).toBe('MacBook · online · LAN · 7 tools')
     expect(transportLabel('p2p')).toBe('P2P')
     expect(transportLabel('relay')).toBe('relay')
     expect(transportLabel('none')).toBe('no path')
@@ -340,7 +365,7 @@ describe('network selector model', () => {
 
   it('parses remote workspace session summaries defensively', () => {
     const remote = {
-      schemaVersion: 5,
+      schemaVersion: 6,
       enabled: true,
       workspaceId: 'ws-win',
       sharedId: 'dsh-lab',

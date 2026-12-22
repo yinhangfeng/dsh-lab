@@ -29,14 +29,20 @@ import {
   NETWORK_STATE_ROUTE,
   NETWORK_TRUST_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
+  NODE_TOOL_AVAILABILITIES,
+  NODE_TOOL_EXECUTIONS,
   type NetworkConfig,
   type NetworkNote,
+  type NodeToolAvailability,
+  type NodeToolExecution,
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
+import { briefToolCatalog } from './tool-catalog.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
 export const NETWORK_STATE_TOOL = 'dev_kit_network_state'
+export const NODE_TOOLS_TOOL = 'dev_kit_node_tools'
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
 
 export interface NetworkIntegrationOptions {
@@ -302,7 +308,95 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               const sessionId = exec.agent?.session?.id
               if (sessionId === undefined) throw new Error('switch_machine requires an active Session')
               const view = await active.switchByAgent(String(sessionId), args.node)
-              return { summary: JSON.stringify(view, null, 2) }
+              let nodeTools: ReturnType<typeof briefToolCatalog> | undefined
+              let nodeToolsError: string | undefined
+              if (view.activeNode !== view.localNode) {
+                try {
+                  nodeTools = briefToolCatalog(await active.nodeTools(String(sessionId), view.activeNode))
+                } catch (error) {
+                  nodeToolsError = error instanceof NetworkError ? error.code : 'unavailable'
+                }
+              }
+              return {
+                summary: JSON.stringify(
+                  {
+                    ...view,
+                    ...(nodeTools === undefined ? {} : { nodeTools }),
+                    ...(nodeToolsError === undefined ? {} : { nodeToolsError }),
+                  },
+                  null,
+                  2,
+                ),
+              }
+            },
+          }),
+        ),
+        ctx.tools.register(
+          defineTool({
+            name: NODE_TOOLS_TOOL,
+            host: 'independent',
+            description:
+              'Query the on-demand tool catalog for one associated node (default: this Session active node) and one scope (default: this Session preset, or the unscoped catalog). Results show each tool execution mode (bound / proxy / gateway / fork-required) and availability; fork-required tools must be used by forking the Session to that node.',
+            parameters: {
+              node: { type: 'string', description: 'Optional associated node id; defaults to the active node.' },
+              scope: {
+                type: 'string',
+                description: 'Optional preset/scope id; defaults to the Session preset or "default".',
+              },
+              query: {
+                type: 'string',
+                description: 'Optional case-insensitive substring filter on tool name/description.',
+              },
+              execution: {
+                type: 'string',
+                enum: [...NODE_TOOL_EXECUTIONS],
+                description: 'Optional filter by execution mode.',
+              },
+              availability: {
+                type: 'string',
+                enum: [...NODE_TOOL_AVAILABILITIES],
+                description: 'Optional filter by availability status.',
+              },
+            },
+            output: {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  summary: { type: 'string', required: true, description: 'JSON node tool catalog brief.' },
+                },
+              },
+              render: (_args, value) => [{ type: 'text', text: value.summary }],
+            },
+            execute: async (args, exec) => {
+              const sessionId = exec.agent?.session?.id
+              if (sessionId === undefined) throw new Error('dev_kit_node_tools requires an active Session')
+              const node = typeof args.node === 'string' && args.node !== '' ? args.node : undefined
+              const scope = typeof args.scope === 'string' && args.scope !== '' ? args.scope : undefined
+              const query = typeof args.query === 'string' && args.query.trim() !== '' ? args.query : undefined
+              const execution = args.execution
+              if (execution !== undefined && !NODE_TOOL_EXECUTIONS.includes(execution as NodeToolExecution)) {
+                throw new Error('dev_kit_node_tools received an invalid execution filter')
+              }
+              const availability = args.availability
+              if (
+                availability !== undefined &&
+                !NODE_TOOL_AVAILABILITIES.includes(availability as NodeToolAvailability)
+              ) {
+                throw new Error('dev_kit_node_tools received an invalid availability filter')
+              }
+              const catalog = await active.nodeTools(String(sessionId), node, scope)
+              return {
+                summary: JSON.stringify(
+                  briefToolCatalog(catalog, {
+                    ...(query === undefined ? {} : { query }),
+                    ...(execution === undefined ? {} : { execution: execution as NodeToolExecution }),
+                    ...(availability === undefined ? {} : { availability: availability as NodeToolAvailability }),
+                  }),
+                  null,
+                  2,
+                ),
+              }
             },
           }),
         ),
@@ -524,6 +618,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         pluginVersion: NETWORK_PLUGIN_VERSION,
         ...(gateway === undefined ? {} : { gateway }),
         getWorkspaces: () => active.sharedWorkspaces(),
+        getToolCatalogSummary: () => active.cachedLocalCatalogSummary(),
         onRpcStream: (peerNodeId, stream) => active.handleRpcStream(peerNodeId, stream),
         onExecStream: (peerNodeId, stream) => execBridge?.handleExecStream(peerNodeId, stream) ?? false,
         onPeersChanged: () => {

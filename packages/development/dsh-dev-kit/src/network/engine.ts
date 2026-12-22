@@ -26,6 +26,7 @@ import {
   NETWORK_PROTOCOL_VERSION,
   type NetworkClientDiagnostics,
   type NetworkConfig,
+  type NodeCatalogSummary,
   type NetworkGatewayMemberDiagnostics,
   type NetworkNodeTransport,
   type NetworkPeerDiagnostics,
@@ -42,6 +43,8 @@ export interface PeerEngineOptions {
   pluginVersion: string
   gateway?: GatewayServer
   getWorkspaces: () => NetworkSharedWorkspace[]
+  /** Cached summary only; engines must never trigger a tool scan from presence refresh. */
+  getToolCatalogSummary?: () => NodeCatalogSummary | undefined
   onRpcStream: (peerNodeId: string, stream: PeerStream) => boolean
   onExecStream: (peerNodeId: string, stream: PeerStream) => boolean
   onPeersChanged?: () => void
@@ -444,6 +447,7 @@ export class PeerEngine {
   }
 
   private buildPresence(): PeerPresence {
+    const toolCatalog = this.options.getToolCatalogSummary?.()
     return {
       nodeId: this.identity.nodeId,
       displayName: this.displayName,
@@ -452,6 +456,7 @@ export class PeerEngine {
       pluginVersion: this.options.pluginVersion,
       capabilities: [...NETWORK_CAPABILITIES],
       workspaces: this.options.getWorkspaces(),
+      ...(toolCatalog === undefined ? {} : { toolCatalog }),
       endpoints: this.udp.endpoints,
       natType: this.udp.gatewayNatType,
       updatedAt: this.now(),

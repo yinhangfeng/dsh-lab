@@ -18,7 +18,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     'mux.stream',
   ]
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -39,7 +39,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         transport: 'local',
         workspace: '/work/dsh-lab',
         sharedId: 'dsh-lab',
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: caps,
         compatible: true,
@@ -53,7 +53,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
         transport: 'lan',
         workspace: '/work/dsh-lab',
         sharedId: 'dsh-lab',
-        protocolVersion: 7,
+        protocolVersion: 8,
         pluginVersion: '0.4.3',
         capabilities: caps,
         compatible: true,
@@ -72,7 +72,7 @@ const json = (body: unknown, status = 200) =>
 
 function diagnosticsView() {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',

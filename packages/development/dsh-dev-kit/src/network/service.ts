@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { hostname as osHostname } from 'node:os'
@@ -26,6 +26,16 @@ import { buildForkNotice, isForkNoticeEvent } from './fork-notice.js'
 import type { NetworkStore } from './store.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
 import type { WorkspaceShareProvider } from './workspace-shares.js'
+import {
+  NETWORK_CONTROL_TOOL_NAMES,
+  buildToolDescriptor,
+  catalogDigestInput,
+  parseNodeToolCatalog,
+  renderNodeCapabilityContext,
+  summarizeToolCatalog,
+  validToolScope,
+  type CatalogToolShape,
+} from './tool-catalog.js'
 import {
   NETWORK_CAPABILITIES,
   NETWORK_PROTOCOL_VERSION,
@@ -66,6 +76,9 @@ import {
   type NetworkRpcResponse,
   type NetworkSessionState,
   type NetworkSessionView,
+  type NodeCatalogSummary,
+  type NodeToolCatalog,
+  type NodeToolDescriptor,
   type NetworkSharedWorkspace,
   type NetworkTransportDiagnostics,
   type PeerTrustState,
@@ -113,6 +126,23 @@ export interface RuntimePeer {
   readonly incompatibleReason?: string
   readonly rttMs?: number | null
   readonly trustState?: PeerTrustState
+  readonly toolCatalog?: NodeCatalogSummary
+}
+
+interface PresetScopeLease {
+  key: object
+}
+
+interface PresetScopeRegistryFace {
+  acquireScope?: (id?: string) => Promise<PresetScopeLease>
+}
+
+interface CapabilityPromptContextFace {
+  context?: (input: { name: string; order: number; text: string | (() => string); interpolate?: boolean }) => () => void
+}
+
+interface CapabilityAgentFace {
+  readonly ctx?: { readonly systemPrompt?: CapabilityPromptContextFace }
 }
 
 export interface ForkOrganizationSnapshotView {
@@ -150,7 +180,6 @@ const SESSIONS_LIST_CAPABILITY = 'sessions.list'
 const MAX_REMOTE_SESSIONS = 100
 const MAX_FORK_ANCESTORS = 16
 const TASK_SET_NAME_MAX = 80
-const CONTROL_TOOLS = new Set(['switch_machine', 'fork_session', 'dev_kit_network_state'])
 
 function realWorkspacePath(value: string): string {
   try {
@@ -186,6 +215,10 @@ export class NetworkService {
   private execDiagnosticsProvider: (() => NetworkExecHostDiagnostics) | undefined
   private readonly peerListeners = new Set<() => void>()
   private readonly stateListeners = new Set<(sessionId?: string) => void>()
+  private localCatalogSummary: NodeCatalogSummary | undefined
+  private readonly liveAgents = new Map<string, CapabilityAgentFace>()
+  private readonly capabilityContexts = new Map<string, { dispose: () => void; agent?: CapabilityAgentFace }>()
+  private readonly sessionCatalogs = new Map<string, NodeToolCatalog>()
   private offWorkspaceShares: (() => void) | undefined
   private forkHandles = new Map<string, { dispose(): Promise<void> }>()
   private forkImports = new Map<string, ForkImportResult>()
@@ -225,6 +258,9 @@ export class NetworkService {
           const id = (session as { id?: unknown } | undefined)?.id
           if (id !== undefined) {
             this.forkNoticeQueued.delete(String(id))
+            this.disposeCapabilityContext(String(id))
+            this.sessionCatalogs.delete(String(id))
+            this.liveAgents.delete(String(id))
             void this.releaseForkSession(String(id))
           }
         })
@@ -247,12 +283,24 @@ export class NetworkService {
         this.recordOriginNoticeInjected(id)
       })
       listen('agent/created', (payload) => {
-        const agent = (payload as { agent?: unknown } | undefined)?.agent
-        if (agent !== undefined) void this.maybeInjectForkNotice(agent)
+        const agent = (payload as { agent?: unknown } | undefined)?.agent as CapabilityAgentFace | undefined
+        if (agent !== undefined) {
+          const id = (agent as { session?: { id?: unknown } }).session?.id
+          if (id !== undefined) {
+            this.liveAgents.set(String(id), agent)
+            this.ensureCapabilityContext(String(id), agent)
+          }
+          void this.maybeInjectForkNotice(agent)
+        }
       })
       listen('agent/disposed', (payload) => {
         const id = (payload as { agent?: { session?: { id?: unknown } } } | undefined)?.agent?.session?.id
-        if (id !== undefined) this.forkNoticeQueued.delete(String(id))
+        if (id !== undefined) {
+          this.forkNoticeQueued.delete(String(id))
+          this.liveAgents.delete(String(id))
+          this.disposeCapabilityContext(String(id))
+          this.sessionCatalogs.delete(String(id))
+        }
       })
     }
     const shares = options.workspaceShares
@@ -437,6 +485,7 @@ export class NetworkService {
         ...(reason === undefined ? {} : { incompatibleReason: reason }),
         rttMs: snapshot.rttMs,
         trustState: snapshot.trustState,
+        ...(presence?.toolCatalog === undefined ? {} : { toolCatalog: presence.toolCatalog }),
       })
     }
     return rows.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
@@ -558,6 +607,7 @@ export class NetworkService {
         capabilities: [...NETWORK_CAPABILITIES],
         compatible: true,
         rttMs: null,
+        ...(this.localCatalogSummary === undefined ? {} : { toolCatalog: this.localCatalogSummary }),
       },
     ]
     for (const peer of this.runtimePeers()) {
@@ -578,6 +628,7 @@ export class NetworkService {
         compatible: peer.compatible,
         ...(peer.incompatibleReason === undefined ? {} : { incompatibleReason: peer.incompatibleReason }),
         rttMs: peer.rttMs ?? null,
+        ...(peer.toolCatalog === undefined ? {} : { toolCatalog: peer.toolCatalog }),
       })
     }
     return rows
@@ -669,6 +720,7 @@ export class NetworkService {
       if (!peer.compatible) throw new NetworkError('peer-incompatible')
     }
     await this.options.store.setSession(sessionId, { mode: input.mode, activeNode: target, updatedAt: this.now() })
+    await this.syncSelectionCapability(sessionId, current.activeNode, target)
     this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
@@ -688,6 +740,7 @@ export class NetworkService {
     }
     if (current.activeNode === target) return this.view(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
+    await this.syncSelectionCapability(sessionId, current.activeNode, target)
     this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
@@ -812,8 +865,24 @@ export class NetworkService {
       switch (request.method) {
         case 'ping':
           return { ok: true, result: this.health() }
-        case 'tools.catalog':
-          return { ok: true, result: this.toolCatalog() }
+        case 'tools.catalog': {
+          const scope = request.scope === undefined ? 'default' : request.scope
+          if (!validToolScope(scope)) throw new NetworkError('invalid-request')
+          if (
+            request.ifVersion !== undefined &&
+            (typeof request.ifVersion !== 'string' || request.ifVersion.length > 128)
+          ) {
+            throw new NetworkError('invalid-request')
+          }
+          const catalog = await this.toolCatalog(scope)
+          if (request.ifVersion !== undefined && request.ifVersion === catalog.catalogVersion) {
+            return {
+              ok: true,
+              result: { unchanged: true, scope, catalogVersion: catalog.catalogVersion },
+            }
+          }
+          return { ok: true, result: catalog }
+        }
         case 'tools.execute':
           if (typeof request.toolName !== 'string' || request.toolName === '') {
             throw new NetworkError('invalid-request')
@@ -1780,6 +1849,9 @@ export class NetworkService {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    for (const sessionId of [...this.capabilityContexts.keys()]) this.disposeCapabilityContext(sessionId)
+    this.sessionCatalogs.clear()
+    this.liveAgents.clear()
     this.offSessionDisposed?.()
     this.offSessionDisposed = undefined
     for (const stop of this.extraDisposers.splice(0).reverse()) stop()
@@ -1794,14 +1866,225 @@ export class NetworkService {
     await Promise.allSettled(handles.map((handle) => handle.dispose()))
   }
 
-  toolCatalog(): Array<{ name: string; description: string; parameters: unknown }> {
-    const tools =
-      (
-        this.ctx.tools as { getAll?: () => readonly { name: string; description: string; parameters: unknown }[] }
-      )?.getAll?.() ?? []
-    return tools
-      .filter((tool) => !CONTROL_TOOLS.has(tool.name))
-      .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))
+  private async scopedTools(scope: string): Promise<readonly CatalogToolShape[]> {
+    const tools = this.ctx.tools as { getAll?: (scope?: object) => readonly CatalogToolShape[] } | undefined
+    if (typeof tools?.getAll !== 'function') return []
+    if (scope === 'default') return tools.getAll()
+    const holder = this.ctx as unknown as { get?: (name: string) => unknown }
+    const presets = holder.get?.('agentPresets') as PresetScopeRegistryFace | undefined
+    if (typeof presets?.acquireScope !== 'function') throw new NetworkError('preset-unavailable')
+    let lease: PresetScopeLease
+    try {
+      lease = await presets.acquireScope(scope)
+    } catch {
+      throw new NetworkError('preset-unavailable')
+    }
+    try {
+      return tools.getAll(lease.key)
+    } catch {
+      throw new NetworkError('preset-unavailable')
+    } finally {
+      try {
+        const asyncDispose = (Symbol as unknown as { asyncDispose?: symbol }).asyncDispose
+        const disposer =
+          asyncDispose === undefined
+            ? undefined
+            : (lease as unknown as Record<symbol, (() => Promise<unknown>) | undefined>)[asyncDispose]
+        if (typeof disposer === 'function') await disposer.call(lease)
+      } catch {
+        // Releasing a preset scope lease must not fail the catalog response.
+      }
+    }
+  }
+
+  /** On-demand catalog; never invoked by session lifecycle or presence refresh. */
+  async toolCatalog(scope = 'default'): Promise<NodeToolCatalog> {
+    if (!validToolScope(scope)) throw new NetworkError('invalid-request')
+    const raw = await this.scopedTools(scope)
+    const seen = new Set<string>()
+    const entries: NodeToolDescriptor[] = []
+    for (const tool of raw) {
+      if (typeof tool?.name !== 'string' || tool.name === '' || NETWORK_CONTROL_TOOL_NAMES.has(tool.name)) continue
+      if (seen.has(tool.name)) continue
+      seen.add(tool.name)
+      entries.push(buildToolDescriptor(tool, scope))
+    }
+    entries.sort((left, right) => left.name.localeCompare(right.name))
+    const catalogVersion = createHash('sha256').update(catalogDigestInput(entries)).digest('hex')
+    const generatedAt = this.now()
+    const summary = summarizeToolCatalog(entries)
+    const catalog: NodeToolCatalog = {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      nodeId: this.identity.nodeId,
+      scope,
+      catalogVersion,
+      generatedAt,
+      entries,
+      summary,
+    }
+    const nextSummary: NodeCatalogSummary = {
+      version: catalogVersion,
+      scope,
+      toolCount: entries.length,
+      tags: summary.tags,
+      updatedAt: generatedAt,
+    }
+    const previous = this.localCatalogSummary
+    this.localCatalogSummary = nextSummary
+    if (previous?.version !== nextSummary.version || previous?.scope !== nextSummary.scope) {
+      try {
+        this.engine?.publishPresence()
+      } catch {
+        // Presence will pick up the summary on the next periodic publish.
+      }
+    }
+    return catalog
+  }
+
+  /** Cached summary only; presence refresh must not scan tools. */
+  cachedLocalCatalogSummary(): NodeCatalogSummary | undefined {
+    return this.localCatalogSummary
+  }
+
+  private async sessionToolScope(sessionId: string): Promise<string> {
+    try {
+      const projection = await this.readSessionProjection(sessionId)
+      if (projection.agentPreset !== undefined && validToolScope(projection.agentPreset)) return projection.agentPreset
+    } catch {
+      // Hosts without sessionQuery fall back to the unscoped catalog.
+    }
+    return 'default'
+  }
+
+  /** Query one online, compatible node's tool catalog; defaults to the Session's active node and preset. */
+  async nodeTools(sessionId: string, nodeId?: string, scope?: string): Promise<NodeToolCatalog> {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
+    if (scope !== undefined && !validToolScope(scope)) throw new NetworkError('invalid-request')
+    if (target !== this.identity.nodeId) {
+      const snapshot = this.engine?.peers().find((candidate) => candidate.nodeId === target)
+      if (
+        snapshot !== undefined &&
+        (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+      ) {
+        throw new NetworkError('peer-untrusted')
+      }
+    }
+    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
+    const resolvedScope = scope ?? (await this.sessionToolScope(sessionId))
+    if (target === this.identity.nodeId) return this.toolCatalog(resolvedScope)
+    const peer = this.peer(target)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    const response = await this.requestPeerRpc(target, { method: 'tools.catalog', scope: resolvedScope })
+    if (!response.ok) {
+      if (response.error === 'preset-unavailable') throw new NetworkError('preset-unavailable')
+      throw new NetworkError('unavailable')
+    }
+    const catalog = parseNodeToolCatalog(response.result, target, NETWORK_SCHEMA_VERSION)
+    if (catalog === undefined) throw new NetworkError('unavailable')
+    this.rememberSessionCatalog(sessionId, target, catalog)
+    return catalog
+  }
+
+  private rememberSessionCatalog(sessionId: string, target: string, catalog: NodeToolCatalog): void {
+    if (this.sessionState(sessionId).activeNode !== target) return
+    this.sessionCatalogs.set(sessionId, catalog)
+    this.ensureCapabilityContext(sessionId)
+  }
+
+  private disposeCapabilityContext(sessionId: string): void {
+    const current = this.capabilityContexts.get(sessionId)
+    if (current === undefined) return
+    this.capabilityContexts.delete(sessionId)
+    try {
+      current.dispose()
+    } catch {
+      // Agent teardown may have already unwound the scoped registration.
+    }
+  }
+
+  private capabilityContextText(sessionId: string): string {
+    const state = this.sessionState(sessionId)
+    if (state.activeNode === this.identity.nodeId) return ''
+    const node = this.nodes(sessionId).find((candidate) => candidate.id === state.activeNode)
+    if (node === undefined) return ''
+    const catalog = this.sessionCatalogs.get(sessionId)
+    const catalogForNode = catalog?.nodeId === node.id ? catalog : undefined
+    const catalogStatus: 'ready' | 'loading' | 'stale' =
+      catalogForNode === undefined
+        ? 'loading'
+        : node.toolCatalog !== undefined && node.toolCatalog.version !== catalogForNode.catalogVersion
+          ? 'stale'
+          : 'ready'
+    return renderNodeCapabilityContext({
+      nodeId: node.id,
+      nodeName: node.name,
+      transport: node.transport,
+      workspaceLinked: this.view(sessionId).workspaceLinked,
+      ...(catalogForNode === undefined ? {} : { catalog: catalogForNode }),
+      catalogStatus,
+    })
+  }
+
+  private ensureCapabilityContext(sessionId: string, providedAgent?: CapabilityAgentFace): void {
+    const state = this.sessionState(sessionId)
+    if (state.activeNode === this.identity.nodeId) {
+      this.disposeCapabilityContext(sessionId)
+      return
+    }
+    const agent = providedAgent ?? this.agentForSession(sessionId)
+    if (agent === undefined) return
+    const existing = this.capabilityContexts.get(sessionId)
+    if (existing !== undefined) {
+      if (existing.agent === undefined || existing.agent === agent) return
+      this.disposeCapabilityContext(sessionId)
+    }
+    const prompt = agent.ctx?.systemPrompt
+    if (typeof prompt?.context !== 'function') return
+    try {
+      const dispose = prompt.context({
+        name: 'dev-kit:node-capability',
+        order: 205,
+        interpolate: false,
+        text: () => this.capabilityContextText(sessionId),
+      })
+      this.capabilityContexts.set(sessionId, { dispose, agent })
+    } catch {
+      // Hosts without a scoped system-prompt service still expose the on-demand catalog.
+    }
+  }
+
+  private agentForSession(sessionId: string): CapabilityAgentFace | undefined {
+    const known = this.liveAgents.get(sessionId)
+    if (known !== undefined) return known
+    try {
+      const holder = this.ctx as unknown as {
+        get?: (name: string) => unknown
+        agents?: { get?: (id: unknown) => unknown }
+      }
+      const agents = (holder.get?.('agents') ?? holder.agents) as { get?: (id: unknown) => unknown } | undefined
+      const found = agents?.get?.(SessionId(sessionId)) as CapabilityAgentFace | undefined
+      if (found !== undefined) this.liveAgents.set(sessionId, found)
+      return found
+    } catch {
+      return undefined
+    }
+  }
+
+  private async syncSelectionCapability(sessionId: string, previousNode: string, target: string): Promise<void> {
+    if (target === this.identity.nodeId) {
+      this.disposeCapabilityContext(sessionId)
+      this.sessionCatalogs.delete(sessionId)
+      return
+    }
+    if (previousNode !== target) this.sessionCatalogs.delete(sessionId)
+    this.ensureCapabilityContext(sessionId)
+    try {
+      await this.nodeTools(sessionId, target)
+    } catch {
+      // The switch still succeeds; the capability block reports loading and dev_kit_node_tools can retry.
+    }
   }
 
   linkedNodesFor(sharedId: string): Array<{ id: string; name: string }> {
