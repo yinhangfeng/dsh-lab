@@ -4,15 +4,17 @@ import type {} from '@deepseek-ai/dsh-storage'
 import { admissionFor } from '../admission.js'
 import { PeerEngine } from './engine.js'
 import { GatewayServer } from './gateway.js'
-import { NetworkError, NetworkService } from './service.js'
+import { NetworkError, NetworkService, type ForkOrganizationBridge } from './service.js'
 import { NETWORK_STORE_SCHEMA_VERSION, NetworkStore } from './store.js'
 import { NetworkExecBridge, type NativeExecBridgeDeps } from './native-exec.js'
 import { WorkspaceShareStore } from './workspace-shares.js'
 import {
   networkDiagnosticsRoute,
   networkEventsRoute,
+  networkForkPullRoute,
   networkForkRoute,
   networkGatewayMembersRoute,
+  networkRemoteSessionsRoute,
   networkStateRoute,
   networkTrustRoute,
   networkWorkspacesRoute,
@@ -20,8 +22,10 @@ import {
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
+  NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_STATE_ROUTE,
   NETWORK_TRUST_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
@@ -40,6 +44,7 @@ export interface NetworkIntegrationOptions {
   storageBackend: string
   probeIntervalMs?: number
   nativeExec?: NativeExecBridgeDeps
+  organization?: (() => ForkOrganizationBridge | undefined) | undefined
 }
 
 function configReady(config: NetworkConfig, notes: readonly NetworkNote[]): boolean {
@@ -230,6 +235,18 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         }),
         ctx.webServer.register({
           kind: 'exact',
+          path: NETWORK_REMOTE_SESSIONS_ROUTE,
+          auth: 'anonymous',
+          handler: networkRemoteSessionsRoute(connection, active),
+        }),
+        ctx.webServer.register({
+          kind: 'exact',
+          path: NETWORK_FORK_PULL_ROUTE,
+          auth: 'anonymous',
+          handler: networkForkPullRoute(connection, active),
+        }),
+        ctx.webServer.register({
+          kind: 'exact',
           path: NETWORK_GATEWAY_MEMBERS_ROUTE,
           auth: 'anonymous',
           handler: networkGatewayMembersRoute(connection, active),
@@ -400,6 +417,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
         identity,
         pluginVersion: NETWORK_PLUGIN_VERSION,
         workspaceShares,
+        ...(options.organization === undefined ? {} : { organization: options.organization }),
         log: warn,
       })
       mount()

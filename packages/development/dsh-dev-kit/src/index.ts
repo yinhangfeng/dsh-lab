@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { admissionFor } from './admission.js'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -711,6 +712,55 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     integrateNetwork(ctx, {
       readConfig: () => liveValue(config.network, undefined),
       storageBackend: config.storageBackend ?? 'json',
+      organization: () => {
+        const current = organization.current()
+        if (current === undefined || current === null) return undefined
+        const store = current.store
+        const requestId = (): string => `fork:${randomUUID()}`
+        return {
+          snapshot: (workspaceId) => {
+            const snapshot = store.snapshot(workspaceId)
+            return {
+              classificationEnabled: snapshot.classificationEnabled !== false,
+              rosterRevision: snapshot.rosterRevision,
+              taskSets: snapshot.taskSets.map((row) => ({ id: row.id, name: row.name })),
+              assignments: snapshot.assignments.map((row) => ({ sessionId: row.sessionId, taskSetId: row.taskSetId })),
+            }
+          },
+          createTaskSet: async (workspaceId, name) => {
+            const snapshot = store.snapshot(workspaceId)
+            if (snapshot.classificationEnabled === false) return undefined
+            const key = name.trim().toLowerCase()
+            const existing = snapshot.taskSets.find((row) => row.name.trim().toLowerCase() === key)
+            if (existing !== undefined) return { id: existing.id, name: existing.name }
+            const before = new Set(snapshot.taskSets.map((row) => row.id))
+            const after = await store.mutate({
+              requestId: requestId(),
+              action: 'create',
+              workspaceId,
+              draft: { name, description: '' },
+              expectedRosterRevision: snapshot.rosterRevision,
+            })
+            const created = after.taskSets.find((row) => !before.has(row.id))
+            return created === undefined ? undefined : { id: created.id, name: created.name }
+          },
+          assignSession: async (workspaceId, sessionId, taskSetId) => {
+            const assignment = store.assignment(workspaceId, sessionId)
+            await store.mutate(
+              {
+                requestId: requestId(),
+                action: 'move',
+                workspaceId,
+                sessionId,
+                taskSetId,
+                expectedAssignmentRevision: assignment?.revision ?? 0,
+              },
+              () => true,
+            )
+            return true
+          },
+        }
+      },
     }),
   )
   if (releaseNetwork) ctx.effect(() => releaseNetwork, 'dev-kit: network')

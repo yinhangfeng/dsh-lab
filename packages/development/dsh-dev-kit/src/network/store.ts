@@ -1,6 +1,14 @@
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
 import { validIdentity, verifySelfCertifyingNodeId, type IdentityKeyPair } from './crypto.js'
-import type { ForkImportRecord, NetworkMode, NetworkSessionState, SourceForkRecord, ToolAttribution } from './types.js'
+import type {
+  ForkImportRecord,
+  ForkOriginLink,
+  ForkOriginRecord,
+  NetworkMode,
+  NetworkSessionState,
+  SourceForkRecord,
+  ToolAttribution,
+} from './types.js'
 
 export const NETWORK_STORE_LIMITS = {
   sessions: 4096,
@@ -19,6 +27,7 @@ const SESSIONS_KEY = 'sessions'
 const CALLS_KEY = 'calls'
 const FORK_IMPORTS_KEY = 'imports'
 const SOURCE_FORKS_KEY = 'sources'
+const FORK_ORIGINS_KEY = 'origins'
 const IDENTITY_KEY = 'identity'
 const GATEWAY_MEMBERS_KEY = 'members'
 const TRUST_PINS_KEY = 'pins'
@@ -41,6 +50,11 @@ interface StoredForkImports {
 interface StoredSourceForks {
   schemaVersion: number
   sources: Record<string, SourceForkRecord>
+}
+
+interface StoredForkOrigins {
+  schemaVersion: number
+  origins: Record<string, ForkOriginRecord>
 }
 
 function sourceForkKey(record: Pick<SourceForkRecord, 'sourceSession' | 'targetNode' | 'atSeq'>): string {
@@ -136,6 +150,7 @@ export class NetworkStore {
   private calls = new Map<string, ToolAttribution>()
   private forkImports = new Map<string, ForkImportRecord>()
   private sourceForks = new Map<string, SourceForkRecord>()
+  private forkOrigins = new Map<string, ForkOriginRecord>()
   private identity: IdentityKeyPair | undefined
   private gatewayMembers = new Map<string, GatewayMemberRecord>()
   private trustPins = new Map<string, TrustPinRecord>()
@@ -167,6 +182,12 @@ export class NetworkStore {
       SOURCE_FORKS_KEY,
       snapshot.tables[FORK_TABLE]?.[SOURCE_FORKS_KEY],
       readSourceForks,
+    )
+    this.forkOrigins = await this.loadSection(
+      FORK_TABLE,
+      FORK_ORIGINS_KEY,
+      snapshot.tables[FORK_TABLE]?.[FORK_ORIGINS_KEY],
+      readForkOrigins,
     )
     const identityRecord = snapshot.tables[IDENTITY_TABLE]?.[IDENTITY_KEY]
     if (identityRecord !== undefined) {
@@ -369,6 +390,43 @@ export class NetworkStore {
     })
   }
 
+  getForkOrigin(sessionId: string): ForkOriginRecord | undefined {
+    return this.forkOrigins.get(sessionId)
+  }
+
+  async recordForkOrigin(record: ForkOriginRecord): Promise<ForkOriginRecord> {
+    return this.mutate(async () => {
+      const next = new Map(this.forkOrigins)
+      next.set(record.sessionId, record)
+      if (next.size > NETWORK_STORE_LIMITS.forkRecords) pruneOldestForkOrigins(next, next.size)
+      await this.commitForkOrigins(next)
+      return record
+    })
+  }
+
+  async markForkOriginNotice(sessionId: string, injected: boolean): Promise<ForkOriginRecord | undefined> {
+    const existing = this.forkOrigins.get(sessionId)
+    if (existing === undefined || existing.noticeInjected === injected) return existing
+    return this.mutate(async () => {
+      const current = this.forkOrigins.get(sessionId)
+      if (current === undefined || current.noticeInjected === injected) return current
+      const updated: ForkOriginRecord = { ...current, noticeInjected: injected }
+      const next = new Map(this.forkOrigins)
+      next.set(sessionId, updated)
+      await this.commitForkOrigins(next)
+      return updated
+    })
+  }
+
+  async removeForkOrigin(sessionId: string): Promise<void> {
+    if (!this.forkOrigins.has(sessionId)) return
+    await this.mutate(async () => {
+      const next = new Map(this.forkOrigins)
+      next.delete(sessionId)
+      await this.commitForkOrigins(next)
+    })
+  }
+
   private mutate<T>(mutation: () => Promise<T>): Promise<T> {
     const operation = this.writes.then(mutation)
     this.writes = operation.then(
@@ -418,6 +476,13 @@ export class NetworkStore {
     const payload: StoredSourceForks = { schemaVersion: STORE_SCHEMA_VERSION, sources: Object.fromEntries(next) }
     await this.unit.putRecord(FORK_TABLE, SOURCE_FORKS_KEY, payload)
     this.sourceForks = next
+  }
+
+  private async commitForkOrigins(next: Map<string, ForkOriginRecord>): Promise<void> {
+    if (!this.loaded) throw new Error('Dev Kit network store is not loaded')
+    const payload: StoredForkOrigins = { schemaVersion: STORE_SCHEMA_VERSION, origins: Object.fromEntries(next) }
+    await this.unit.putRecord(FORK_TABLE, FORK_ORIGINS_KEY, payload)
+    this.forkOrigins = next
   }
 
   async close(): Promise<void> {
@@ -488,6 +553,81 @@ function readCalls(record: unknown): Map<string, ToolAttribution> {
   const entries = Object.entries(value.calls)
   if (entries.length > NETWORK_STORE_LIMITS.calls || entries.some(([, entry]) => !validAttribution(entry)))
     throw new Error('Invalid Dev Kit network calls')
+  return new Map(entries)
+}
+
+function pruneOldestForkOrigins(records: Map<string, ForkOriginRecord>, target: number): void {
+  while (records.size > target) {
+    let oldestKey: string | undefined
+    let oldest = Number.POSITIVE_INFINITY
+    for (const [key, record] of records) {
+      if (record.createdAt < oldest) {
+        oldest = record.createdAt
+        oldestKey = key
+      }
+    }
+    if (oldestKey === undefined) break
+    records.delete(oldestKey)
+  }
+}
+
+function validOriginLink(candidate: unknown): candidate is ForkOriginLink {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  const bounded = (input: unknown, max: number): input is string =>
+    typeof input === 'string' && input.length > 0 && input.length <= max
+  return (
+    bounded(value.nodeId, 128) &&
+    bounded(value.nodeName, 256) &&
+    bounded(value.sessionId, 256) &&
+    bounded(value.title, 512) &&
+    typeof value.atSeq === 'number' &&
+    Number.isSafeInteger(value.atSeq) &&
+    value.atSeq >= 0
+  )
+}
+
+function validNullableBounded(value: unknown, max: number): value is string | null {
+  return value === null || (typeof value === 'string' && value.length <= max)
+}
+
+function validForkOrigin(candidate: unknown): candidate is ForkOriginRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const value = candidate as Record<string, unknown>
+  return (
+    typeof value.sessionId === 'string' &&
+    value.sessionId.length > 0 &&
+    validOriginLink(value.source) &&
+    Array.isArray(value.ancestors) &&
+    value.ancestors.length <= 16 &&
+    value.ancestors.every(validOriginLink) &&
+    typeof value.sharedId === 'string' &&
+    value.sharedId.length > 0 &&
+    validNullableBounded(value.sourceCwd, 4096) &&
+    typeof value.targetCwd === 'string' &&
+    value.targetCwd.length > 0 &&
+    validNullableBounded(value.sourceCategory, 512) &&
+    validNullableBounded(value.sourcePreset, 256) &&
+    typeof value.createdAt === 'number' &&
+    Number.isSafeInteger(value.createdAt) &&
+    value.createdAt >= 0 &&
+    typeof value.noticeInjected === 'boolean'
+  )
+}
+
+function readForkOrigins(record: unknown): Map<string, ForkOriginRecord> {
+  if (typeof record !== 'object' || record === null) throw new Error('Invalid Dev Kit network fork origins')
+  const value = record as Partial<StoredForkOrigins>
+  if (
+    value.schemaVersion !== STORE_SCHEMA_VERSION ||
+    typeof value.origins !== 'object' ||
+    value.origins === null ||
+    Array.isArray(value.origins)
+  )
+    throw new Error('Invalid Dev Kit network fork origins')
+  const entries = Object.entries(value.origins)
+  if (entries.length > NETWORK_STORE_LIMITS.forkRecords || entries.some(([, entry]) => !validForkOrigin(entry)))
+    throw new Error('Invalid Dev Kit network fork origins')
   return new Map(entries)
 }
 

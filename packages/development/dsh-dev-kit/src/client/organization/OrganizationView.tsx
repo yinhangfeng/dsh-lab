@@ -58,6 +58,7 @@ import {
   writeOrganizationFolds,
 } from './fold-preference.ts'
 import { SessionRow } from './SessionRow.tsx'
+import { RemoteSessionsSection } from './RemoteSessionsSection.tsx'
 import { STATE_PRIORITY, taskStateOf, type OrganizationRow as Row, type PendingKind } from './row-state.ts'
 import { FlatSessions } from './FlatSessions.tsx'
 import { StateCounts } from './StateCounts.tsx'
@@ -2318,6 +2319,16 @@ function OrganizationList({
                 </ul>
               )}
             </AnimatedRows>
+            {workspace ? (
+              <RemoteSessionsSection
+                key={workspaceId}
+                workspaceId={workspaceId}
+                workspaceName={workspaceName}
+                onOpenSession={onOpenSession}
+                onRefreshLocal={() => onRefresh()}
+                t={t}
+              />
+            ) : null}
           </div>
         </div>
       )}

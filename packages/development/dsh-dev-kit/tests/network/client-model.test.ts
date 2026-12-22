@@ -3,7 +3,10 @@ import {
   canChooseNode,
   canForkNode,
   nodeOptionLabel,
+  parseForkOrigin,
+  parseForkPullResult,
   parseForkResult,
+  parseRemoteWorkspaceSessions,
   parseNetworkDiagnostics,
   notesLabel,
   parseNetworkState,
@@ -29,7 +32,7 @@ const CAPS = [
 ]
 
 const view: NetworkStateResponse = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -50,7 +53,7 @@ const view: NetworkStateResponse = {
       transport: 'local',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 6,
+      protocolVersion: 7,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -64,7 +67,7 @@ const view: NetworkStateResponse = {
       transport: 'lan',
       workspace: '/work/dsh-lab',
       sharedId: 'dsh-lab',
-      protocolVersion: 6,
+      protocolVersion: 7,
       pluginVersion: '0.4.3',
       capabilities: CAPS,
       compatible: true,
@@ -73,11 +76,12 @@ const view: NetworkStateResponse = {
   notes: [],
   calls: [],
   forks: [],
+  origin: null,
 }
 
 function diagnostics() {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
@@ -96,7 +100,7 @@ function diagnostics() {
         lastError: null,
         consecutiveFailures: 0,
         execRegistered: true,
-        protocolVersion: 6,
+        protocolVersion: 7,
         pluginVersion: '0.4.3',
         capabilities: CAPS,
         compatible: true,
@@ -305,5 +309,145 @@ describe('network selector model', () => {
     expect(parseNetworkState({ ...view, forks: 'nope' })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: [{ ...record, createdAt: 1.5 }] })).toBeUndefined()
     expect(parseNetworkState(view)?.forks).toEqual([])
+  })
+
+  it('parses persisted fork origin metadata and rejects malformed records', () => {
+    const origin = {
+      sessionId: 'child-1',
+      source: { nodeId: 'mac', nodeName: 'MacBook', sessionId: 's1', title: 'Remote', atSeq: 2 },
+      ancestors: [{ nodeId: 'win', nodeName: 'Win', sessionId: 'root', title: 'Root', atSeq: 1 }],
+      sharedId: 'dsh-lab',
+      sourceCwd: '/work/mac',
+      targetCwd: '/work/win',
+      sourceCategory: '网络',
+      sourcePreset: 'coding',
+      createdAt: 500,
+      noticeInjected: false,
+    }
+    expect(parseForkOrigin(origin)).toEqual(origin)
+    expect(parseForkOrigin(null)).toBeNull()
+    expect(parseForkOrigin(undefined)).toBeNull()
+    expect(parseNetworkState({ ...view, origin })?.origin).toEqual(origin)
+    expect(parseForkOrigin({ ...origin, source: { ...origin.source, atSeq: -1 } })).toBeUndefined()
+    expect(parseForkOrigin({ ...origin, ancestors: [origin.source, null] })).toBeUndefined()
+    expect(parseForkOrigin({ ...origin, targetCwd: '' })).toBeUndefined()
+    expect(parseForkOrigin({ ...origin, noticeInjected: 'no' })).toBeUndefined()
+    expect(parseForkOrigin('origin')).toBeUndefined()
+    expect(parseNetworkState({ ...view, origin: { sessionId: 'x' } })).toBeUndefined()
+  })
+
+  it('parses remote workspace session summaries defensively', () => {
+    const remote = {
+      schemaVersion: 5,
+      enabled: true,
+      workspaceId: 'ws-win',
+      sharedId: 'dsh-lab',
+      nodes: [
+        {
+          id: 'mac',
+          name: 'MacBook',
+          status: 'online',
+          transport: 'lan',
+          compatible: true,
+          sessions: [
+            {
+              sessionId: 's1',
+              title: 'Remote',
+              category: { id: 'rc', name: '网络' },
+              agentPreset: 'coding',
+              route: { provider: 'deepseek', model: 'v3' },
+              updatedAt: 20,
+              forkable: true,
+              forkSeq: 2,
+            },
+            {
+              sessionId: 's2',
+              title: '',
+              category: null,
+              agentPreset: null,
+              route: null,
+              updatedAt: 10,
+              forkable: false,
+              forkSeq: null,
+              reason: 'fork-no-completed-turn',
+            },
+          ],
+        },
+      ],
+      categories: [{ id: 't1', name: '网络' }],
+      presets: {
+        available: true,
+        presets: [{ id: 'coding', name: 'Coding', isDefault: true }],
+      },
+    }
+    expect(parseRemoteWorkspaceSessions(remote)).toEqual(remote)
+    expect(parseRemoteWorkspaceSessions({ ...remote, schemaVersion: 4 })).toBeUndefined()
+    expect(parseRemoteWorkspaceSessions({ ...remote, enabled: 'yes' })).toBeUndefined()
+    expect(
+      parseRemoteWorkspaceSessions({ ...remote, nodes: [{ ...remote.nodes[0]!, status: 'weird' }] }),
+    ).toBeUndefined()
+    expect(
+      parseRemoteWorkspaceSessions({
+        ...remote,
+        nodes: [{ ...remote.nodes[0]!, sessions: [{ ...remote.nodes[0]!.sessions[0]!, forkSeq: 1.5 }] }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRemoteWorkspaceSessions({
+        ...remote,
+        nodes: [
+          {
+            ...remote.nodes[0]!,
+            sessions: [{ ...remote.nodes[0]!.sessions[0]!, route: { provider: 'deepseek' } }],
+          },
+        ],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRemoteWorkspaceSessions({
+        ...remote,
+        nodes: [{ ...remote.nodes[0]!, sessions: [{ ...remote.nodes[0]!.sessions[0]!, reason: 'other' }] }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRemoteWorkspaceSessions({ ...remote, presets: { available: true, presets: [{ id: 'coding' }] } }),
+    ).toBeUndefined()
+    expect(parseRemoteWorkspaceSessions({ ...remote, categories: [{ id: 't1' }] })).toBeUndefined()
+  })
+
+  it('validates pull-fork results including origin and idempotency markers', () => {
+    const base = {
+      targetNode: 'win11',
+      targetSessionId: 'child-1',
+      cwd: '/work/win',
+      atSeq: 2,
+      sourceNode: 'mac',
+      sourceSessionId: 's1',
+    }
+    expect(parseForkPullResult(base)).toEqual(base as never)
+    const rich = {
+      ...base,
+      alreadyExisted: true,
+      categoryApplied: true,
+      categoryId: 't1',
+      agentPreset: null,
+      origin: {
+        sessionId: 'child-1',
+        source: { nodeId: 'mac', nodeName: 'MacBook', sessionId: 's1', title: 'Remote', atSeq: 2 },
+        ancestors: [],
+        sharedId: 'dsh-lab',
+        sourceCwd: null,
+        targetCwd: '/work/win',
+        sourceCategory: null,
+        sourcePreset: null,
+        createdAt: 1,
+        noticeInjected: false,
+      },
+    }
+    expect(parseForkPullResult(rich)).toEqual(rich)
+    expect(parseForkPullResult({ ...base, sourceNode: '' })).toBeUndefined()
+    expect(parseForkPullResult({ ...base, alreadyExisted: 'yes' })).toBeUndefined()
+    expect(parseForkPullResult({ ...rich, origin: null })).toBeUndefined()
+    expect(parseForkPullResult({ ...rich, categoryId: 3 })).toBeUndefined()
   })
 })

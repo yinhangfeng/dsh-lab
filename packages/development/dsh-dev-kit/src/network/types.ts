@@ -3,6 +3,8 @@
 export const NETWORK_STATE_ROUTE = '/dev-kit/api/network'
 export const NETWORK_WORKSPACES_ROUTE = '/dev-kit/api/network/workspaces'
 export const NETWORK_FORK_ROUTE = '/dev-kit/api/network/fork'
+export const NETWORK_FORK_PULL_ROUTE = '/dev-kit/api/network/fork-pull'
+export const NETWORK_REMOTE_SESSIONS_ROUTE = '/dev-kit/api/network/remote-sessions'
 export const NETWORK_DIAGNOSTICS_ROUTE = '/dev-kit/api/network/diagnostics'
 export const NETWORK_EVENTS_ROUTE = '/dev-kit/api/network/events'
 export const NETWORK_GATEWAY_MEMBERS_ROUTE = '/dev-kit/api/network/gateway/members'
@@ -15,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 4
+export const NETWORK_SCHEMA_VERSION = 5
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 6
+export const NETWORK_PROTOCOL_VERSION = 7
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -31,6 +33,8 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'rpc.ping',
   'tools.catalog',
   'fork.import',
+  'fork.export',
+  'sessions.list',
   'exec.stream',
   'gateway.relay',
   'gateway.punch',
@@ -116,7 +120,7 @@ export interface NetworkNodeView {
 
 /** Current selection for one Session plus the resolved shared workspace and available nodes. */
 export interface NetworkSessionView {
-  schemaVersion: 4
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
   enabled: boolean
   sessionId: string
   mode: NetworkMode
@@ -162,6 +166,7 @@ export interface SourceForkRecord {
 export interface NetworkStateResponse extends NetworkSessionView {
   calls: ToolAttribution[]
   forks: SourceForkRecord[]
+  origin: ForkOriginRecord | null
 }
 
 export type NetworkNote =
@@ -178,6 +183,8 @@ export type NetworkNote =
   | 'workspace-share-missing'
   | 'peer-incompatible'
   | 'peer-untrusted'
+  | 'preset-unavailable'
+  | 'category-unavailable'
 
 /** Attribution of one tool call to the node that actually ran it. */
 export interface ToolAttribution {
@@ -200,7 +207,7 @@ export interface NetworkDirectoryPeer {
 
 /** Directory snapshot: this node plus authorized gateway members. */
 export interface NetworkDirectory extends NetworkHandshake {
-  schemaVersion: 4
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
   nodeId: string
   displayName: string
   peers: NetworkDirectoryPeer[]
@@ -220,7 +227,7 @@ export function forkImportKey(payload: Pick<ForkImportPayload, 'sourceNode' | 's
 
 /** Result of a peer health probe; also the node's self-declared identity and shared workspaces. */
 export interface NetworkHealth extends NetworkHandshake {
-  schemaVersion: 4
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
   ok: true
   nodeId: string
   displayName: string
@@ -232,12 +239,131 @@ export type NetworkRpcRequest =
   | { method: 'ping' }
   | { method: 'tools.catalog' }
   | { method: 'tools.execute'; toolName: string; arguments: unknown; cwd: string | null }
-  | { method: 'fork.import'; payload: ForkImportPayload }
+  | { method: 'fork.import'; payload: ForkImportPayload; options?: ForkImportOptions }
+  | { method: 'fork.export'; sharedId: string; sessionId: string; atSeq?: number }
+  | { method: 'sessions.list'; sharedId: string }
 
 export interface NetworkRpcResponse {
   ok: boolean
   result?: unknown
   error?: string
+}
+
+/** One node/session link in a fork provenance chain. */
+export interface ForkOriginLink {
+  nodeId: string
+  nodeName: string
+  sessionId: string
+  title: string
+  atSeq: number
+}
+
+/** Durable provenance for a Session created by a cross-node fork. */
+export interface ForkOriginRecord {
+  sessionId: string
+  source: ForkOriginLink
+  /** Earlier ancestors, oldest first, excluding the immediate source. */
+  ancestors: ForkOriginLink[]
+  sharedId: string
+  sourceCwd: string | null
+  targetCwd: string
+  sourceCategory: string | null
+  sourcePreset: string | null
+  createdAt: number
+  noticeInjected: boolean
+}
+
+export interface NetworkRemoteSessionCategory {
+  id: string
+  name: string
+}
+
+export interface NetworkRemoteSessionSummary {
+  sessionId: string
+  title: string
+  category: NetworkRemoteSessionCategory | null
+  agentPreset: string | null
+  route: { provider: string; model: string } | null
+  updatedAt: number
+  forkable: boolean
+  forkSeq: number | null
+  reason?: 'fork-no-completed-turn'
+}
+
+export interface NetworkSharedSessionList {
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
+  nodeId: string
+  nodeName: string
+  sharedId: string
+  sessions: NetworkRemoteSessionSummary[]
+}
+
+export interface ForkPresetOption {
+  id: string
+  name?: string
+  description?: string
+  broken?: string
+  isDefault: boolean
+}
+
+export interface ForkPresetRoster {
+  available: boolean
+  presets: ForkPresetOption[]
+  error?: 'unavailable' | 'invalid-request'
+}
+
+export interface NetworkRemoteWorkspaceNode {
+  id: string
+  name: string
+  status: NetworkNodeStatus
+  transport: NetworkNodeTransport
+  compatible: boolean
+  reason?: string
+  sessions: NetworkRemoteSessionSummary[]
+  error?: string
+}
+
+/** Owner aggregate for one local Workspace: shared peers, their sessions and local mapping inputs. */
+export interface NetworkRemoteWorkspaceSessions {
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
+  enabled: boolean
+  workspaceId: string
+  sharedId: string | null
+  nodes: NetworkRemoteWorkspaceNode[]
+  categories: NetworkRemoteSessionCategory[]
+  presets: ForkPresetRoster
+}
+
+export type ForkPullCategoryChoice =
+  | { mode: 'none' }
+  | { mode: 'existing'; taskSetId: string }
+  | { mode: 'create'; name: string }
+
+export type ForkPullPresetChoice = { mode: 'source' } | { mode: 'host-default' } | { mode: 'set'; id: string }
+
+export interface ForkPullRequest {
+  workspaceId: string
+  sourceNode: string
+  sessionId: string
+  atSeq?: number
+  category?: ForkPullCategoryChoice
+  preset?: ForkPullPresetChoice
+}
+
+export interface ForkPullResult extends ForkResult {
+  sourceNode: string
+  sourceSessionId: string
+  origin?: ForkOriginRecord
+  alreadyExisted?: boolean
+  categoryApplied?: boolean
+  categoryId?: string | null
+  agentPreset?: string | null
+}
+
+export interface ForkImportOptions {
+  /** undefined keeps the payload's preset, null requests the host default. */
+  agentPreset?: string | null
+  category?: ForkPullCategoryChoice
 }
 
 /**
@@ -246,12 +372,19 @@ export interface NetworkRpcResponse {
  * Only the Session log is copied; workspace files are never transferred.
  */
 export interface ForkImportPayload {
-  schemaVersion: 4
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
   atSeq: number
   inheritedEventCount: number
   sourceNode: string
   sourceSession: string
   sharedId: string
+  sourceNodeName?: string
+  sourceTitle?: string
+  sourceCwd?: string | null
+  sourceCategory?: NetworkRemoteSessionCategory | null
+  sourcePreset?: { id: string } | null
+  sourceRoute?: { provider: string; model: string } | null
+  sourceAncestors?: ForkOriginLink[]
   agentPreset?: string
   seed: unknown[]
 }
@@ -260,6 +393,7 @@ export interface ForkImportResult {
   nodeId: string
   sessionId: string
   cwd: string
+  alreadyExisted?: boolean
 }
 
 export interface ForkRequest {
@@ -370,7 +504,7 @@ export interface NetworkExecHostDiagnostics {
 }
 
 export interface NetworkDiagnostics {
-  schemaVersion: 4
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
   generatedAt: number
   enabled: boolean
   nodeId: string

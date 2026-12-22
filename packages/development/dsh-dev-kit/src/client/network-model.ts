@@ -9,6 +9,13 @@ import type {
   NetworkSessionView,
   NetworkNote,
   NetworkNodeTransport,
+  ForkOriginLink,
+  ForkOriginRecord,
+  NetworkRemoteWorkspaceSessions,
+  NetworkRemoteWorkspaceNode,
+  NetworkRemoteSessionSummary,
+  ForkPullRequest,
+  ForkPullResult,
 } from '../network/types.js'
 
 export function networkStateUrl(sessionId: string): string {
@@ -25,6 +32,14 @@ export function networkDiagnosticsUrl(): string {
 
 export function networkEventsUrl(sessionId: string): string {
   return `${hostUrl('dev-kit/api/network/events')}?sessionId=${encodeURIComponent(sessionId)}`
+}
+
+export function networkRemoteSessionsUrl(workspaceId: string): string {
+  return `${hostUrl('dev-kit/api/network/remote-sessions')}?workspaceId=${encodeURIComponent(workspaceId)}`
+}
+
+export function networkForkPullUrl(): string {
+  return hostUrl('dev-kit/api/network/fork-pull')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -215,7 +230,275 @@ const NOTES: readonly NetworkNote[] = [
   'workspace-share-missing',
   'peer-incompatible',
   'peer-untrusted',
+  'preset-unavailable',
+  'category-unavailable',
 ]
+
+function parseOriginLink(value: unknown): ForkOriginLink | undefined {
+  if (!isRecord(value)) return undefined
+  if (
+    typeof value.nodeId !== 'string' ||
+    typeof value.nodeName !== 'string' ||
+    typeof value.sessionId !== 'string' ||
+    typeof value.title !== 'string' ||
+    !isNonNegativeInteger(value.atSeq)
+  )
+    return undefined
+  return {
+    nodeId: value.nodeId,
+    nodeName: value.nodeName,
+    sessionId: value.sessionId,
+    title: value.title,
+    atSeq: value.atSeq,
+  }
+}
+
+export function parseForkOrigin(value: unknown): ForkOriginRecord | null | undefined {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) return undefined
+  const source = parseOriginLink(value.source)
+  if (source === undefined) return undefined
+  if (!Array.isArray(value.ancestors)) return undefined
+  const ancestors: ForkOriginLink[] = []
+  for (const item of value.ancestors) {
+    const link = parseOriginLink(item)
+    if (link === undefined) return undefined
+    ancestors.push(link)
+  }
+  if (
+    typeof value.sessionId !== 'string' ||
+    typeof value.sharedId !== 'string' ||
+    !isNullableString(value.sourceCwd) ||
+    typeof value.targetCwd !== 'string' ||
+    value.targetCwd === '' ||
+    !isNullableString(value.sourceCategory) ||
+    !isNullableString(value.sourcePreset) ||
+    !isNonNegativeInteger(value.createdAt) ||
+    typeof value.noticeInjected !== 'boolean'
+  )
+    return undefined
+  return {
+    sessionId: value.sessionId,
+    source,
+    ancestors,
+    sharedId: value.sharedId,
+    sourceCwd: value.sourceCwd,
+    targetCwd: value.targetCwd,
+    sourceCategory: value.sourceCategory,
+    sourcePreset: value.sourcePreset,
+    createdAt: value.createdAt,
+    noticeInjected: value.noticeInjected,
+  }
+}
+
+function parseRemoteSession(value: unknown): NetworkRemoteSessionSummary | undefined {
+  if (!isRecord(value)) return undefined
+  if (
+    typeof value.sessionId !== 'string' ||
+    value.sessionId === '' ||
+    typeof value.title !== 'string' ||
+    !isNullableString(value.agentPreset) ||
+    typeof value.updatedAt !== 'number' ||
+    !Number.isFinite(value.updatedAt) ||
+    typeof value.forkable !== 'boolean' ||
+    !isNullableNumber(value.forkSeq)
+  )
+    return undefined
+  if (value.forkable) {
+    if (!isNonNegativeInteger(value.forkSeq)) return undefined
+  } else if (value.forkSeq !== null) {
+    return undefined
+  }
+  let category: NetworkRemoteSessionSummary['category'] = null
+  if (value.category !== null && value.category !== undefined) {
+    if (!isRecord(value.category) || typeof value.category.id !== 'string' || typeof value.category.name !== 'string')
+      return undefined
+    category = { id: value.category.id, name: value.category.name }
+  }
+  let route: NetworkRemoteSessionSummary['route'] = null
+  if (value.route !== null && value.route !== undefined) {
+    if (!isRecord(value.route) || typeof value.route.provider !== 'string' || typeof value.route.model !== 'string')
+      return undefined
+    route = { provider: value.route.provider, model: value.route.model }
+  }
+  if (value.reason !== undefined && value.reason !== 'fork-no-completed-turn') return undefined
+  return {
+    sessionId: value.sessionId,
+    title: value.title,
+    category,
+    agentPreset: value.agentPreset,
+    route,
+    updatedAt: value.updatedAt,
+    forkable: value.forkable,
+    forkSeq: value.forkSeq,
+    ...(value.forkable ? {} : { reason: 'fork-no-completed-turn' as const }),
+  }
+}
+
+export function parseRemoteWorkspaceSessions(value: unknown): NetworkRemoteWorkspaceSessions | undefined {
+  if (!isRecord(value) || value.schemaVersion !== NETWORK_SCHEMA_VERSION) return undefined
+  if (
+    typeof value.enabled !== 'boolean' ||
+    typeof value.workspaceId !== 'string' ||
+    !isNullableString(value.sharedId) ||
+    !Array.isArray(value.nodes) ||
+    !Array.isArray(value.categories) ||
+    !isRecord(value.presets)
+  )
+    return undefined
+  const nodes: NetworkRemoteWorkspaceNode[] = []
+  for (const raw of value.nodes) {
+    if (!isRecord(raw)) return undefined
+    if (
+      typeof raw.id !== 'string' ||
+      typeof raw.name !== 'string' ||
+      !PEER_STATUSES.includes(raw.status as (typeof PEER_STATUSES)[number]) ||
+      !NODE_TRANSPORTS.includes(raw.transport as (typeof NODE_TRANSPORTS)[number]) ||
+      typeof raw.compatible !== 'boolean' ||
+      !Array.isArray(raw.sessions) ||
+      (raw.reason !== undefined && typeof raw.reason !== 'string') ||
+      (raw.error !== undefined && typeof raw.error !== 'string')
+    )
+      return undefined
+    const sessions: NetworkRemoteSessionSummary[] = []
+    for (const row of raw.sessions) {
+      const parsed = parseRemoteSession(row)
+      if (parsed === undefined) return undefined
+      sessions.push(parsed)
+    }
+    nodes.push({
+      id: raw.id,
+      name: raw.name,
+      status: raw.status as NetworkRemoteWorkspaceNode['status'],
+      transport: raw.transport as NetworkRemoteWorkspaceNode['transport'],
+      compatible: raw.compatible,
+      ...(raw.reason === undefined ? {} : { reason: raw.reason }),
+      sessions,
+      ...(raw.error === undefined ? {} : { error: raw.error }),
+    })
+  }
+  const categories: NetworkRemoteWorkspaceSessions['categories'] = []
+  for (const row of value.categories) {
+    if (!isRecord(row) || typeof row.id !== 'string' || typeof row.name !== 'string') return undefined
+    categories.push({ id: row.id, name: row.name })
+  }
+  const presetsRaw = value.presets
+  if (
+    typeof presetsRaw.available !== 'boolean' ||
+    !Array.isArray(presetsRaw.presets) ||
+    (presetsRaw.error !== undefined && presetsRaw.error !== 'unavailable' && presetsRaw.error !== 'invalid-request')
+  )
+    return undefined
+  const presetError = presetsRaw.error as 'unavailable' | 'invalid-request' | undefined
+  const presets: NetworkRemoteWorkspaceSessions['presets']['presets'] = []
+  for (const row of presetsRaw.presets) {
+    if (!isRecord(row)) return undefined
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.isDefault !== 'boolean' ||
+      (row.name !== undefined && typeof row.name !== 'string') ||
+      (row.description !== undefined && typeof row.description !== 'string') ||
+      (row.broken !== undefined && typeof row.broken !== 'string')
+    )
+      return undefined
+    presets.push({
+      id: row.id,
+      ...(row.name === undefined ? {} : { name: row.name }),
+      ...(row.description === undefined ? {} : { description: row.description }),
+      ...(row.broken === undefined ? {} : { broken: row.broken }),
+      isDefault: row.isDefault,
+    })
+  }
+  return {
+    schemaVersion: NETWORK_SCHEMA_VERSION,
+    enabled: value.enabled,
+    workspaceId: value.workspaceId,
+    sharedId: value.sharedId,
+    nodes,
+    categories,
+    presets: {
+      available: presetsRaw.available,
+      presets,
+      ...(presetError === undefined ? {} : { error: presetError }),
+    },
+  }
+}
+
+export function parseForkPullResult(value: unknown): ForkPullResult | undefined {
+  const base = parseForkResult(value)
+  if (base === undefined) return undefined
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.sourceNode !== 'string' ||
+    record.sourceNode === '' ||
+    typeof record.sourceSessionId !== 'string' ||
+    record.sourceSessionId === ''
+  )
+    return undefined
+  if (record.origin !== undefined) {
+    const origin = parseForkOrigin(record.origin)
+    if (origin === undefined || origin === null) return undefined
+  }
+  if (record.alreadyExisted !== undefined && typeof record.alreadyExisted !== 'boolean') return undefined
+  if (record.categoryApplied !== undefined && typeof record.categoryApplied !== 'boolean') return undefined
+  if (record.categoryId !== undefined && !isNullableString(record.categoryId)) return undefined
+  if (record.agentPreset !== undefined && !isNullableString(record.agentPreset)) return undefined
+  return record as unknown as ForkPullResult
+}
+
+export async function fetchRemoteWorkspaceSessions(
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: NetworkRemoteWorkspaceSessions } | { ok: false; error: string }> {
+  try {
+    const response = await globalThis.fetch(networkRemoteSessionsUrl(workspaceId), {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => undefined)
+      return {
+        ok: false,
+        error: isRecord(payload) && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+      }
+    }
+    const parsed = parseRemoteWorkspaceSessions(await response.json())
+    if (parsed === undefined) return { ok: false, error: 'invalid-response' }
+    return { ok: true, data: parsed }
+  } catch {
+    return { ok: false, error: 'unavailable' }
+  }
+}
+
+export async function pullForkFromNode(
+  request: ForkPullRequest,
+  signal?: AbortSignal,
+): Promise<{ ok: true; result: ForkPullResult } | { ok: false; error: string }> {
+  try {
+    const response = await globalThis.fetch(networkForkPullUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify(request),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => undefined)
+      return {
+        ok: false,
+        error: isRecord(payload) && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+      }
+    }
+    const parsed = parseForkPullResult(await response.json())
+    if (parsed === undefined) return { ok: false, error: 'invalid-response' }
+    return { ok: true, result: parsed }
+  } catch {
+    return { ok: false, error: 'unavailable' }
+  }
+}
 
 function isMode(value: unknown): value is 'fixed' | 'auto' {
   return value === 'fixed' || value === 'auto'
@@ -304,11 +587,14 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
       createdAt: fork.createdAt,
     })
   }
+  const origin = parseForkOrigin(record.origin)
+  if (origin === undefined) return undefined
   return {
     ...(record as unknown as NetworkStateResponse),
     nodes,
     notes,
     forks,
+    origin,
   }
 }
 
@@ -370,6 +656,8 @@ const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {
   'workspace-share-missing': 'networkNoteWorkspaceShareMissing',
   'peer-incompatible': 'networkNotePeerIncompatible',
   'peer-untrusted': 'networkNotePeerUntrusted',
+  'preset-unavailable': 'networkNotePresetUnavailable',
+  'category-unavailable': 'networkNoteCategoryUnavailable',
 }
 
 export function notesLabel(notes: readonly NetworkNote[], t: Translate = fallbackText): string {

@@ -290,6 +290,8 @@ export const ROUTES = new Set([
   'dev-kit/api/gwm',
   'dev-kit/api/network',
   'dev-kit/api/network/fork',
+  'dev-kit/api/network/fork-pull',
+  'dev-kit/api/network/remote-sessions',
   'dev-kit/api/network/workspaces',
   'dev-kit/api/network/diagnostics',
   'dev-kit/api/network/events',

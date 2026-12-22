@@ -12,7 +12,7 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -32,7 +32,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'self',
         transport: 'local',
         workspace: '/work/dsh-lab',
-        protocolVersion: 6,
+        protocolVersion: 7,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -56,7 +56,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: '/work/dsh-lab',
-        protocolVersion: 6,
+        protocolVersion: 7,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -80,7 +80,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         status: 'online',
         transport: 'lan',
         workspace: null,
-        protocolVersion: 6,
+        protocolVersion: 7,
         pluginVersion: '0.4.3',
         capabilities: [
           'health',
@@ -100,6 +100,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
     notes: [],
     calls: [],
     forks: [],
+    origin: null,
     ...overrides,
   }
 }
@@ -243,7 +244,7 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 4,
+      schemaVersion: 5,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',
@@ -262,7 +263,7 @@ describe('NetworkSelector', () => {
           lastError: 'HTTP 503',
           consecutiveFailures: 2,
           execRegistered: false,
-          protocolVersion: 6,
+          protocolVersion: 7,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -291,7 +292,7 @@ describe('NetworkSelector', () => {
           lastError: null,
           consecutiveFailures: 0,
           execRegistered: true,
-          protocolVersion: 6,
+          protocolVersion: 7,
           pluginVersion: '0.4.3',
           capabilities: [
             'health',
@@ -473,6 +474,35 @@ describe('NetworkSelector', () => {
       ).toBe(true),
     )
     await waitFor(() => expect(screen.queryByRole('button', { name: /Return to this machine/ })).toBeNull())
+    store.dispose()
+  })
+
+  it('shows a persistent fork-origin badge and a source/path detail dialog', async () => {
+    const origin = {
+      sessionId: 's1',
+      source: { nodeId: 'mac', nodeName: 'MacBook Pro', sessionId: 'remote-root', title: 'Remote plan', atSeq: 4 },
+      ancestors: [{ nodeId: 'linux', nodeName: 'Linux Box', sessionId: 'old-root', title: 'Original', atSeq: 1 }],
+      sharedId: 'dsh-lab',
+      sourceCwd: '/work/mac',
+      targetCwd: '/work/win',
+      sourceCategory: '网络',
+      sourcePreset: 'coding',
+      createdAt: 500,
+      noticeInjected: true,
+    }
+    const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
+    render(<NetworkSelector sessionId="s1" t={t} store={store} />)
+    const badge = await screen.findByRole('button', { name: 'Forked from MacBook Pro' })
+    fireEvent.click(badge)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Fork origin')
+    expect(dialog.textContent).toContain('Remote plan')
+    expect(dialog.textContent).toContain('/work/mac')
+    expect(dialog.textContent).toContain('/work/win')
+    expect(dialog.textContent).toContain('System note status')
+    expect(dialog.textContent).toContain('sent')
+    expect(dialog.textContent).not.toContain('{state}')
+    expect(dialog.textContent).toContain('Linux Box')
     store.dispose()
   })
 })

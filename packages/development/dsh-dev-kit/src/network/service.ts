@@ -5,6 +5,8 @@ import { hostname as osHostname } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildForkSeed, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import { createOrganizationInput, isNonOrdinaryOrigin, reduceOrganizationInput } from '../session-organization/input.js'
+import { projectPresetRoster, type PresetRegistryFace } from '../session-organization/presets-route.js'
 import {
   isAbsoluteWorkspacePath,
   normalizeNetworkConfig,
@@ -20,6 +22,7 @@ import { fingerprint, type IdentityKeyPair } from './crypto.js'
 import type { PeerEngine, EnginePeerSnapshot } from './engine.js'
 import { formatInvite } from './invite.js'
 import { PeerStream } from './peer-stream.js'
+import { buildForkNotice, isForkNoticeEvent } from './fork-notice.js'
 import type { NetworkStore } from './store.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
 import type { WorkspaceShareProvider } from './workspace-shares.js'
@@ -28,9 +31,22 @@ import {
   NETWORK_PROTOCOL_VERSION,
   NETWORK_SCHEMA_VERSION,
   forkImportKey,
+  type ForkImportOptions,
   type ForkImportPayload,
   type ForkImportResult,
+  type ForkOriginLink,
+  type ForkOriginRecord,
+  type ForkPresetRoster,
+  type ForkPullCategoryChoice,
+  type ForkPullPresetChoice,
+  type ForkPullRequest,
+  type ForkPullResult,
   type ForkResult,
+  type NetworkRemoteSessionCategory,
+  type NetworkRemoteSessionSummary,
+  type NetworkRemoteWorkspaceNode,
+  type NetworkRemoteWorkspaceSessions,
+  type NetworkSharedSessionList,
   type NetworkClientDiagnostics,
   type NetworkConfig,
   type NetworkDiagnostics,
@@ -99,12 +115,27 @@ export interface RuntimePeer {
   readonly trustState?: PeerTrustState
 }
 
+export interface ForkOrganizationSnapshotView {
+  readonly classificationEnabled: boolean
+  readonly rosterRevision: number
+  readonly taskSets: readonly { readonly id: string; readonly name: string }[]
+  readonly assignments: readonly { readonly sessionId: string; readonly taskSetId: string | null }[]
+}
+
+/** Narrow organization face the network service needs for fork placement. */
+export interface ForkOrganizationBridge {
+  snapshot(workspaceId: string): ForkOrganizationSnapshotView | undefined
+  createTaskSet?(workspaceId: string, name: string): Promise<{ id: string; name: string } | undefined>
+  assignSession?(workspaceId: string, sessionId: string, taskSetId: string | null): Promise<boolean>
+}
+
 export interface NetworkServiceOptions {
   readConfig: () => NetworkConfig | undefined
   store: NetworkStore
   identity: IdentityKeyPair
   pluginVersion?: string
   workspaceShares?: WorkspaceShareProvider | undefined
+  organization?: (() => ForkOrganizationBridge | undefined) | undefined
   now?: () => number
   hostname?: () => string
   advertiseDeps?: AdvertiseDeps
@@ -114,6 +145,11 @@ export interface NetworkServiceOptions {
 /** Upper bound of remembered fork imports (idempotency records). */
 const FORK_IMPORT_LIMIT = 256
 const FORK_IMPORT_CAPABILITY = 'fork.import'
+const FORK_EXPORT_CAPABILITY = 'fork.export'
+const SESSIONS_LIST_CAPABILITY = 'sessions.list'
+const MAX_REMOTE_SESSIONS = 100
+const MAX_FORK_ANCESTORS = 16
+const TASK_SET_NAME_MAX = 80
 const CONTROL_TOOLS = new Set(['switch_machine', 'fork_session', 'dev_kit_network_state'])
 
 function realWorkspacePath(value: string): string {
@@ -157,6 +193,8 @@ export class NetworkService {
   private readonly forkImporting = new Map<string, Promise<ForkImportResult>>()
   private disposed = false
   private offSessionDisposed: (() => void) | undefined
+  private readonly extraDisposers: Array<() => void> = []
+  private readonly forkNoticeQueued = new Set<string>()
   private readonly now: () => number
   private readonly log: (message: string) => void
   private readonly pluginVersion: string
@@ -185,12 +223,37 @@ export class NetworkService {
       try {
         const handle = on.call(ctx, 'session/disposed', (session: unknown) => {
           const id = (session as { id?: unknown } | undefined)?.id
-          if (id !== undefined) void this.releaseForkSession(String(id))
+          if (id !== undefined) {
+            this.forkNoticeQueued.delete(String(id))
+            void this.releaseForkSession(String(id))
+          }
         })
         if (typeof handle === 'function') this.offSessionDisposed = handle as () => void
       } catch {
         // A host without session events still releases fork handles on module unload.
       }
+      const listen = (name: string, listener: (...args: unknown[]) => void): void => {
+        try {
+          const handle = on.call(ctx, name, listener)
+          if (typeof handle === 'function') this.extraDisposers.push(handle as () => void)
+        } catch {
+          // Optional observation hooks vary by Host; the fork itself stays usable.
+        }
+      }
+      listen('session/event', (session, event) => {
+        const id = (session as { id?: unknown } | undefined)?.id
+        if (typeof id !== 'string' || !isForkNoticeEvent(event)) return
+        this.forkNoticeQueued.delete(id)
+        this.recordOriginNoticeInjected(id)
+      })
+      listen('agent/created', (payload) => {
+        const agent = (payload as { agent?: unknown } | undefined)?.agent
+        if (agent !== undefined) void this.maybeInjectForkNotice(agent)
+      })
+      listen('agent/disposed', (payload) => {
+        const id = (payload as { agent?: { session?: { id?: unknown } } } | undefined)?.agent?.session?.id
+        if (id !== undefined) this.forkNoticeQueued.delete(String(id))
+      })
     }
     const shares = options.workspaceShares
     if (shares !== undefined) {
@@ -760,6 +823,27 @@ export class NetworkService {
           const result = await this.importFork(request.payload, authenticatedPeerNodeId)
           return { ok: true, result }
         }
+        case 'fork.export': {
+          if (
+            typeof request.sharedId !== 'string' ||
+            typeof request.sessionId !== 'string' ||
+            (request.atSeq !== undefined && typeof request.atSeq !== 'number')
+          ) {
+            throw new NetworkError('invalid-request')
+          }
+          const result = await this.exportSharedFork(
+            request.sharedId,
+            request.sessionId,
+            request.atSeq as number | undefined,
+            authenticatedPeerNodeId,
+          )
+          return { ok: true, result }
+        }
+        case 'sessions.list': {
+          if (typeof request.sharedId !== 'string') throw new NetworkError('invalid-request')
+          const result = await this.listSharedSessions(request.sharedId, authenticatedPeerNodeId)
+          return { ok: true, result }
+        }
         default:
           throw new NetworkError('invalid-request')
       }
@@ -798,6 +882,255 @@ export class NetworkService {
     throw new NetworkError('fork-no-completed-turn')
   }
 
+  private sessionQuery():
+    | {
+        readSession(id: SessionId): Promise<{
+          events: SessionEvent[]
+          session?: { agentPreset?: string; origin?: unknown; isSeeded?: boolean }
+          inheritedEventCount?: number
+        }>
+      }
+    | undefined {
+    return (
+      this.ctx as unknown as {
+        sessionQuery?: {
+          readSession(id: SessionId): Promise<{
+            events: SessionEvent[]
+            session?: { agentPreset?: string; origin?: unknown; isSeeded?: boolean }
+            inheritedEventCount?: number
+          }>
+        }
+      }
+    ).sessionQuery
+  }
+
+  private organizationBridge(): ForkOrganizationBridge | undefined {
+    try {
+      return this.options.organization?.()
+    } catch {
+      return undefined
+    }
+  }
+
+  private localCategories(workspaceId: string): NetworkRemoteSessionCategory[] {
+    const snapshot = this.organizationBridge()?.snapshot(workspaceId)
+    if (snapshot === undefined || !snapshot.classificationEnabled) return []
+    return snapshot.taskSets
+      .map((row) => ({ id: row.id, name: row.name }))
+      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
+  }
+
+  private categoryFor(workspaceId: string, sessionId: string): NetworkRemoteSessionCategory | null {
+    const snapshot = this.organizationBridge()?.snapshot(workspaceId)
+    if (snapshot === undefined || !snapshot.classificationEnabled) return null
+    const assignment = snapshot.assignments.find((row) => row.sessionId === sessionId)
+    if (assignment?.taskSetId === null || assignment?.taskSetId === undefined) return null
+    const taskSet = snapshot.taskSets.find((row) => row.id === assignment.taskSetId)
+    return taskSet === undefined ? null : { id: taskSet.id, name: taskSet.name }
+  }
+
+  private async presetRoster(): Promise<ForkPresetRoster> {
+    const holder = this.ctx as unknown as { get?: (name: string) => unknown }
+    let registry: PresetRegistryFace | undefined
+    try {
+      registry = holder.get?.('agentPresets') as PresetRegistryFace | undefined
+    } catch {
+      registry = undefined
+    }
+    if (typeof registry?.remoteExportList !== 'function') return { available: false, presets: [] }
+    try {
+      const roster = projectPresetRoster(await registry.remoteExportList())
+      return {
+        available: true,
+        presets: roster.map((preset) => ({
+          id: preset.id,
+          isDefault: preset.isDefault,
+          ...(preset.name === undefined ? {} : { name: preset.name }),
+          ...(preset.description === undefined ? {} : { description: preset.description }),
+          ...(preset.broken === undefined ? {} : { broken: preset.broken }),
+        })),
+      }
+    } catch {
+      return { available: false, presets: [], error: 'unavailable' }
+    }
+  }
+
+  private validatePresetId(roster: ForkPresetRoster, id: string): string {
+    if (!roster.available) throw new NetworkError('preset-unavailable')
+    const preset = roster.presets.find((row) => row.id === id)
+    if (preset === undefined || preset.broken !== undefined) throw new NetworkError('preset-unavailable')
+    return preset.id
+  }
+
+  private async readSessionProjection(sessionId: string): Promise<{
+    events: readonly SessionEvent[]
+    header: { agentPreset?: string; origin?: unknown; isSeeded?: boolean; cwd?: string }
+    title: string
+    agentPreset: string | undefined
+    route: { provider: string; model: string } | null
+    updatedAt: number
+  }> {
+    const query = this.sessionQuery()
+    if (!query) throw new NetworkError('unavailable')
+    const source = await query.readSession(SessionId(sessionId))
+    const header = (source.session ?? {}) as {
+      agentPreset?: string
+      origin?: unknown
+      isSeeded?: boolean
+      cwd?: string
+    }
+    const events = source.events as readonly SessionEvent[]
+    let state = createOrganizationInput(
+      (source.session ?? undefined) as Parameters<typeof createOrganizationInput>[0],
+      typeof source.inheritedEventCount === 'number' ? source.inheritedEventCount : undefined,
+    )
+    for (const event of events) state = reduceOrganizationInput(state, event)
+    const directPreset =
+      typeof (source.session as { agentPreset?: unknown } | undefined)?.agentPreset === 'string' &&
+      (source.session as { agentPreset: string }).agentPreset !== ''
+        ? (source.session as { agentPreset: string }).agentPreset
+        : undefined
+    const last = events.at(-1) as { time?: unknown } | undefined
+    return {
+      events,
+      header,
+      title: state.title?.title ?? '',
+      agentPreset: state.agentPreset ?? directPreset,
+      route: state.route,
+      updatedAt: typeof last?.time === 'number' && Number.isFinite(last.time) ? last.time : 0,
+    }
+  }
+
+  private peerSharesWorkspace(peerNodeId: string, sharedId: string): boolean {
+    const peer = this.runtimePeers().find((row) => row.id === peerNodeId)
+    return peer !== undefined && peer.compatible && peer.workspaces.some((workspace) => workspace.sharedId === sharedId)
+  }
+
+  private sharedWorkspaceForRpc(sharedId: string, authenticatedPeerNodeId?: string): WorkspaceRegistryEntry {
+    if (typeof sharedId !== 'string' || sharedId === '' || normalizeSharedId(sharedId) !== sharedId) {
+      throw new NetworkError('invalid-request')
+    }
+    if (authenticatedPeerNodeId !== undefined && !this.peerSharesWorkspace(authenticatedPeerNodeId, sharedId)) {
+      throw new NetworkError('workspace-share-missing')
+    }
+    const workspace = this.sharedWorkspaceEntry(sharedId)
+    if (workspace === undefined) throw new NetworkError('workspace-share-missing')
+    return workspace
+  }
+
+  private sessionBelongsToWorkspace(workspace: WorkspaceRegistryEntry, sessionId: string): boolean {
+    if (workspace.sessionIds !== undefined) return workspace.sessionIds.includes(sessionId)
+    const local = this.localWorkspace(sessionId)
+    return local?.id === workspace.id
+  }
+
+  /** Read-only peer RPC: summaries for Sessions in a shared workspace. */
+  async listSharedSessions(sharedId: string, authenticatedPeerNodeId?: string): Promise<NetworkSharedSessionList> {
+    const workspace = this.sharedWorkspaceForRpc(sharedId, authenticatedPeerNodeId)
+    const ids: string[] = []
+    if (workspace.sessionIds !== undefined) ids.push(...workspace.sessionIds)
+    else {
+      const live = (
+        this.ctx as unknown as {
+          sessions?: { list?: () => readonly { id?: unknown; header?: { cwd?: string } }[] }
+        }
+      ).sessions?.list?.()
+      for (const session of live ?? []) {
+        if (session.header?.cwd === workspace.path && typeof session.id === 'string') ids.push(session.id)
+      }
+    }
+    const rows: NetworkRemoteSessionSummary[] = []
+    for (const sessionId of ids.slice(0, MAX_REMOTE_SESSIONS * 2)) {
+      let projection: Awaited<ReturnType<NetworkService['readSessionProjection']>>
+      try {
+        projection = await this.readSessionProjection(sessionId)
+      } catch {
+        continue
+      }
+      if (isNonOrdinaryOrigin(projection.header.origin)) continue
+      const forkSeq = this.latestCompletedSeq(projection.events)
+      const category = this.categoryFor(workspace.id, sessionId)
+      rows.push({
+        sessionId,
+        title: projection.title,
+        category,
+        agentPreset: projection.agentPreset ?? null,
+        route: projection.route,
+        updatedAt: projection.updatedAt,
+        forkable: forkSeq !== null,
+        forkSeq,
+        ...(forkSeq === null ? { reason: 'fork-no-completed-turn' as const } : {}),
+      })
+      if (rows.length >= MAX_REMOTE_SESSIONS) break
+    }
+    rows.sort((left, right) => right.updatedAt - left.updatedAt || left.sessionId.localeCompare(right.sessionId))
+    return {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      nodeId: this.identity.nodeId,
+      nodeName: this.config.displayName,
+      sharedId,
+      sessions: rows,
+    }
+  }
+
+  private latestCompletedSeq(events: readonly SessionEvent[]): number | null {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      if (events[index]?.type === 'turn/end') return events[index]!.seq
+    }
+    return null
+  }
+
+  private forkAncestors(sessionId: string): ForkOriginLink[] {
+    const origin = this.findForkOrigin(sessionId)
+    if (origin === null) return []
+    return [...origin.ancestors, origin.source].slice(-MAX_FORK_ANCESTORS)
+  }
+
+  private async buildForkPayload(
+    workspace: WorkspaceRegistryEntry,
+    sharedId: string,
+    sessionId: string,
+    atSeq?: number,
+  ): Promise<ForkImportPayload> {
+    const projection = await this.readSessionProjection(sessionId)
+    const at = this.forkBoundary(projection.events, atSeq)
+    const seed = buildForkSeed(projection.events as SessionEvent[], SessionSeq(at))
+    const category = this.categoryFor(workspace.id, sessionId)
+    const ancestors = this.forkAncestors(sessionId)
+    const preset = projection.agentPreset
+    return {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      atSeq: at,
+      inheritedEventCount: at + 1,
+      sourceNode: this.identity.nodeId,
+      sourceNodeName: this.config.displayName,
+      sourceSession: sessionId,
+      sourceTitle: projection.title || sessionId,
+      sharedId,
+      sourceCwd: trimWorkspacePath(workspace.path),
+      sourceCategory: category,
+      sourcePreset: preset === undefined ? null : { id: preset },
+      sourceRoute: projection.route,
+      sourceAncestors: ancestors,
+      ...(preset === undefined ? {} : { agentPreset: preset }),
+      seed,
+    }
+  }
+
+  /** Read-only peer RPC: export a bounded fork payload from a shared-workspace Session. */
+  async exportSharedFork(
+    sharedId: string,
+    sessionId: string,
+    atSeq?: number,
+    authenticatedPeerNodeId?: string,
+  ): Promise<ForkImportPayload> {
+    if (typeof sessionId !== 'string' || sessionId === '') throw new NetworkError('invalid-request')
+    if (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || atSeq < 0)) throw new NetworkError('invalid-request')
+    const workspace = this.sharedWorkspaceForRpc(sharedId, authenticatedPeerNodeId)
+    if (!this.sessionBelongsToWorkspace(workspace, sessionId)) throw new NetworkError('workspace-share-missing')
+    return this.buildForkPayload(workspace, sharedId, sessionId, atSeq)
+  }
+
   /** Fork this node's Session onto an associated peer using DSH's native seeded-fork log. */
   async forkToNode(sessionId: string, targetNode: string, atSeq?: number): Promise<ForkResult> {
     const { config } = this.normalized()
@@ -812,28 +1145,10 @@ export class NetworkService {
     if (!peer.workspaces.some((workspace) => workspace.sharedId === sharedId)) {
       throw new NetworkError('workspace-share-missing')
     }
-    const query = (
-      this.ctx as unknown as {
-        sessionQuery?: {
-          readSession(id: SessionId): Promise<{ events: SessionEvent[]; session?: { agentPreset?: string } }>
-        }
-      }
-    ).sessionQuery
-    if (!query) throw new NetworkError('unavailable')
-    const source = await query.readSession(SessionId(sessionId))
-    const at = this.forkBoundary(source.events, atSeq)
-    const seed = buildForkSeed(source.events, SessionSeq(at))
-    const agentPreset = source.session?.agentPreset
-    const payload: ForkImportPayload = {
-      schemaVersion: NETWORK_SCHEMA_VERSION,
-      atSeq: at,
-      inheritedEventCount: at + 1,
-      sourceNode: this.identity.nodeId,
-      sourceSession: sessionId,
-      sharedId,
-      ...(typeof agentPreset === 'string' && agentPreset !== '' ? { agentPreset } : {}),
-      seed,
-    }
+    const workspace = this.sharedWorkspaceEntry(sharedId)
+    if (workspace === undefined) throw new NetworkError('workspace-share-missing')
+    const payload = await this.buildForkPayload(workspace, sharedId, sessionId, atSeq)
+    const at = payload.atSeq
     const response = await this.requestPeerRpc(targetNode, { method: 'fork.import', payload })
     if (!response.ok) throw new NetworkError('unavailable')
     const result = response.result as Partial<ForkImportResult> | undefined
@@ -863,10 +1178,26 @@ export class NetworkService {
     return forkResult
   }
 
-  /** Target-side peer RPC: resolve the same shared workspace locally and create a seeded DSH Session. */
-  async importFork(raw: unknown, authenticatedPeerNodeId?: string): Promise<ForkImportResult> {
+  private parseForkImportPayload(raw: unknown): ForkImportPayload {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
     const payload = raw as Partial<ForkImportPayload> & { targetCwd?: unknown }
+    const bounded = (value: unknown, max: number): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0')
+    const nullableBounded = (value: unknown, max: number): value is string | null =>
+      value === null || (typeof value === 'string' && value.length <= max)
+    const validLink = (value: unknown): value is ForkOriginLink => {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+      const row = value as Record<string, unknown>
+      return (
+        bounded(row.nodeId, 128) &&
+        bounded(row.nodeName, 256) &&
+        bounded(row.sessionId, 256) &&
+        bounded(row.title, 512) &&
+        typeof row.atSeq === 'number' &&
+        Number.isSafeInteger(row.atSeq) &&
+        row.atSeq >= 0
+      )
+    }
     if (
       payload.schemaVersion !== NETWORK_SCHEMA_VERSION ||
       !Number.isSafeInteger(payload.atSeq) ||
@@ -881,25 +1212,98 @@ export class NetworkService {
       normalizeSharedId(payload.sharedId) !== payload.sharedId ||
       (payload.agentPreset !== undefined &&
         (typeof payload.agentPreset !== 'string' || payload.agentPreset.length > 256)) ||
+      (payload.sourceNodeName !== undefined && !bounded(payload.sourceNodeName, 256)) ||
+      (payload.sourceTitle !== undefined && !bounded(payload.sourceTitle, 512)) ||
+      (payload.sourceCwd !== undefined && !nullableBounded(payload.sourceCwd, 4096)) ||
+      (payload.sourceCategory !== undefined &&
+        payload.sourceCategory !== null &&
+        !(
+          typeof payload.sourceCategory === 'object' &&
+          bounded((payload.sourceCategory as { id?: unknown }).id, 256) &&
+          bounded((payload.sourceCategory as { name?: unknown }).name, 512)
+        )) ||
+      (payload.sourcePreset !== undefined &&
+        payload.sourcePreset !== null &&
+        !(typeof payload.sourcePreset === 'object' && bounded((payload.sourcePreset as { id?: unknown }).id, 256))) ||
+      (payload.sourceRoute !== undefined &&
+        payload.sourceRoute !== null &&
+        !(
+          typeof payload.sourceRoute === 'object' &&
+          bounded((payload.sourceRoute as { provider?: unknown }).provider, 256) &&
+          bounded((payload.sourceRoute as { model?: unknown }).model, 256)
+        )) ||
+      (payload.sourceAncestors !== undefined &&
+        (!Array.isArray(payload.sourceAncestors) ||
+          payload.sourceAncestors.length > MAX_FORK_ANCESTORS ||
+          !payload.sourceAncestors.every(validLink))) ||
       !Array.isArray(payload.seed) ||
       payload.seed.length < payload.inheritedEventCount! ||
       payload.seed.length > 200_000
     )
       throw new NetworkError('invalid-request')
-    if (authenticatedPeerNodeId !== undefined && payload.sourceNode !== authenticatedPeerNodeId)
-      throw new NetworkError('invalid-request')
-    const seed = payload.seed as unknown[]
     if (
-      seed.some((event, index) => {
+      payload.seed.some((event, index) => {
         if (typeof event !== 'object' || event === null || Array.isArray(event)) return true
         const record = event as Record<string, unknown>
         return record.seq !== index || typeof record.type !== 'string'
       })
     )
       throw new NetworkError('invalid-request')
-    const key = forkImportKey(payload as Pick<ForkImportPayload, 'sourceNode' | 'sourceSession' | 'atSeq'>)
+    return payload as ForkImportPayload
+  }
+
+  private parseCategoryChoice(raw: unknown): ForkPullCategoryChoice {
+    if (raw === undefined) return { mode: 'none' }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
+    const value = raw as Record<string, unknown>
+    if (value.mode === 'none') return { mode: 'none' }
+    if (value.mode === 'existing' && typeof value.taskSetId === 'string' && value.taskSetId !== '') {
+      return { mode: 'existing', taskSetId: value.taskSetId }
+    }
+    if (value.mode === 'create' && typeof value.name === 'string') {
+      const name = value.name.trim()
+      if (name === '' || name.length > TASK_SET_NAME_MAX || name.includes('\0')) {
+        throw new NetworkError('invalid-request')
+      }
+      return { mode: 'create', name }
+    }
+    throw new NetworkError('invalid-request')
+  }
+
+  private parsePresetChoice(raw: unknown): ForkPullPresetChoice {
+    if (raw === undefined) return { mode: 'source' }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('invalid-request')
+    const value = raw as Record<string, unknown>
+    if (value.mode === 'source') return { mode: 'source' }
+    if (value.mode === 'host-default') return { mode: 'host-default' }
+    if (value.mode === 'set' && typeof value.id === 'string' && value.id !== '' && value.id.length <= 256) {
+      return { mode: 'set', id: value.id }
+    }
+    throw new NetworkError('invalid-request')
+  }
+
+  /** Target-side peer RPC: resolve the same shared workspace locally and create a seeded DSH Session. */
+  async importFork(
+    raw: unknown,
+    authenticatedPeerNodeId?: string,
+    options?: ForkImportOptions,
+  ): Promise<ForkImportResult> {
+    const payload = this.parseForkImportPayload(raw)
+    if (authenticatedPeerNodeId !== undefined && payload.sourceNode !== authenticatedPeerNodeId)
+      throw new NetworkError('invalid-request')
+    if (options !== undefined) {
+      if (
+        options.agentPreset !== undefined &&
+        options.agentPreset !== null &&
+        (typeof options.agentPreset !== 'string' || options.agentPreset.length > 256)
+      ) {
+        throw new NetworkError('invalid-request')
+      }
+      if (options.category !== undefined) this.parseCategoryChoice(options.category)
+    }
+    const key = forkImportKey(payload)
     const existing = this.forkImports.get(key)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) return { ...existing, alreadyExisted: true }
     const persisted = this.options.store.getForkImport(key)
     if (
       persisted !== undefined &&
@@ -915,6 +1319,7 @@ export class NetworkService {
           nodeId: persisted.nodeId,
           sessionId: persisted.sessionId,
           cwd: persisted.cwd,
+          alreadyExisted: true,
         }
         this.forkImports.set(key, result)
         return result
@@ -928,7 +1333,7 @@ export class NetworkService {
     const inFlight = this.forkImporting.get(key)
     if (inFlight !== undefined) return inFlight
     if (this.disposed) throw new NetworkError('unavailable')
-    const importing = this.createForkImport(payload, seed, key)
+    const importing = this.createForkImport(payload, payload.seed, key, options)
     this.forkImporting.set(key, importing)
     try {
       return await importing
@@ -938,11 +1343,12 @@ export class NetworkService {
   }
 
   private async createForkImport(
-    payload: Partial<ForkImportPayload>,
+    payload: ForkImportPayload,
     seed: unknown[],
     key: string,
+    options?: ForkImportOptions,
   ): Promise<ForkImportResult> {
-    const workspace = this.sharedWorkspaceEntry(payload.sharedId!)
+    const workspace = this.sharedWorkspaceEntry(payload.sharedId)
     const cwd = workspace === undefined ? undefined : trimWorkspacePath(workspace.path)
     if (cwd === undefined || workspace === undefined) throw new NetworkError('workspace-share-missing')
     try {
@@ -956,27 +1362,43 @@ export class NetworkService {
         agents?: {
           create(options: {
             sessionId: SessionId
-            meta: { cwd: string; isSeeded: boolean }
+            meta: { cwd: string; isSeeded: boolean; agentPreset?: string }
             inheritedEventCount: SessionLogOffset
             seed: readonly SessionEvent[]
-          }): Promise<{ agent: { session: { id: SessionId } }; dispose(): Promise<void> }>
+          }): Promise<{
+            agent: {
+              session: {
+                id: SessionId
+                readEvents?: () => Promise<readonly unknown[]>
+              }
+              inject?: (message: unknown) => void
+            }
+            dispose(): Promise<void>
+          }>
         }
       }
     ).agents
     if (!agents) throw new NetworkError('unavailable')
     const childId = SessionId(randomUUID())
-    let handle: { agent: { session: { id: SessionId } }; dispose(): Promise<void> }
+    const targetPreset = options?.agentPreset !== undefined ? options.agentPreset : payload.agentPreset
+    let handle: {
+      agent: {
+        session: { id: SessionId; readEvents?: () => Promise<readonly unknown[]> }
+        inject?: (message: unknown) => void
+      }
+      dispose(): Promise<void>
+    }
     try {
       handle = await agents.create({
         sessionId: childId,
         meta: {
           cwd,
           isSeeded: true,
-          ...(payload.agentPreset === undefined || payload.agentPreset === ''
+          ...(targetPreset === undefined || targetPreset === null || targetPreset === ''
             ? {}
-            : { agentPreset: payload.agentPreset }),
+            : { agentPreset: targetPreset }),
         },
-        inheritedEventCount: SessionLogOffset(payload.inheritedEventCount!),
+        inheritedEventCount: SessionLogOffset(payload.inheritedEventCount),
         seed: seed as SessionEvent[],
       })
     } catch (error) {
@@ -1005,10 +1427,10 @@ export class NetworkService {
     }
     try {
       await this.options.store.recordForkImport({
-        sourceNode: payload.sourceNode!,
-        sourceSession: payload.sourceSession!,
-        atSeq: payload.atSeq!,
-        sharedId: payload.sharedId!,
+        sourceNode: payload.sourceNode,
+        sourceSession: payload.sourceSession,
+        atSeq: payload.atSeq,
+        sharedId: payload.sharedId,
         nodeId: result.nodeId,
         sessionId: result.sessionId,
         cwd: result.cwd,
@@ -1017,10 +1439,335 @@ export class NetworkService {
     } catch (error) {
       this.log(`network fork import could not be persisted: ${errorMessageOf(error)}`)
     }
+    const origin: ForkOriginRecord = {
+      sessionId: result.sessionId,
+      source: {
+        nodeId: payload.sourceNode,
+        nodeName: payload.sourceNodeName ?? payload.sourceNode,
+        sessionId: payload.sourceSession,
+        title: payload.sourceTitle ?? payload.sourceSession,
+        atSeq: payload.atSeq,
+      },
+      ancestors: payload.sourceAncestors ?? [],
+      sharedId: payload.sharedId,
+      sourceCwd: payload.sourceCwd ?? null,
+      targetCwd: cwd,
+      sourceCategory: payload.sourceCategory?.name ?? null,
+      sourcePreset: payload.sourcePreset?.id ?? payload.agentPreset ?? null,
+      createdAt: this.now(),
+      noticeInjected: false,
+    }
+    const originStore = this.options.store as Partial<NetworkStore>
+    if (typeof originStore.recordForkOrigin === 'function') {
+      try {
+        await originStore.recordForkOrigin(origin)
+      } catch (error) {
+        this.log(`network fork origin could not be persisted: ${errorMessageOf(error)}`)
+      }
+    }
+    void this.maybeInjectForkNotice(handle.agent)
+    return result
+  }
+
+  private findForkOrigin(sessionId: string): ForkOriginRecord | null {
+    const lookup = this.options.store as Partial<NetworkStore>
+    if (typeof lookup.getForkOrigin !== 'function') return null
+    try {
+      return lookup.getForkOrigin(sessionId) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  forkOrigin(sessionId: string): ForkOriginRecord | null {
+    return this.findForkOrigin(sessionId)
+  }
+
+  private recordOriginNoticeInjected(sessionId: string): void {
+    this.forkNoticeQueued.delete(sessionId)
+    const originStore = this.options.store as Partial<NetworkStore>
+    if (typeof originStore.markForkOriginNotice !== 'function') return
+    void originStore.markForkOriginNotice(sessionId, true).catch((error: unknown) => {
+      this.log(`network fork notice marker could not be persisted: ${errorMessageOf(error)}`)
+    })
+  }
+
+  private async maybeInjectForkNotice(agent: unknown): Promise<void> {
+    const candidate = agent as {
+      session?: { id?: unknown; readEvents?: () => Promise<readonly unknown[]> }
+      inject?: (message: unknown) => void
+    }
+    const sessionId = typeof candidate.session?.id === 'string' ? candidate.session.id : undefined
+    if (sessionId === undefined || typeof candidate.inject !== 'function') return
+    const origin = this.findForkOrigin(sessionId)
+    if (origin === null || origin.noticeInjected) return
+    if (this.forkNoticeQueued.has(sessionId)) return
+    this.forkNoticeQueued.add(sessionId)
+    try {
+      if (typeof candidate.session?.readEvents === 'function') {
+        let events: readonly unknown[] | undefined
+        try {
+          events = await candidate.session.readEvents()
+        } catch {
+          events = undefined
+        }
+        if (Array.isArray(events) && events.some(isForkNoticeEvent)) {
+          this.recordOriginNoticeInjected(sessionId)
+          return
+        }
+      }
+      candidate.inject(buildForkNotice(origin, { nodeId: this.identity.nodeId, nodeName: this.config.displayName }))
+    } catch (error) {
+      this.forkNoticeQueued.delete(sessionId)
+      this.log(`network fork notice could not be injected: ${errorMessageOf(error)}`)
+    }
+  }
+
+  private async applyForkCategory(
+    workspaceId: string,
+    sessionId: string,
+    choice: ForkPullCategoryChoice,
+  ): Promise<{ applied: boolean; id: string | null }> {
+    if (choice.mode === 'none') return { applied: false, id: null }
+    const bridge = this.organizationBridge()
+    if (bridge === undefined) return { applied: false, id: null }
+    try {
+      if (choice.mode === 'existing') {
+        const applied = await bridge.assignSession?.(workspaceId, sessionId, choice.taskSetId)
+        return { applied: applied === true, id: applied === true ? choice.taskSetId : null }
+      }
+      const created = await bridge.createTaskSet?.(workspaceId, choice.name)
+      if (created === undefined) return { applied: false, id: null }
+      const applied = await bridge.assignSession?.(workspaceId, sessionId, created.id)
+      return { applied: applied === true, id: applied === true ? created.id : created.id }
+    } catch (error) {
+      this.log(`network fork could not apply category: ${errorMessageOf(error)}`)
+      return { applied: false, id: null }
+    }
+  }
+
+  /** Owner aggregate: peers sharing this workspace, their Session summaries and local mapping inputs. */
+  async remoteWorkspaceSessions(workspaceId: string): Promise<NetworkRemoteWorkspaceSessions> {
+    const { config } = this.normalized()
+    const registry = this.workspaceRegistry()
+    let workspace: WorkspaceRegistryEntry | undefined
+    try {
+      workspace = registry?.get?.(workspaceId) ?? registry?.list().find((row) => row.id === workspaceId)
+    } catch {
+      workspace = undefined
+    }
+    if (workspace === undefined) throw new NetworkError('invalid-request')
+    const sharedId = this.options.workspaceShares?.sharedIdFor(workspace.id) ?? null
+    const categories = this.localCategories(workspace.id)
+    const presets = await this.presetRoster()
+    if (!config.enabled || sharedId === null) {
+      return {
+        schemaVersion: NETWORK_SCHEMA_VERSION,
+        enabled: config.enabled,
+        workspaceId,
+        sharedId,
+        nodes: [],
+        categories,
+        presets,
+      }
+    }
+    const peers = this.runtimePeers().filter((peer) => peer.workspaces.some((entry) => entry.sharedId === sharedId))
+    const nodes = await Promise.all(
+      peers.map(async (peer): Promise<NetworkRemoteWorkspaceNode> => {
+        const base: NetworkRemoteWorkspaceNode = {
+          id: peer.id,
+          name: peer.name,
+          status: peer.status,
+          transport: peer.transport,
+          compatible: peer.compatible,
+          ...(peer.incompatibleReason === undefined ? {} : { reason: peer.incompatibleReason }),
+          sessions: [],
+        }
+        if (peer.status !== 'online') return base
+        if (!peer.compatible) return base
+        if (!peer.capabilities.includes(SESSIONS_LIST_CAPABILITY)) return { ...base, error: 'peer-incompatible' }
+        try {
+          const response = await this.requestPeerRpc(peer.id, { method: 'sessions.list', sharedId }, 8000)
+          if (!response.ok) {
+            return { ...base, error: response.error ?? 'unavailable' }
+          }
+          const list = response.result as Partial<NetworkSharedSessionList> | undefined
+          if (
+            typeof list !== 'object' ||
+            list === null ||
+            list.schemaVersion !== NETWORK_SCHEMA_VERSION ||
+            list.nodeId !== peer.id ||
+            list.sharedId !== sharedId ||
+            !Array.isArray(list.sessions)
+          ) {
+            return { ...base, error: 'unavailable' }
+          }
+          const sessions: NetworkRemoteSessionSummary[] = []
+          for (const raw of list.sessions.slice(0, MAX_REMOTE_SESSIONS)) {
+            if (typeof raw !== 'object' || raw === null) continue
+            const row = raw as Partial<NetworkRemoteSessionSummary>
+            if (
+              typeof row.sessionId !== 'string' ||
+              row.sessionId === '' ||
+              typeof row.title !== 'string' ||
+              typeof row.updatedAt !== 'number' ||
+              typeof row.forkable !== 'boolean' ||
+              (row.forkSeq !== null && (!Number.isSafeInteger(row.forkSeq) || row.forkSeq! < 0))
+            ) {
+              continue
+            }
+            const category =
+              row.category &&
+              typeof row.category === 'object' &&
+              typeof row.category.id === 'string' &&
+              typeof row.category.name === 'string'
+                ? { id: row.category.id, name: row.category.name }
+                : null
+            const route =
+              row.route &&
+              typeof row.route === 'object' &&
+              typeof row.route.provider === 'string' &&
+              typeof row.route.model === 'string'
+                ? { provider: row.route.provider, model: row.route.model }
+                : null
+            sessions.push({
+              sessionId: row.sessionId,
+              title: row.title,
+              category,
+              agentPreset: typeof row.agentPreset === 'string' && row.agentPreset !== '' ? row.agentPreset : null,
+              route,
+              updatedAt: row.updatedAt,
+              forkable: row.forkable,
+              forkSeq: row.forkSeq ?? null,
+              ...(row.forkable ? {} : { reason: 'fork-no-completed-turn' as const }),
+            })
+          }
+          return { ...base, sessions }
+        } catch (error) {
+          return { ...base, error: error instanceof NetworkError ? error.code : 'unavailable' }
+        }
+      }),
+    )
+    nodes.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
+    return {
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      enabled: config.enabled,
+      workspaceId,
+      sharedId,
+      nodes,
+      categories,
+      presets,
+    }
+  }
+
+  /** Pull a remote Session from a peer into this node's matching shared workspace. */
+  async pullForkFromNode(request: ForkPullRequest): Promise<ForkPullResult> {
+    const { config } = this.normalized()
+    if (!config.enabled) throw new NetworkError('disabled')
+    if (typeof request !== 'object' || request === null || Array.isArray(request))
+      throw new NetworkError('invalid-request')
+    const { workspaceId, sourceNode, sessionId, atSeq } = request
+    if (
+      typeof workspaceId !== 'string' ||
+      workspaceId === '' ||
+      typeof sourceNode !== 'string' ||
+      sourceNode === '' ||
+      typeof sessionId !== 'string' ||
+      sessionId === '' ||
+      (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || atSeq < 0))
+    )
+      throw new NetworkError('invalid-request')
+    if (sourceNode === this.identity.nodeId) throw new NetworkError('invalid-request')
+    const registry = this.workspaceRegistry()
+    const workspace = registry?.get?.(workspaceId) ?? registry?.list().find((row) => row.id === workspaceId)
+    if (workspace === undefined) throw new NetworkError('invalid-request')
+    const sharedId = this.options.workspaceShares?.sharedIdFor(workspace.id) ?? null
+    if (sharedId === null) throw new NetworkError('workspace-share-missing')
+    const peer = this.peer(sourceNode)
+    if (peer.status !== 'online') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+    if (!peer.capabilities.includes(FORK_EXPORT_CAPABILITY)) throw new NetworkError('peer-incompatible')
+    if (!peer.workspaces.some((entry) => entry.sharedId === sharedId)) {
+      throw new NetworkError('workspace-share-missing')
+    }
+    const presetChoice = this.parsePresetChoice((request as { preset?: unknown }).preset)
+    const categoryChoice = this.parseCategoryChoice((request as { category?: unknown }).category)
+    const roster = await this.presetRoster()
+    let presetOverride: string | null | undefined
+    if (presetChoice.mode === 'host-default') presetOverride = null
+    else if (presetChoice.mode === 'set') presetOverride = this.validatePresetId(roster, presetChoice.id)
+    else presetOverride = undefined
+
+    let effectiveCategory: ForkPullCategoryChoice = categoryChoice
+    if (categoryChoice.mode === 'existing' || categoryChoice.mode === 'create') {
+      const snapshot = this.organizationBridge()?.snapshot(workspace.id)
+      if (snapshot === undefined || !snapshot.classificationEnabled) {
+        throw new NetworkError('category-unavailable')
+      }
+      if (categoryChoice.mode === 'existing') {
+        if (!snapshot.taskSets.some((row) => row.id === categoryChoice.taskSetId)) {
+          throw new NetworkError('category-unavailable')
+        }
+      } else {
+        const key = categoryChoice.name.trim().toLowerCase()
+        const match = snapshot.taskSets.find((row) => row.name.trim().toLowerCase() === key)
+        if (match !== undefined) effectiveCategory = { mode: 'existing', taskSetId: match.id }
+      }
+    }
+
+    let response: NetworkRpcResponse
+    try {
+      response = await this.requestPeerRpc(sourceNode, {
+        method: 'fork.export',
+        sharedId,
+        sessionId,
+        ...(atSeq === undefined ? {} : { atSeq }),
+      })
+    } catch (error) {
+      if (error instanceof NetworkError) throw error
+      throw new NetworkError('unavailable')
+    }
+    if (!response.ok) {
+      if (response.error === 'fork-no-completed-turn') throw new NetworkError('fork-no-completed-turn')
+      if (response.error === 'workspace-share-missing') throw new NetworkError('workspace-share-missing')
+      if (response.error === 'invalid-request') throw new NetworkError('invalid-request')
+      if (response.error === 'unavailable') throw new NetworkError('unavailable')
+      throw new NetworkError('unavailable')
+    }
+    const payload = this.parseForkImportPayload(response.result)
+    if (payload.sourceNode !== sourceNode || payload.sharedId !== sharedId) {
+      throw new NetworkError('unavailable')
+    }
+    if (atSeq !== undefined && payload.atSeq !== atSeq) throw new NetworkError('unavailable')
+    if (presetOverride === undefined) {
+      if (payload.agentPreset === undefined || payload.agentPreset === '') presetOverride = null
+      else presetOverride = this.validatePresetId(roster, payload.agentPreset)
+    }
+    const imported = await this.importFork(payload, sourceNode, {
+      agentPreset: presetOverride,
+      category: effectiveCategory,
+    })
+    const category = await this.applyForkCategory(workspace.id, imported.sessionId, effectiveCategory)
+    const origin = this.findForkOrigin(imported.sessionId) ?? undefined
+    this.notifyStateChanged(imported.sessionId)
+    const result: ForkPullResult = {
+      targetNode: this.identity.nodeId,
+      targetSessionId: imported.sessionId,
+      cwd: imported.cwd,
+      atSeq: payload.atSeq,
+      sourceNode: payload.sourceNode,
+      sourceSessionId: payload.sourceSession,
+      ...(origin === undefined ? {} : { origin }),
+      ...(imported.alreadyExisted === true ? { alreadyExisted: true } : {}),
+      categoryApplied: category.applied,
+      categoryId: category.id,
+      agentPreset: presetOverride !== undefined ? presetOverride : (payload.agentPreset ?? null),
+    }
     return result
   }
 
   async releaseForkSession(sessionId: string): Promise<void> {
+    this.forkNoticeQueued.delete(sessionId)
     const handle = this.forkHandles.get(sessionId)
     if (handle !== undefined) {
       this.forkHandles.delete(sessionId)
@@ -1035,6 +1782,8 @@ export class NetworkService {
     this.disposed = true
     this.offSessionDisposed?.()
     this.offSessionDisposed = undefined
+    for (const stop of this.extraDisposers.splice(0).reverse()) stop()
+    this.forkNoticeQueued.clear()
     this.offWorkspaceShares?.()
     this.offWorkspaceShares = undefined
     this.engine = undefined

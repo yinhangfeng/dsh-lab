@@ -17,6 +17,7 @@ function unit(seed?: {
   calls?: unknown
   imports?: unknown
   sources?: unknown
+  origins?: unknown
   identity?: unknown
   members?: unknown
   pins?: unknown
@@ -35,6 +36,7 @@ function unit(seed?: {
     ['calls', 'calls', 'calls', seed?.calls],
     ['forks', 'imports', 'imports', seed?.imports],
     ['forks', 'sources', 'sources', seed?.sources],
+    ['forks', 'origins', 'origins', seed?.origins],
     ['identity', 'identity', 'identity', seed?.identity],
     ['gateway', 'members', 'members', seed?.members],
     ['trust', 'pins', 'pins', seed?.pins],
@@ -278,6 +280,44 @@ describe('NetworkStore', () => {
     await reloaded.removeForkImport('win11\u0000s1\u00001')
     expect(reloaded.getForkImport('win11\u0000s1\u00001')).toBeUndefined()
     await reloaded.removeForkImport('missing')
+  })
+
+  it('round-trips fork origins, tracks notice injection, and removes them', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    const origin = {
+      sessionId: 'child-1',
+      source: { nodeId: 'win11', nodeName: 'Win11 WSL', sessionId: 's1', title: 'Source', atSeq: 2 },
+      ancestors: [{ nodeId: 'linux', nodeName: 'Linux', sessionId: 'root', title: 'Root', atSeq: 1 }],
+      sharedId: 'dsh-lab',
+      sourceCwd: '/work/win',
+      targetCwd: '/work/mac',
+      sourceCategory: '网络',
+      sourcePreset: 'coding',
+      createdAt: 200,
+      noticeInjected: false,
+    }
+    await store.recordForkOrigin(origin)
+    expect(store.getForkOrigin('child-1')).toEqual(origin)
+    expect(await store.markForkOriginNotice('child-1', true)).toMatchObject({ noticeInjected: true })
+    expect(await store.markForkOriginNotice('child-1', true)).toMatchObject({ noticeInjected: true })
+    expect(await store.markForkOriginNotice('missing', true)).toBeUndefined()
+    const reloaded = new NetworkStore(unit({ origins: u.records.get('forks:origins') }) as never)
+    await reloaded.load()
+    expect(reloaded.getForkOrigin('child-1')).toEqual({ ...origin, noticeInjected: true })
+    await reloaded.removeForkOrigin('child-1')
+    expect(reloaded.getForkOrigin('child-1')).toBeUndefined()
+    await reloaded.removeForkOrigin('missing')
+  })
+
+  it('quarantines malformed fork origins independently', async () => {
+    const u = unit({ origins: { schemaVersion: 2, origins: { bad: { sessionId: 'x' } } } })
+    const store = new NetworkStore(u as never)
+    await store.load()
+    expect(store.recovered).toBe(true)
+    expect(store.recoveryReason).toMatch(/fork origin/i)
+    expect(store.getForkOrigin('bad')).toBeUndefined()
   })
 
   it('quarantines a malformed fork record without touching other sections', async () => {

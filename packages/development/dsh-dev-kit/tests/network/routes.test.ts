@@ -5,8 +5,10 @@ import type { RequestAdmission } from '../../src/admission.js'
 import {
   networkDiagnosticsRoute,
   networkEventsRoute,
+  networkForkPullRoute,
   networkForkRoute,
   networkGatewayMembersRoute,
+  networkRemoteSessionsRoute,
   networkStateRoute,
   networkTrustRoute,
 } from '../../src/network/routes.js'
@@ -15,8 +17,10 @@ import { NetworkError, NetworkService } from '../../src/network/service.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
+  NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_STATE_ROUTE,
   NETWORK_TRUST_ROUTE,
   type NetworkConfig,
@@ -129,7 +133,7 @@ describe('network routes', () => {
     const initial = await fetch(`${base}${NETWORK_STATE_ROUTE}?sessionId=s1`, { headers: owner })
     expect(initial.status).toBe(200)
     await expect(initial.json()).resolves.toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       enabled: true,
       sessionId: 's1',
       mode: 'fixed',
@@ -242,7 +246,7 @@ describe('network routes', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as Record<string, unknown>
     expect(body).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       enabled: true,
       nodeId,
       displayName: 'Win11 WSL',
@@ -336,6 +340,101 @@ describe('network routes', () => {
     expect((await post({ action: 'disable', nodeId: TARGET_NODE })).status).toBe(400)
     trustPeer.mockRejectedValueOnce(new Error('boom'))
     expect((await post({ action: 'enable', nodeId: TARGET_NODE })).status).toBe(503)
+  })
+
+  it('serves owner-only remote Session summaries and pull-fork with strict request validation', async () => {
+    const snapshot = {
+      schemaVersion: 5,
+      enabled: true,
+      workspaceId: 'ws-win',
+      sharedId: 'dsh-lab',
+      nodes: [],
+      categories: [],
+      presets: { available: false, presets: [] },
+    }
+    const pull = {
+      targetNode: 'win11',
+      targetSessionId: 'child-1',
+      cwd: '/work/win',
+      atSeq: 2,
+      sourceNode: TARGET_NODE,
+      sourceSessionId: 's1',
+    }
+    const remoteWorkspaceSessions = vi.fn(async () => snapshot)
+    const pullForkFromNode = vi.fn(async () => pull)
+    const fake = { remoteWorkspaceSessions, pullForkFromNode } as unknown as NetworkService
+    server = createServer((request, response) => {
+      if (request.url?.startsWith(NETWORK_REMOTE_SESSIONS_ROUTE)) {
+        void networkRemoteSessionsRoute(admission, fake)(request, response)
+      } else {
+        void networkForkPullRoute(admission, fake)(request, response)
+      }
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('test server did not bind')
+    const base = `http://127.0.0.1:${address.port}`
+    const listUrl = `${base}${NETWORK_REMOTE_SESSIONS_ROUTE}`
+    const pullUrl = `${base}${NETWORK_FORK_PULL_ROUTE}`
+
+    expect((await fetch(`${listUrl}?workspaceId=ws-win`)).status).toBe(401)
+    expect((await fetch(`${listUrl}?workspaceId=ws-win`, { method: 'POST', headers: owner })).status).toBe(405)
+    expect((await fetch(listUrl, { headers: owner })).status).toBe(400)
+    expect((await fetch(`${listUrl}?workspaceId=ws-win&workspaceId=ws-win`, { headers: owner })).status).toBe(400)
+    const listed = await fetch(`${listUrl}?workspaceId=ws-win`, { headers: owner })
+    expect(listed.status).toBe(200)
+    await expect(listed.json()).resolves.toEqual(snapshot)
+    expect(remoteWorkspaceSessions).toHaveBeenCalledWith('ws-win')
+    remoteWorkspaceSessions.mockRejectedValueOnce(new NetworkError('invalid-request'))
+    expect((await fetch(`${listUrl}?workspaceId=ws-win`, { headers: owner })).status).toBe(400)
+    remoteWorkspaceSessions.mockRejectedValueOnce(new Error('boom'))
+    expect((await fetch(`${listUrl}?workspaceId=ws-win`, { headers: owner })).status).toBe(503)
+
+    expect((await fetch(pullUrl, { method: 'POST', body: '{}' })).status).toBe(401)
+    expect((await fetch(pullUrl, { headers: owner })).status).toBe(405)
+    const post = (body: unknown) =>
+      fetch(pullUrl, {
+        method: 'POST',
+        headers: { ...owner, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    expect((await post({ workspaceId: 'ws-win', sourceNode: TARGET_NODE, sessionId: 's1', extra: 1 })).status).toBe(400)
+    expect((await post({ workspaceId: '', sourceNode: TARGET_NODE, sessionId: 's1' })).status).toBe(400)
+    expect((await post({ workspaceId: 'ws-win', sourceNode: 'bad', sessionId: 's1' })).status).toBe(400)
+    expect((await post({ workspaceId: 'ws-win', sourceNode: TARGET_NODE, sessionId: '' })).status).toBe(400)
+    expect((await post({ workspaceId: 'ws-win', sourceNode: TARGET_NODE, sessionId: 's1', atSeq: -1 })).status).toBe(
+      400,
+    )
+    expect((await post({ workspaceId: 'ws-win', sourceNode: TARGET_NODE, sessionId: 's1', atSeq: 1.5 })).status).toBe(
+      400,
+    )
+    const ok = await post({
+      workspaceId: 'ws-win',
+      sourceNode: TARGET_NODE,
+      sessionId: 's1',
+      atSeq: 2,
+      category: { mode: 'existing', taskSetId: 't1' },
+      preset: { mode: 'host-default' },
+    })
+    expect(ok.status).toBe(200)
+    await expect(ok.json()).resolves.toEqual(pull)
+    expect(pullForkFromNode).toHaveBeenCalledWith({
+      workspaceId: 'ws-win',
+      sourceNode: TARGET_NODE,
+      sessionId: 's1',
+      atSeq: 2,
+      category: { mode: 'existing', taskSetId: 't1' },
+      preset: { mode: 'host-default' },
+    })
+    pullForkFromNode.mockRejectedValueOnce(new NetworkError('preset-unavailable'))
+    const presetFailure = await post({
+      workspaceId: 'ws-win',
+      sourceNode: TARGET_NODE,
+      sessionId: 's1',
+      preset: { mode: 'set', id: 'gone' },
+    })
+    expect(presetFailure.status).toBe(409)
+    await expect(presetFailure.json()).resolves.toEqual({ error: 'preset-unavailable' })
   })
 
   it('streams owner-only Session state events over SSE and pushes changes', async () => {

@@ -234,7 +234,7 @@ describe('wire, mux, handshake and presence codecs', () => {
       nodeId: identity.nodeId,
       displayName: 'Node A',
       publicKeyHex: identity.publicKeyHex,
-      protocolVersion: 6,
+      protocolVersion: 7,
       pluginVersion: '1.0.0',
       capabilities: ['a', 'a'],
       workspaces: [

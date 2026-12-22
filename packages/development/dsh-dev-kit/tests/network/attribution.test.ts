@@ -5,7 +5,7 @@ import { fallbackText } from '../../src/client/locale.js'
 import type { NetworkNodeView, ToolAttribution } from '../../src/network/types.js'
 
 const handshake = {
-  protocolVersion: 6,
+  protocolVersion: 7,
   pluginVersion: '0.4.4',
   capabilities: [
     'health',

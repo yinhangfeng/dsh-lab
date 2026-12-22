@@ -136,7 +136,7 @@ function events() {
 
 function payload(overrides: Partial<ForkImportPayload> = {}): ForkImportPayload {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     atSeq: 2,
     inheritedEventCount: 3,
     sourceNode: SOURCE_ID,
@@ -249,11 +249,18 @@ describe('NetworkService.forkToNode', () => {
       {
         method: 'fork.import',
         payload: {
-          schemaVersion: 4,
+          schemaVersion: 5,
           atSeq: 2,
           inheritedEventCount: 3,
           sourceNode: identity.nodeId,
+          sourceNodeName: 'Win11 WSL',
           sourceSession: 's1',
+          sourceTitle: 's1',
+          sourceCwd: '/work/win',
+          sourceCategory: null,
+          sourcePreset: { id: 'coding' },
+          sourceRoute: null,
+          sourceAncestors: [],
           sharedId: 'dsh-lab',
           agentPreset: 'coding',
           seed: [
@@ -493,11 +500,11 @@ describe('NetworkService.importFork', () => {
       createdAt: 500,
     })
     const second = await service.importFork(payload())
-    expect(second).toEqual(first)
+    expect(second).toEqual({ ...first, alreadyExisted: true })
     expect(create).toHaveBeenCalledTimes(1)
     await expect(service.handleRpcRequest({ method: 'fork.import', payload: payload() })).resolves.toEqual({
       ok: true,
-      result: first,
+      result: { ...first, alreadyExisted: true },
     })
   })
 
@@ -567,6 +574,7 @@ describe('NetworkService.importFork', () => {
       nodeId: identity.nodeId,
       sessionId: 'persisted-child',
       cwd: root,
+      alreadyExisted: true,
     })
     expect(create).not.toHaveBeenCalled()
 

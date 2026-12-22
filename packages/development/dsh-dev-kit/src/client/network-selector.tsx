@@ -54,6 +54,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
   const [forkError, setForkError] = React.useState<string>()
   const [forkResult, setForkResult] = React.useState<ForkResult>()
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
+  const [originOpen, setOriginOpen] = React.useState(false)
   const diagnosticsSnapshot = useNetworkDiagnostics(networkStore, diagnosticsOpen && view?.enabled === true)
   const diagnostics = diagnosticsSnapshot.diagnostics
   const diagnosticsLoading =
@@ -69,6 +70,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
     setForkError(undefined)
     setForkResult(undefined)
     setDiagnosticsOpen(false)
+    setOriginOpen(false)
   }, [sessionId])
 
   const observedRoot = React.useCallback((): HTMLElement | null => {
@@ -277,6 +279,18 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           portal
           listClassName={css.nodeMenu}
         />
+        {view.origin ? (
+          <button
+            type="button"
+            className={css.originBadge}
+            data-dev-kit="network-fork-origin"
+            title={t('networkForkOriginBadge').replace('{node}', view.origin.source.nodeName)}
+            aria-haspopup="dialog"
+            onClick={() => setOriginOpen(true)}
+          >
+            {t('networkForkOriginBadge').replace('{node}', view.origin.source.nodeName)}
+          </button>
+        ) : null}
         {view.enabled && view.activeNode !== view.localNode ? (
           <Button
             data-dev-kit="network-return-local"
@@ -698,6 +712,79 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           </div>
         </div>
       </Modal>
+      {view.origin ? (
+        <Modal
+          open={originOpen}
+          onClose={() => setOriginOpen(false)}
+          title={t('networkForkOriginTitle')}
+          closeLabel={t('close')}
+          className={css.originDialog}
+          footer={
+            <Button variant="primary" size="sm" onClick={() => setOriginOpen(false)}>
+              {t('close')}
+            </Button>
+          }
+        >
+          <div className={css.originBody} data-dev-kit="network-fork-origin-dialog">
+            <dl className={css.originFacts}>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginSource')}</dt>
+                <dd>{view.origin.source.nodeName}</dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginSession')}</dt>
+                <dd>
+                  {view.origin.source.title || view.origin.source.sessionId}
+                  <span className={css.originMuted}>
+                    {' '}
+                    · {t('networkForkOriginAt').replace('{seq}', String(view.origin.source.atSeq))}
+                  </span>
+                </dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginSourceCwd')}</dt>
+                <dd>
+                  {view.origin.sourceCwd ? <code title={view.origin.sourceCwd}>{view.origin.sourceCwd}</code> : '—'}
+                </dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginTargetCwd')}</dt>
+                <dd>
+                  <code title={view.origin.targetCwd}>{view.origin.targetCwd}</code>
+                </dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginCategory')}</dt>
+                <dd>{view.origin.sourceCategory ?? '—'}</dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginPreset')}</dt>
+                <dd>{view.origin.sourcePreset ?? '—'}</dd>
+              </div>
+              <div className={css.originRow}>
+                <dt>{t('networkForkOriginNotice')}</dt>
+                <dd>{view.origin.noticeInjected ? t('networkForkOriginNoticeYes') : t('networkForkOriginNoticeNo')}</dd>
+              </div>
+            </dl>
+            {view.origin.ancestors.length > 0 ? (
+              <section className={css.originSection}>
+                <h3>{t('networkForkOriginAncestors')}</h3>
+                <ol className={css.originList}>
+                  {view.origin.ancestors.map((ancestor, index) => (
+                    <li key={`${ancestor.nodeId}:${ancestor.sessionId}:${index}`}>
+                      <span>{ancestor.title || ancestor.sessionId}</span>
+                      <span className={css.originMuted}>
+                        {' '}
+                        · {ancestor.nodeName} · {t('networkForkOriginAt').replace('{seq}', String(ancestor.atSeq))}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

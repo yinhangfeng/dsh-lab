@@ -1575,7 +1575,7 @@ describe('node network settings DOM', () => {
     ...overrides,
   })
   const diagnosticsPayload = (overrides: Record<string, unknown> = {}) => ({
-    schemaVersion: 4,
+    schemaVersion: 5,
     generatedAt: 1,
     enabled: true,
     nodeId: 'win11',
@@ -1948,7 +1948,7 @@ describe('node network settings DOM', () => {
       lastError: null,
       consecutiveFailures: 0,
       execRegistered: true,
-      protocolVersion: 6,
+      protocolVersion: 7,
       pluginVersion: '0.4.4',
       capabilities: [
         'health',

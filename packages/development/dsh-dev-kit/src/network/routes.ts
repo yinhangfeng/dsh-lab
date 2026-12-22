@@ -8,8 +8,10 @@ import { SharedIdConflictError } from './workspace-shares.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
+  NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_TRUST_ROUTE,
   WORKSPACE_SHARES_SCHEMA_VERSION,
   NETWORK_STATE_ROUTE,
@@ -84,7 +86,12 @@ function nodeIdOf(value: unknown): string {
 }
 
 function stateResponse(service: NetworkService, sessionId: string): NetworkStateResponse {
-  return { ...service.view(sessionId), calls: service.attribution(sessionId), forks: service.sourceForks(sessionId) }
+  return {
+    ...service.view(sessionId),
+    calls: service.attribution(sessionId),
+    forks: service.sourceForks(sessionId),
+    origin: service.forkOrigin(sessionId),
+  }
 }
 
 function failureStatus(error: unknown): number {
@@ -252,6 +259,78 @@ export function networkForkRoute(connection: RequestAdmission, service: NetworkS
   }
 }
 
+/** Owner-only workspace-scoped remote Session list for the pull-fork UI. */
+export function networkRemoteSessionsRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' })
+      response.end()
+      return
+    }
+    try {
+      const url = new URL(request.url ?? '', 'http://route.invalid')
+      const ids = url.searchParams.getAll('workspaceId')
+      if (ids.length !== 1) throw new NetworkError('invalid-request')
+      const workspaceId = ids[0]!
+      if (workspaceId === '' || workspaceId.length > 256) throw new NetworkError('invalid-request')
+      json(response, 200, await service.remoteWorkspaceSessions(workspaceId))
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+/** Owner-only pull-fork endpoint: fetch a remote Session into the matching local workspace. */
+export function networkForkPullRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' })
+      response.end()
+      return
+    }
+    try {
+      const body = await readJson(request, new AbortController().signal)
+      const keys = Object.keys(body)
+      if (
+        keys.some((key) => !['workspaceId', 'sourceNode', 'sessionId', 'atSeq', 'category', 'preset'].includes(key))
+      ) {
+        throw new NetworkError('invalid-request')
+      }
+      const workspaceId = body.workspaceId
+      if (typeof workspaceId !== 'string' || workspaceId === '' || workspaceId.length > 256)
+        throw new NetworkError('invalid-request')
+      const sourceNode = nodeIdOf(body.sourceNode)
+      const sessionId = sessionIdOf(body.sessionId)
+      const atSeq = body.atSeq
+      if (atSeq !== undefined && (!Number.isSafeInteger(atSeq) || (atSeq as number) < 0))
+        throw new NetworkError('invalid-request')
+      const result = await service.pullForkFromNode({
+        workspaceId,
+        sourceNode,
+        sessionId,
+        ...(atSeq === undefined ? {} : { atSeq: atSeq as number }),
+        ...(body.category === undefined ? {} : { category: body.category as never }),
+        ...(body.preset === undefined ? {} : { preset: body.preset as never }),
+      })
+      json(response, 200, result)
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
 /** Owner-only Server-Sent Events stream pushing Session state whenever it changes. */
 export function networkEventsRoute(connection: RequestAdmission, service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -333,6 +412,8 @@ export const networkRoutes = [
   NETWORK_STATE_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
   NETWORK_FORK_ROUTE,
+  NETWORK_FORK_PULL_ROUTE,
+  NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
