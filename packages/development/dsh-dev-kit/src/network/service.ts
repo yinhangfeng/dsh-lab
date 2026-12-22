@@ -33,12 +33,15 @@ import {
   NODE_GATEWAY_TOOL_NAME,
   buildToolDescriptor,
   catalogDigestInput,
+  isDevKitReservedToolName,
   parseNodeToolCatalog,
+  parseNodeToolCatalogUnchanged,
   renderNodeCapabilityContext,
   summarizeToolCatalog,
   validToolScope,
   type CatalogToolShape,
 } from './tool-catalog.js'
+import { sanitizeDisplayText } from './display-text.js'
 import {
   PROXY_ARGUMENTS_MAX_BYTES,
   PROXY_RESULT_MAX_BYTES,
@@ -102,6 +105,7 @@ import {
   type NodeToolCatalog,
   type NodeToolDescriptor,
   type NodeToolExecutionOutcome,
+  type ToolAttributionOutcome,
   type NetworkSharedWorkspace,
   type NetworkTransportDiagnostics,
   type PeerTrustState,
@@ -223,6 +227,30 @@ const SESSIONS_LIST_CAPABILITY = 'sessions.list'
 const MAX_REMOTE_SESSIONS = 100
 const MAX_FORK_ANCESTORS = 16
 const TASK_SET_NAME_MAX = 80
+const SESSION_CACHE_LIMIT = 4096
+
+function sameToolSnapshot(left: readonly CatalogToolShape[], right: readonly CatalogToolShape[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((tool, index) => {
+    const next = right[index]
+    return (
+      tool === next ||
+      (next !== undefined &&
+        tool.name === next.name &&
+        tool.description === next.description &&
+        tool.parameters === next.parameters &&
+        tool.host === next.host &&
+        tool.origin === next.origin &&
+        tool.remoteCallable === next.remoteCallable &&
+        tool.approval === next.approval &&
+        tool.gateway === next.gateway &&
+        tool.gatewayAction === next.gatewayAction &&
+        tool.tags === next.tags &&
+        tool.availability === next.availability &&
+        tool.availabilityReason === next.availabilityReason)
+    )
+  })
+}
 
 function realWorkspacePath(value: string): string {
   try {
@@ -261,7 +289,15 @@ export class NetworkService {
   private localCatalogSummary: NodeCatalogSummary | undefined
   private readonly liveAgents = new Map<string, CapabilityAgentFace>()
   private readonly capabilityContexts = new Map<string, { dispose: () => void; agent?: CapabilityAgentFace }>()
-  private readonly sessionCatalogs = new Map<string, NodeToolCatalog>()
+  /** Catalogs cached per Session, then per node id + requested scope. */
+  private readonly sessionCatalogs = new Map<string, Map<string, NodeToolCatalog>>()
+  /** Last resolved Session preset scope, used to pick the catalog shown in capability context. */
+  private readonly sessionCapabilityScopes = new Map<string, string>()
+  private readonly selectionGenerations = new Map<string, number>()
+  private readonly localCatalogSnapshots = new Map<
+    string,
+    { raw: readonly CatalogToolShape[]; catalog: NodeToolCatalog }
+  >()
   private offWorkspaceShares: (() => void) | undefined
   private forkHandles = new Map<string, { dispose(): Promise<void> }>()
   private forkImports = new Map<string, ForkImportResult>()
@@ -302,7 +338,8 @@ export class NetworkService {
           if (id !== undefined) {
             this.forkNoticeQueued.delete(String(id))
             this.disposeCapabilityContext(String(id))
-            this.sessionCatalogs.delete(String(id))
+            this.clearSessionCatalogs(String(id))
+            this.selectionGenerations.delete(String(id))
             this.liveAgents.delete(String(id))
             void this.releaseForkSession(String(id))
           }
@@ -342,7 +379,7 @@ export class NetworkService {
           this.forkNoticeQueued.delete(String(id))
           this.liveAgents.delete(String(id))
           this.disposeCapabilityContext(String(id))
-          this.sessionCatalogs.delete(String(id))
+          this.clearSessionCatalogs(String(id))
         }
       })
     }
@@ -466,8 +503,31 @@ export class NetworkService {
     }
   }
 
+  /** Drop cached catalogs when a Session's active peer becomes offline, incompatible or untrusted. */
+  private invalidateUnavailableRemoteCaches(): void {
+    const sessionIds = new Set<string>([
+      ...this.sessionCatalogs.keys(),
+      ...this.sessionCapabilityScopes.keys(),
+      ...this.capabilityContexts.keys(),
+    ])
+    if (sessionIds.size === 0) return
+    const peers = new Map(this.runtimePeers().map((peer) => [peer.id, peer]))
+    for (const sessionId of sessionIds) {
+      const stored = this.options.store.getSession(sessionId)
+      const active = stored?.activeNode
+      if (active === undefined || active === this.identity.nodeId) continue
+      const peer = peers.get(active)
+      if (peer !== undefined && peer.status === 'online' && peer.compatible) continue
+      this.clearSessionCatalogs(sessionId)
+      if (this.sessionState(sessionId).activeNode === this.identity.nodeId) {
+        this.disposeCapabilityContext(sessionId)
+      }
+    }
+  }
+
   /** Called by the engine whenever peer presence/path/session state changes. */
   notifyPeersChanged(): void {
+    this.invalidateUnavailableRemoteCaches()
     for (const listener of [...this.peerListeners]) {
       try {
         listener()
@@ -737,6 +797,47 @@ export class NetworkService {
     }
   }
 
+  private assertSelectableTarget(target: string): void {
+    if (!this.knownNode(target)) {
+      const snapshot = this.engine?.peers().find((node) => node.nodeId === target)
+      if (
+        snapshot !== undefined &&
+        (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+      ) {
+        throw new NetworkError('peer-untrusted')
+      }
+      throw new NetworkError('node-unknown')
+    }
+    if (target === this.identity.nodeId) return
+    const peer = this.runtimePeers().find((node) => node.id === target)
+    if (peer === undefined) {
+      const snapshot = this.engine?.peers().find((node) => node.nodeId === target)
+      if (
+        snapshot !== undefined &&
+        (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
+      ) {
+        throw new NetworkError('peer-untrusted')
+      }
+      throw new NetworkError('node-unknown')
+    }
+    if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
+    if (!peer.compatible) throw new NetworkError('peer-incompatible')
+  }
+
+  private nextSelectionGeneration(sessionId: string): number {
+    const generation = (this.selectionGenerations.get(sessionId) ?? 0) + 1
+    if (!this.selectionGenerations.has(sessionId) && this.selectionGenerations.size >= SESSION_CACHE_LIMIT) {
+      const oldest = this.selectionGenerations.keys().next().value
+      if (oldest !== undefined) this.selectionGenerations.delete(oldest)
+    }
+    this.selectionGenerations.set(sessionId, generation)
+    return generation
+  }
+
+  private isSelectionCurrent(sessionId: string, generation: number): boolean {
+    return this.selectionGenerations.get(sessionId) === generation
+  }
+
   async setSelection(
     sessionId: string,
     input: { mode: NetworkMode; activeNode?: string | undefined },
@@ -746,25 +847,11 @@ export class NetworkService {
     const current = this.sessionState(sessionId)
     const target = input.activeNode ?? (input.mode === 'auto' ? current.activeNode : undefined)
     if (target === undefined) throw new NetworkError('invalid-request')
-    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    if (target !== this.identity.nodeId) {
-      const peer = this.runtimePeers().find((node) => node.id === target)
-      if (peer === undefined) {
-        const snapshot = this.engine?.peers().find((node) => node.nodeId === target)
-        if (
-          snapshot !== undefined &&
-          (snapshot.trustState === 'disabled' || snapshot.trustState === 'identity-mismatch')
-        ) {
-          throw new NetworkError('peer-untrusted')
-        }
-        throw new NetworkError('node-unknown')
-      }
-      if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
-      if (!peer.compatible) throw new NetworkError('peer-incompatible')
-    }
+    this.assertSelectableTarget(target)
+    const generation = this.nextSelectionGeneration(sessionId)
     await this.options.store.setSession(sessionId, { mode: input.mode, activeNode: target, updatedAt: this.now() })
-    await this.syncSelectionCapability(sessionId, current.activeNode, target)
-    this.notifyStateChanged(sessionId)
+    await this.syncSelectionCapability(sessionId, current.activeNode, target, generation)
+    if (this.isSelectionCurrent(sessionId, generation)) this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
 
@@ -774,17 +861,12 @@ export class NetworkService {
     if (!config.enabled) throw new NetworkError('disabled')
     const current = this.sessionState(sessionId)
     if (current.mode === 'fixed') throw new NetworkError('fixed-node')
-    if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    if (target !== this.identity.nodeId) {
-      const peer = this.runtimePeers().find((node) => node.id === target)
-      if (peer === undefined) throw new NetworkError('node-unknown')
-      if (peer.status === 'offline' || peer.status === 'unconfigured') throw new NetworkError('node-offline')
-      if (!peer.compatible) throw new NetworkError('peer-incompatible')
-    }
+    this.assertSelectableTarget(target)
     if (current.activeNode === target) return this.view(sessionId)
+    const generation = this.nextSelectionGeneration(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
-    await this.syncSelectionCapability(sessionId, current.activeNode, target)
-    this.notifyStateChanged(sessionId)
+    await this.syncSelectionCapability(sessionId, current.activeNode, target, generation)
+    if (this.isSelectionCurrent(sessionId, generation)) this.notifyStateChanged(sessionId)
     return this.view(sessionId)
   }
 
@@ -802,8 +884,9 @@ export class NetworkService {
   async attribute(exec: Readonly<ToolExecution>): Promise<ToolAttribution | undefined> {
     const sessionId = exec.agent?.session?.id
     if (sessionId === undefined) return undefined
-    // Proxy/gateway calls record attribution themselves with the target node/tool and catalog version.
-    if (exec.name === NODE_CALL_TOOL_NAME || exec.name === NODE_GATEWAY_TOOL_NAME) return undefined
+    // Control-plane tools run on this local Host, and proxy/gateway calls record their own
+    // attribution with the target node/tool and catalog version; never misattribute either.
+    if (NETWORK_CONTROL_TOOL_NAMES.has(exec.name)) return undefined
     const state = this.sessionState(String(sessionId))
     const attribution: ToolAttribution = {
       callId: String(exec.callId),
@@ -960,11 +1043,7 @@ export class NetworkService {
           if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) {
             throw new NetworkError('invalid-request')
           }
-          if (
-            request.cwd !== undefined &&
-            request.cwd !== null &&
-            (typeof request.cwd !== 'string' || request.cwd.length > 4096 || !isAbsoluteWorkspacePath(request.cwd))
-          ) {
+          if (typeof request.arguments !== 'object' || request.arguments === null || Array.isArray(request.arguments)) {
             throw new NetworkError('invalid-request')
           }
           const outcome = await this.executeLocalProxyTool(
@@ -973,7 +1052,6 @@ export class NetworkService {
               toolName: request.toolName,
               arguments: request.arguments,
               scope,
-              cwd: request.cwd ?? null,
               timeoutMs,
             },
             signal,
@@ -996,11 +1074,7 @@ export class NetworkService {
           if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) {
             throw new NetworkError('invalid-request')
           }
-          if (
-            request.cwd !== undefined &&
-            request.cwd !== null &&
-            (typeof request.cwd !== 'string' || request.cwd.length > 4096 || !isAbsoluteWorkspacePath(request.cwd))
-          ) {
+          if (typeof request.arguments !== 'object' || request.arguments === null || Array.isArray(request.arguments)) {
             throw new NetworkError('invalid-request')
           }
           const outcome = await this.executeLocalGatewayTool(
@@ -1010,7 +1084,6 @@ export class NetworkService {
               action: request.action,
               arguments: request.arguments,
               scope,
-              cwd: request.cwd ?? null,
               timeoutMs,
             },
             signal,
@@ -1980,6 +2053,9 @@ export class NetworkService {
     this.disposed = true
     for (const sessionId of [...this.capabilityContexts.keys()]) this.disposeCapabilityContext(sessionId)
     this.sessionCatalogs.clear()
+    this.sessionCapabilityScopes.clear()
+    this.selectionGenerations.clear()
+    this.localCatalogSnapshots.clear()
     this.liveAgents.clear()
     this.offSessionDisposed?.()
     this.offSessionDisposed = undefined
@@ -1989,6 +2065,7 @@ export class NetworkService {
     this.offWorkspaceShares = undefined
     this.engine = undefined
     await Promise.allSettled([...this.forkImporting.values()])
+    this.forkImporting.clear()
     this.forkImports.clear()
     const handles = [...this.forkHandles.values()]
     this.forkHandles.clear()
@@ -2030,10 +2107,12 @@ export class NetworkService {
   async toolCatalog(scope = 'default'): Promise<NodeToolCatalog> {
     if (!validToolScope(scope)) throw new NetworkError('invalid-request')
     const raw = await this.scopedTools(scope)
+    const snapshot = this.localCatalogSnapshots.get(scope)
+    if (snapshot !== undefined && sameToolSnapshot(snapshot.raw, raw)) return snapshot.catalog
     const seen = new Set<string>()
     const entries: NodeToolDescriptor[] = []
     for (const tool of raw) {
-      if (typeof tool?.name !== 'string' || tool.name === '' || NETWORK_CONTROL_TOOL_NAMES.has(tool.name)) continue
+      if (typeof tool?.name !== 'string' || tool.name === '' || isDevKitReservedToolName(tool.name)) continue
       if (seen.has(tool.name)) continue
       seen.add(tool.name)
       entries.push(buildToolDescriptor(tool, scope))
@@ -2051,20 +2130,27 @@ export class NetworkService {
       entries,
       summary,
     }
-    const nextSummary: NodeCatalogSummary = {
-      version: catalogVersion,
-      scope,
-      toolCount: entries.length,
-      tags: summary.tags,
-      updatedAt: generatedAt,
+    if (this.localCatalogSnapshots.size >= SESSION_CACHE_LIMIT && !this.localCatalogSnapshots.has(scope)) {
+      const oldest = this.localCatalogSnapshots.keys().next().value
+      if (oldest !== undefined) this.localCatalogSnapshots.delete(oldest)
     }
-    const previous = this.localCatalogSummary
-    this.localCatalogSummary = nextSummary
-    if (previous?.version !== nextSummary.version || previous?.scope !== nextSummary.scope) {
-      try {
-        this.engine?.publishPresence()
-      } catch {
-        // Presence will pick up the summary on the next periodic publish.
+    this.localCatalogSnapshots.set(scope, { raw, catalog })
+    if (scope === 'default') {
+      const nextSummary: NodeCatalogSummary = {
+        version: catalogVersion,
+        scope,
+        toolCount: entries.length,
+        tags: summary.tags,
+        updatedAt: generatedAt,
+      }
+      const previous = this.localCatalogSummary
+      this.localCatalogSummary = nextSummary
+      if (previous?.version !== nextSummary.version || previous?.scope !== nextSummary.scope) {
+        try {
+          this.engine?.publishPresence()
+        } catch {
+          // Presence will pick up the summary on the next periodic publish.
+        }
       }
     }
     return catalog
@@ -2187,6 +2273,7 @@ export class NetworkService {
     signal?: AbortSignal,
   ): Promise<NodeToolExecutionOutcome> {
     const scope = request.scope ?? 'default'
+    if (scope !== 'default') throw new NetworkError('not-remote-callable')
     const catalog = await this.toolCatalog(scope)
     const entry = catalog.entries.find((candidate) => candidate.name === request.toolName)
     if (entry === undefined) throw new NetworkError('tool-not-found')
@@ -2226,7 +2313,6 @@ export class NetworkService {
       action: string
       arguments: unknown
       scope?: string
-      cwd?: string | null
       timeoutMs?: number
     },
     signal?: AbortSignal,
@@ -2265,6 +2351,24 @@ export class NetworkService {
     return target
   }
 
+  private async settleCallOutcome(sessionId: string, callId: string, outcome: ToolAttributionOutcome): Promise<void> {
+    try {
+      const store = this.options.store as NetworkStore & {
+        updateCallOutcome?: (id: string, value: ToolAttributionOutcome) => Promise<ToolAttribution | undefined>
+      }
+      if (typeof store.updateCallOutcome === 'function') await store.updateCallOutcome(callId, outcome)
+    } catch (error) {
+      this.log(`network call outcome could not be recorded: ${errorMessageOf(error)}`)
+    }
+    this.notifyStateChanged(sessionId)
+  }
+
+  private failureOutcome(code: unknown): ToolAttributionOutcome {
+    if (code === 'cancelled') return 'cancelled'
+    if (code === 'timeout') return 'timeout'
+    return 'failed'
+  }
+
   /**
    * Explicitly invoke one remoteCallable proxy tool on a peer node. Never falls back to
    * local execution; non-callable, approval-gated and unavailable tools fail with a stable code.
@@ -2283,9 +2387,15 @@ export class NetworkService {
   ): Promise<NodeToolCallResult> {
     if (!this.config.enabled) throw new NetworkError('disabled')
     if (!validProxyToolName(input.toolName)) throw new NetworkError('invalid-request')
-    if (input.scope !== undefined && !validToolScope(input.scope)) throw new NetworkError('invalid-request')
+    if (input.scope !== undefined) {
+      if (!validToolScope(input.scope)) throw new NetworkError('invalid-request')
+      if (input.scope !== 'default') throw new NetworkError('not-remote-callable')
+    }
     const timeoutMs = input.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
     if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    if (typeof input.arguments !== 'object' || input.arguments === null || Array.isArray(input.arguments)) {
+      throw new NetworkError('invalid-request')
+    }
     const argsSize = jsonByteLength(input.arguments)
     if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) throw new NetworkError('invalid-request')
     const callId = input.callId ?? randomUUID()
@@ -2293,47 +2403,57 @@ export class NetworkService {
     if (input.signal?.aborted) throw new NetworkError('cancelled')
     const target = this.requireRemoteNode(sessionId, input.nodeId)
     // Proxy execution is root-scope only; sessions with an agent preset stay fork-required.
-    const scope = input.scope ?? 'default'
+    const scope = 'default'
     const catalog = await this.nodeTools(sessionId, target, scope)
     const entry = catalog.entries.find((candidate) => candidate.name === input.toolName)
     if (entry === undefined) throw new NetworkError('tool-not-found')
     if (entry.execution !== 'proxy' || !entry.remoteCallable) throw new NetworkError('not-remote-callable')
     this.checkCallableEntry(entry)
     if (input.signal?.aborted) throw new NetworkError('cancelled')
-    const cwd = this.workspaceFor(sessionId, target)
     await this.options.store.recordCall({
       callId,
       sessionId,
       nodeId: target,
       toolName: input.toolName,
-      cwd,
+      cwd: null,
       at: this.now(),
       catalogVersion: catalog.catalogVersion,
       execution: 'proxy',
+      outcome: 'pending',
     })
     this.notifyStateChanged(sessionId)
-    const response = await this.requestPeerRpc(
-      target,
-      {
-        method: 'tools.execute',
-        callId,
-        toolName: input.toolName,
-        arguments: input.arguments,
-        scope,
-        cwd,
-        timeoutMs,
-      },
-      timeoutMs + 2_000,
-      input.signal,
-    )
+    let response: NetworkRpcResponse
+    try {
+      response = await this.requestPeerRpc(
+        target,
+        {
+          method: 'tools.execute',
+          callId,
+          toolName: input.toolName,
+          arguments: input.arguments,
+          scope,
+          timeoutMs,
+        },
+        timeoutMs + 2_000,
+        input.signal,
+      )
+    } catch (error) {
+      const code = error instanceof NetworkError ? error.code : 'unavailable'
+      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+      throw error
+    }
     if (!response.ok) {
-      if (response.error !== undefined && isNodeToolCallErrorCode(response.error)) {
-        throw new NetworkError(response.error)
-      }
-      throw new NetworkError('unavailable')
+      const code =
+        response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
+      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+      throw new NetworkError(code)
     }
     const outcome = parseNodeToolExecutionOutcome(response.result)
-    if (outcome === undefined) throw new NetworkError('unavailable')
+    if (outcome === undefined) {
+      await this.settleCallOutcome(sessionId, callId, 'failed')
+      throw new NetworkError('unavailable')
+    }
+    await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
     return {
       nodeId: target,
       toolName: input.toolName,
@@ -2370,6 +2490,9 @@ export class NetworkService {
     }
     const timeoutMs = input.timeoutMs ?? PROXY_TIMEOUT_DEFAULT_MS
     if (!validProxyTimeout(timeoutMs)) throw new NetworkError('invalid-request')
+    if (typeof input.arguments !== 'object' || input.arguments === null || Array.isArray(input.arguments)) {
+      throw new NetworkError('invalid-request')
+    }
     const argsSize = jsonByteLength(input.arguments)
     if (argsSize === undefined || argsSize > PROXY_ARGUMENTS_MAX_BYTES) throw new NetworkError('invalid-request')
     const callId = input.callId ?? randomUUID()
@@ -2382,43 +2505,53 @@ export class NetworkService {
     if (!entry.remoteCallable) throw new NetworkError('not-remote-callable')
     this.checkCallableEntry(entry)
     if (input.signal?.aborted) throw new NetworkError('cancelled')
-    const cwd = this.workspaceFor(sessionId, target)
     await this.options.store.recordCall({
       callId,
       sessionId,
       nodeId: target,
       toolName: entry.name,
-      cwd,
+      cwd: null,
       at: this.now(),
       catalogVersion: catalog.catalogVersion,
       execution: 'gateway',
       gateway: input.gateway,
       gatewayAction: input.action,
+      outcome: 'pending',
     })
     this.notifyStateChanged(sessionId)
-    const response = await this.requestPeerRpc(
-      target,
-      {
-        method: 'tools.gateway',
-        callId,
-        gateway: input.gateway,
-        action: input.action,
-        arguments: input.arguments,
-        scope,
-        cwd,
-        timeoutMs,
-      },
-      timeoutMs + 2_000,
-      input.signal,
-    )
+    let response: NetworkRpcResponse
+    try {
+      response = await this.requestPeerRpc(
+        target,
+        {
+          method: 'tools.gateway',
+          callId,
+          gateway: input.gateway,
+          action: input.action,
+          arguments: input.arguments,
+          scope,
+          timeoutMs,
+        },
+        timeoutMs + 2_000,
+        input.signal,
+      )
+    } catch (error) {
+      const code = error instanceof NetworkError ? error.code : 'unavailable'
+      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+      throw error
+    }
     if (!response.ok) {
-      if (response.error !== undefined && isNodeToolCallErrorCode(response.error)) {
-        throw new NetworkError(response.error)
-      }
-      throw new NetworkError('unavailable')
+      const code =
+        response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
+      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+      throw new NetworkError(code)
     }
     const outcome = parseNodeToolExecutionOutcome(response.result)
-    if (outcome === undefined) throw new NetworkError('unavailable')
+    if (outcome === undefined) {
+      await this.settleCallOutcome(sessionId, callId, 'failed')
+      throw new NetworkError('unavailable')
+    }
+    await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
     return {
       nodeId: target,
       toolName: entry.name,
@@ -2431,7 +2564,12 @@ export class NetworkService {
   }
 
   /** Query one online, compatible node's tool catalog; defaults to the Session's active node and preset. */
-  async nodeTools(sessionId: string, nodeId?: string, scope?: string): Promise<NodeToolCatalog> {
+  async nodeTools(
+    sessionId: string,
+    nodeId?: string,
+    scope?: string,
+    selectionGeneration?: number,
+  ): Promise<NodeToolCatalog> {
     const target = nodeId ?? this.sessionState(sessionId).activeNode
     if (typeof target !== 'string' || target === '') throw new NetworkError('invalid-request')
     if (scope !== undefined && !validToolScope(scope)) throw new NetworkError('invalid-request')
@@ -2445,26 +2583,82 @@ export class NetworkService {
       }
     }
     if (!this.knownNode(target)) throw new NetworkError('node-unknown')
-    const resolvedScope = scope ?? (await this.sessionToolScope(sessionId))
+    const sessionScope = await this.sessionToolScope(sessionId)
+    const resolvedScope = scope ?? sessionScope
+    const isSessionScope = resolvedScope === sessionScope
     if (target === this.identity.nodeId) return this.toolCatalog(resolvedScope)
     const peer = this.peer(target)
     if (peer.status !== 'online') throw new NetworkError('node-offline')
     if (!peer.compatible) throw new NetworkError('peer-incompatible')
-    const response = await this.requestPeerRpc(target, { method: 'tools.catalog', scope: resolvedScope })
+    const cached = this.getSessionCatalog(sessionId, target, resolvedScope)
+    const request: NetworkRpcRequest = {
+      method: 'tools.catalog',
+      scope: resolvedScope,
+      ...(cached === undefined ? {} : { ifVersion: cached.catalogVersion }),
+    }
+    const response = await this.requestPeerRpc(target, request)
     if (!response.ok) {
       if (response.error === 'preset-unavailable') throw new NetworkError('preset-unavailable')
       throw new NetworkError('unavailable')
     }
-    const catalog = parseNodeToolCatalog(response.result, target, NETWORK_SCHEMA_VERSION)
+    const unchanged = parseNodeToolCatalogUnchanged(response.result, resolvedScope)
+    if (unchanged !== undefined) {
+      if (cached === undefined || cached.catalogVersion !== unchanged.catalogVersion) {
+        throw new NetworkError('unavailable')
+      }
+      this.rememberSessionCatalog(sessionId, target, cached, isSessionScope, selectionGeneration)
+      return cached
+    }
+    const catalog = parseNodeToolCatalog(response.result, target, NETWORK_SCHEMA_VERSION, resolvedScope)
     if (catalog === undefined) throw new NetworkError('unavailable')
-    this.rememberSessionCatalog(sessionId, target, catalog)
+    this.rememberSessionCatalog(sessionId, target, catalog, isSessionScope, selectionGeneration)
     return catalog
   }
 
-  private rememberSessionCatalog(sessionId: string, target: string, catalog: NodeToolCatalog): void {
+  /** Return the already-fetched catalog for a node/Session scope without another RPC. */
+  cachedNodeTools(sessionId: string, nodeId?: string): NodeToolCatalog | undefined {
+    const target = nodeId ?? this.sessionState(sessionId).activeNode
+    if (typeof target !== 'string' || target === '') return undefined
+    const scope = this.sessionCapabilityScopes.get(sessionId) ?? 'default'
+    return this.getSessionCatalog(sessionId, target, scope)
+  }
+
+  private catalogCacheKey(nodeId: string, scope: string): string {
+    return `${nodeId}\u0000${scope}`
+  }
+
+  private getSessionCatalog(sessionId: string, nodeId: string, scope: string): NodeToolCatalog | undefined {
+    return this.sessionCatalogs.get(sessionId)?.get(this.catalogCacheKey(nodeId, scope))
+  }
+
+  private clearSessionCatalogs(sessionId: string): void {
+    this.sessionCatalogs.delete(sessionId)
+    this.sessionCapabilityScopes.delete(sessionId)
+  }
+
+  private rememberSessionCatalog(
+    sessionId: string,
+    target: string,
+    catalog: NodeToolCatalog,
+    isSessionScope: boolean,
+    selectionGeneration?: number,
+  ): void {
+    if (selectionGeneration !== undefined && !this.isSelectionCurrent(sessionId, selectionGeneration)) return
     if (this.sessionState(sessionId).activeNode !== target) return
-    this.sessionCatalogs.set(sessionId, catalog)
-    this.ensureCapabilityContext(sessionId)
+    let catalogs = this.sessionCatalogs.get(sessionId)
+    if (catalogs === undefined) {
+      if (this.sessionCatalogs.size >= SESSION_CACHE_LIMIT) {
+        const oldest = this.sessionCatalogs.keys().next().value
+        if (oldest !== undefined) this.clearSessionCatalogs(oldest)
+      }
+      catalogs = new Map()
+      this.sessionCatalogs.set(sessionId, catalogs)
+    }
+    catalogs.set(this.catalogCacheKey(target, catalog.scope), catalog)
+    if (isSessionScope) {
+      this.sessionCapabilityScopes.set(sessionId, catalog.scope)
+      this.ensureCapabilityContext(sessionId)
+    }
   }
 
   private disposeCapabilityContext(sessionId: string): void {
@@ -2483,19 +2677,25 @@ export class NetworkService {
     if (state.activeNode === this.identity.nodeId) return ''
     const node = this.nodes(sessionId).find((candidate) => candidate.id === state.activeNode)
     if (node === undefined) return ''
-    const catalog = this.sessionCatalogs.get(sessionId)
-    const catalogForNode = catalog?.nodeId === node.id ? catalog : undefined
-    const catalogStatus: 'ready' | 'loading' | 'stale' =
-      catalogForNode === undefined
-        ? 'loading'
-        : node.toolCatalog !== undefined && node.toolCatalog.version !== catalogForNode.catalogVersion
-          ? 'stale'
-          : 'ready'
+    const scope = this.sessionCapabilityScopes.get(sessionId) ?? 'default'
+    const catalogForNode = this.getSessionCatalog(sessionId, node.id, scope)
+    let catalogStatus: 'ready' | 'loading' | 'stale' = catalogForNode === undefined ? 'loading' : 'ready'
+    if (
+      catalogForNode !== undefined &&
+      (node.status !== 'online' ||
+        !node.compatible ||
+        (node.toolCatalog !== undefined && node.toolCatalog.version !== catalogForNode.catalogVersion))
+    ) {
+      catalogStatus = 'stale'
+    }
+    const view = this.view(sessionId)
     return renderNodeCapabilityContext({
       nodeId: node.id,
       nodeName: node.name,
       transport: node.transport,
-      workspaceLinked: this.view(sessionId).workspaceLinked,
+      compatible: node.compatible,
+      status: node.status,
+      workspaceLinked: view.workspaceLinked,
       ...(catalogForNode === undefined ? {} : { catalog: catalogForNode }),
       catalogStatus,
     })
@@ -2513,6 +2713,10 @@ export class NetworkService {
     if (existing !== undefined) {
       if (existing.agent === undefined || existing.agent === agent) return
       this.disposeCapabilityContext(sessionId)
+    }
+    if (this.capabilityContexts.size >= SESSION_CACHE_LIMIT) {
+      const oldest = this.capabilityContexts.keys().next().value
+      if (oldest !== undefined) this.disposeCapabilityContext(oldest)
     }
     const prompt = agent.ctx?.systemPrompt
     if (typeof prompt?.context !== 'function') return
@@ -2546,16 +2750,23 @@ export class NetworkService {
     }
   }
 
-  private async syncSelectionCapability(sessionId: string, previousNode: string, target: string): Promise<void> {
+  private async syncSelectionCapability(
+    sessionId: string,
+    previousNode: string,
+    target: string,
+    generation: number,
+  ): Promise<void> {
+    if (!this.isSelectionCurrent(sessionId, generation)) return
     if (target === this.identity.nodeId) {
       this.disposeCapabilityContext(sessionId)
-      this.sessionCatalogs.delete(sessionId)
+      this.clearSessionCatalogs(sessionId)
       return
     }
-    if (previousNode !== target) this.sessionCatalogs.delete(sessionId)
+    if (previousNode !== target) this.clearSessionCatalogs(sessionId)
+    if (!this.isSelectionCurrent(sessionId, generation)) return
     this.ensureCapabilityContext(sessionId)
     try {
-      await this.nodeTools(sessionId, target)
+      await this.nodeTools(sessionId, target, undefined, generation)
     } catch {
       // The switch still succeeds; the capability block reports loading and dev_kit_node_tools can retry.
     }

@@ -274,8 +274,12 @@ describe('wire, mux, handshake and presence codecs', () => {
     expect(parsePeerPresence({ ...presence, updatedAt: 'now' })).toBeUndefined()
     const summary = { version: 'v1', scope: 'default', toolCount: 3, tags: ['computer-use'], updatedAt: 2 }
     expect(parsePeerPresence({ ...presence, toolCatalog: summary })).toMatchObject({ toolCatalog: summary })
-    expect(parsePeerPresence({ ...presence, toolCatalog: { ...summary, version: '' } })).toBeUndefined()
-    expect(parsePeerPresence({ ...presence, toolCatalog: { ...summary, toolCount: -1 } })).toBeUndefined()
+    const badVersion = parsePeerPresence({ ...presence, toolCatalog: { ...summary, version: '' } })
+    expect(badVersion).toMatchObject({ nodeId: presence.nodeId, displayName: presence.displayName })
+    expect(badVersion?.toolCatalog).toBeUndefined()
+    const badCount = parsePeerPresence({ ...presence, toolCatalog: { ...summary, toolCount: -1 } })
+    expect(badCount).toMatchObject({ nodeId: presence.nodeId, displayName: presence.displayName })
+    expect(badCount?.toolCatalog).toBeUndefined()
   })
 })
 

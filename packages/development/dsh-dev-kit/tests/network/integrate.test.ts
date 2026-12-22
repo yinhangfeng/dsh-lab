@@ -39,9 +39,16 @@ function freePort(): Promise<number> {
   })
 }
 
-function fakeContext(options: { openDelayMs?: number; stored?: Record<string, Record<string, unknown>> } = {}) {
+function fakeContext(
+  options: {
+    openDelayMs?: number
+    stored?: Record<string, Record<string, unknown>>
+    existingTools?: unknown[]
+  } = {},
+) {
   const routes = new Map<string, { handler: (request: unknown, response: unknown) => Promise<void> }>()
   const tools = new Map<string, unknown>()
+  const registered: string[] = []
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const releases: Array<() => void> = []
   const warnings: string[] = []
@@ -74,11 +81,12 @@ function fakeContext(options: { openDelayMs?: number; stored?: Record<string, Re
     tools: {
       register: (definition: { name: string }) => {
         tools.set(definition.name, definition)
+        registered.push(definition.name)
         return () => {
           tools.delete(definition.name)
         }
       },
-      getAll: () => [],
+      getAll: () => options.existingTools ?? [],
     },
     sessions: { get: () => undefined },
     storage: {
@@ -110,6 +118,7 @@ function fakeContext(options: { openDelayMs?: number; stored?: Record<string, Re
     ctx,
     routes,
     tools,
+    registered,
     warnings,
     opens: () => opens,
     closes: () => closes,
@@ -232,8 +241,17 @@ describe('integrateNetwork', () => {
     fake.emit('loader/volatile-update', [['network']])
     await vi.waitFor(() => expect(fake.routes.size).toBe(1))
     expect(fake.routes.has(NETWORK_WORKSPACES_ROUTE)).toBe(true)
-    expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(false)
-    expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(false)
+    for (const name of [
+      NETWORK_STATE_TOOL,
+      SWITCH_MACHINE_TOOL,
+      NODE_TOOLS_TOOL,
+      NODE_CALL_TOOL,
+      NODE_GATEWAY_TOOL,
+      FORK_SESSION_TOOL,
+    ]) {
+      expect(fake.tools.has(name)).toBe(false)
+    }
+    expect(fake.tools.size).toBe(0)
     expect(fake.closes()).toBe(1)
 
     current = { ...enabled, gatewayPort: port }
@@ -244,6 +262,10 @@ describe('integrateNetwork', () => {
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
     expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
     expect(fake.tools.has(NODE_TOOLS_TOOL)).toBe(true)
+    expect(fake.tools.has(NODE_CALL_TOOL)).toBe(true)
+    expect(fake.tools.has(NODE_GATEWAY_TOOL)).toBe(true)
+    expect(fake.tools.has(FORK_SESSION_TOOL)).toBe(true)
+    expect(fake.tools.size).toBe(6)
 
     await dispose()
     expect(fake.routes.size).toBe(0)
@@ -266,12 +288,50 @@ describe('integrateNetwork', () => {
     expect(fake.closes()).toBe(1)
   })
 
+  it('registers only the fixed control tools and leaves non-dev-kit host tools untouched', async () => {
+    const port = await freePort()
+    const execute = () => Promise.resolve({ isError: false, value: null, content: [] })
+    const existingTools = [
+      {
+        name: 'bash',
+        description: 'shell',
+        parameters: { type: 'object', properties: { cmd: { type: 'string' } } },
+        execute,
+      },
+      { name: 'cua', description: 'computer use', parameters: { type: 'object' }, execute },
+    ]
+    const before = existingTools.map((tool) => ({ ...tool, parameters: { ...tool.parameters } }))
+    const fake = fakeContext({ existingTools })
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect([...fake.registered].sort()).toEqual(
+      [
+        NETWORK_STATE_TOOL,
+        SWITCH_MACHINE_TOOL,
+        NODE_TOOLS_TOOL,
+        NODE_CALL_TOOL,
+        NODE_GATEWAY_TOOL,
+        FORK_SESSION_TOOL,
+      ].sort(),
+    )
+    expect(fake.tools.size).toBe(6)
+    expect(existingTools).toEqual(before)
+    expect(existingTools[0]!.execute).toBe(before[0]!.execute)
+    expect(fake.ctx.tools.getAll()).toBe(existingTools)
+    await dispose()
+    expect(fake.tools.size).toBe(0)
+    expect(existingTools).toEqual(before)
+  })
+
   it('quarantines a corrupted store on mount and logs a warning instead of failing to mount', async () => {
     const port = await freePort()
     const fake = fakeContext({
       stored: {
         dev_kit_network: {
-          sessions: { schemaVersion: 2, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
+          sessions: { schemaVersion: 3, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } },
         },
       },
     })

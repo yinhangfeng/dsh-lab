@@ -548,9 +548,9 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
     )
       return undefined
     const toolCatalog = node.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(node.toolCatalog)
-    if (node.toolCatalog !== undefined && toolCatalog === undefined) return undefined
+    const { toolCatalog: _rawToolCatalog, ...nodeRest } = node
     nodes.push({
-      ...(node as unknown as NetworkNodeView),
+      ...(nodeRest as unknown as NetworkNodeView),
       ...(toolCatalog === undefined ? {} : { toolCatalog }),
     })
   }

@@ -123,6 +123,7 @@
 | `fork_session` | 把会话 fork 到目标节点，保留目标节点本地能力与审批语义 | 已有 |
 | `dev_kit_node_tools` | 查询指定节点（默认 activeNode）的工具目录，可按 scope/关键词/执行方式过滤 | 新增 |
 | `dev_kit_node_call` | 调用标记为 `proxy` 且 `remoteCallable` 的节点工具（唯一代理入口，不批量注册远端工具） | 已实现 |
+| `dev_kit_node_gateway` | 按 `gateway` 家族 + `action` 调用节点网关动作（唯一网关入口，不批量注册远端工具） | 已实现 |
 
 `switch_machine` 不再自己维护一套“切换后的能力状态”，只调用统一的 `setSelection`；UI 选择器、HTTP 路由和模型工具全部走同一状态变更入口。
 
@@ -226,7 +227,6 @@ export type NodeToolAvailability = 'ready' | 'needs-auth' | 'needs-permission' |
 
 export interface NodeToolDescriptor {
   name: string
-  title?: string
   description: string
   /** 不内联大型 schema 时可仅保留引用；完整参数按需由 catalog 返回 */
   parameters?: unknown
@@ -325,20 +325,26 @@ toolCatalog?: NodeCatalogSummary
 - **动态加载**：当前 active node 的 `proxy` 工具统一经固定控制工具 `dev_kit_node_call` 调用（不批量注册远端工具），后续可按需评估 proxy loader；
 - **不进入当前工具列表**：其它节点的工具、`fork-required` 工具、`needs-auth` 工具、离线/不兼容/未受信任节点的目录。
 
-`dev_kit_node_tools` 返回结构按节点分组，包含调用建议：
+`dev_kit_node_tools` 返回精简的 `NodeToolBrief`（完整 `parameters` 留在按需目录中），包含调用建议：
 
 ```json
 {
   "nodeId": "mac-node",
-  "active": true,
+  "scope": "default",
   "catalogVersion": "sha256:…",
-  "summary": { "total": 9, "ready": 6, "needsAuth": 1, "forkRequired": 2 },
+  "catalogTotal": 9,
+  "summary": {
+    "total": 9,
+    "byExecution": { "bound": 1, "proxy": 2, "gateway": 1, "fork-required": 5 },
+    "byAvailability": { "ready": 6, "needs-auth": 1, "needs-permission": 0, "unavailable": 2 },
+    "tags": ["gui"]
+  },
   "tools": [
-    { "name": "bash", "execution": "bound", "availability": "ready" },
-    { "name": "cua", "execution": "fork-required", "availability": "ready", "hint": "fork_session to mac" },
-    { "name": "current_location", "execution": "fork-required", "availability": "needs-auth" }
+    { "name": "bash", "description": "Run a shell command", "execution": "bound", "availability": "ready", "remoteCallable": false },
+    { "name": "cua", "description": "Drive the desktop", "execution": "fork-required", "availability": "ready", "remoteCallable": false },
+    { "name": "current_location", "description": "Read location", "execution": "fork-required", "availability": "needs-auth", "remoteCallable": false }
   ],
-  "next": "proxy 工具可用 dev_kit_node_call 调用；fork-required 工具需 fork_session 到目标节点"
+  "hint": "2 proxy tool(s) are remotely callable through dev_kit_node_call (toolName + arguments). fork-required tools depend on the node Agent context or local permissions; use fork_session to use them on that node."
 }
 ```
 
@@ -369,13 +375,13 @@ toolCatalog?: NodeCatalogSummary
 - **切换反馈**：切换完成 toast/状态区显示新节点工具摘要；若当前会话为 `fixed` 模式或节点不兼容，继续使用现有 reason code 本地化文案，同时提示“节点工具不可用”。
 - **当前节点工具面板**（可选但建议）：按 `ready / needs-auth / fork-required` 分组列出工具与来源，点击 `fork-required` 直接打开已有 Fork 弹窗。
 - **网络诊断**：显示每个在线节点的 `toolCatalog.version`、条数、刷新时间、失败/哈希不一致原因；协议版本升级后旧节点显示 `peer-incompatible`。
-- **调用归属**：tool attribution 继续记录 `callId / sessionId / nodeId / toolName / cwd / at`，新增 `catalogVersion` 和 `execution`；会话日志 UI 显示“由 mac（proxy）执行”或“由 mac（fork）执行”，避免把远程调用误记在本地。
+- **调用归属**：tool attribution 继续记录 `callId / sessionId / nodeId / toolName / cwd / at`，新增 `catalogVersion`、`execution` 与代理/网关调用的 `outcome`（`pending/ok/tool-error/failed/cancelled/timeout`）；代理 RPC 不携带也不伪造执行 `cwd`，远端调用记录 `cwd: null`。会话日志 UI 显示“由 mac（proxy）执行”或“由 mac（fork）执行”，避免把远程调用误记在本地。
 
 ## 9. 协议与版本演进行动
 
 按仓库未发布阶段约定，新增/改变 wire 字段不保留兼容路径：
 
-1. 提升 `NETWORK_SCHEMA_VERSION`（当前 7）与 `NETWORK_PROTOCOL_VERSION`（当前 9），按实际落地内容更新 `NETWORK_CAPABILITIES`（已包含 `tools.proxy`）；
+1. 提升 `NETWORK_SCHEMA_VERSION`（当前 8）与 `NETWORK_PROTOCOL_VERSION`（当前 10），按实际落地内容更新 `NETWORK_CAPABILITIES`（已包含 `tools.catalog`、`tools.proxy`、`tools.gateway`、`fork.import`、`fork.export`、`sessions.list`）；
 2. 更新手写校验/解析（handshake、presence、RPC request/response、directory/health/node view）与 `parseHandshake` 严格校验；
 3. `tools.execute` RPC 与必需能力声明 `tools.proxy` 已落地，同步客户端解析与诊断；
 4. 更新 `packages/development/dsh-dev-kit/README.md`、`AGENTS.md` 与 `docs/plans/dev-kit-node-network-v2.md`（协议版本与工具契约）；

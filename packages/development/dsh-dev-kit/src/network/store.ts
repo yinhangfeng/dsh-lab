@@ -1,13 +1,15 @@
 import type { KvUnit } from '@deepseek-ai/dsh-storage'
 import { validIdentity, verifySelfCertifyingNodeId, type IdentityKeyPair } from './crypto.js'
-import type {
-  ForkImportRecord,
-  ForkOriginLink,
-  ForkOriginRecord,
-  NetworkMode,
-  NetworkSessionState,
-  SourceForkRecord,
-  ToolAttribution,
+import {
+  TOOL_ATTRIBUTION_OUTCOMES,
+  type ForkImportRecord,
+  type ForkOriginLink,
+  type ForkOriginRecord,
+  type NetworkMode,
+  type NetworkSessionState,
+  type SourceForkRecord,
+  type ToolAttribution,
+  type ToolAttributionOutcome,
 } from './types.js'
 
 export const NETWORK_STORE_LIMITS = {
@@ -61,7 +63,7 @@ function sourceForkKey(record: Pick<SourceForkRecord, 'sourceSession' | 'targetN
   return `${record.sourceSession}\u0000${record.targetNode}\u0000${record.atSeq}`
 }
 
-export const NETWORK_STORE_SCHEMA_VERSION = 2
+export const NETWORK_STORE_SCHEMA_VERSION = 3
 
 /** Durable gateway membership row. */
 export interface GatewayMemberRecord {
@@ -145,7 +147,9 @@ function validAttribution(candidate: unknown): candidate is ToolAttribution {
       (typeof value.gateway === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(value.gateway))) &&
     (value.gatewayAction === undefined ||
       (typeof value.gatewayAction === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(value.gatewayAction))) &&
-    (value.gatewayAction === undefined || value.gateway !== undefined)
+    (value.gatewayAction === undefined || value.gateway !== undefined) &&
+    (value.outcome === undefined ||
+      (typeof value.outcome === 'string' && (TOOL_ATTRIBUTION_OUTCOMES as readonly string[]).includes(value.outcome)))
   )
 }
 
@@ -352,6 +356,19 @@ export class NetworkStore {
       if (next.size > NETWORK_STORE_LIMITS.calls) pruneOldest(next, NETWORK_STORE_LIMITS.calls)
       await this.commitCalls(next)
       return attribution
+    })
+  }
+
+  updateCallOutcome(callId: string, outcome: ToolAttributionOutcome): Promise<ToolAttribution | undefined> {
+    return this.mutate(async () => {
+      const current = this.calls.get(callId)
+      if (current === undefined) return undefined
+      if (current.outcome === outcome) return current
+      const next = new Map(this.calls)
+      const updated: ToolAttribution = { ...current, outcome }
+      next.set(callId, updated)
+      await this.commitCalls(next)
+      return updated
     })
   }
 

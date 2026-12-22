@@ -314,7 +314,8 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
               let nodeToolsError: string | undefined
               if (view.activeNode !== view.localNode) {
                 try {
-                  nodeTools = briefToolCatalog(await active.nodeTools(String(sessionId), view.activeNode))
+                  const cached = active.cachedNodeTools(String(sessionId), view.activeNode)
+                  nodeTools = briefToolCatalog(cached ?? (await active.nodeTools(String(sessionId), view.activeNode)))
                 } catch (error) {
                   nodeToolsError = error instanceof NetworkError ? error.code : 'unavailable'
                 }

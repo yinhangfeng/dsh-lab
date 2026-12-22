@@ -37,6 +37,9 @@ export function isNodeToolCallErrorCode(value: unknown): value is NodeToolCallEr
   return typeof value === 'string' && (NODE_TOOL_CALL_ERROR_CODES as readonly string[]).includes(value)
 }
 
+/** Error codes a proxied tool outcome may carry; unknown internal codes collapse to tool-failed. */
+const TOOL_OUTCOME_ERROR_CODES: readonly string[] = [...NODE_TOOL_CALL_ERROR_CODES, 'tool-failed']
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -81,16 +84,23 @@ export function validProxyTimeout(value: unknown): value is number {
 
 /** Keep a remote tool error code safe and bounded; unknown/internal codes collapse to tool-failed. */
 export function sanitizeToolErrorCode(code: unknown): string {
-  if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code)) return code
+  if (typeof code === 'string' && TOOL_OUTCOME_ERROR_CODES.includes(code)) return code
   return 'tool-failed'
 }
 
-/** Strip stack-like lines and bound an error message before returning it to another node. */
+/** Strip stack-like lines, control/ANSI sequences, local paths and bound an error message. */
 export function sanitizeToolErrorMessage(message: unknown): string {
   if (typeof message !== 'string') return 'tool execution failed'
-  const lines = message.split(/\r?\n/).filter((line) => !/^\s+at\s/.test(line))
-  const text = lines.join(' ').replace(/\s+/g, ' ').trim()
-  return text.length === 0 ? 'tool execution failed' : text.slice(0, PROXY_ERROR_MESSAGE_MAX)
+  const withoutAnsi = message.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ' ')
+  const lines = withoutAnsi.split(/\r?\n/).filter((line) => !/^\s*at\s/.test(line))
+  let text = lines
+    .join(' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/(?:file:\/\/\/?)?(?:[A-Za-z]:\\|\/)(?:[^\s()'":]+[\\/])+[^\s()'":]*(?::\d+(?::\d+)?)?/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length === 0) text = 'tool execution failed'
+  return text.length > PROXY_ERROR_MESSAGE_MAX ? text.slice(0, PROXY_ERROR_MESSAGE_MAX) : text
 }
 
 /** Strictly parse a proxy tool outcome received over RPC. */
@@ -103,7 +113,10 @@ export function parseNodeToolExecutionOutcome(value: unknown): NodeToolExecution
     const { code, message } = value.error
     if (typeof code !== 'string' || code.length === 0 || code.length > 64) return undefined
     if (typeof message !== 'string' || message.length > PROXY_ERROR_MESSAGE_MAX) return undefined
-    return { isError: true, error: { code, message } }
+    return {
+      isError: true,
+      error: { code: sanitizeToolErrorCode(code), message: sanitizeToolErrorMessage(message) },
+    }
   }
   if (!Object.prototype.hasOwnProperty.call(value, 'value') || !isJsonValue(value.value)) return undefined
   if (typeof value.text !== 'string') return undefined

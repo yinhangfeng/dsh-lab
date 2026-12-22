@@ -7,7 +7,7 @@
     "watch": "tsdown --config-loader native --watch"
   },
   "license": "MIT",
-  "description": "DSH development extensions: recent task directories with file, native terminal and code-server launch actions",
+  "description": "DSH development extensions: workspaces, session organization, repository tools and the encrypted multi-node capability plane",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yinhangfeng/dsh-lab.git",

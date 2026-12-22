@@ -65,6 +65,13 @@ function memoryStore(initial?: Record<string, NetworkSessionState>) {
       calls.push(entry)
       return entry
     },
+    updateCallOutcome: async (callId: string, outcome: NonNullable<ToolAttribution['outcome']>) => {
+      const index = calls.findIndex((call) => call.callId === callId)
+      if (index < 0) return undefined
+      const updated = { ...calls[index]!, outcome }
+      calls[index] = updated
+      return updated
+    },
     listCalls: (sessionId: string) => calls.filter((call) => call.sessionId === sessionId),
     getForkImport: () => undefined,
     recordForkImport: async (record: unknown) => record,
@@ -574,7 +581,7 @@ describe('NetworkService workspaces, nodes and selection', () => {
       code: 'peer-incompatible',
     })
     await expect(service.setSelection('s1', { mode: 'fixed', activeNode: '6666666666666666' })).rejects.toMatchObject({
-      code: 'node-unknown',
+      code: 'peer-untrusted',
     })
     const selected = await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
     expect(selected).toMatchObject({ activeNode: MAC_ID, targetCwd: MAC_CWD, workspaceLinked: true })
@@ -632,6 +639,20 @@ describe('NetworkService workspaces, nodes and selection', () => {
       at: 42,
     })
     expect(await service.attribute({ callId: 'c2', name: 'bash' } as never)).toBeUndefined()
+    expect(
+      await service.attribute({
+        callId: 'c3',
+        name: 'switch_machine',
+        agent: { session: { id: 's1' } },
+      } as never),
+    ).toBeUndefined()
+    expect(
+      await service.attribute({
+        callId: 'c4',
+        name: 'dev_kit_node_call',
+        agent: { session: { id: 's1' } },
+      } as never),
+    ).toBeUndefined()
     expect(service.attribution('s1')).toEqual([recorded])
     mock.setPeers([peer({ compatible: false })])
     expect(service.workspaceFor('s1', MAC_ID)).toBeNull()
@@ -685,10 +706,12 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       tools: [
         { name: 'cua', description: 'computer use', parameters: { type: 'object' } },
         { name: 'bash', description: 'shell', parameters: { type: 'object' }, host: 'bound' },
+        { name: 'bash', description: 'duplicate shell', parameters: { type: 'object' }, host: 'bound' },
         { name: 'switch_machine', description: 'control', parameters: {} },
         { name: 'fork_session', description: 'control', parameters: {} },
         { name: 'dev_kit_network_state', description: 'control', parameters: {} },
         { name: 'dev_kit_node_tools', description: 'control', parameters: {} },
+        { name: 'dev_kit_model_usage', description: 'reserved dev kit namespace', parameters: {} },
       ],
     })
     const { service } = make({ ctx, now: () => 42 })
@@ -709,6 +732,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       },
     })
     expect(catalog.catalogVersion).toMatch(/^[0-9a-f]{64}$/)
+    expect(await service.toolCatalog()).toBe(catalog)
     expect(service.cachedLocalCatalogSummary()).toMatchObject({
       version: catalog.catalogVersion,
       scope: 'default',
@@ -766,6 +790,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(dispose).toHaveBeenCalledTimes(1)
     expect(catalog.scope).toBe('desktop')
     expect(catalog.entries).toMatchObject([{ name: 'cua', scope: 'desktop', execution: 'fork-required' }])
+    expect(service.cachedLocalCatalogSummary()).toBeUndefined()
   })
 
   it('queries local and remote node catalogs with node/online/schema checks', async () => {
@@ -824,6 +849,105 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(service.nodeTools('s1', MAC_ID, 'missing')).rejects.toMatchObject({ code: 'preset-unavailable' })
     mock.requestRpc.mockResolvedValueOnce({ ok: true, result: { ...remoteCatalog, nodeId: '9999999999999999' } })
     await expect(service.nodeTools('s1', MAC_ID)).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('caches remote catalogs per scope, uses ifVersion and invalidates them when the peer drops', async () => {
+    const mock = mockEngine([peer()])
+    const defaultCatalog = remoteCatalog(
+      [descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' })],
+      'd'.repeat(64),
+    )
+    const desktopCatalog = remoteCatalog([descriptor('cua', { scope: 'desktop' })], 'e'.repeat(64), 'desktop')
+    const requests: Array<{ scope?: string; ifVersion?: string }> = []
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as { method?: string; scope?: string; ifVersion?: string }
+      if (request.method !== 'tools.catalog') return { ok: true }
+      requests.push(request)
+      if (request.scope === 'desktop' && request.ifVersion === desktopCatalog.catalogVersion) {
+        return {
+          ok: true,
+          result: { unchanged: true, scope: 'desktop', catalogVersion: desktopCatalog.catalogVersion },
+        }
+      }
+      return { ok: true, result: request.scope === 'desktop' ? desktopCatalog : defaultCatalog }
+    })
+    const registrations: Array<{ text: string | (() => string) }> = []
+    const agent = {
+      ctx: {
+        systemPrompt: {
+          context: vi.fn((input: { text: string | (() => string) }) => {
+            registrations.push(input)
+            return () => undefined
+          }),
+        },
+      },
+    }
+    const ctx = context({ agents: new Map([['s1', agent]]) })
+    const { service } = make({ ctx, engine: mock.engine })
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    expect(requests).toEqual([{ method: 'tools.catalog', scope: 'default' }])
+    expect(service.cachedNodeTools('s1', MAC_ID)?.catalogVersion).toBe(defaultCatalog.catalogVersion)
+    const text = () =>
+      typeof registrations[0]!.text === 'function' ? registrations[0]!.text() : registrations[0]!.text
+    expect(text()).toContain(`catalogVersion: ${defaultCatalog.catalogVersion}`)
+
+    await expect(service.nodeTools('s1', MAC_ID, 'desktop')).resolves.toEqual(desktopCatalog)
+    expect(requests.at(-1)).toEqual({ method: 'tools.catalog', scope: 'desktop' })
+    await expect(service.nodeTools('s1', MAC_ID, 'desktop')).resolves.toEqual(desktopCatalog)
+    expect(requests.at(-1)).toEqual({
+      method: 'tools.catalog',
+      scope: 'desktop',
+      ifVersion: desktopCatalog.catalogVersion,
+    })
+    expect(service.cachedNodeTools('s1', MAC_ID)?.catalogVersion).toBe(defaultCatalog.catalogVersion)
+    expect(text()).toContain(`catalogVersion: ${defaultCatalog.catalogVersion}`)
+    expect(text()).toContain('scope: default')
+    expect(text()).not.toContain(desktopCatalog.catalogVersion)
+
+    mock.setPeers([peer({ online: false })])
+    service.notifyPeersChanged()
+    expect(service.cachedNodeTools('s1', MAC_ID)).toBeUndefined()
+    expect(text()).toContain('status: offline')
+    expect(text()).toContain('catalog: loading')
+  })
+
+  it('ignores a stale catalog response from an older concurrent switch', async () => {
+    const SECOND_ID = '2222222222222222'
+    let releaseFirst: (() => void) | undefined
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const firstCatalog = { ...remoteCatalog([descriptor('cua')], '1'.repeat(64)), nodeId: MAC_ID }
+    const secondCatalog = { ...remoteCatalog([descriptor('screen')], '2'.repeat(64)), nodeId: SECOND_ID }
+    const mock = mockEngine([
+      peer(),
+      peer({
+        nodeId: SECOND_ID,
+        displayName: 'Second Mac',
+        presence: presence({ nodeId: SECOND_ID, displayName: 'Second Mac' }),
+        publicKeyHex: 'c'.repeat(64),
+      }),
+    ])
+    mock.requestRpc.mockImplementation(async (nodeId: string, body: unknown) => {
+      const request = body as { method?: string }
+      if (request.method !== 'tools.catalog') return { ok: true }
+      if (nodeId === MAC_ID) {
+        await firstGate
+        return { ok: true, result: firstCatalog }
+      }
+      return { ok: true, result: secondCatalog }
+    })
+    const { service } = make({ engine: mock.engine })
+    await service.setSelection('s1', { mode: 'auto', activeNode: identity.nodeId })
+    const first = service.switchByAgent('s1', MAC_ID)
+    await vi.waitFor(() => expect(mock.requestRpc).toHaveBeenCalled())
+    const second = service.switchByAgent('s1', SECOND_ID)
+    await second
+    releaseFirst?.()
+    await first
+    expect(service.view('s1').activeNode).toBe(SECOND_ID)
+    expect(service.cachedNodeTools('s1', SECOND_ID)?.catalogVersion).toBe(secondCatalog.catalogVersion)
+    expect(service.cachedNodeTools('s1', MAC_ID)).toBeUndefined()
   })
 
   it('injects a session-scoped capability context only while the active node is remote', async () => {
@@ -1211,7 +1335,7 @@ describe('NetworkService proxy tool execution', () => {
         toolName: 'echo',
         arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
       },
-      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, cwd: 'relative/path' },
+      { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: [] },
       { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, timeoutMs: 50 },
       { method: 'tools.execute', callId: 'c', toolName: 'echo', arguments: {}, timeoutMs: 120_001 },
     ]
@@ -1228,6 +1352,84 @@ describe('NetworkService proxy tool execution', () => {
       service.handleRpcRequest({ method: 'tools.execute', callId: 'c', toolName: 'bash', arguments: {}, cwd: null }),
     ).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
     expect(toolsExecute).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects node-side proxy and gateway calls outside default scope or with blocked availability', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => ({
+      results: [
+        {
+          callId: input.calls[0]!.id,
+          result: { isError: false, value: { ok: true }, content: [{ type: 'text', text: 'ok' }] },
+        },
+      ],
+    }))
+    const ctx = context({
+      tools: [
+        defineRemoteTool({ name: 'echo', description: 'echo', parameters: {} }),
+        defineRemoteTool({
+          name: 'auth',
+          description: 'auth',
+          parameters: {},
+          availability: 'needs-auth',
+        }),
+        defineRemoteTool({
+          name: 'perm',
+          description: 'perm',
+          parameters: {},
+          availability: 'needs-permission',
+        }),
+        defineRemoteTool({ name: 'down', description: 'down', parameters: {}, availability: 'unavailable' }),
+        { name: 'approved', description: 'approval', parameters: {}, remoteCallable: true, approval: 'node-local' },
+        {
+          name: 'gw_auth',
+          description: 'gateway auth',
+          parameters: {},
+          gateway: 'desktop',
+          gatewayAction: 'auth',
+          remoteCallable: true,
+          approval: 'none',
+          availability: 'needs-auth',
+        },
+        {
+          name: 'gw_approved',
+          description: 'gateway approval',
+          parameters: {},
+          gateway: 'desktop',
+          gatewayAction: 'approved',
+          remoteCallable: true,
+          approval: 'node-local',
+        },
+      ],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    const execute = (toolName: string, scope?: string) =>
+      service.handleRpcRequest({
+        method: 'tools.execute',
+        callId: `call-${toolName}`,
+        toolName,
+        arguments: {},
+        ...(scope === undefined ? {} : { scope }),
+      })
+    const gateway = (action: string, scope?: string) =>
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: `gw-${action}`,
+        gateway: 'desktop',
+        action,
+        arguments: {},
+        ...(scope === undefined ? {} : { scope }),
+      })
+
+    await expect(execute('echo', 'desktop')).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    await expect(execute('auth')).resolves.toEqual({ ok: false, error: 'needs-auth' })
+    await expect(execute('perm')).resolves.toEqual({ ok: false, error: 'needs-permission' })
+    await expect(execute('down')).resolves.toEqual({ ok: false, error: 'unavailable' })
+    await expect(execute('approved')).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    await expect(gateway('auth')).resolves.toEqual({ ok: false, error: 'needs-auth' })
+    await expect(gateway('approved')).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    await expect(gateway('auth', 'desktop')).resolves.toEqual({ ok: false, error: 'not-remote-callable' })
+    expect(toolsExecute).not.toHaveBeenCalled()
   })
 
   it('maps tool failures, bounds results and hides internal errors', async () => {
@@ -1324,7 +1526,7 @@ describe('NetworkService proxy tool execution', () => {
 
     await expect(call('fail')).resolves.toEqual({
       ok: true,
-      result: { isError: true, error: { code: 'E_BAD', message: 'boom' } },
+      result: { isError: true, error: { code: 'tool-failed', message: 'boom' } },
     })
     await expect(call('bad_code')).resolves.toEqual({
       ok: true,
@@ -1471,7 +1673,6 @@ describe('NetworkService proxy tool execution', () => {
         toolName: 'echo',
         arguments: { text: 'hi' },
         scope: 'default',
-        cwd: MAC_CWD,
         timeoutMs: 30000,
       },
       32000,
@@ -1481,10 +1682,11 @@ describe('NetworkService proxy tool execution', () => {
       sessionId: 's1',
       nodeId: MAC_ID,
       toolName: 'echo',
-      cwd: MAC_CWD,
+      cwd: null,
       at: 99,
       catalogVersion: 'c'.repeat(64),
       execution: 'proxy',
+      outcome: 'ok',
     })
     expect(
       await service.attribute({
@@ -1497,7 +1699,8 @@ describe('NetworkService proxy tool execution', () => {
 
     await expect(
       service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'fail', arguments: {}, callId: 'call-fail' }),
-    ).resolves.toMatchObject({ isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } })
+    ).resolves.toMatchObject({ isError: true, error: { code: 'tool-failed', message: 'failed remotely' } })
+    expect(store.calls.find((call) => call.callId === 'call-fail')).toMatchObject({ outcome: 'tool-error' })
 
     for (const [toolName, code] of [
       ['cua', 'not-remote-callable'],
@@ -1536,6 +1739,47 @@ describe('NetworkService proxy tool execution', () => {
     await expect(service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {} })).rejects.toMatchObject(
       { code: 'node-offline' },
     )
+  })
+
+  it('settles proxy attribution outcome for timeout, cancellation and malformed replies', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([descriptor('echo', { execution: 'proxy', remoteCallable: true, approval: 'none' })])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      const request = body as { method?: string; callId?: string }
+      if (request.method === 'tools.catalog') return { ok: true, result: catalog }
+      switch (request.callId) {
+        case 'o-timeout':
+          return { ok: false, error: 'timeout' }
+        case 'o-cancelled':
+          return { ok: false, error: 'cancelled' }
+        case 'o-malformed':
+          return { ok: true, result: { isError: false } }
+        case 'o-tool-error':
+          return { ok: true, result: { isError: true, error: { code: 'timeout', message: 'slow' } } }
+        default:
+          return { ok: true, result: { isError: false, value: null, text: '' } }
+      }
+    })
+    const { service, store } = make({ engine: mock.engine, ctx: context({ tools: [] }) })
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, callId: 'o-timeout' }),
+    ).rejects.toMatchObject({ code: 'timeout' })
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, callId: 'o-cancelled' }),
+    ).rejects.toMatchObject({ code: 'cancelled' })
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, callId: 'o-malformed' }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(
+      service.callNodeTool('s1', { nodeId: MAC_ID, toolName: 'echo', arguments: {}, callId: 'o-tool-error' }),
+    ).resolves.toMatchObject({ isError: true, error: { code: 'timeout', message: 'slow' } })
+    const outcomes = Object.fromEntries(store.calls.map((call) => [call.callId, call.outcome]))
+    expect(outcomes).toEqual({
+      'o-timeout': 'timeout',
+      'o-cancelled': 'cancelled',
+      'o-malformed': 'failed',
+      'o-tool-error': 'tool-error',
+    })
   })
 
   it('propagates remote proxy errors and cancellation', async () => {
@@ -1686,7 +1930,7 @@ describe('NetworkService gateway execution', () => {
         action: 'screenshot',
         arguments: { blob: 'x'.repeat(PROXY_ARGUMENTS_MAX_BYTES) },
       },
-      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, cwd: 'rel' },
+      { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: [] },
       { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, timeoutMs: 50 },
       { method: 'tools.gateway', callId: 'c', gateway: 'desktop', action: 'screenshot', arguments: {}, scope: '' },
     ]
@@ -1731,6 +1975,63 @@ describe('NetworkService gateway execution', () => {
       await expect(service.handleRpcRequest(request)).resolves.toEqual({ ok: false, error })
     }
     expect(toolsExecute).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds gateway results and rejects non-text content', async () => {
+    const toolsExecute = vi.fn(async (input: FakeExecuteInput) => {
+      const name = input.calls[0]!.name
+      if (name === 'gw_huge') {
+        return {
+          results: [{ result: { isError: false, value: { blob: 'x'.repeat(PROXY_RESULT_MAX_BYTES) }, content: [] } }],
+        }
+      }
+      if (name === 'gw_image') {
+        return {
+          results: [
+            {
+              result: {
+                isError: false,
+                value: null,
+                content: [{ type: 'image', source: { mediaType: 'image/png', data: 'AAAA' } }],
+              },
+            },
+          ],
+        }
+      }
+      return { results: [{ result: { isError: false, value: null, content: [{ type: 'text', text: 'ok' }] } }] }
+    })
+    const ctx = context({
+      tools: [
+        defineGatewayTool(
+          { name: 'gw_huge', description: 'huge', parameters: {} },
+          { gateway: 'desktop', action: 'huge' },
+        ),
+        defineGatewayTool(
+          { name: 'gw_image', description: 'image', parameters: {} },
+          { gateway: 'desktop', action: 'image' },
+        ),
+      ],
+      toolsExecute,
+    })
+    const { service } = make({ ctx })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: 'gw-huge',
+        gateway: 'desktop',
+        action: 'huge',
+        arguments: {},
+      }),
+    ).resolves.toEqual({ ok: false, error: 'result-too-large' })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.gateway',
+        callId: 'gw-image',
+        gateway: 'desktop',
+        action: 'image',
+        arguments: {},
+      }),
+    ).resolves.toEqual({ ok: false, error: 'result-unsupported' })
   })
 
   it('maps gateway action failures and aborts on timeout or cancellation', async () => {
@@ -1778,7 +2079,7 @@ describe('NetworkService gateway execution', () => {
         arguments: {},
         cwd: null,
       }),
-    ).resolves.toEqual({ ok: true, result: { isError: true, error: { code: 'E_DENIED', message: 'denied' } } })
+    ).resolves.toEqual({ ok: true, result: { isError: true, error: { code: 'tool-failed', message: 'denied' } } })
     await expect(
       service.handleRpcRequest({
         method: 'tools.gateway',
@@ -1901,7 +2202,6 @@ describe('NetworkService gateway execution', () => {
         action: 'screenshot',
         arguments: { window: 1 },
         scope: 'default',
-        cwd: MAC_CWD,
         timeoutMs: 30000,
       },
       32000,
@@ -1911,12 +2211,13 @@ describe('NetworkService gateway execution', () => {
       sessionId: 's1',
       nodeId: MAC_ID,
       toolName: 'desktop_screen',
-      cwd: MAC_CWD,
+      cwd: null,
       at: 99,
       catalogVersion: 'c'.repeat(64),
       execution: 'gateway',
       gateway: 'desktop',
       gatewayAction: 'screenshot',
+      outcome: 'ok',
     })
     expect(
       await service.attribute({
@@ -1935,7 +2236,7 @@ describe('NetworkService gateway execution', () => {
         arguments: {},
         callId: 'gw-fail',
       }),
-    ).resolves.toMatchObject({ isError: true, error: { code: 'E_FAIL', message: 'failed remotely' } })
+    ).resolves.toMatchObject({ isError: true, error: { code: 'tool-failed', message: 'failed remotely' } })
 
     for (const [gateway, action, code] of [
       ['missing', 'run', 'gateway-unknown'],

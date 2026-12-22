@@ -133,7 +133,7 @@ describe('NetworkStore', () => {
 
     const malformed = unit({
       calls: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         calls: { bad: { ...attribution('bad', 's1', 1), execution: 'magic' } },
       },
     })
@@ -144,7 +144,7 @@ describe('NetworkStore', () => {
 
     const malformedGateway = unit({
       calls: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         calls: { bad: { ...attribution('bad', 's1', 1), gatewayAction: 'screenshot' } },
       },
     })
@@ -233,8 +233,8 @@ describe('NetworkStore', () => {
   })
 
   it('quarantines malformed and unsupported records without blocking other sections', async () => {
-    const broken = { schemaVersion: 2, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } }
-    const validCalls = { schemaVersion: 2, calls: { c1: attribution('c1', 's1', 1) } }
+    const broken = { schemaVersion: 3, sessions: { s1: { mode: 'broken', activeNode: 'x', updatedAt: 1 } } }
+    const validCalls = { schemaVersion: 3, calls: { c1: attribution('c1', 's1', 1) } }
     const u = unit({ sessions: broken, calls: validCalls })
     const store = new NetworkStore(u as never)
     await expect(store.load()).resolves.toBeUndefined()
@@ -252,9 +252,9 @@ describe('NetworkStore', () => {
 
   it('rejects pre-release schema 1 and malformed payload shapes', async () => {
     const oldSessions = { schemaVersion: 1, sessions: {} }
-    const oldCalls = { schemaVersion: 2, calls: [] }
-    const oldImports = { schemaVersion: 2, imports: null }
-    const oldSources = { schemaVersion: 2, sources: { x: { sourceSession: '' } } }
+    const oldCalls = { schemaVersion: 3, calls: [] }
+    const oldImports = { schemaVersion: 3, imports: null }
+    const oldSources = { schemaVersion: 3, sources: { x: { sourceSession: '' } } }
     const u = unit({ sessions: oldSessions, calls: oldCalls, imports: oldImports, sources: oldSources })
     const store = new NetworkStore(u as never)
     await store.load()
@@ -276,12 +276,12 @@ describe('NetworkStore', () => {
 
   it('validates session and attribution field types on load', async () => {
     const u = unit({
-      sessions: { schemaVersion: 2, sessions: { s1: { mode: 'auto', activeNode: 'a', updatedAt: -1 } } },
+      sessions: { schemaVersion: 3, sessions: { s1: { mode: 'auto', activeNode: 'a', updatedAt: -1 } } },
     })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
-    const u2 = unit({ calls: { schemaVersion: 2, calls: { c1: { ...attribution('c1', 's1'), cwd: 1 } } } })
+    const u2 = unit({ calls: { schemaVersion: 3, calls: { c1: { ...attribution('c1', 's1'), cwd: 1 } } } })
     const store2 = new NetworkStore(u2 as never)
     await store2.load()
     expect(store2.recovered).toBe(true)
@@ -359,7 +359,7 @@ describe('NetworkStore', () => {
   })
 
   it('quarantines malformed fork origins independently', async () => {
-    const u = unit({ origins: { schemaVersion: 2, origins: { bad: { sessionId: 'x' } } } })
+    const u = unit({ origins: { schemaVersion: 3, origins: { bad: { sessionId: 'x' } } } })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
@@ -369,8 +369,8 @@ describe('NetworkStore', () => {
 
   it('quarantines a malformed fork record without touching other sections', async () => {
     const u = unit({
-      imports: { schemaVersion: 2, imports: { bad: { sourceNode: 1 } } },
-      sources: { schemaVersion: 2, sources: {} },
+      imports: { schemaVersion: 3, imports: { bad: { sourceNode: 1 } } },
+      sources: { schemaVersion: 3, sources: {} },
     })
     const store = new NetworkStore(u as never)
     await store.load()
@@ -430,13 +430,13 @@ describe('NetworkStore', () => {
   })
 
   it('quarantines invalid gateway members and trust pins', async () => {
-    const u = unit({ members: { schemaVersion: 2, members: { bad: member({ nodeId: 'NOTHEX' }) } } })
+    const u = unit({ members: { schemaVersion: 3, members: { bad: member({ nodeId: 'NOTHEX' }) } } })
     const store = new NetworkStore(u as never)
     await store.load()
     expect(store.recovered).toBe(true)
     expect(store.listGatewayMembers()).toEqual([])
-    const u2 = unit({ pins: { schemaVersion: 2, pins: { bad: pin({ publicKeyHex: 'zz' }) } } })
-    const uMismatch = unit({ members: { schemaVersion: 2, members: { bad: member({ nodeId: OTHER_ID }) } } })
+    const u2 = unit({ pins: { schemaVersion: 3, pins: { bad: pin({ publicKeyHex: 'zz' }) } } })
+    const uMismatch = unit({ members: { schemaVersion: 3, members: { bad: member({ nodeId: OTHER_ID }) } } })
     const mismatchStore = new NetworkStore(uMismatch as never)
     await mismatchStore.load()
     expect(mismatchStore.recovered).toBe(true)
@@ -444,7 +444,7 @@ describe('NetworkStore', () => {
     const store2 = new NetworkStore(u2 as never)
     await store2.load()
     expect(store2.listTrustPins()).toEqual([])
-    const u3 = unit({ pins: { schemaVersion: 2, pins: [] } })
+    const u3 = unit({ pins: { schemaVersion: 3, pins: [] } })
     const store3 = new NetworkStore(u3 as never)
     await store3.load()
     expect(store3.recovered).toBe(true)

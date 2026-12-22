@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import type { NetworkSharedWorkspace, NodeCatalogSummary } from './types.js'
 import { parseNodeCatalogSummary } from './tool-catalog.js'
+import { sanitizeDisplayText } from './display-text.js'
 import { normalizeNetworkId, normalizeNodeId, normalizePublicKeyHex, verifySelfCertifyingNodeId } from './crypto.js'
 
 export const NETWORK_GATEWAY_WS_ROUTE = '/dev-kit/api/network/gateway/ws'
@@ -306,11 +307,12 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
   }
   if (typeof record.natType !== 'string') return undefined
   if (typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) return undefined
+  // Optional presence decorations degrade independently; a malformed catalog summary must not
+  // hide the node's identity, path or handshake.
   const toolCatalog = record.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(record.toolCatalog)
-  if (record.toolCatalog !== undefined && toolCatalog === undefined) return undefined
   return {
     nodeId,
-    displayName: record.displayName.slice(0, 128),
+    displayName: sanitizeDisplayText(record.displayName, 128, nodeId.slice(0, 12)),
     publicKeyHex,
     protocolVersion: record.protocolVersion,
     pluginVersion: record.pluginVersion.slice(0, 128),

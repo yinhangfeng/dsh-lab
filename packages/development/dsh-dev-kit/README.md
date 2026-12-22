@@ -1805,8 +1805,8 @@ approved (or immediately authorized when approval is not required).
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
 rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 8`
 and `protocolVersion: 10`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `tools.proxy`, `tools.gateway`, `fork.import`, `exec.stream`, `gateway.relay`,
-`gateway.punch`, `e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
+`tools.catalog`, `tools.proxy`, `tools.gateway`, `fork.import`, `fork.export`, `sessions.list`,
+`exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1906,7 +1906,7 @@ reasons rather than raw codes.
 
 **Persistence and recovery.** Selections, call attribution, fork idempotency imports, source-side
 fork records, node identity, gateway members and trust pins use the `dev_kit_network` KV unit
-(`dev_kit_network_workspaces` holds shares). Stored network records use `schemaVersion: 2` and
+(`dev_kit_network_workspaces` holds shares). Stored network records use `schemaVersion: 3` and
 workspace-share responses stay `schemaVersion: 1`, with no migration path from older unpublished
 records; a corrupted or unsupported record is copied to `<key>-corrupt-<timestamp>` in the same
 table, its section starts empty and a Host warning is logged. Stored gateway members and trust

@@ -160,14 +160,15 @@ describe('network selector model', () => {
       ],
     }
     expect(parseNetworkState(withCatalog)).toEqual(withCatalog)
-    expect(
-      parseNetworkState({
-        ...view,
-        nodes: [
-          { ...view.nodes[1]!, toolCatalog: { version: '', scope: 'default', toolCount: 1, tags: [], updatedAt: 1 } },
-        ],
-      }),
-    ).toBeUndefined()
+    const degraded = parseNetworkState({
+      ...view,
+      nodes: [
+        { ...view.nodes[1]!, toolCatalog: { version: '', scope: 'default', toolCount: 1, tags: [], updatedAt: 1 } },
+      ],
+    })
+    expect(degraded?.nodes).toHaveLength(1)
+    expect(degraded?.nodes[0]).toMatchObject({ id: view.nodes[1]!.id })
+    expect(degraded?.nodes[0]?.toolCatalog).toBeUndefined()
     expect(parseNetworkState({ ...view, schemaVersion: 3 })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ id: 'x' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, forks: undefined })).toBeUndefined()

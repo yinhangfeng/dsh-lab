@@ -265,6 +265,9 @@ export type NetworkNote =
   | 'preset-unavailable'
   | 'category-unavailable'
 
+export const TOOL_ATTRIBUTION_OUTCOMES = ['pending', 'ok', 'tool-error', 'failed', 'cancelled', 'timeout'] as const
+export type ToolAttributionOutcome = (typeof TOOL_ATTRIBUTION_OUTCOMES)[number]
+
 /** Attribution of one tool call to the node that actually ran it. */
 export interface ToolAttribution {
   callId: string
@@ -280,6 +283,8 @@ export interface ToolAttribution {
   /** Gateway family/action when execution is `gateway`. */
   gateway?: string
   gatewayAction?: string
+  /** Result status for proxy/gateway attempts; pending until the RPC settles. */
+  outcome?: ToolAttributionOutcome
 }
 
 /** Stable error codes for proxied tool execution; never carries node-local stack traces. */
@@ -311,7 +316,6 @@ export interface NodeToolCallRequest {
   toolName: string
   arguments: unknown
   scope?: string
-  cwd?: string | null
   timeoutMs?: number
 }
 
@@ -335,7 +339,6 @@ export interface NodeGatewayCallRequest {
   action: string
   arguments: unknown
   scope?: string
-  cwd?: string | null
   timeoutMs?: number
 }
 

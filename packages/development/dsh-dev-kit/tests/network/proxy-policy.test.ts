@@ -64,10 +64,15 @@ describe('proxy tool policy helpers', () => {
   })
 
   it('sanitizes error codes and strips stack-like lines from messages', () => {
-    expect(sanitizeToolErrorCode('E_BAD')).toBe('E_BAD')
+    expect(sanitizeToolErrorCode('timeout')).toBe('timeout')
+    expect(sanitizeToolErrorCode('E_BAD')).toBe('tool-failed')
     expect(sanitizeToolErrorCode('bad code!')).toBe('tool-failed')
     expect(sanitizeToolErrorCode(undefined)).toBe('tool-failed')
     expect(sanitizeToolErrorMessage('boom\n    at secret (/tmp/a.js:1:1)\n    at more')).toBe('boom')
+    expect(sanitizeToolErrorMessage('boom at /work/secret/a.ts:1:1')).toBe('boom at <path>')
+    expect(sanitizeToolErrorMessage('boom file:///work/secret/a.ts')).toBe('boom <path>')
+    expect(sanitizeToolErrorMessage('boom C:\\work\\secret.ts:12:3')).toBe('boom <path>')
+    expect(sanitizeToolErrorMessage('\u001b[31mdenied\u001b[0m\u202e\u0000 now')).toBe('denied now')
     expect(sanitizeToolErrorMessage('  spaced   out  ')).toBe('spaced out')
     expect(sanitizeToolErrorMessage('x'.repeat(PROXY_ERROR_MESSAGE_MAX + 20))).toHaveLength(PROXY_ERROR_MESSAGE_MAX)
     expect(sanitizeToolErrorMessage('   ')).toBe('tool execution failed')
@@ -82,7 +87,7 @@ describe('proxy tool policy helpers', () => {
     })
     expect(parseNodeToolExecutionOutcome({ isError: true, error: { code: 'E_BAD', message: 'failed' } })).toEqual({
       isError: true,
-      error: { code: 'E_BAD', message: 'failed' },
+      error: { code: 'tool-failed', message: 'failed' },
     })
 
     expect(parseNodeToolExecutionOutcome(null)).toBeUndefined()

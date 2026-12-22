@@ -12,6 +12,8 @@ import {
   type NodeToolSummary,
 } from './types.js'
 import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
+import { isJsonValue, jsonByteLength } from './proxy-policy.js'
+import { sanitizeDisplayText, validDisplayName } from './display-text.js'
 
 /** Dev Kit's own control tools never appear in the remote tool catalog. */
 export const NETWORK_CONTROL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -28,6 +30,23 @@ export const NODE_CALL_TOOL_NAME = 'dev_kit_node_call'
 
 /** Fixed control-plane tool used to dispatch one action in a node gateway family. */
 export const NODE_GATEWAY_TOOL_NAME = 'dev_kit_node_gateway'
+
+/** Hard budgets applied to catalogs received from or published by a node. */
+export const TOOL_CATALOG_MAX_ENTRIES = 500
+export const TOOL_CATALOG_MAX_BYTES = 4 * 1024 * 1024
+export const TOOL_NAME_MAX = 256
+export const TOOL_DESCRIPTION_MAX = 2048
+export const TOOL_BRIEF_DESCRIPTION_MAX = 200
+export const TOOL_AVAILABILITY_REASON_MAX = 500
+export const TOOL_TAGS_MAX = 32
+export const TOOL_TAG_MAX_LENGTH = 64
+export const TOOL_SUMMARY_TAGS_MAX = 256
+export const TOOL_PARAMETERS_MAX_BYTES = 64 * 1024
+
+/** Dev Kit owns the reserved `dev_kit_` namespace; these tools never enter a remote catalog. */
+export function isDevKitReservedToolName(name: string): boolean {
+  return NETWORK_CONTROL_TOOL_NAMES.has(name) || name.startsWith('dev_kit_')
+}
 
 const TOOL_SOURCES: readonly NodeToolSource[] = ['host', 'agent', 'preset', 'mcp', 'connector']
 const TOOL_APPROVALS = ['none', 'node-local', 'remote-prompt'] as const
@@ -65,10 +84,10 @@ export interface CatalogToolShape extends RemoteToolPolicy {
  */
 export function defineRemoteTool<T extends object>(
   definition: T,
-  policy: Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway' | 'gatewayAction'> = {},
-): T & RemoteToolPolicy & { remoteCallable: true } {
-  return Object.assign(definition, { approval: 'none', ...policy, remoteCallable: true }) as T &
-    RemoteToolPolicy & { remoteCallable: true }
+  policy: Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway' | 'gatewayAction' | 'approval'> = {},
+): T & RemoteToolPolicy & { remoteCallable: true; approval: 'none' } {
+  return Object.assign(definition, { ...policy, approval: 'none', remoteCallable: true }) as T &
+    RemoteToolPolicy & { remoteCallable: true; approval: 'none' }
 }
 
 export type GatewayToolPolicy = Omit<RemoteToolPolicy, 'remoteCallable' | 'gateway' | 'gatewayAction' | 'approval'> & {
@@ -112,33 +131,62 @@ export function defineGatewayTool<T extends object>(
 }
 
 function readRemotePolicy(tool: CatalogToolShape): RemoteToolPolicy {
+  // Merge the origin chain field by field so a wrapper can add tags/availability without
+  // dropping the opt-in declared on its origin, and a nearer declaration still wins.
   let current: CatalogToolShape | undefined = tool
+  const merged: RemoteToolPolicy = {}
   for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
-    if (
-      current.remoteCallable !== undefined ||
-      current.approval !== undefined ||
-      current.gateway !== undefined ||
-      current.gatewayAction !== undefined ||
-      current.tags !== undefined ||
-      current.availability !== undefined
-    ) {
-      return current
+    if (merged.remoteCallable === undefined && current.remoteCallable !== undefined) {
+      merged.remoteCallable = current.remoteCallable
+    }
+    if (merged.approval === undefined && current.approval !== undefined) merged.approval = current.approval
+    if (merged.gateway === undefined && current.gateway !== undefined) merged.gateway = current.gateway
+    if (merged.gatewayAction === undefined && current.gatewayAction !== undefined) {
+      merged.gatewayAction = current.gatewayAction
+    }
+    if (merged.tags === undefined && current.tags !== undefined) merged.tags = current.tags
+    if (merged.availability === undefined && current.availability !== undefined) {
+      merged.availability = current.availability
+    }
+    if (merged.availabilityReason === undefined && current.availabilityReason !== undefined) {
+      merged.availabilityReason = current.availabilityReason
     }
     current = current.origin
   }
-  return {}
+  return merged
+}
+
+function validCatalogTag(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= TOOL_TAG_MAX_LENGTH &&
+    value.trim() === value &&
+    validDisplayName(value)
+  )
+}
+
+function validTagList(value: unknown, maxItems: number): value is string[] {
+  return Array.isArray(value) && value.length <= maxItems && value.every(validCatalogTag)
 }
 
 function normalizeTags(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   const tags = new Set<string>()
   for (const item of value) {
+    if (tags.size >= TOOL_TAGS_MAX) break
     if (typeof item !== 'string') continue
     const trimmed = item.trim()
-    if (trimmed === '' || trimmed.length > 64) continue
+    if (trimmed === '' || trimmed.length > TOOL_TAG_MAX_LENGTH || !validDisplayName(trimmed)) continue
     tags.add(trimmed)
   }
   return tags.size === 0 ? undefined : [...tags].sort()
+}
+
+function boundedParameters(value: unknown): unknown {
+  if (!isJsonValue(value)) return { type: 'object' }
+  const size = jsonByteLength(value)
+  return size === undefined || size > TOOL_PARAMETERS_MAX_BYTES ? { type: 'object' } : value
 }
 
 export function validToolScope(value: unknown): value is string {
@@ -174,17 +222,18 @@ export function buildToolDescriptor(tool: CatalogToolShape, scope: string): Node
   } else {
     execution = 'fork-required'
   }
+  const description = typeof tool.description === 'string' ? tool.description.slice(0, TOOL_DESCRIPTION_MAX) : ''
   return {
     name: tool.name,
-    description: typeof tool.description === 'string' ? tool.description : '',
-    parameters: tool.parameters ?? { type: 'object' },
+    description,
+    parameters: boundedParameters(tool.parameters ?? { type: 'object' }),
     source: 'host',
     scope,
     execution,
     remoteCallable,
     availability,
     ...(typeof policy.availabilityReason === 'string' && policy.availabilityReason !== ''
-      ? { availabilityReason: policy.availabilityReason }
+      ? { availabilityReason: policy.availabilityReason.slice(0, TOOL_AVAILABILITY_REASON_MAX) }
       : {}),
     ...(tags === undefined ? {} : { tags }),
     ...(approval === undefined ? {} : { approval }),
@@ -240,10 +289,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
 export interface ToolCatalogFilter {
@@ -305,10 +350,10 @@ export function briefToolCatalog(catalog: NodeToolCatalog, filter: ToolCatalogFi
     scope: catalog.scope,
     catalogVersion: catalog.catalogVersion,
     catalogTotal: catalog.entries.length,
-    summary: summarizeToolCatalog(entries),
+    summary: summarizeToolCatalog(matched),
     tools: entries.map((entry) => ({
-      name: entry.name,
-      description: entry.description,
+      name: sanitizeDisplayText(entry.name, TOOL_NAME_MAX, 'tool'),
+      description: sanitizeDisplayText(entry.description, TOOL_BRIEF_DESCRIPTION_MAX),
       execution: entry.execution,
       availability: entry.availability,
       remoteCallable: entry.remoteCallable,
@@ -324,6 +369,8 @@ export interface CapabilityContextInput {
   nodeName: string
   transport: string | null
   workspaceLinked: boolean
+  compatible?: boolean
+  status?: string
   catalog?: NodeToolCatalog
   catalogStatus: 'ready' | 'loading' | 'stale'
 }
@@ -334,17 +381,22 @@ function contextNames(
   entries: readonly NodeToolDescriptor[],
   format: (entry: NodeToolDescriptor) => string = (entry) => entry.name,
 ): string {
-  const names = entries.map(format)
+  const names = entries.map((entry) => sanitizeDisplayText(format(entry), 160, 'tool')).filter((name) => name !== '')
   if (names.length <= CONTEXT_NAME_LIMIT) return names.join(', ')
   return `${names.slice(0, CONTEXT_NAME_LIMIT).join(', ')}, +${names.length - CONTEXT_NAME_LIMIT} more`
 }
 
 /** Compact per-session capability block. Pure function; caller decides when a remote Session needs it. */
 export function renderNodeCapabilityContext(input: CapabilityContextInput): string {
+  const nodeName = sanitizeDisplayText(input.nodeName, 128, 'node')
+  const nodeId = sanitizeDisplayText(input.nodeId, 128)
+  const transport = sanitizeDisplayText(input.transport ?? 'unknown', 32, 'unknown')
+  const compatible = input.compatible === false ? 'no' : 'yes'
+  const status = input.status === undefined ? '' : `; status: ${sanitizeDisplayText(input.status, 32, 'unknown')}`
   const lines = [
     'Node capability context (session-scoped)',
-    `- activeNode: ${input.nodeName} (${input.nodeId})`,
-    `- transport: ${input.transport ?? 'unknown'}; compatible: yes; workspaceLinked: ${input.workspaceLinked ? 'yes' : 'no'}`,
+    `- activeNode: ${nodeName} (${nodeId})`,
+    `- transport: ${transport}; compatible: ${compatible}; workspaceLinked: ${input.workspaceLinked ? 'yes' : 'no'}${status}`,
   ]
   const catalog = input.catalog
   if (catalog === undefined) {
@@ -358,7 +410,7 @@ export function renderNodeCapabilityContext(input: CapabilityContextInput): stri
   }
   const summary = catalog.summary
   lines.push(
-    `- catalogVersion: ${catalog.catalogVersion}; scope: ${catalog.scope}; catalog: ${input.catalogStatus}`,
+    `- catalogVersion: ${sanitizeDisplayText(catalog.catalogVersion, 128)}; scope: ${sanitizeDisplayText(catalog.scope, 128)}; catalog: ${input.catalogStatus}`,
     `- tools: ${summary.total} (ready ${summary.byAvailability.ready}, needs-auth ${summary.byAvailability['needs-auth']}, needs-permission ${summary.byAvailability['needs-permission']}, unavailable ${summary.byAvailability.unavailable}; proxy ${summary.byExecution.proxy}, gateway ${summary.byExecution.gateway}, fork-required ${summary.byExecution['fork-required']})`,
   )
   const by = (predicate: (entry: NodeToolDescriptor) => boolean): string =>
@@ -396,7 +448,7 @@ export function parseNodeCatalogSummary(value: unknown): NodeCatalogSummary | un
     value.version.length > 128 ||
     !validToolScope(value.scope) ||
     !isNonNegativeInteger(value.toolCount) ||
-    !isStringArray(value.tags) ||
+    !validTagList(value.tags, TOOL_SUMMARY_TAGS_MAX) ||
     typeof value.updatedAt !== 'number' ||
     !Number.isFinite(value.updatedAt)
   )
@@ -413,19 +465,23 @@ export function parseNodeCatalogSummary(value: unknown): NodeCatalogSummary | un
 function parseDescriptor(value: unknown, expectedScope: string): NodeToolDescriptor | undefined {
   if (!isRecord(value)) return undefined
   if (
-    typeof value.name !== 'string' ||
-    value.name.length === 0 ||
-    value.name.length > 256 ||
+    !validDisplayName(value.name) ||
+    value.name.length > TOOL_NAME_MAX ||
     typeof value.description !== 'string' ||
+    value.description.length > TOOL_DESCRIPTION_MAX ||
     !isRecord(value.parameters) ||
+    !isJsonValue(value.parameters) ||
+    (jsonByteLength(value.parameters) ?? TOOL_PARAMETERS_MAX_BYTES + 1) > TOOL_PARAMETERS_MAX_BYTES ||
     !TOOL_SOURCES.includes(value.source as NodeToolSource) ||
     !validToolScope(value.scope) ||
     value.scope !== expectedScope ||
     !NODE_TOOL_EXECUTIONS.includes(value.execution as NodeToolExecution) ||
     typeof value.remoteCallable !== 'boolean' ||
     !NODE_TOOL_AVAILABILITIES.includes(value.availability as NodeToolAvailability) ||
-    (value.availabilityReason !== undefined && typeof value.availabilityReason !== 'string') ||
-    (value.tags !== undefined && !isStringArray(value.tags)) ||
+    (value.availabilityReason !== undefined &&
+      (typeof value.availabilityReason !== 'string' ||
+        value.availabilityReason.length > TOOL_AVAILABILITY_REASON_MAX)) ||
+    (value.tags !== undefined && !validTagList(value.tags, TOOL_TAGS_MAX)) ||
     (value.approval !== undefined && !TOOL_APPROVALS.includes(value.approval as (typeof TOOL_APPROVALS)[number])) ||
     (value.gateway !== undefined && !validGatewayName(value.gateway)) ||
     (value.gatewayAction !== undefined && !validGatewayActionName(value.gatewayAction)) ||
@@ -453,10 +509,33 @@ function parseDescriptor(value: unknown, expectedScope: string): NodeToolDescrip
   }
 }
 
+export interface NodeToolCatalogUnchanged {
+  scope: string
+  catalogVersion: string
+}
+
+/** Parse the compact `{ unchanged: true }` reply to a conditional `tools.catalog` request. */
+export function parseNodeToolCatalogUnchanged(
+  value: unknown,
+  expectedScope?: string,
+): NodeToolCatalogUnchanged | undefined {
+  if (!isRecord(value) || value.unchanged !== true) return undefined
+  if (
+    !validToolScope(value.scope) ||
+    (expectedScope !== undefined && value.scope !== expectedScope) ||
+    typeof value.catalogVersion !== 'string' ||
+    value.catalogVersion.length === 0 ||
+    value.catalogVersion.length > 128
+  )
+    return undefined
+  return { scope: value.scope, catalogVersion: value.catalogVersion }
+}
+
 export function parseNodeToolCatalog(
   value: unknown,
   expectedNodeId?: string,
   expectedSchema: number = NETWORK_SCHEMA_VERSION,
+  expectedScope?: string,
 ): NodeToolCatalog | undefined {
   if (!isRecord(value)) return undefined
   if (
@@ -465,15 +544,19 @@ export function parseNodeToolCatalog(
     value.nodeId.length === 0 ||
     (expectedNodeId !== undefined && value.nodeId !== expectedNodeId) ||
     !validToolScope(value.scope) ||
+    (expectedScope !== undefined && value.scope !== expectedScope) ||
     typeof value.catalogVersion !== 'string' ||
     value.catalogVersion.length === 0 ||
     value.catalogVersion.length > 128 ||
     typeof value.generatedAt !== 'number' ||
     !Number.isFinite(value.generatedAt) ||
     !Array.isArray(value.entries) ||
+    value.entries.length > TOOL_CATALOG_MAX_ENTRIES ||
     !isRecord(value.summary)
   )
     return undefined
+  const totalSize = jsonByteLength(value)
+  if (totalSize === undefined || totalSize > TOOL_CATALOG_MAX_BYTES) return undefined
   const entries: NodeToolDescriptor[] = []
   for (const item of value.entries) {
     const entry = parseDescriptor(item, value.scope)
@@ -488,7 +571,7 @@ export function parseNodeToolCatalog(
     summary.total !== entries.length ||
     !isRecord(byExecution) ||
     !isRecord(byAvailability) ||
-    !isStringArray(summary.tags) ||
+    !validTagList(summary.tags, TOOL_SUMMARY_TAGS_MAX) ||
     NODE_TOOL_EXECUTIONS.some((key) => !isNonNegativeInteger(byExecution[key])) ||
     NODE_TOOL_AVAILABILITIES.some((key) => !isNonNegativeInteger(byAvailability[key]))
   )
