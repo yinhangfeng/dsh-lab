@@ -7,10 +7,13 @@ import {
   ARQ_WINDOW_INITIAL_PACKETS,
   MAX_UDP_FRAME_BYTES,
   MUX_HEADER_BYTES,
+  MuxType,
+  PEER_UDP_DEMOTE_MS,
   RELAY_STREAM_DATA_CHUNK,
   UDP_STREAM_DATA_CHUNK,
   WireType,
   decodeWireFrame,
+  encodeMuxFrame,
   type UdpEndpoint,
 } from '../../src/network/protocol.js'
 
@@ -218,6 +221,8 @@ describe('PeerSession binary transport, jumbo relay and SACK ARQ', () => {
     const gatewayFromA: Buffer[] = []
     const gatewayFromB: Buffer[] = []
     const udpFromA: Buffer[] = []
+    const heldAcks: Buffer[] = []
+    let holdAcks = false
 
     const create = (local: typeof identityA, remote: typeof identityA, side: 'A' | 'B') =>
       new PeerSession({
@@ -232,6 +237,10 @@ describe('PeerSession binary transport, jumbo relay and SACK ARQ', () => {
             sessionB.handleRaw(decoded, { kind: 'gateway' })
           } else {
             gatewayFromB.push(Buffer.from(frame))
+            if (holdAcks && decoded.type === WireType.ACK) {
+              heldAcks.push(Buffer.from(frame))
+              return true
+            }
             sessionA.handleRaw(decoded, { kind: 'gateway' })
           }
           return true
@@ -258,6 +267,7 @@ describe('PeerSession binary transport, jumbo relay and SACK ARQ', () => {
     expect((sessionA as unknown as { cwnd: number }).cwnd).toBe(ARQ_WINDOW_INITIAL_PACKETS)
 
     const stream = await sessionA.openStream('rpc', 1000)
+    holdAcks = true
     const beforeJumbo = gatewayFromA.length
     await stream.writeAsync(Buffer.alloc(40_000, 7))
 
@@ -274,14 +284,26 @@ describe('PeerSession binary transport, jumbo relay and SACK ARQ', () => {
     ;(sessionA as unknown as { markUdpSeen(endpoint: UdpEndpoint): void }).markUdpSeen(endpoints)
     expect((sessionA as unknown as { path: string }).path).toBe('relay')
     expect((sessionA as unknown as { pendingDirectPath?: string }).pendingDirectPath).toBe('lan')
-    ;(sessionA as unknown as { resendUnacked(): void }).resendUnacked()
+
+    // New writes during pending use the safe UDP chunk size while still going over relay.
+    const beforePendingWrite = gatewayFromA.length
+    await stream.writeAsync(Buffer.alloc(3_000, 8))
+    const pendingDataPayloads = gatewayFromA
+      .slice(beforePendingWrite)
+      .map((frame) => decodeWireFrame(frame))
+      .filter((frame): frame is NonNullable<typeof frame> => frame?.type === WireType.DATA)
+      .map((frame) => frame.payload.length - 16)
+    expect(pendingDataPayloads.length).toBeGreaterThan(0)
+    expect(Math.max(...pendingDataPayloads)).toBeLessThanOrEqual(UDP_STREAM_DATA_CHUNK + MUX_HEADER_BYTES)
     expect(udpFromA).toHaveLength(0)
 
-    // Once the jumbo frames drain via ACKs, the pending direct path applies.
-    await vi.waitFor(() => expect((sessionA as unknown as { path: string }).path).toBe('lan'), {
-      timeout: 1_500,
-      interval: 20,
-    })
+    // ACK-driven drain alone applies the pending path; no manual resendUnacked() is needed.
+    ;(sessionB as unknown as { sendAckNow(): void }).sendAckNow()
+    for (const frame of heldAcks.splice(0)) {
+      const decoded = decodeWireFrame(frame)
+      if (decoded !== undefined) sessionA.handleRaw(decoded, { kind: 'gateway' })
+    }
+    expect((sessionA as unknown as { path: string }).path).toBe('lan')
     expect((sessionA as unknown as { pendingDirectPath?: string }).pendingDirectPath).toBeUndefined()
 
     udpFromA.length = 0
@@ -293,6 +315,248 @@ describe('PeerSession binary transport, jumbo relay and SACK ARQ', () => {
       .filter((frame) => frame.type === WireType.DATA)
       .map((frame) => frame.payload.length - 16)
     expect(Math.max(...udpPayloads)).toBeLessThanOrEqual(UDP_STREAM_DATA_CHUNK + MUX_HEADER_BYTES)
+  })
+
+  it('demotes a blackholed UDP path to relay and retransmits in-flight stream bytes without loss or duplicates', async () => {
+    const identityA = generateIdentity()
+    const identityB = generateIdentity()
+    let clock = 1_000
+    let udpBlocked = false
+    const endpointA: UdpEndpoint = { host: '192.168.1.10', port: 4100 }
+    const endpointB: UdpEndpoint = { host: '192.168.1.11', port: 4200 }
+    let sessionA!: PeerSession
+    let sessionB!: PeerSession
+    let incomingResolve!: (stream: import('../../src/network/peer-stream.js').PeerStream) => void
+    const incoming = new Promise<import('../../src/network/peer-stream.js').PeerStream>((resolve) => {
+      incomingResolve = resolve
+    })
+
+    const create = (local: typeof identityA, remote: typeof identityA, side: 'A' | 'B') =>
+      new PeerSession({
+        local,
+        networkId: 'a'.repeat(32),
+        peer: { nodeId: remote.nodeId, publicKeyHex: remote.publicKeyHex, displayName: 'peer' },
+        now: () => clock,
+        sendGateway: (frame) => {
+          const decoded = decodeWireFrame(frame)
+          if (decoded === undefined) return false
+          if (side === 'A') sessionB.handleRaw(decoded, { kind: 'gateway' })
+          else sessionA.handleRaw(decoded, { kind: 'gateway' })
+          return true
+        },
+        sendUdp: (frame) => {
+          if (udpBlocked) return true
+          const decoded = decodeWireFrame(frame)
+          if (decoded === undefined) return false
+          if (side === 'A') sessionB.handleRaw(decoded, { kind: 'udp', endpoint: endpointA })
+          else sessionA.handleRaw(decoded, { kind: 'udp', endpoint: endpointB })
+          return true
+        },
+        isGatewayReady: () => true,
+        verifyPeerKey: () => true,
+        classifyUdp: () => 'lan',
+        onOpenStream: (_kind, stream) => {
+          incomingResolve(stream)
+          return true
+        },
+        onEvent: () => undefined,
+        log: () => undefined,
+      })
+
+    sessionA = create(identityA, identityB, 'A')
+    sessionB = create(identityB, identityA, 'B')
+    cleanups.push(() => sessionA.close(false))
+    cleanups.push(() => sessionB.close(false))
+    sessionA.start()
+    expect(sessionA.status).toBe('open')
+
+    ;(sessionA as unknown as { markUdpSeen(endpoint: UdpEndpoint): void }).markUdpSeen(endpointB)
+    const outbound = await sessionA.openStream('rpc', 1000)
+    const inbound = await incoming
+    expect((sessionA as unknown as { path: string }).path).toBe('lan')
+    expect((sessionB as unknown as { path: string }).path).toBe('lan')
+    const received: Buffer[] = []
+    let remoteEnded = false
+    inbound.onData((chunk) => received.push(Buffer.from(chunk)))
+    inbound.onEnd(() => {
+      remoteEnded = true
+    })
+
+    const payload = Buffer.alloc(64 * 1024, 5)
+    udpBlocked = true
+    await outbound.writeAsync(payload)
+    outbound.end()
+    expect(received).toHaveLength(0)
+    expect((sessionA as unknown as { unacked: Map<number, unknown> }).unacked.size).toBeGreaterThan(0)
+
+    clock += PEER_UDP_DEMOTE_MS + 1
+    ;(sessionA as unknown as { tick(): void }).tick()
+    expect((sessionA as unknown as { path: string }).path).toBe('relay')
+    expect(received.length).toBeGreaterThan(0)
+    ;(sessionB as unknown as { tick(): void }).tick()
+    expect((sessionB as unknown as { path: string }).path).toBe('relay')
+    ;(sessionB as unknown as { sendAckNow(): void }).sendAckNow()
+    expect(Buffer.concat(received).equals(payload)).toBe(true)
+    expect(remoteEnded).toBe(true)
+    expect((sessionA as unknown as { unacked: Map<number, unknown> }).unacked.size).toBe(0)
+  })
+
+  it('blocks writeAsync above the outbound high-water mark and resumes once ACKs drain below low water', async () => {
+    const identityA = generateIdentity()
+    const identityB = generateIdentity()
+    let sessionA!: PeerSession
+    let sessionB!: PeerSession
+    let deliverToB = true
+
+    const create = (local: typeof identityA, remote: typeof identityA, side: 'A' | 'B') =>
+      new PeerSession({
+        local,
+        networkId: 'a'.repeat(32),
+        peer: { nodeId: remote.nodeId, publicKeyHex: remote.publicKeyHex, displayName: 'peer' },
+        sendGateway: (frame) => {
+          const decoded = decodeWireFrame(frame)
+          if (decoded === undefined) return false
+          if (side === 'A') {
+            if (deliverToB) sessionB.handleRaw(decoded, { kind: 'gateway' })
+          } else if (decoded.type !== WireType.ACK) {
+            sessionA.handleRaw(decoded, { kind: 'gateway' })
+          }
+          return true
+        },
+        sendUdp: () => false,
+        isGatewayReady: () => true,
+        verifyPeerKey: () => true,
+        classifyUdp: () => 'lan',
+        onOpenStream: () => true,
+        onEvent: () => undefined,
+        log: () => undefined,
+      })
+
+    sessionA = create(identityA, identityB, 'A')
+    sessionB = create(identityB, identityA, 'B')
+    cleanups.push(() => sessionA.close(false))
+    cleanups.push(() => sessionB.close(false))
+    sessionA.start()
+    expect(sessionA.status).toBe('open')
+    const outbound = await sessionA.openStream('rpc', 1000)
+    deliverToB = false
+
+    const internal = sessionA as unknown as {
+      unacked: Map<number, unknown>
+      outQueueBytes: number
+      handleAck(ack: number, payload?: Buffer, flags?: number): void
+    }
+    internal.unacked.clear()
+    let settled = false
+    const writing = outbound.writeAsync(Buffer.alloc(2_100_000, 3)).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(internal.unacked.size).toBe(ARQ_WINDOW_INITIAL_PACKETS)
+    expect(internal.outQueueBytes).toBeGreaterThan(1024 * 1024)
+    const queuedBeforeAck = internal.outQueueBytes
+
+    internal.handleAck(3)
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(internal.outQueueBytes).toBeLessThan(queuedBeforeAck)
+    expect(internal.outQueueBytes).toBeGreaterThan(512 * 1024)
+
+    internal.handleAck(67)
+    await writing
+    expect(settled).toBe(true)
+    expect(internal.outQueueBytes).toBeLessThanOrEqual(512 * 1024)
+  })
+
+  it('handles ARQ sequence wrap during ACK processing and receive reordering', () => {
+    const identityA = generateIdentity()
+    const identityB = generateIdentity()
+    const received: Buffer[] = []
+    const session = new PeerSession({
+      local: identityA,
+      networkId: 'a'.repeat(32),
+      peer: { nodeId: identityB.nodeId, publicKeyHex: identityB.publicKeyHex, displayName: 'peer' },
+      sendGateway: () => false,
+      sendUdp: () => false,
+      isGatewayReady: () => false,
+      verifyPeerKey: () => true,
+      classifyUdp: () => 'lan',
+      onOpenStream: (_kind, stream) => {
+        stream.onData((chunk) => received.push(Buffer.from(chunk)))
+        return true
+      },
+      onEvent: () => undefined,
+      log: () => undefined,
+    })
+    cleanups.push(() => session.close(false))
+    const internal = session as unknown as {
+      unacked: Map<
+        number,
+        { dataSeq: number; payload: Buffer; firstSentAt: number; lastSentAt: number; rto: number; tries: number }
+      >
+      recvNextDataSeq: number
+      recvBuffer: Map<number, Buffer>
+      handleAck(ack: number, payload?: Buffer, flags?: number): void
+      handleData(dataSeq: number, muxPayload: Buffer): void
+    }
+    const packet = (dataSeq: number) => ({
+      dataSeq,
+      payload: Buffer.alloc(0),
+      firstSentAt: 0,
+      lastSentAt: 0,
+      rto: ARQ_RTO_MS,
+      tries: 1,
+    })
+    internal.unacked.set(0xffffffff, packet(0xffffffff))
+    internal.unacked.set(1, packet(1))
+    internal.handleAck(2)
+    expect(internal.unacked.size).toBe(0)
+
+    internal.recvNextDataSeq = 0xffffffff
+    internal.handleData(1, encodeMuxFrame(MuxType.DATA, 9, Buffer.from('late')))
+    expect(internal.recvBuffer.has(1)).toBe(true)
+    internal.handleData(0xffffffff, encodeMuxFrame(MuxType.OPEN, 9, Buffer.from(JSON.stringify({ kind: 'rpc' }))))
+    expect(internal.recvNextDataSeq).toBe(2)
+    expect(Buffer.concat(received).toString()).toBe('late')
+  })
+
+  it('preserves stream id odd/even parity across 32-bit wrap', async () => {
+    const identityA = generateIdentity()
+    const identityB = generateIdentity()
+    let sessionA!: PeerSession
+    let sessionB!: PeerSession
+    const create = (local: typeof identityA, remote: typeof identityA, side: 'A' | 'B') =>
+      new PeerSession({
+        local,
+        networkId: 'a'.repeat(32),
+        peer: { nodeId: remote.nodeId, publicKeyHex: remote.publicKeyHex, displayName: 'peer' },
+        sendGateway: (frame) => {
+          const decoded = decodeWireFrame(frame)
+          if (decoded === undefined) return false
+          if (side === 'A') sessionB.handleRaw(decoded, { kind: 'gateway' })
+          else sessionA.handleRaw(decoded, { kind: 'gateway' })
+          return true
+        },
+        sendUdp: () => false,
+        isGatewayReady: () => true,
+        verifyPeerKey: () => true,
+        classifyUdp: () => 'lan',
+        onOpenStream: () => true,
+        onEvent: () => undefined,
+        log: () => undefined,
+      })
+    sessionA = create(identityA, identityB, 'A')
+    sessionB = create(identityB, identityA, 'B')
+    cleanups.push(() => sessionA.close(false))
+    cleanups.push(() => sessionB.close(false))
+    sessionA.start()
+    await sessionA.openStream('rpc', 1000)
+    const internal = sessionA as unknown as { nextStreamId: number }
+    const odd = internal.nextStreamId % 2 === 1
+    internal.nextStreamId = odd ? 0xffffffff : 0xfffffffe
+    await sessionA.openStream('rpc', 1000)
+    expect(internal.nextStreamId).toBe(odd ? 1 : 2)
   })
 
   it('recovers holes with SACK bitmap ACKs and retransmits only the missing packet', async () => {

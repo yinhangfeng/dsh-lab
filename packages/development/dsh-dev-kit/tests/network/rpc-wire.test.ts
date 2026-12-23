@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { PeerStream } from '../../src/network/peer-stream.js'
 import {
   RPC_RESPONSE_MAGIC,
+  RPC_RESPONSE_MAX_HEADER_BYTES,
   RPC_RESPONSE_PREFIX_BYTES,
   readRpcResponse,
   writeRpcResponse,
@@ -46,6 +47,21 @@ function feedStream(chunks: readonly Buffer[]) {
   return stream
 }
 
+function frameBytes(prefix: Buffer, tail = Buffer.alloc(0)): Buffer {
+  return Buffer.concat([prefix, tail])
+}
+
+function drspFrame(headerBytes: Buffer, tail = Buffer.alloc(0)): Buffer {
+  const prefix = Buffer.alloc(RPC_RESPONSE_PREFIX_BYTES)
+  prefix.writeUInt32BE(RPC_RESPONSE_MAGIC, 0)
+  prefix.writeUInt32BE(headerBytes.length, 4)
+  return frameBytes(prefix, Buffer.concat([headerBytes, tail]))
+}
+
+function jsonDrspFrame(header: unknown, tail = Buffer.alloc(0)): Buffer {
+  return drspFrame(Buffer.from(JSON.stringify(header), 'utf8'), tail)
+}
+
 function imageResponse(bytes: number, sha: string): NetworkRpcResponse {
   return {
     ok: true,
@@ -86,6 +102,7 @@ describe('framed binary RPC responses', () => {
     const reader = feedStream(chunks)
     const payload = await readRpcResponse(reader, { initialTimeoutMs: 1000, idleTimeoutMs: 1000 })
     expect(payload.response).toEqual(response)
+    expect(payload.blobHashesVerified).toBe(true)
     expect(payload.blobs).toHaveLength(1)
     expect(Buffer.compare(Buffer.from(payload.blobs[0]!), blob)).toBe(0)
 
@@ -129,5 +146,55 @@ describe('framed binary RPC responses', () => {
       code: 'invalid-response',
     })
     expect(writer.isEnded()).toBe(false)
+  })
+
+  it('rejects malformed DRSP headers and binary metadata before allocating blobs', async () => {
+    const zeroLengthPrefix = Buffer.alloc(RPC_RESPONSE_PREFIX_BYTES)
+    zeroLengthPrefix.writeUInt32BE(RPC_RESPONSE_MAGIC, 0)
+    zeroLengthPrefix.writeUInt32BE(0, 4)
+    const oversizedPrefix = Buffer.alloc(RPC_RESPONSE_PREFIX_BYTES)
+    oversizedPrefix.writeUInt32BE(RPC_RESPONSE_MAGIC, 0)
+    oversizedPrefix.writeUInt32BE(RPC_RESPONSE_MAX_HEADER_BYTES + 1, 4)
+    const malformedFrames: Buffer[] = [
+      frameBytes(zeroLengthPrefix),
+      frameBytes(oversizedPrefix),
+      drspFrame(Buffer.from([0xff, 0xfe])),
+      drspFrame(Buffer.from('{', 'utf8')),
+      drspFrame(Buffer.from('[]', 'utf8')),
+      drspFrame(Buffer.from('null', 'utf8')),
+      jsonDrspFrame({ result: null }),
+      jsonDrspFrame({ ok: true, binary: [{ bytes: 0, sha256: 'a'.repeat(64) }] }),
+      jsonDrspFrame({ ok: true, binary: [{ bytes: -1, sha256: 'a'.repeat(64) }] }),
+      jsonDrspFrame({ ok: true, binary: [{ bytes: 1, sha256: 'not-a-sha' }] }),
+      jsonDrspFrame({
+        ok: true,
+        binary: Array.from({ length: 3 }, () => ({ bytes: 6 * 1024 * 1024, sha256: 'a'.repeat(64) })),
+      }),
+    ]
+    for (const framed of malformedFrames) {
+      await expect(
+        readRpcResponse(feedStream([framed]), { initialTimeoutMs: 1000, idleTimeoutMs: 1000 }),
+      ).rejects.toMatchObject({ code: 'invalid-response' })
+    }
+  })
+
+  it('rejects declared blob lengths that disagree with the tail in either direction', async () => {
+    const blob = Buffer.from([1, 2, 3])
+    const shortHeader = imageResponse(blob.length - 1, sha256(blob.subarray(0, blob.length - 1)))
+    await expect(
+      readRpcResponse(feedStream([jsonDrspFrame(shortHeader, blob)]), {
+        initialTimeoutMs: 1000,
+        idleTimeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-response' })
+
+    const extended = Buffer.concat([blob, Buffer.from([0])])
+    const longHeader = imageResponse(extended.length, sha256(extended))
+    await expect(
+      readRpcResponse(feedStream([jsonDrspFrame(longHeader, blob)]), {
+        initialTimeoutMs: 1000,
+        idleTimeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-response' })
   })
 })

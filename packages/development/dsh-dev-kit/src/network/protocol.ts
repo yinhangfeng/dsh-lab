@@ -23,8 +23,22 @@ export const RELAY_STREAM_DATA_CHUNK = 16_000
 export const MAX_STREAMS_PER_SESSION = 128
 export const ARQ_WINDOW_INITIAL_PACKETS = 64
 export const ARQ_WINDOW_MAX_PACKETS = 256
-export const ARQ_RECEIVE_WINDOW_PACKETS = 512
+// Keep the receive window aligned with both max cwnd and the 32-byte SACK bitmap (256 bits).
+export const ARQ_RECEIVE_WINDOW_PACKETS = 256
 export const ARQ_SACK_BITMAP_BYTES = 32
+/** ARQ dataSeq values span 1..0xffffffff (0 is reserved), so distance arithmetic wraps at 2^32-1. */
+export const ARQ_SEQUENCE_MODULUS = 0xffffffff
+export const ARQ_SEQUENCE_HALF = Math.floor(ARQ_SEQUENCE_MODULUS / 2)
+
+/** Forward distance from `from` to `to` in the 1-based wrapping ARQ data sequence space. */
+export function arqSequenceDistance(from: number, to: number): number {
+  return (to - from + ARQ_SEQUENCE_MODULUS) % ARQ_SEQUENCE_MODULUS
+}
+
+/** Add a positive offset to an ARQ dataSeq, wrapping through 0 without ever emitting 0. */
+export function arqSequenceAdd(seq: number, offset: number): number {
+  return ((((seq + offset - 1) % ARQ_SEQUENCE_MODULUS) + ARQ_SEQUENCE_MODULUS) % ARQ_SEQUENCE_MODULUS) + 1
+}
 export const ACK_FLAG_SACK = 1
 export const ARQ_RTO_MS = 250
 export const ARQ_MIN_RTO_MS = 120
@@ -162,9 +176,10 @@ export interface MuxFrame {
 export function encodeSackBitmap(seenSeqs: Iterable<number>, ack: number): Buffer {
   const bitmap = Buffer.alloc(ARQ_SACK_BITMAP_BYTES)
   for (const seq of seenSeqs) {
-    if (seq <= ack) continue
-    const offset = seq - ack - 1
-    if (offset < 0 || offset >= ARQ_SACK_BITMAP_BYTES * 8) continue
+    const distance = arqSequenceDistance(ack, seq)
+    if (distance === 0) continue
+    const offset = distance - 1
+    if (offset >= ARQ_SACK_BITMAP_BYTES * 8) continue
     bitmap[offset >> 3]! |= 1 << (offset & 7)
   }
   return bitmap
@@ -177,7 +192,7 @@ export function decodeSackBitmap(payload: Buffer, ack: number): number[] {
     const byte = payload[index]!
     if (byte === 0) continue
     for (let bit = 0; bit < 8; bit += 1) {
-      if ((byte & (1 << bit)) !== 0) seqs.push(ack + 1 + index * 8 + bit)
+      if ((byte & (1 << bit)) !== 0) seqs.push(arqSequenceAdd(ack, index * 8 + bit + 1))
     }
   }
   return seqs

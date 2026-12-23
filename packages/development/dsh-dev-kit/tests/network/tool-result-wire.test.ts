@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  PROXY_BINARY_BLOBS_MAX,
   PROXY_BINARY_TOTAL_MAX_BYTES,
   PROXY_FILE_MAX_BYTES,
   PROXY_IMAGE_MAX_BYTES,
   PROXY_IMAGES_MAX,
   PROXY_RESULT_MAX_BYTES,
+  parseNetworkBinaryMetas,
   parseNodeToolExecutionOutcome,
 } from '../../src/network/proxy-policy.js'
 import {
@@ -156,7 +158,8 @@ describe('remote tool result wire conversion', () => {
         mimeType: 'image/png',
         data: 'A'.repeat(PROXY_RESULT_MAX_BYTES + 1024),
         attachment,
-        nested: { keep: true },
+        attachmentId: attachment.attachmentId,
+        nested: { keep: true, attachmentId: attachment.attachmentId },
       },
     })
     expect(prepared.outcome).toEqual({
@@ -212,6 +215,27 @@ describe('remote tool result wire conversion', () => {
         value: null,
       }),
     ).rejects.toMatchObject({ code: 'result-too-large' })
+    await expect(
+      prepareRemoteToolOutcome({
+        ctx: ctx(attachmentStore({ imageData: new Uint8Array() })),
+        blocks: [{ type: 'image', attachment: imageRef({ bytes: 0 }) }],
+        value: null,
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    await expect(
+      prepareRemoteToolOutcome({
+        ctx: ctx(attachmentStore({ fileChunks: [] })),
+        blocks: [{ type: 'file', attachment: fileRef({ bytes: 0 }) }],
+        value: null,
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    await expect(
+      prepareRemoteToolOutcome({
+        ctx: ctx(attachmentStore({ fileChunks: [new Uint8Array([1, 2, 3])] })),
+        blocks: [{ type: 'file', attachment: fileRef({ bytes: 4 }) }],
+        value: null,
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
     await expect(
       prepareRemoteToolOutcome({
         ctx: ctx(attachmentStore({ fileChunks: [new Uint8Array(PROXY_FILE_MAX_BYTES + 1)] })),
@@ -384,8 +408,175 @@ describe('remote tool result wire conversion', () => {
     ).toBeUndefined()
   })
 
-  it('keeps the parser-side binary bounds exported', () => {
-    expect(PROXY_IMAGES_MAX).toBeGreaterThan(0)
+  it('rejects malformed blob references, swapped image/file indices and zero-byte metadata before writes', async () => {
+    const store = attachmentStore()
+    const blobs = [new Uint8Array([1]), new Uint8Array([2])]
+    const binary = [
+      { bytes: 1, sha256: sha256(blobs[0]!) },
+      { bytes: 1, sha256: sha256(blobs[1]!) },
+    ]
+    const image = (blobIndex: unknown): NodeToolContentPart =>
+      ({ type: 'image', mediaType: 'image/png', blobIndex }) as NodeToolContentPart
+    const file = (blobIndex: unknown): NodeToolContentPart =>
+      ({ type: 'file', name: 'report.txt', blobIndex }) as NodeToolContentPart
+    const cases: NodeToolContentPart[][] = [
+      [image(0.5)],
+      [image(-1)],
+      [image(2)],
+      [image(0), file(0)],
+      [file(1), image(0)],
+      [image(0), file(3)],
+    ]
+    for (const content of cases) {
+      await expect(
+        admitRemoteToolOutcome({
+          ctx: ctx(store),
+          ...wireOutcome(content, binary, blobs),
+        }),
+      ).rejects.toMatchObject({ code: 'result-unsupported' })
+    }
+    const empty = new Uint8Array()
+    await expect(
+      admitRemoteToolOutcome({
+        ctx: ctx(store),
+        ...wireOutcome([image(0)], [{ bytes: 0, sha256: sha256(empty) }], [empty]),
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    const oversizedMeta = Array.from({ length: 3 }, () => ({
+      bytes: 6 * 1024 * 1024,
+      sha256: 'a'.repeat(64),
+    }))
+    await expect(
+      admitRemoteToolOutcome({
+        ctx: ctx(store),
+        ...wireOutcome([], oversizedMeta, []),
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    expect(store.saveImages).not.toHaveBeenCalled()
+    expect(store.saveFile).not.toHaveBeenCalled()
+  })
+
+  it('skips redundant SHA-256 work when the framed reader already verified the blobs', async () => {
+    const blob = new Uint8Array([1, 2, 3])
+    const input = {
+      outcome: {
+        isError: false as const,
+        value: null,
+        text: 'captured',
+        content: [{ type: 'image' as const, mediaType: 'image/png' as const, blobIndex: 0 }],
+      },
+      binary: [{ bytes: 3, sha256: 'f'.repeat(64) }],
+      blobs: [blob],
+    }
+    const rejectedStore = attachmentStore()
+    await expect(admitRemoteToolOutcome({ ctx: ctx(rejectedStore), ...input })).rejects.toMatchObject({
+      code: 'result-unsupported',
+    })
+    expect(rejectedStore.saveImages).not.toHaveBeenCalled()
+
+    const verifiedStore = attachmentStore()
+    await expect(
+      admitRemoteToolOutcome({ ctx: ctx(verifiedStore), ...input, blobHashesVerified: true }),
+    ).resolves.toMatchObject({ isError: false })
+    expect(verifiedStore.saveImages).toHaveBeenCalledTimes(1)
+  })
+
+  it('rolls back persisted images and files when a later admission write fails', async () => {
+    const blobs = [new Uint8Array([9]), new Uint8Array([1]), new Uint8Array([2])]
+    const binary = blobs.map((blob) => ({ bytes: blob.byteLength, sha256: sha256(blob) }))
+    const content: NodeToolContentPart[] = [
+      { type: 'image', mediaType: 'image/png', blobIndex: 0 },
+      { type: 'file', name: 'first.txt', blobIndex: 1 },
+      { type: 'file', name: 'second.txt', blobIndex: 2 },
+    ]
+    const store = attachmentStore()
+    store.saveFile
+      .mockResolvedValueOnce({ attachmentId: 'local-file-first', name: 'first.txt', bytes: 1 })
+      .mockRejectedValueOnce(new Error('disk-full'))
+    const deleteImages = vi.fn(async (_refs: readonly unknown[]) => undefined)
+    const deleteFile = vi.fn(async (_ref: unknown) => undefined)
+    await expect(
+      admitRemoteToolOutcome({
+        ctx: ctx(Object.assign(store, { deleteImages, deleteFile })),
+        ...wireOutcome(content, binary, blobs),
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    expect(deleteImages).toHaveBeenCalledTimes(1)
+    expect(deleteImages.mock.calls[0]![0]).toEqual([expect.objectContaining({ attachmentId: 'local-image-0' })])
+    expect(deleteFile).toHaveBeenCalledTimes(1)
+    expect(deleteFile).toHaveBeenCalledWith({ attachmentId: 'local-file-first', name: 'first.txt', bytes: 1 })
+  })
+
+  it('rolls back partial image references when saveImages returns the wrong count', async () => {
+    const store = attachmentStore()
+    store.saveImages.mockResolvedValueOnce([{ attachmentId: 'partial-image' }])
+    const deleteImages = vi.fn(async (_refs: readonly unknown[]) => undefined)
+    const deleteFile = vi.fn(async (_ref: unknown) => undefined)
+    const blobs = [new Uint8Array([1]), new Uint8Array([2])]
+    await expect(
+      admitRemoteToolOutcome({
+        ctx: ctx(Object.assign(store, { deleteImages, deleteFile })),
+        ...wireOutcome(
+          [
+            { type: 'image', mediaType: 'image/png', blobIndex: 0 },
+            { type: 'image', mediaType: 'image/png', blobIndex: 1 },
+          ],
+          blobs.map((blob) => ({ bytes: 1, sha256: sha256(blob) })),
+          blobs,
+        ),
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    expect(deleteImages).toHaveBeenCalledWith([{ attachmentId: 'partial-image' }])
+    expect(store.saveFile).not.toHaveBeenCalled()
+  })
+
+  it('finishes a persistence batch after cancellation instead of leaving earlier parts orphaned', async () => {
+    const controller = new AbortController()
+    const store = attachmentStore()
+    store.saveImages.mockImplementationOnce(async (inputs) => {
+      controller.abort()
+      return inputs.map((input) => ({
+        attachmentId: 'local-image-0',
+        mediaType: input.mediaType,
+        bytes: input.data.byteLength,
+      }))
+    })
+    const deleteImages = vi.fn(async (_refs: readonly unknown[]) => undefined)
+    const deleteFile = vi.fn(async (_ref: unknown) => undefined)
+    const blobs = [new Uint8Array([1]), new Uint8Array([2])]
+    const resolved = await admitRemoteToolOutcome({
+      ctx: ctx(Object.assign(store, { deleteImages, deleteFile })),
+      ...wireOutcome(
+        [
+          { type: 'image', mediaType: 'image/png', blobIndex: 0 },
+          { type: 'file', name: 'report.txt', blobIndex: 1 },
+        ],
+        blobs.map((blob) => ({ bytes: blob.byteLength, sha256: sha256(blob) })),
+        blobs,
+      ),
+      signal: controller.signal,
+    })
+    expect(resolved.isError).toBe(false)
+    if (resolved.isError) throw new Error('expected successful admission')
+    expect(resolved.content?.map((part) => part.type)).toEqual(['image', 'file'])
+    expect(store.saveFile).toHaveBeenCalledTimes(1)
+    expect(deleteImages).not.toHaveBeenCalled()
+    expect(deleteFile).not.toHaveBeenCalled()
+  })
+
+  it('enforces parser-side binary metadata bounds, blob count and total size', () => {
+    const sha = 'a'.repeat(64)
+    expect(parseNetworkBinaryMetas([{ bytes: 1, sha256: sha }])).toEqual([{ bytes: 1, sha256: sha }])
+    expect(parseNetworkBinaryMetas([{ bytes: 0, sha256: sha }])).toBeUndefined()
+    expect(parseNetworkBinaryMetas([{ bytes: -1, sha256: sha }])).toBeUndefined()
+    expect(parseNetworkBinaryMetas([{ bytes: 1.5, sha256: sha }])).toBeUndefined()
+    expect(parseNetworkBinaryMetas([{ bytes: PROXY_IMAGE_MAX_BYTES + 1, sha256: sha }])).toBeUndefined()
+    expect(
+      parseNetworkBinaryMetas(Array.from({ length: PROXY_BINARY_BLOBS_MAX + 1 }, () => ({ bytes: 1, sha256: sha }))),
+    ).toBeUndefined()
+    expect(
+      parseNetworkBinaryMetas(Array.from({ length: 3 }, () => ({ bytes: 6 * 1024 * 1024, sha256: sha }))),
+    ).toBeUndefined()
     expect(PROXY_BINARY_TOTAL_MAX_BYTES).toBeGreaterThan(PROXY_FILE_MAX_BYTES)
   })
 })

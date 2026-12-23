@@ -209,6 +209,51 @@ describe('encrypted exec channels', () => {
     expect((await error2).message).toBe('exec-channel-closed')
     expect(pair2.client.isClosed).toBe(true)
   })
+
+  it('pauses exec frame forwarding until writeAsync drains on a slow peer stream', async () => {
+    const pending: Array<{ chunk: Buffer; resolve: () => void }> = []
+    const hooks: PeerStreamHooks = {
+      sendData: (_id, chunk) =>
+        new Promise<void>((resolve) => {
+          pending.push({ chunk: Buffer.from(chunk), resolve })
+        }),
+      sendFin: () => undefined,
+      sendRst: () => undefined,
+      onClosed: () => undefined,
+    }
+    const slow = new PeerStream(1, 'exec', hooks)
+    const controller = new AbortController()
+    const channel = await openExecChannel({ openExecStream: async () => slow } as never, 'mac', controller.signal)
+    const ended = channel.ended.catch((error: Error) => error)
+    const isPaused = (): boolean => (channel.output as unknown as { isPaused(): boolean }).isPaused()
+    const first = { type: 'request', id: 1, method: 'echo', params: { text: 'one' } }
+    const second = { type: 'request', id: 2, method: 'echo', params: { text: 'two' } }
+    const third = { type: 'request', id: 3, method: 'echo', params: { text: 'three' } }
+
+    channel.output.write(encodeV8Frame(first))
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(isPaused()).toBe(true)
+    channel.output.write(encodeV8Frame(second))
+    pending[0]!.resolve()
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    expect(isPaused()).toBe(true)
+    pending[1]!.resolve()
+    await vi.waitFor(() => expect(isPaused()).toBe(false))
+    channel.output.write(encodeV8Frame(third))
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    expect(isPaused()).toBe(true)
+    pending[2]!.resolve()
+    await vi.waitFor(() => expect(isPaused()).toBe(false))
+
+    const decoder = new ExecFrameDecoder()
+    const frames: unknown[] = []
+    for (const entry of pending) {
+      for (const payload of decoder.push(entry.chunk)) frames.push(decodeExecFramePayload(payload))
+    }
+    expect(frames).toEqual([first, second, third])
+    channel.close()
+    await ended
+  })
 })
 
 describe('NetworkExecBridge', () => {

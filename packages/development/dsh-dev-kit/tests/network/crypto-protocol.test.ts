@@ -24,7 +24,10 @@ import {
 } from '../../src/network/crypto.js'
 import {
   ACK_FLAG_SACK,
+  ARQ_RECEIVE_WINDOW_PACKETS,
   ARQ_SACK_BITMAP_BYTES,
+  ARQ_SEQUENCE_HALF,
+  ARQ_SEQUENCE_MODULUS,
   MAX_MUX_PAYLOAD_BYTES,
   MuxType,
   WireType,
@@ -33,6 +36,7 @@ import {
   decodeWireHeaderOnly,
   encodeHeader,
   encodeMuxFrame,
+  arqSequenceDistance,
   encodeSackBitmap,
   decodeSackBitmap,
   encodeWireFrame,
@@ -189,9 +193,17 @@ describe('wire, mux, handshake and presence codecs', () => {
     const seen = [6, 7, 205, 300, 1000]
     const bitmap = encodeSackBitmap(seen, 5)
     expect(bitmap.length).toBe(ARQ_SACK_BITMAP_BYTES)
+    expect(ARQ_RECEIVE_WINDOW_PACKETS).toBe(ARQ_SACK_BITMAP_BYTES * 8)
     expect(decodeSackBitmap(bitmap, 5)).toEqual([6, 7, 205])
+    expect(decodeSackBitmap(encodeSackBitmap([6, 261, 262], 5), 5)).toEqual([6, 261])
     expect(decodeSackBitmap(Buffer.alloc(31), 5)).toEqual([])
     expect(ACK_FLAG_SACK).toBe(1)
+
+    // Sequence arithmetic wraps through 0 without emitting 0.
+    expect(arqSequenceDistance(ARQ_SEQUENCE_MODULUS, 1)).toBe(1)
+    expect(arqSequenceDistance(1, ARQ_SEQUENCE_MODULUS)).toBeGreaterThan(ARQ_SEQUENCE_HALF)
+    const wrapped = encodeSackBitmap([1, 2, ARQ_SEQUENCE_MODULUS - 1], ARQ_SEQUENCE_MODULUS)
+    expect(decodeSackBitmap(wrapped, ARQ_SEQUENCE_MODULUS)).toEqual([1, 2])
   })
 
   it('encodes and decodes mux frames within bounds', () => {

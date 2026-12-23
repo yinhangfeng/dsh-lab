@@ -50,6 +50,9 @@ interface AttachmentStoreFace {
     inputs: readonly { data: Uint8Array; mediaType: NetworkImageMediaType; name?: string }[],
   ) => Promise<readonly unknown[]>
   saveFile?: (input: { data: Uint8Array; name?: string }) => Promise<unknown>
+  /** Optional compensation hooks used to roll back a partially persisted admission. */
+  deleteImages?: (refs: readonly unknown[]) => Promise<void> | void
+  deleteFile?: (ref: unknown) => Promise<void> | void
 }
 
 /** One prepared RPC outcome: JSON metadata plus raw binary blobs in content order. */
@@ -126,7 +129,7 @@ function projectRemoteValue(value: unknown, attachedIds: ReadonlySet<string>): u
   const carriesAttachment = attachmentId !== undefined && attachedIds.has(attachmentId)
   const projected: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
-    if (carriesAttachment && (key === 'data' || key === 'attachment')) continue
+    if (carriesAttachment && (key === 'data' || key === 'attachment' || key === 'attachmentId')) continue
     projected[key] = projectRemoteValue(item, attachedIds)
   }
   return projected
@@ -197,6 +200,7 @@ export async function prepareRemoteToolOutcome(
       const source = stored.ref ?? ref
       const mediaType = source.mediaType
       if (!isNetworkImageMediaType(mediaType)) throw new ToolResultContentError('result-unsupported')
+      if (data.byteLength === 0) throw new ToolResultContentError('result-unsupported')
       if (data.byteLength > PROXY_IMAGE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
       imageCount += 1
       binaryBytes += data.byteLength
@@ -229,6 +233,15 @@ export async function prepareRemoteToolOutcome(
       if (!validAttachmentName(ref.name)) throw new ToolResultContentError('result-unsupported')
       const reader = attachments()
       if (typeof reader.readFileStream !== 'function') throw new ToolResultContentError('result-unsupported')
+      const declaredBytes =
+        typeof ref.bytes === 'number' && Number.isSafeInteger(ref.bytes) && ref.bytes >= 0 ? ref.bytes : undefined
+      const preallocated =
+        declaredBytes !== undefined &&
+        declaredBytes > 0 &&
+        declaredBytes <= PROXY_FILE_MAX_BYTES &&
+        binaryBytes + declaredBytes <= PROXY_BINARY_TOTAL_MAX_BYTES
+          ? Buffer.allocUnsafe(declaredBytes)
+          : undefined
       const chunks: Uint8Array[] = []
       let size = 0
       try {
@@ -239,7 +252,12 @@ export async function prepareRemoteToolOutcome(
           if (size > PROXY_FILE_MAX_BYTES || binaryBytes + size > PROXY_BINARY_TOTAL_MAX_BYTES) {
             throw new ToolResultContentError('result-too-large')
           }
-          chunks.push(chunk)
+          if (preallocated !== undefined) {
+            if (size > preallocated.length) throw new ToolResultContentError('result-unsupported')
+            preallocated.set(chunk, size - chunk.byteLength)
+          } else {
+            chunks.push(chunk)
+          }
         }
       } catch (error) {
         if (error instanceof ToolResultContentError) throw error
@@ -247,9 +265,12 @@ export async function prepareRemoteToolOutcome(
       }
       if (cancelled(signal)) throw new ToolResultContentError('cancelled')
       if (binary.length >= PROXY_BINARY_BLOBS_MAX) throw new ToolResultContentError('result-too-large')
+      if (size === 0 || (declaredBytes !== undefined && declaredBytes !== size)) {
+        throw new ToolResultContentError('result-unsupported')
+      }
       binaryBytes += size
       hasBinary = true
-      const joined = Buffer.concat(chunks, size)
+      const joined = preallocated ?? Buffer.concat(chunks, size)
       const view = new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength)
       const blobIndex = blobs.length
       blobs.push(view)
@@ -280,6 +301,8 @@ export interface AdmitRemoteToolOutcomeInput {
   outcome: NodeToolExecutionOutcome
   binary?: unknown
   blobs?: readonly unknown[]
+  /** True only when the transport already verified every blob's length and SHA-256. */
+  blobHashesVerified?: boolean
   signal?: AbortSignal
 }
 
@@ -300,12 +323,15 @@ export async function admitRemoteToolOutcome(input: AdmitRemoteToolOutcomeInput)
     throw new ToolResultContentError('result-unsupported')
   }
   const blobs: Uint8Array[] = []
+  const hashesVerified = input.blobHashesVerified === true
   for (let index = 0; index < binary.length; index += 1) {
     const raw = rawBlobs[index]
     if (!(raw instanceof Uint8Array)) throw new ToolResultContentError('result-unsupported')
     const meta = binary[index]!
     if (raw.byteLength !== meta.bytes) throw new ToolResultContentError('result-unsupported')
-    if (digestBytes(raw) !== meta.sha256) throw new ToolResultContentError('result-unsupported')
+    if (!hashesVerified && digestBytes(raw) !== meta.sha256) {
+      throw new ToolResultContentError('result-unsupported')
+    }
     blobs.push(raw)
   }
 
@@ -396,27 +422,60 @@ export async function admitRemoteToolOutcome(input: AdmitRemoteToolOutcomeInput)
   if (cancelled(signal)) throw new ToolResultContentError('cancelled')
 
   const imageRefs: unknown[] = []
-  if (imageInputs.length > 0) {
-    try {
-      const saved = await store.saveImages!(imageInputs)
+  const fileRefs: unknown[] = []
+  const savedImageRefs: unknown[] = []
+  const savedFileRefs: unknown[] = []
+  const rollback = async (): Promise<void> => {
+    const pending: Promise<void>[] = []
+    if (typeof store.deleteImages === 'function' && savedImageRefs.length > 0) {
+      try {
+        const result = store.deleteImages([...savedImageRefs])
+        if (result !== undefined) pending.push(Promise.resolve(result).catch(() => undefined))
+      } catch {
+        // Best-effort compensation only; preserve the original admission error.
+      }
+    }
+    if (typeof store.deleteFile === 'function') {
+      for (const ref of savedFileRefs) {
+        try {
+          const result = store.deleteFile(ref)
+          if (result !== undefined) pending.push(Promise.resolve(result).catch(() => undefined))
+        } catch {
+          // Best-effort compensation only; preserve the original admission error.
+        }
+      }
+    }
+    await Promise.all(pending)
+  }
+  try {
+    if (imageInputs.length > 0) {
+      let saved: unknown
+      try {
+        saved = await store.saveImages!(imageInputs)
+      } catch (error) {
+        if (error instanceof ToolResultContentError) throw error
+        throw new ToolResultContentError(failureCode(error, signal))
+      }
+      if (Array.isArray(saved)) savedImageRefs.push(...saved)
       if (!Array.isArray(saved) || saved.length !== imageInputs.length) {
         throw new ToolResultContentError('result-unsupported')
       }
       imageRefs.push(...saved)
-    } catch (error) {
-      if (error instanceof ToolResultContentError) throw error
-      throw new ToolResultContentError(failureCode(error, signal))
     }
-  }
-
-  const fileRefs: unknown[] = []
-  for (const file of fileInputs) {
-    if (cancelled(signal)) throw new ToolResultContentError('cancelled')
-    try {
-      fileRefs.push(await store.saveFile!({ data: file.data, name: file.name }))
-    } catch (error) {
-      throw new ToolResultContentError(failureCode(error, signal))
+    // Once local persistence starts, finish every part even if cancellation arrives midway:
+    // hosts without deletion hooks would otherwise retain orphaned earlier parts.
+    for (const file of fileInputs) {
+      try {
+        const saved = await store.saveFile!({ data: file.data, name: file.name })
+        savedFileRefs.push(saved)
+        fileRefs.push(saved)
+      } catch (error) {
+        throw new ToolResultContentError(failureCode(error, signal))
+      }
     }
+  } catch (error) {
+    await rollback()
+    throw error instanceof ToolResultContentError ? error : new ToolResultContentError(failureCode(error, signal))
   }
 
   let imageIndex = 0

@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve as resolvePath } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, type Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostChannel, ExecHostInfo, ExecHostRegistry, ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
@@ -54,6 +54,72 @@ export interface NativeExecBridgeDeps {
 function logDefault(ctx: Context, message: string): void {
   const logger = (ctx as unknown as { logger?: { warn?: (...args: unknown[]) => void } }).logger
   if (typeof logger?.warn === 'function') logger.warn(message)
+}
+
+/**
+ * Translate local v8 frames onto an encrypted PeerStream while honoring transport backpressure.
+ * The readable source is paused as soon as complete frames are queued and resumed only after
+ * `writeAsync` drains them, so slow peers cannot grow the session's outbound queue without bound.
+ */
+function forwardFrameStream(
+  source: Readable,
+  stream: PeerStream,
+  decoder: ExecFrameDecoder,
+  onError: (error: unknown) => void,
+): void {
+  const queued: Buffer[] = []
+  let pumping = false
+  let sourceEnded = false
+  const pump = async (): Promise<void> => {
+    if (pumping) return
+    pumping = true
+    try {
+      while (queued.length > 0) {
+        if (stream.isClosed) {
+          queued.length = 0
+          return
+        }
+        const accepted = await stream.writeAsync(queued.shift()!)
+        if (!accepted) {
+          queued.length = 0
+          return
+        }
+      }
+      if (sourceEnded && !stream.isClosed) stream.end()
+    } catch (error) {
+      queued.length = 0
+      onError(error)
+    } finally {
+      pumping = false
+      if (queued.length > 0) void pump()
+      else if (!sourceEnded && !stream.isClosed) source.resume()
+    }
+  }
+  source.on('data', (chunk: Buffer) => {
+    if (stream.isClosed) {
+      queued.length = 0
+      return
+    }
+    try {
+      for (const payload of decoder.push(chunk)) queued.push(encodeExecFrame(decodeV8FramePayload(payload)))
+    } catch (error) {
+      queued.length = 0
+      onError(error)
+      return
+    }
+    if (queued.length > 0) {
+      source.pause()
+      void pump()
+    }
+  })
+  source.on('end', () => {
+    sourceEnded = true
+    if (!pumping && queued.length === 0) {
+      if (!stream.isClosed) stream.end()
+    } else {
+      void pump()
+    }
+  })
 }
 
 /**
@@ -127,19 +193,7 @@ export async function openExecChannel(
     signal.removeEventListener('abort', onAbort)
     finish(error ?? new Error('execution host connection closed'))
   })
-  output.on('data', (chunk: Buffer) => {
-    if (peerStream.isClosed) return
-    try {
-      for (const payload of outgoing.push(chunk)) {
-        peerStream.write(encodeExecFrame(decodeV8FramePayload(payload)))
-      }
-    } catch (error) {
-      fail(error)
-    }
-  })
-  output.on('end', () => {
-    if (!peerStream.isClosed) peerStream.end()
-  })
+  forwardFrameStream(output, peerStream, outgoing, fail)
   input.on('error', () => {
     // Transport errors surface through the peer stream's ended promise.
   })
@@ -379,19 +433,7 @@ export class NetworkExecBridge {
       if (!stream.isClosed) stream.destroy(reason)
     }
     try {
-      child.stdout.on('data', (chunk: Buffer) => {
-        if (stream.isClosed) return
-        try {
-          for (const payload of fromDaemon.push(chunk)) {
-            stream.write(encodeExecFrame(decodeV8FramePayload(payload)))
-          }
-        } catch (error) {
-          failBridge(error)
-        }
-      })
-      child.stdout.on('end', () => {
-        if (!stream.isClosed) stream.end()
-      })
+      forwardFrameStream(child.stdout, stream, fromDaemon, failBridge)
       stream.onData((chunk) => {
         if (!child.stdin.writable) return
         try {

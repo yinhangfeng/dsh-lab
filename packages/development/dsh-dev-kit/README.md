@@ -1791,11 +1791,11 @@ gateway relay paths negotiate 16 KiB encrypted jumbo frames (16000-byte stream c
 direct UDP path is observed while jumbo mux frames are still queued or unacked, the switch is
 deferred until those jumbo frames drain so no oversized frame is ever sent to UDP; if the UDP path
 goes idle or fails, the peer session demotes back to relay without dropping streams. Inside one
-authenticated PeerSession, a SACK-aware sliding-window ARQ (initial window 64, max 256, 512-packet
-receive window, 32-byte SACK bitmap, batched/delayed ACKs and adaptive RTT/RTO) retransmits only
-missing frames across path switches, while stream backpressure (`writeAsync`) bounds large binary
-transfers. Stream multiplexing carries independent RPC and exec streams (up to 128 streams per
-session). Nodes remain reachable behind NAT because both sides dial outbound to the gateway and
+authenticated PeerSession, a SACK-aware sliding-window ARQ (initial window 64, max 256, 256-packet
+receive window aligned with the 32-byte SACK bitmap, batched/delayed ACKs and adaptive RTT/RTO)
+retransmits only missing frames across path switches, while stream backpressure (`writeAsync`) bounds
+large binary and exec transfers. Stream multiplexing carries independent RPC and exec streams (up to
+128 streams per session). Nodes remain reachable behind NAT because both sides dial outbound to the gateway and
 can relay through it.
 
 **Invite codes.** A gateway formats an invite as
@@ -1900,16 +1900,22 @@ so the target re-checks its own root/default catalog and runs the tool through
 `ctx.tools.execute` (normal DSH policy, guard and cancellation pipeline) with no Agent context.
 Arguments are limited to 256 KiB of finite JSON; successful outcomes carry at most 1 MiB of
 JSON/value/text metadata plus ordered `text`, `image` and `file` content blocks. Binary payload
-fields (`data`, `attachment`) embedded in a tool's structured `value` are projected out when the
-same attachment is already carried as a content block, before metadata sizing and transport.
+fields (`data`, `attachment`) and the matching remote `attachmentId` embedded in a tool's
+structured `value` are projected out when the same attachment is already carried as a content
+block, before metadata sizing and transport; binary embedded under any other key is not projected
+and counts against the 1 MiB metadata limit.
 Non-text content is read from the executing node's attachment store as raw bytes and transported
 without base64: the RPC response is a binary frame (`DRSP` magic, JSON header, then raw blob
 tails), content parts carry `blobIndex` descriptors, and the header's `binary` metadata records
-each blob's byte length and SHA-256. The caller verifies framing, bounds, byte counts and hashes
-incrementally, then admits blobs into its own attachment store before rendering; remote attachment
-identifiers are never reused. Validation of names, media types, metadata, hashes and binary bounds
-completes before the first attachment write, so malformed or oversized later parts do not leave
-earlier parts saved. Callers render ordered `text`, `image` and `file` content blocks in their original
+each blob's byte length and SHA-256. The caller verifies framing, bounds and byte counts
+incrementally and checks each complete blob's SHA-256 before admitting blobs into its own
+attachment store and rendering; remote attachment identifiers are never reused. Validation of
+names, media types, metadata, hashes and binary bounds completes before the first attachment
+write, so malformed or oversized later parts do not leave earlier parts saved. If a local
+attachment write fails after earlier parts were persisted, stores exposing `deleteImages` /
+`deleteFile` compensation hooks are rolled back best-effort; content-addressed stores without
+deletion rely on their unreachable-object retention policy, so cancellation does not interrupt a
+persistence batch once it starts. Callers render ordered `text`, `image` and `file` content blocks in their original
 order; when ordered text blocks are present, the flattened summary `text` copy is omitted from the
 summary JSON. Images are limited to 8 per result and 8 MiB each, files to 8 MiB each, all binary
 content to 16 MiB total, and attachment names are bounded and path-free. Text-only results keep

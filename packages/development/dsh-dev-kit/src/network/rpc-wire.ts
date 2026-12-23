@@ -12,6 +12,8 @@ export const RPC_BLOB_WRITE_CHUNK_BYTES = 64 * 1024
 export interface RpcResponsePayload {
   response: NetworkRpcResponse
   blobs: Uint8Array[]
+  /** Set by the framed reader once every blob's byte count and SHA-256 has been verified. */
+  blobHashesVerified?: true
 }
 
 export interface ReadRpcResponseOptions {
@@ -228,8 +230,8 @@ class StreamReader {
 }
 
 /**
- * Read one framed RPC response. Header and blobs are consumed incrementally; each blob's
- * sha256 is verified as it arrives, and trailing bytes before FIN are rejected.
+ * Read one framed RPC response. Header and blobs are consumed incrementally; each completed
+ * blob's sha256 is verified before it is returned, and trailing bytes before FIN are rejected.
  */
 export async function readRpcResponse(
   stream: PeerStream,
@@ -274,7 +276,7 @@ export async function readRpcResponse(
       blobs.push(blob)
     }
     await reader.assertEnd(options.idleTimeoutMs)
-    return { response: normalized, blobs }
+    return { response: normalized, blobs, blobHashesVerified: true }
   } catch (error) {
     reader.close()
     if (!stream.isClosed) stream.destroy(error instanceof Error ? error : invalidResponse('invalid-response'))

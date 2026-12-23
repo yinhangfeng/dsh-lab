@@ -136,7 +136,7 @@ export function parseNetworkBinaryMetas(raw: unknown): NetworkBinaryMeta[] | und
   for (const item of raw) {
     if (!isRecord(item)) return undefined
     const { bytes, sha256 } = item
-    if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0) return undefined
+    if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0) return undefined
     if (typeof sha256 !== 'string' || !SHA256_HEX.test(sha256)) return undefined
     if (bytes > Math.max(PROXY_IMAGE_MAX_BYTES, PROXY_FILE_MAX_BYTES)) return undefined
     total += bytes

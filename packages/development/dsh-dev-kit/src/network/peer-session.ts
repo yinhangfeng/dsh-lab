@@ -21,9 +21,11 @@ import {
   ARQ_MIN_RTO_MS,
   ARQ_RECEIVE_WINDOW_PACKETS,
   ARQ_RTO_MS,
+  ARQ_SEQUENCE_HALF,
   ARQ_TICK_MS,
   ARQ_WINDOW_INITIAL_PACKETS,
   ARQ_WINDOW_MAX_PACKETS,
+  arqSequenceDistance,
   HANDSHAKE_RETRY_MS,
   HANDSHAKE_TIMEOUT_MS,
   MAX_MUX_PAYLOAD_BYTES,
@@ -672,8 +674,7 @@ export class PeerSession {
         tries: 1,
       }
       this.unacked.set(dataSeq, packet)
-      const sent = this.sendDataPacket(packet)
-      if (!sent) packet.lastSentAt = 0
+      this.sendDataPacket(packet)
     }
     this.notifyOutboundWaiters()
     this.maybeApplyPendingPath()
@@ -683,7 +684,7 @@ export class PeerSession {
     let changed = false
     let sample: number | undefined
     for (const [seq, packet] of this.unacked) {
-      if (seq < ack) {
+      if (seq !== ack && arqSequenceDistance(seq, ack) < ARQ_SEQUENCE_HALF) {
         this.unacked.delete(seq)
         changed = true
         if (packet.tries === 1) {
@@ -742,11 +743,11 @@ export class PeerSession {
 
   private handleData(dataSeq: number, muxPayload: Buffer): void {
     if (dataSeq === 0) return
-    if (dataSeq < this.recvNextDataSeq) {
+    if (dataSeq !== this.recvNextDataSeq && arqSequenceDistance(dataSeq, this.recvNextDataSeq) < ARQ_SEQUENCE_HALF) {
       this.sendAckNow()
       return
     }
-    if (dataSeq - this.recvNextDataSeq >= ARQ_RECEIVE_WINDOW_PACKETS) {
+    if (arqSequenceDistance(this.recvNextDataSeq, dataSeq) >= ARQ_RECEIVE_WINDOW_PACKETS) {
       this.sendAckNow()
       return
     }
@@ -887,7 +888,8 @@ export class PeerSession {
     if (this.streams.size >= MAX_STREAMS_PER_SESSION) return Promise.reject(networkError('stream-limit'))
     const streamId = this.nextStreamId
     this.nextStreamId = (this.nextStreamId + 2) >>> 0
-    if (this.nextStreamId === 0 || this.nextStreamId === 1) this.nextStreamId = 2
+    // Adding two preserves odd/even parity across wrap; only 0 needs the first even id.
+    if (this.nextStreamId === 0) this.nextStreamId = 2
     const stream = new PeerStream(streamId, kind, {
       sendData: (id, chunk) => this.sendStreamData(id, chunk),
       sendFin: (id) => this.sendMuxControl(MuxType.FIN, id),
@@ -1004,8 +1006,7 @@ export class PeerSession {
 
   private resendUnacked(): void {
     for (const packet of this.unacked.values()) {
-      this.sendDataPacket(packet)
-      packet.lastSentAt = this.now()
+      if (this.sendDataPacket(packet)) packet.lastSentAt = this.now()
     }
   }
 
@@ -1072,8 +1073,7 @@ export class PeerSession {
           this.close(false, 'delivery-timeout')
           return
         }
-        this.sendDataPacket(packet)
-        packet.lastSentAt = now
+        if (this.sendDataPacket(packet)) packet.lastSentAt = now
       }
     }
     if (this.path !== 'relay' && now - this.lastUdpRxAt > PEER_UDP_DEMOTE_MS) {

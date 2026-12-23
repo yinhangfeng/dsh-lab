@@ -1309,6 +1309,7 @@ export class NetworkService {
         ...(value.binary === undefined ? {} : { binary: value.binary }),
       },
       blobs: payload.blobs as Uint8Array[],
+      ...(payload.blobHashesVerified === true ? { blobHashesVerified: true as const } : {}),
     }
   }
 
@@ -3072,6 +3073,7 @@ export class NetworkService {
           outcome,
           binary: response.binary,
           blobs: payload.blobs,
+          blobHashesVerified: payload.blobHashesVerified === true,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         })
       } catch (error) {
@@ -3192,6 +3194,7 @@ export class NetworkService {
         outcome,
         binary: response.binary,
         blobs: payload.blobs,
+        blobHashesVerified: payload.blobHashesVerified === true,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       })
     } catch (error) {

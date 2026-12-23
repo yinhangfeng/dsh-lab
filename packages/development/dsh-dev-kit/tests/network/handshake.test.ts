@@ -5,6 +5,31 @@ import { NETWORK_CAPABILITIES, NETWORK_PROTOCOL_VERSION } from '../../src/networ
 const CAPS = [...NETWORK_CAPABILITIES]
 
 describe('strict network handshake', () => {
+  it('keeps the required capability snapshot exact', () => {
+    expect([...NETWORK_CAPABILITIES]).toEqual([
+      'health',
+      'directory',
+      'rpc.ping',
+      'tools.catalog',
+      'tools.proxy',
+      'tools.gateway',
+      'tools.scoped',
+      'tools.content-blocks',
+      'tools.binary-content',
+      'presets',
+      'fork.import',
+      'fork.export',
+      'sessions.list',
+      'exec.stream',
+      'gateway.relay',
+      'gateway.punch',
+      'e2ee.peer',
+      'mux.stream',
+      'transport.arq-sack',
+      'transport.jumbo-relay',
+    ])
+  })
+
   it('emits the current protocol and required capability set', () => {
     const handshake = currentHandshake('0.4.4-next.0')
     expect(handshake).toEqual({
