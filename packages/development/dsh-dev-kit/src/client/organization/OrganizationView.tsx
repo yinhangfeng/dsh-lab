@@ -72,7 +72,13 @@ import {
   type OrganizationDrag,
   type OrganizationDropEdge,
 } from './drag.ts'
-import { organizationAssignments, organizationCatalog, organizationWorkspaceMembers, sessionTitleOf } from './model.ts'
+import {
+  isOrdinaryOrganizationSession,
+  organizationAssignments,
+  organizationCatalog,
+  organizationWorkspaceMembers,
+  sessionTitleOf,
+} from './model.ts'
 import { rememberedSessionTitle, recordSessionTitles } from './title-memory.ts'
 import { WorkspaceHeader } from './WorkspaceHeader.tsx'
 import { WorkspaceAdd } from './WorkspaceAdd.tsx'
@@ -414,7 +420,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
   const rows: ReadonlyMap<string, Row> = React.useMemo(
     () =>
       new Map(
-        [...catalog.values()].map((summary) => {
+        [...catalog.values()].filter(isOrdinaryOrganizationSession).map((summary) => {
           const status = statuses.get(summary.id)
           return [
             summary.id,
@@ -661,7 +667,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
         ![...rows.values()].some(
           (row) =>
             !row.summary.blank &&
-            row.summary.origin !== 'subagent' &&
+            isOrdinaryOrganizationSession(row.summary) &&
             archivedVisible(archivedFilter, row.archived) &&
             (contentMatches.has(row.summary.id) ||
               (sessionTitleOf(row.summary) || t('untitled'))
@@ -1232,7 +1238,7 @@ function OrganizationList({
       rows
         .filter(
           (row) =>
-            row.summary.origin !== 'subagent' &&
+            isOrdinaryOrganizationSession(row.summary) &&
             !row.summary.blank &&
             !row.archived &&
             (row.assignment?.taskSetId ?? null) === null &&
@@ -1791,7 +1797,7 @@ function OrganizationList({
    * reminder, and acting in it while it is in front claims the engagement the Host reads
    * when a turn ends; see `useSessionEngagement`.
    */
-  const watched = watchedSessionOf(rows)
+  const watched = watchedSessionOf(rows.filter((row) => isOrdinaryOrganizationSession(row.summary)))
   const { engage } = useSessionEngagement({
     enabled,
     watched,

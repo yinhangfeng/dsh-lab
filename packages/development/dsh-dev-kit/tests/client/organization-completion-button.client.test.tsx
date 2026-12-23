@@ -351,6 +351,7 @@ describe('composer completion authority and eligibility', () => {
     ['failed history', (f) => f.session.set({ ...sessionSnapshot(), openState: 'error' })],
     ['blank summary', (f) => updateSummary(f, { blank: true })],
     ['subagent origin', (f) => updateSummary(f, { origin: 'subagent' })],
+    ['side origin', (f) => updateSummary(f, { origin: 'side' })],
     ['missing catalog row', (f) => f.sessions.set({ ...f.sessions.getSnapshot(), byId: {} })],
     ['missing catalog membership', (f) => f.sessions.set({ ...f.sessions.getSnapshot(), ids: [other] })],
     ['pending catalog', (f) => f.sessions.set({ ...f.sessions.getSnapshot(), phase: 'pending' })],

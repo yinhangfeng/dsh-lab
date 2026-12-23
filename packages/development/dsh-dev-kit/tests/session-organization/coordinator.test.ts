@@ -478,6 +478,37 @@ describe('workspace classification off and independent Native titles', () => {
     expect(f.store.assignment('ws', 's')).toBeUndefined()
   })
 
+  it('ignores side conversations for automatic grouping and explicit reclassify', async () => {
+    const f = await fixture()
+    const side = prepareSession(
+      f.sessions,
+      f.ctx.sessionData,
+      'side',
+      { cwd: '/workspace/repo-one', origin: 'side', parentSession: f.session.id },
+      [],
+      false,
+    )
+    const detachSide = f.sessions.enter(side)
+    f.sessions.announce(side)
+    f.membership([f.session.id, side.id])
+    try {
+      f.route('main', 'large', side)
+      f.send('side question', side)
+      f.primary(side)
+      const call = await f.callAt()
+      const input = JSON.parse((call.options.messages[0]!.content[0] as { text: string }).text)
+      expect(input).not.toHaveProperty('taxonomy')
+      expect(input).not.toHaveProperty('currentAssignment')
+      call.reply.resolve(f.output('Side title'))
+      await f.native.drain()
+      expect(f.store.assignment('ws', 'side')).toBeUndefined()
+      expect(await f.coordinator.classifySession(side)).toEqual({ status: 'skipped', reason: 'keep' })
+      expect(f.store.assignment('ws', 'side')).toBeUndefined()
+    } finally {
+      detachSide()
+    }
+  })
+
   it('pinned title plus workspace off does no auxiliary model work and preserves the pin', async () => {
     const f = await fixture({ allowCreate: true })
     await toggle(f, false)

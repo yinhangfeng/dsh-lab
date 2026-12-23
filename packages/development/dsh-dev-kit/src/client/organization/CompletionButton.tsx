@@ -5,7 +5,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ORGANIZATION_NS } from './locale.ts'
-import { sessionTitleOf } from './model.ts'
+import { isOrdinaryOrganizationSession, sessionTitleOf } from './model.ts'
 import type { TaskStateController, TaskStateSnapshot } from './task-state-controller.ts'
 import type { SessionStatusSelector } from '../session-status.ts'
 import css from './completion-button.module.css'
@@ -61,7 +61,7 @@ export function CompletionButton({
     sessions.ids.includes(sessionId) &&
     summary !== undefined &&
     !summary.blank &&
-    summary.origin !== 'subagent' &&
+    isOrdinaryOrganizationSession(summary) &&
     workspaces.phase === 'ready' &&
     workspaces.state !== 'error' &&
     !workspaces.archivedSessionIds.includes(sessionId)

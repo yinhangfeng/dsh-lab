@@ -5,7 +5,7 @@ import type { OrganizationClientController, OrganizationClientState } from '../.
 import type { OrganizationBodyProps } from './contracts.ts'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
 import type { OrganizationSort } from './sort-preference.ts'
-import { organizationAssignments, sessionTitleOf } from './model.ts'
+import { isOrdinaryOrganizationSession, organizationAssignments, sessionTitleOf } from './model.ts'
 import { rememberedSessionTitle } from './title-memory.ts'
 import { attentionOrder, STATE_PRIORITY, taskStateOf, type OrganizationRow } from './row-state.ts'
 import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
@@ -119,7 +119,7 @@ export function FlatSessions(props: FlatSessionsProps) {
         if (claimed.has(id)) continue
         claimed.add(id)
         const row = rows.get(id)
-        if (!row || row.summary.origin === 'subagent') continue
+        if (!row || !isOrdinaryOrganizationSession(row.summary)) continue
         const assignment = assignments.get(id)
         const category = categories.get(assignment?.taskSetId ?? '')
         if (row.summary.blank && !(assignment?.source === 'manual' && category !== undefined)) continue
@@ -172,7 +172,7 @@ export function FlatSessions(props: FlatSessionsProps) {
     if (!enabled) return
     const now = Date.now()
     for (const row of rows.values()) {
-      if (row.summary.origin === 'subagent') continue
+      if (!isOrdinaryOrganizationSession(row.summary)) continue
       const id = row.summary.id,
         host = taskStates.get(id),
         waiting = row.status === 'pending'
@@ -187,7 +187,7 @@ export function FlatSessions(props: FlatSessionsProps) {
     }
     for (const id of reported.current.keys()) if (!rows.has(id)) reported.current.delete(id)
   }, [rows, taskStates, enabled, props.onReportWaiting])
-  const watched = watchedSessionOf(rows.values())
+  const watched = watchedSessionOf([...rows.values()].filter((row) => isOrdinaryOrganizationSession(row.summary)))
   // Leaving settles the reminder; acting in the Session while it is in front is what claims
   // the engagement the Host reads when a turn ends.
   const { engage } = useSessionEngagement({

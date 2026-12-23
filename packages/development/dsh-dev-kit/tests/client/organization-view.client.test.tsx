@@ -252,7 +252,7 @@ function harness(
     ids: ['a', 'b', 'c'],
     byId: { a: summary('a'), b: summary('b'), c: summary('c'), fallback: summary('fallback') } as Record<
       string,
-      ReturnType<typeof summary> & { origin?: 'subagent'; parentId?: string }
+      ReturnType<typeof summary> & { origin?: 'subagent' | 'side'; parentId?: string }
     >,
     phase: 'ready',
     projectionsBySession: {},
@@ -803,13 +803,14 @@ describe('workspace toolbar occurrence and BatchPanel integration', () => {
         ],
       },
     })
-    for (const id of ['null', 'locked', 'blank', 'archived', 'child', 'fork']) {
+    for (const id of ['null', 'locked', 'blank', 'archived', 'child', 'side', 'fork']) {
       h.sessions.ids.push(id)
       h.sessions.byId[id] = {
         ...h.summary(id),
         ...(id === 'blank' ? { blank: true } : {}),
         ...(id === 'child' ? { origin: 'subagent' as const, parentId: 'b' } : {}),
-        // Root fork lineage keeps origin absent; only explicit subagent origin excludes it.
+        ...(id === 'side' ? { origin: 'side' as const, parentId: 'b' } : {}),
+        // Root fork lineage keeps origin absent; only explicit subagent/side origins exclude it.
         ...(id === 'fork' ? { parentId: 'a' } : {}),
       }
       h.workspaces.items[0]!.sessionIds.push(id)
@@ -831,6 +832,21 @@ describe('workspace toolbar occurrence and BatchPanel integration', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: '' } })
     openCategoryMenu()
     expect(screen.getByRole('menuitem', { name: 'Organize uncategorized (3)' })).toBeTruthy()
+  })
+  it('hides side conversations from the categorized and attention lists', () => {
+    const h = harness()
+    h.sessions.ids.push('side')
+    h.sessions.byId.side = { ...h.summary('side'), origin: 'side', parentId: 'a' }
+    h.workspaces.items[0]!.sessionIds.push('side')
+    h.tasks.set('side', 'unviewed')
+    h.publishTasks()
+    const view = mount(h.props)
+    expect(document.querySelector('[data-session-id="side"]')).toBeNull()
+    expect(screen.queryByText('Title side')).toBeNull()
+    view.unmount()
+    const flat = mount({ ...h.props, attentionFirst: true })
+    expect(flat.container.querySelector('[data-flat-sessions] [data-session-id="side"]')).toBeNull()
+    expect(flat.container.querySelector('[data-attention-counts]')?.textContent).toBe('0/1/3')
   })
   it('refreshes the actual classification list after Host apply without issuing manual moves', async () => {
     const item = {

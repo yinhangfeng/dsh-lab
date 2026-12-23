@@ -36,15 +36,30 @@ function setup() {
     descriptor?.name === 'dev_kit_session_task_states' ? stateUnit : unit,
   )
   const workspaceRegistry = { get: vi.fn(() => ({ sessionIds: ['s'] })) }
+  const listeners = new Map<string, Set<(...args: unknown[]) => unknown>>()
+  const on = vi.fn((name: string, listener: (...args: unknown[]) => unknown) => {
+    let set = listeners.get(name)
+    if (set === undefined) {
+      set = new Set()
+      listeners.set(name, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+    }
+  })
   const ctx = {
     get: vi.fn((name: string) => (name === 'workspaceRegistry' ? workspaceRegistry : undefined)),
     storage: { backend: { get: vi.fn(() => ({ kv: { open } })) } },
     webServer: { register },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     workspaceRegistry,
-    on: vi.fn(() => () => {}),
+    on,
   }
-  return { ctx, unit, stateUnit, routes, open, records, stateRecords }
+  const emit = (name: string, ...args: unknown[]) => {
+    for (const listener of listeners.get(name) ?? []) listener(...args)
+  }
+  return { ctx, unit, stateUnit, routes, open, records, stateRecords, emit }
 }
 const move = {
   action: 'move' as const,
@@ -292,5 +307,20 @@ describe('organization owned Host module lifecycle', () => {
     )
     expect(open).not.toHaveBeenCalled()
     expect(ctx.webServer.register).not.toHaveBeenCalled()
+  })
+  it('ignores non-ordinary sessions for turn task-state observation', async () => {
+    const { ctx, stateUnit, emit } = setup()
+    const handle = await registerSessionOrganizationData(ctx as never, { storageBackend: 'json' })
+    try {
+      const side = { id: 'side', header: { origin: 'side' } }
+      emit('session/event', side, { type: 'turn/start' })
+      emit('session/event', side, { type: 'turn/end', data: {} })
+      await Promise.resolve()
+      expect(stateUnit.putRecord).not.toHaveBeenCalled()
+      emit('session/event', { id: 'ordinary', header: {} }, { type: 'turn/start' })
+      await vi.waitFor(() => expect(stateUnit.putRecord).toHaveBeenCalled())
+    } finally {
+      await handle.dispose()
+    }
   })
 })

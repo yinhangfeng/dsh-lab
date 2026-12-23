@@ -30,6 +30,7 @@ import {
 } from './execution.js'
 import {
   createOrganizationInput,
+  isNonOrdinaryOrigin,
   reduceOrganizationInput,
   withOrganizationTitleMessages,
   type OrganizationInputState,
@@ -312,7 +313,11 @@ export function createOrganizationCoordinator(
     // reclassify (classifySession) asks again, and it skips this capture entirely.
     // An archived Session is settled by definition: its history is closed, so a later
     // message must not file it into a category, and an explicit reclassify agrees.
-    const groupWanted = classificationWanted && !archived && (forceGroup || (assignment?.taskSetId ?? null) === null)
+    const groupWanted =
+      classificationWanted &&
+      !archived &&
+      !isNonOrdinaryOrigin(state.input.origin) &&
+      (forceGroup || (assignment?.taskSetId ?? null) === null)
     const previous = state.captured
     // Same logical generation has ONE captured input. Native canonical enrichment
     // must not start a second call after a pinned sidecar began the same watermark.
@@ -464,6 +469,7 @@ export function createOrganizationCoordinator(
   const classify = async (session: Session): Promise<OrganizationCoordinatorGroupResult> => {
     try {
       if (!enabled()) throw new OrganizationCoordinatorError('disabled')
+      if (isNonOrdinaryOrigin(session.header.origin)) return { status: 'skipped', reason: 'keep' }
       const state = stateFor(session)
       if (state.input.ownHumanWatermark === null) throw new OrganizationCoordinatorError('no-own-human')
       refreshMembership()
@@ -489,7 +495,7 @@ export function createOrganizationCoordinator(
     }
   }
   const queueAutomatic = (session: Session, state: Sidecar): void => {
-    if (!enabled() || state.disposed) return
+    if (!enabled() || state.disposed || isNonOrdinaryOrigin(session.header.origin)) return
     if (!queued.has(session) && queued.size >= queueLimit) {
       report(new OrganizationCoordinatorError('capacity'))
       return
@@ -594,7 +600,7 @@ export function createOrganizationCoordinator(
     }
   }
   const observe = (session: Session, event: SessionEvent): void => {
-    if (!enabled() || !live(session)) return
+    if (!enabled() || !live(session) || isNonOrdinaryOrigin(session.header.origin)) return
     // Irrelevant events do not allocate or touch a sidecar. Fixed reducer slots
     // bound all content/surface work; no registry/workspace/history reads here.
     if (
@@ -644,12 +650,14 @@ export function createOrganizationCoordinator(
     started = true
     try {
       refreshMembership()
-      for (const session of dependencies.sessions.list()) stateFor(session)
+      for (const session of dependencies.sessions.list()) {
+        if (!isNonOrdinaryOrigin(session.header.origin)) stateFor(session)
+      }
       if (!options.on) return
       releases.push(options.on('session/event', observe))
       releases.push(
         options.on('session/created', (session) => {
-          stateFor(session)
+          if (!isNonOrdinaryOrigin(session.header.origin)) stateFor(session)
         }),
       )
       releases.push(

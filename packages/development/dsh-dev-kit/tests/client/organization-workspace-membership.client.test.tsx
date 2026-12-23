@@ -44,11 +44,17 @@ describe('native Workspace membership projection', () => {
     const catalog = new Map([
       ['blank', summary('blank', { blank: true })],
       ['child', summary('child', { origin: 'subagent' })],
+      ['side', summary('side', { origin: 'side' })],
       ['looseBlank', summary('looseBlank', { blank: true })],
       ['loose', summary('loose')],
+      ['looseSide', summary('looseSide', { origin: 'side' })],
     ])
-    const projected = organizationWorkspaceMembers([{ workspaceId: 'one', sessionIds: ['blank', 'child'] }], catalog)
+    const projected = organizationWorkspaceMembers(
+      [{ workspaceId: 'one', sessionIds: ['blank', 'child', 'side'] }],
+      catalog,
+    )
     expect(projected.byWorkspace.get('one')?.map((item) => item.id)).toEqual(['blank'])
+    // Side conversations open from their source Session's panel, never as loose root rows.
     expect(projected.ungrouped.map((item) => item.id)).toEqual(['loose'])
   })
 })

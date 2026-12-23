@@ -27,6 +27,15 @@ const EMPTY_ASSIGNMENTS: ReadonlyMap<string, SessionAssignment> = new Map()
 export function sessionTitleOf(summary: { readonly title?: string | undefined }): string {
   return summary.title?.trim() ?? ''
 }
+
+/**
+ * Whether a Session is an ordinary root row the official sidebar lists.
+ * Subagent children and side conversations stay out of the native root list
+ * and are reachable only through their parent Session's own UI.
+ */
+export function isOrdinaryOrganizationSession(summary: { readonly origin?: string | undefined } | undefined): boolean {
+  return summary !== undefined && summary.origin !== 'subagent' && summary.origin !== 'side'
+}
 interface NativeCatalog {
   readonly ids: readonly string[]
   readonly byId: Readonly<Record<string, SessionSummary>>
@@ -54,15 +63,15 @@ export function organizationWorkspaceMembers(
       if (claimed.has(id)) continue
       claimed.add(id)
       const summary = catalog.get(id)
-      // Addressed subagents belong to their native parent tree, not an activatable root row.
-      if (summary && summary.origin !== 'subagent') members.push(summary)
+      // Addressed subagents and side conversations belong to their native parent UI, not root rows.
+      if (summary && isOrdinaryOrganizationSession(summary)) members.push(summary)
     }
     byWorkspace.set(workspace.workspaceId, members)
   }
   return {
     byWorkspace,
     ungrouped: [...catalog.values()].filter(
-      (item) => !claimed.has(item.id) && !item.blank && item.origin !== 'subagent',
+      (item) => !claimed.has(item.id) && !item.blank && isOrdinaryOrganizationSession(item),
     ),
   }
 }

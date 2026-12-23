@@ -4,6 +4,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-storage'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import { isNonOrdinaryOrigin } from './input.js'
 import { sessionOrganizationRoute, type OrganizationRoute } from './routes.js'
 import { OrganizationError, OrganizationStore, type OrganizationStoreOptions } from './store.js'
 import { isUngroupedScope, ungroupedSessionIds } from './ungrouped.js'
@@ -110,6 +111,7 @@ export async function registerSessionOrganizationData(
     // never briefly unfiled; the header cwd is the same fact the Workspace validates
     // the attachment against, which is what ties the Session to its reservation.
     stopReserving = ctx.on('session/created', (session) => {
+      if (isNonOrdinaryOrigin(session.header.origin)) return
       const cwd = session.header.cwd
       if (cwd === undefined) return
       const hit = reserved.get(cwd)
@@ -132,6 +134,7 @@ export async function registerSessionOrganizationData(
     })
     // Turn boundaries are the only Host-owned signal for "working" vs "handled".
     stopObserving = ctx.on('session/event', (session, event) => {
+      if (isNonOrdinaryOrigin((session as { readonly header?: { readonly origin?: unknown } }).header?.origin)) return
       const type = (event as { readonly type?: unknown }).type
       if (type !== 'turn/start' && type !== 'turn/end') return
       const id = (session as { readonly id?: unknown }).id
