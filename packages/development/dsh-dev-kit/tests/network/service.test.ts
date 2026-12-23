@@ -151,12 +151,7 @@ function peer(overrides: Partial<EnginePeerSnapshot> = {}): EnginePeerSnapshot {
   return merged
 }
 
-type MockRpc = (
-  nodeId: string,
-  body: unknown,
-  timeoutMs?: number,
-  signal?: AbortSignal,
-) => Promise<{ ok: boolean; result?: unknown; error?: string }>
+type MockRpc = (nodeId: string, body: unknown, timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>
 
 function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
   let peers = initialPeers
@@ -363,19 +358,29 @@ function make(
   return { service, store }
 }
 
+function decodeRpcFrame(chunks: readonly (string | Buffer)[]) {
+  const buffer = Buffer.concat(chunks.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))))
+  expect(buffer.readUInt32BE(0)).toBe(0x44525350)
+  const headerLength = buffer.readUInt32BE(4)
+  const response = JSON.parse(buffer.subarray(8, 8 + headerLength).toString('utf8'))
+  return { response, blobs: buffer.subarray(8 + headerLength) }
+}
+
 function fakeStream(payload: string | Error, options: { closed?: boolean } = {}) {
-  const written: string[] = []
+  const written: Buffer[] = []
   let ended = false
+  const append = (data: string | Buffer): boolean => {
+    written.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
+    return true
+  }
   const stream = {
     isClosed: options.closed ?? false,
     collect: async () => {
       if (payload instanceof Error) throw payload
       return Buffer.from(payload)
     },
-    write: (data: string | Buffer) => {
-      written.push(String(data))
-      return true
-    },
+    write: append,
+    writeAsync: async (data: string | Buffer) => append(data),
     end: () => {
       ended = true
       return true
@@ -701,7 +706,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     ])
     const { service } = make({ engine: mock.engine, shares: shares({ 'ws-win': 'dsh-lab' }) })
     expect(service.health()).toMatchObject({
-      schemaVersion: 9,
+      schemaVersion: 10,
       ok: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
@@ -710,7 +715,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
-      schemaVersion: 9,
+      schemaVersion: 10,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
@@ -744,7 +749,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     const { service } = make({ ctx, now: () => 42 })
     const catalog = await service.toolCatalog()
     expect(catalog).toMatchObject({
-      schemaVersion: 9,
+      schemaVersion: 10,
       nodeId: identity.nodeId,
       scope: 'default',
       generatedAt: 42,
@@ -768,7 +773,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     await expect(service.handleRpcRequest(null)).resolves.toEqual({ ok: false, error: 'invalid-request' })
     await expect(service.handleRpcRequest({ method: 'ping' })).resolves.toMatchObject({
       ok: true,
-      result: { nodeId: identity.nodeId, schemaVersion: 9 },
+      result: { nodeId: identity.nodeId, schemaVersion: 10 },
     })
     await expect(service.handleRpcRequest({ method: 'tools.catalog' })).resolves.toEqual({
       ok: true,
@@ -833,7 +838,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(local.entries.map((entry) => entry.name)).toEqual(['bash'])
 
     const remoteCatalog = {
-      schemaVersion: 9,
+      schemaVersion: 10,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'c'.repeat(64),
@@ -1026,7 +1031,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(mock.requestRpc).not.toHaveBeenCalled()
 
     const remoteCatalog = {
-      schemaVersion: 9,
+      schemaVersion: 10,
       nodeId: MAC_ID,
       scope: 'default',
       catalogVersion: 'd'.repeat(64),
@@ -1094,17 +1099,17 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     const ok = fakeStream(JSON.stringify({ method: 'ping' }))
     expect(service.handleRpcStream(MAC_ID, ok.stream)).toBe(true)
     await vi.waitFor(() => expect(ok.isEnded()).toBe(true))
-    expect(JSON.parse(ok.written[0]!)).toMatchObject({ ok: true, result: { nodeId: identity.nodeId } })
+    expect(decodeRpcFrame(ok.written).response).toMatchObject({ ok: true, result: { nodeId: identity.nodeId } })
 
     const badJson = fakeStream('{')
     service.handleRpcStream(MAC_ID, badJson.stream)
     await vi.waitFor(() => expect(badJson.isEnded()).toBe(true))
-    expect(JSON.parse(badJson.written[0]!)).toEqual({ ok: false, error: 'invalid-request' })
+    expect(decodeRpcFrame(badJson.written).response).toEqual({ ok: false, error: 'invalid-request' })
 
     const failed = fakeStream(new Error('read-failed'))
     service.handleRpcStream(MAC_ID, failed.stream)
     await vi.waitFor(() => expect(failed.isEnded()).toBe(true))
-    expect(JSON.parse(failed.written[0]!)).toEqual({ ok: false, error: 'unavailable' })
+    expect(decodeRpcFrame(failed.written).response).toEqual({ ok: false, error: 'unavailable' })
 
     const closed = fakeStream('{}', { closed: true })
     service.handleRpcStream(MAC_ID, closed.stream)
@@ -1154,7 +1159,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     }))
     const diagnostics = service.diagnostics()
     expect(diagnostics).toMatchObject({
-      schemaVersion: 9,
+      schemaVersion: 10,
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
@@ -1632,10 +1637,17 @@ describe('NetworkService proxy tool execution', () => {
     await expect(pending).resolves.toEqual({ ok: false, error: 'cancelled' })
 
     let onClose: (() => void) | undefined
-    const written: string[] = []
+    const written: Buffer[] = []
     let ended = false
+    let closed = false
+    const append = (chunk: string | Buffer): boolean => {
+      written.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      return true
+    }
     const stream = {
-      isClosed: false,
+      get isClosed() {
+        return closed
+      },
       collect: async () =>
         Buffer.from(
           JSON.stringify({
@@ -1646,10 +1658,8 @@ describe('NetworkService proxy tool execution', () => {
             cwd: null,
           }),
         ),
-      write: (chunk: string | Buffer) => {
-        written.push(String(chunk))
-        return true
-      },
+      write: append,
+      writeAsync: async (chunk: string | Buffer) => append(chunk),
       end: () => {
         ended = true
         return true
@@ -1660,9 +1670,10 @@ describe('NetworkService proxy tool execution', () => {
     }
     expect(service.handleRpcStream(MAC_ID, stream as unknown as PeerStream)).toBe(true)
     await vi.waitFor(() => expect(toolsExecute).toHaveBeenCalledTimes(3))
+    closed = true
     onClose?.()
     await vi.waitFor(() => expect(ended).toBe(true))
-    expect(JSON.parse(written[0]!)).toEqual({ ok: false, error: 'cancelled' })
+    expect(decodeRpcFrame(written).response).toEqual({ ok: false, error: 'cancelled' })
   })
 
   it('calls remote proxy tools, records attribution and rejects non-callable tools', async () => {
@@ -3213,14 +3224,18 @@ describe('NetworkService remote content blocks', () => {
       }),
     ).resolves.toEqual({
       ok: true,
+      binary: [
+        { bytes: 3, sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' },
+        { bytes: 4, sha256: 'c6d44cf418f610e3fe9e1d9294ff43def81c6cdcad6cbb1820cff48d3aa4355d' },
+      ],
       result: {
         isError: false,
         value: { ok: true },
         text: 'captured',
         content: [
           { type: 'text', text: 'captured' },
-          { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
-          { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+          { type: 'image', mediaType: 'image/png', blobIndex: 0, name: 'shot.png' },
+          { type: 'file', name: 'report.txt', blobIndex: 1 },
         ],
       },
     })
@@ -3251,17 +3266,24 @@ describe('NetworkService remote content blocks', () => {
     mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
       if ((body as { method?: string }).method === 'tools.catalog') return { ok: true, result: catalog }
       return {
-        ok: true,
-        result: {
-          isError: false,
-          value: { ok: true },
-          text: 'captured',
-          content: [
-            { type: 'text', text: 'captured' },
-            { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
-            { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+        response: {
+          ok: true,
+          binary: [
+            { bytes: 3, sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' },
+            { bytes: 4, sha256: 'c6d44cf418f610e3fe9e1d9294ff43def81c6cdcad6cbb1820cff48d3aa4355d' },
           ],
+          result: {
+            isError: false,
+            value: { ok: true },
+            text: 'captured',
+            content: [
+              { type: 'text', text: 'captured' },
+              { type: 'image', mediaType: 'image/png', blobIndex: 0, name: 'shot.png' },
+              { type: 'file', name: 'report.txt', blobIndex: 1 },
+            ],
+          },
         },
+        blobs: [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6, 7])],
       }
     })
     const { service } = make({ engine: mock.engine, ctx: context({ tools: [], attachments }) })
@@ -3312,13 +3334,17 @@ describe('NetworkService remote content blocks', () => {
     mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
       if ((body as { method?: string }).method === 'tools.catalog') return { ok: true, result: catalog }
       return {
-        ok: true,
-        result: {
-          isError: false,
-          value: null,
-          text: '',
-          content: [{ type: 'image', mediaType: 'image/png', data: 'AQID' }],
+        response: {
+          ok: true,
+          binary: [{ bytes: 3, sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' }],
+          result: {
+            isError: false,
+            value: null,
+            text: '',
+            content: [{ type: 'image', mediaType: 'image/png', blobIndex: 0 }],
+          },
         },
+        blobs: [new Uint8Array([1, 2, 3])],
       }
     })
     const { service, store } = make({ engine: mock.engine, ctx: context({ tools: [] }) })

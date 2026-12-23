@@ -1,18 +1,21 @@
+import { createHash } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import {
+  PROXY_BINARY_BLOBS_MAX,
   PROXY_BINARY_TOTAL_MAX_BYTES,
   PROXY_CONTENT_BLOCKS_MAX,
   PROXY_FILE_MAX_BYTES,
   PROXY_IMAGE_MAX_BYTES,
   PROXY_IMAGES_MAX,
   PROXY_RESULT_MAX_BYTES,
-  canonicalBase64Bytes,
   isJsonValue,
   isNetworkImageMediaType,
   jsonByteLength,
+  parseNetworkBinaryMetas,
   validAttachmentName,
 } from './proxy-policy.js'
 import type {
+  NetworkBinaryMeta,
   NetworkImageAttachmentRef,
   NetworkImageMediaType,
   NodeToolCallErrorCode,
@@ -49,12 +52,15 @@ interface AttachmentStoreFace {
   saveFile?: (input: { data: Uint8Array; name?: string }) => Promise<unknown>
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+/** One prepared RPC outcome: JSON metadata plus raw binary blobs in content order. */
+export interface PreparedRemoteToolOutcome {
+  outcome: NodeToolExecutionOutcome
+  binary: NetworkBinaryMeta[]
+  blobs: Uint8Array[]
 }
 
-function decodeBase64(value: string): Uint8Array {
-  return new Uint8Array(Buffer.from(value, 'base64'))
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function service(ctx: unknown, name: string): unknown {
@@ -88,6 +94,10 @@ function failureCode(error: unknown, signal: AbortSignal | undefined): ToolResul
   return 'result-unsupported'
 }
 
+function digestBytes(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
 function metadataSize(
   value: unknown,
   text: string,
@@ -97,13 +107,32 @@ function metadataSize(
     isError: false,
     value,
     text,
-    ...(parts === undefined
-      ? {}
-      : { content: parts.map((part) => (part.type === 'text' ? part : { ...part, data: '' })) }),
+    ...(parts === undefined ? {} : { content: parts }),
   })
 }
 
-export interface EncodeRemoteToolOutcomeInput {
+/** Recursively drop payload fields already carried as content blocks for an attached object. */
+function projectRemoteValue(value: unknown, attachedIds: ReadonlySet<string>): unknown {
+  if (attachedIds.size === 0) return value
+  if (Array.isArray(value)) return value.map((item) => projectRemoteValue(item, attachedIds))
+  if (!isRecord(value)) return value
+  const attachment = isRecord(value.attachment) ? value.attachment : undefined
+  const attachmentId =
+    typeof attachment?.attachmentId === 'string'
+      ? attachment.attachmentId
+      : typeof value.attachmentId === 'string'
+        ? value.attachmentId
+        : undefined
+  const carriesAttachment = attachmentId !== undefined && attachedIds.has(attachmentId)
+  const projected: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (carriesAttachment && (key === 'data' || key === 'attachment')) continue
+    projected[key] = projectRemoteValue(item, attachedIds)
+  }
+  return projected
+}
+
+export interface PrepareRemoteToolOutcomeInput {
   ctx: unknown
   blocks: readonly unknown[]
   value: unknown
@@ -111,11 +140,15 @@ export interface EncodeRemoteToolOutcomeInput {
 }
 
 /**
- * Encode one local tools.execute result into the peer wire outcome.
- * Text-only results keep the legacy `{ value, text }` shape; image/file content is
- * read from the local attachment store, bounded, base64-encoded and kept in order.
+ * Prepare one local tools.execute result as metadata plus raw binary blobs.
+ * Image/file content is read from the local attachment store, bounded and hashed with SHA-256.
+ * Wire content parts reference blobs by index; no base64 is ever produced.
+ * Raw binary payloads embedded in `value` for attachments already carried as content
+ * blocks are projected out before sizing metadata.
  */
-export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInput): Promise<NodeToolExecutionOutcome> {
+export async function prepareRemoteToolOutcome(
+  input: PrepareRemoteToolOutcomeInput,
+): Promise<PreparedRemoteToolOutcome> {
   const { ctx, blocks, value, signal } = input
   if (cancelled(signal)) throw new ToolResultContentError('cancelled')
   if (!Array.isArray(blocks)) throw new ToolResultContentError('result-unsupported')
@@ -124,6 +157,9 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
 
   const parts: NodeToolContentPart[] = []
   const textParts: string[] = []
+  const attachedIds = new Set<string>()
+  const binary: NetworkBinaryMeta[] = []
+  const blobs: Uint8Array[] = []
   let hasBinary = false
   let imageCount = 0
   let binaryBytes = 0
@@ -146,6 +182,7 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
     if (block.type === 'image') {
       if (!isRecord(block.attachment)) throw new ToolResultContentError('result-unsupported')
       const ref = block.attachment as unknown as ImageAttachmentRef
+      if (typeof ref.attachmentId === 'string' && ref.attachmentId !== '') attachedIds.add(ref.attachmentId)
       const reader = attachments()
       if (typeof reader.readImage !== 'function') throw new ToolResultContentError('result-unsupported')
       let stored: { ref?: ImageAttachmentRef; data?: unknown }
@@ -163,16 +200,24 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
       if (data.byteLength > PROXY_IMAGE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
       imageCount += 1
       binaryBytes += data.byteLength
-      if (imageCount > PROXY_IMAGES_MAX || binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES) {
+      if (
+        imageCount > PROXY_IMAGES_MAX ||
+        binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES ||
+        binary.length >= PROXY_BINARY_BLOBS_MAX
+      ) {
         throw new ToolResultContentError('result-too-large')
       }
       const name = source.name
       if (name !== undefined && !validAttachmentName(name)) throw new ToolResultContentError('result-unsupported')
       hasBinary = true
+      const blobIndex = blobs.length
+      const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      blobs.push(view)
+      binary.push({ bytes: view.byteLength, sha256: digestBytes(view) })
       parts.push({
         type: 'image',
         mediaType,
-        data: Buffer.from(data).toString('base64'),
+        blobIndex,
         ...(name === undefined ? {} : { name }),
       })
       continue
@@ -180,6 +225,7 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
     if (block.type === 'file') {
       if (!isRecord(block.attachment)) throw new ToolResultContentError('result-unsupported')
       const ref = block.attachment as unknown as FileAttachmentRef
+      if (typeof ref.attachmentId === 'string' && ref.attachmentId !== '') attachedIds.add(ref.attachmentId)
       if (!validAttachmentName(ref.name)) throw new ToolResultContentError('result-unsupported')
       const reader = attachments()
       if (typeof reader.readFileStream !== 'function') throw new ToolResultContentError('result-unsupported')
@@ -200,9 +246,15 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
         throw new ToolResultContentError(failureCode(error, signal) === 'cancelled' ? 'cancelled' : 'unavailable')
       }
       if (cancelled(signal)) throw new ToolResultContentError('cancelled')
+      if (binary.length >= PROXY_BINARY_BLOBS_MAX) throw new ToolResultContentError('result-too-large')
       binaryBytes += size
       hasBinary = true
-      parts.push({ type: 'file', data: Buffer.concat(chunks).toString('base64'), name: ref.name })
+      const joined = Buffer.concat(chunks, size)
+      const view = new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength)
+      const blobIndex = blobs.length
+      blobs.push(view)
+      binary.push({ bytes: view.byteLength, sha256: digestBytes(view) })
+      parts.push({ type: 'file', name: ref.name, blobIndex })
       continue
     }
     throw new ToolResultContentError('result-unsupported')
@@ -210,68 +262,144 @@ export async function encodeRemoteToolOutcome(input: EncodeRemoteToolOutcomeInpu
 
   const text = textParts.join('\n')
   const content = hasBinary ? parts : undefined
-  const size = metadataSize(value, text, content)
+  const wireValue = projectRemoteValue(value, attachedIds)
+  const size = metadataSize(wireValue, text, content)
   if (size === undefined || size > PROXY_RESULT_MAX_BYTES) throw new ToolResultContentError('result-too-large')
-  return content === undefined ? { isError: false, value, text } : { isError: false, value, text, content }
+  return {
+    outcome:
+      content === undefined
+        ? { isError: false, value: wireValue, text }
+        : { isError: false, value: wireValue, text, content },
+    binary,
+    blobs,
+  }
 }
 
 export interface AdmitRemoteToolOutcomeInput {
   ctx: unknown
   outcome: NodeToolExecutionOutcome
+  binary?: unknown
+  blobs?: readonly unknown[]
   signal?: AbortSignal
 }
 
 /**
- * Admit wire image/file content into this node's attachment store and replace base64 with
- * local durable references. Never reuses the remote node's attachment identifiers.
+ * Admit wire image/file content into this node's attachment store. Raw blobs are validated
+ * (count, byte length, sha256, descriptor order) before any save call; accepted bytes are
+ * wrapped as local attachment references and never reuse remote identifiers.
  */
 export async function admitRemoteToolOutcome(input: AdmitRemoteToolOutcomeInput): Promise<NodeToolResolvedOutcome> {
   const { ctx, outcome, signal } = input
   if (outcome.isError) return outcome
-  if (outcome.content === undefined) return { isError: false, value: outcome.value, text: outcome.text }
   if (cancelled(signal)) throw new ToolResultContentError('cancelled')
 
-  const hasBinary = outcome.content.some((part) => part.type !== 'text')
-  const content: NodeToolResolvedContentPart[] = []
+  const binary = parseNetworkBinaryMetas(input.binary)
+  if (binary === undefined) throw new ToolResultContentError('result-unsupported')
+  const rawBlobs = input.blobs ?? []
+  if (!Array.isArray(rawBlobs) || rawBlobs.length !== binary.length) {
+    throw new ToolResultContentError('result-unsupported')
+  }
+  const blobs: Uint8Array[] = []
+  for (let index = 0; index < binary.length; index += 1) {
+    const raw = rawBlobs[index]
+    if (!(raw instanceof Uint8Array)) throw new ToolResultContentError('result-unsupported')
+    const meta = binary[index]!
+    if (raw.byteLength !== meta.bytes) throw new ToolResultContentError('result-unsupported')
+    if (digestBytes(raw) !== meta.sha256) throw new ToolResultContentError('result-unsupported')
+    blobs.push(raw)
+  }
+
+  if (outcome.content === undefined) {
+    if (binary.length !== 0) throw new ToolResultContentError('result-unsupported')
+    return { isError: false, value: outcome.value, text: outcome.text }
+  }
+  if (!Array.isArray(outcome.content) || outcome.content.length === 0) {
+    throw new ToolResultContentError('result-unsupported')
+  }
+  if (outcome.content.length > PROXY_CONTENT_BLOCKS_MAX) throw new ToolResultContentError('result-too-large')
+
+  let hasBinary = false
+  for (const part of outcome.content) {
+    if (part.type === 'text') {
+      if (typeof part.text !== 'string') throw new ToolResultContentError('result-unsupported')
+    } else if (part.type === 'image' || part.type === 'file') {
+      hasBinary = true
+    } else {
+      throw new ToolResultContentError('result-unsupported')
+    }
+  }
   if (!hasBinary) {
+    if (binary.length !== 0) throw new ToolResultContentError('result-unsupported')
+    const content: NodeToolResolvedContentPart[] = []
     for (const part of outcome.content) {
       if (part.type !== 'text') throw new ToolResultContentError('result-unsupported')
       content.push({ type: 'text', text: part.text })
     }
     return { isError: false, value: outcome.value, text: outcome.text, content }
   }
+  if (cancelled(signal)) throw new ToolResultContentError('cancelled')
 
   const store = attachmentStore(ctx)
   if (store === undefined) throw new ToolResultContentError('result-unsupported')
 
-  const wireParts = outcome.content
-  let binaryBytes = 0
-  const imageParts = wireParts.filter(
+  const imageParts = outcome.content.filter(
     (part): part is Extract<NodeToolContentPart, { type: 'image' }> => part.type === 'image',
   )
-  const imageRefs: unknown[] = []
-  if (imageParts.length > 0) {
-    if (typeof store.saveImages !== 'function') throw new ToolResultContentError('result-unsupported')
-    if (imageParts.length > PROXY_IMAGES_MAX) throw new ToolResultContentError('result-too-large')
-    const inputs = imageParts.map((part) => {
+  const fileParts = outcome.content.filter(
+    (part): part is Extract<NodeToolContentPart, { type: 'file' }> => part.type === 'file',
+  )
+  if (imageParts.length > 0 && typeof store.saveImages !== 'function') {
+    throw new ToolResultContentError('result-unsupported')
+  }
+  if (fileParts.length > 0 && typeof store.saveFile !== 'function') {
+    throw new ToolResultContentError('result-unsupported')
+  }
+  if (imageParts.length > PROXY_IMAGES_MAX) throw new ToolResultContentError('result-too-large')
+
+  // Validate every descriptor against the verified binary metadata before the first write.
+  let nextBlob = 0
+  let imageCount = 0
+  let totalBytes = 0
+  const imageInputs: Array<{ data: Uint8Array; mediaType: NetworkImageMediaType; name?: string }> = []
+  const fileInputs: Array<{ data: Uint8Array; name: string }> = []
+  for (const part of outcome.content) {
+    if (part.type === 'text') continue
+    if (part.blobIndex !== nextBlob) throw new ToolResultContentError('result-unsupported')
+    const meta = binary[part.blobIndex]
+    if (meta === undefined) throw new ToolResultContentError('result-unsupported')
+    const data = blobs[part.blobIndex]!
+    if (part.type === 'image') {
       if (!isNetworkImageMediaType(part.mediaType)) throw new ToolResultContentError('result-unsupported')
       if (part.name !== undefined && !validAttachmentName(part.name)) {
         throw new ToolResultContentError('result-unsupported')
       }
-      const bytes = canonicalBase64Bytes(part.data)
-      if (bytes === undefined) throw new ToolResultContentError('result-unsupported')
-      if (bytes > PROXY_IMAGE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
-      binaryBytes += bytes
-      if (binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES) throw new ToolResultContentError('result-too-large')
-      return {
-        data: decodeBase64(part.data),
+      if (meta.bytes > PROXY_IMAGE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
+      imageCount += 1
+      if (imageCount > PROXY_IMAGES_MAX) throw new ToolResultContentError('result-too-large')
+      totalBytes += meta.bytes
+      if (totalBytes > PROXY_BINARY_TOTAL_MAX_BYTES) throw new ToolResultContentError('result-too-large')
+      imageInputs.push({
+        data,
         mediaType: part.mediaType,
         ...(part.name === undefined ? {} : { name: part.name }),
-      }
-    })
+      })
+    } else {
+      if (!validAttachmentName(part.name)) throw new ToolResultContentError('result-unsupported')
+      if (meta.bytes > PROXY_FILE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
+      totalBytes += meta.bytes
+      if (totalBytes > PROXY_BINARY_TOTAL_MAX_BYTES) throw new ToolResultContentError('result-too-large')
+      fileInputs.push({ data, name: part.name })
+    }
+    nextBlob += 1
+  }
+  if (nextBlob !== binary.length) throw new ToolResultContentError('result-unsupported')
+  if (cancelled(signal)) throw new ToolResultContentError('cancelled')
+
+  const imageRefs: unknown[] = []
+  if (imageInputs.length > 0) {
     try {
-      const saved = await store.saveImages(inputs)
-      if (!Array.isArray(saved) || saved.length !== imageParts.length) {
+      const saved = await store.saveImages!(imageInputs)
+      if (!Array.isArray(saved) || saved.length !== imageInputs.length) {
         throw new ToolResultContentError('result-unsupported')
       }
       imageRefs.push(...saved)
@@ -281,31 +409,20 @@ export async function admitRemoteToolOutcome(input: AdmitRemoteToolOutcomeInput)
     }
   }
 
-  const fileParts = wireParts.filter(
-    (part): part is Extract<NodeToolContentPart, { type: 'file' }> => part.type === 'file',
-  )
   const fileRefs: unknown[] = []
-  if (fileParts.length > 0) {
-    if (typeof store.saveFile !== 'function') throw new ToolResultContentError('result-unsupported')
-    for (const part of fileParts) {
-      if (cancelled(signal)) throw new ToolResultContentError('cancelled')
-      if (!validAttachmentName(part.name)) throw new ToolResultContentError('result-unsupported')
-      const bytes = canonicalBase64Bytes(part.data)
-      if (bytes === undefined) throw new ToolResultContentError('result-unsupported')
-      if (bytes > PROXY_FILE_MAX_BYTES) throw new ToolResultContentError('result-too-large')
-      binaryBytes += bytes
-      if (binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES) throw new ToolResultContentError('result-too-large')
-      try {
-        fileRefs.push(await store.saveFile({ data: decodeBase64(part.data), name: part.name }))
-      } catch (error) {
-        throw new ToolResultContentError(failureCode(error, signal))
-      }
+  for (const file of fileInputs) {
+    if (cancelled(signal)) throw new ToolResultContentError('cancelled')
+    try {
+      fileRefs.push(await store.saveFile!({ data: file.data, name: file.name }))
+    } catch (error) {
+      throw new ToolResultContentError(failureCode(error, signal))
     }
   }
 
   let imageIndex = 0
   let fileIndex = 0
-  for (const part of wireParts) {
+  const content: NodeToolResolvedContentPart[] = []
+  for (const part of outcome.content) {
     if (part.type === 'text') {
       content.push({ type: 'text', text: part.text })
     } else if (part.type === 'image') {

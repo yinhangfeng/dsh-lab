@@ -7,7 +7,6 @@ import {
   PROXY_IMAGE_MAX_BYTES,
   PROXY_IMAGES_MAX,
   PROXY_RESULT_MAX_BYTES,
-  canonicalBase64Bytes,
   isJsonValue,
   isNodeToolCallErrorCode,
   jsonByteLength,
@@ -113,92 +112,112 @@ describe('proxy tool policy helpers', () => {
     ).toBeUndefined()
   })
 
-  it('parses ordered text, image and file content blocks with canonical base64 and bounds', () => {
-    expect(canonicalBase64Bytes('AQID')).toBe(3)
-    expect(canonicalBase64Bytes('AQIDBA==')).toBe(4)
-    expect(canonicalBase64Bytes('')).toBe(0)
-    expect(canonicalBase64Bytes('AQID=')).toBeUndefined()
-    expect(canonicalBase64Bytes('AQ ID')).toBeUndefined()
-    expect(canonicalBase64Bytes('AB==')).toBeUndefined()
-    expect(canonicalBase64Bytes('////')).toBe(3)
-
-    const outcome = parseNodeToolExecutionOutcome({
-      isError: false,
-      value: { ok: true },
-      text: 'hello\nworld',
-      content: [
-        { type: 'text', text: 'hello' },
-        { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
-        { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
-        { type: 'text', text: 'world' },
-      ],
-    })
+  it('parses ordered text, image and file descriptors against binary metadata', () => {
+    const sha = 'a'.repeat(64)
+    const binary = [
+      { bytes: 3, sha256: sha },
+      { bytes: 4, sha256: 'b'.repeat(64) },
+    ]
+    const outcome = parseNodeToolExecutionOutcome(
+      {
+        isError: false,
+        value: { ok: true },
+        text: 'hello\nworld',
+        content: [
+          { type: 'text', text: 'hello' },
+          { type: 'image', mediaType: 'image/png', blobIndex: 0, name: 'shot.png' },
+          { type: 'file', name: 'report.txt', blobIndex: 1 },
+          { type: 'text', text: 'world' },
+        ],
+      },
+      binary,
+    )
     expect(outcome).toEqual({
       isError: false,
       value: { ok: true },
       text: 'hello\nworld',
       content: [
         { type: 'text', text: 'hello' },
-        { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
-        { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+        { type: 'image', mediaType: 'image/png', blobIndex: 0, name: 'shot.png' },
+        { type: 'file', name: 'report.txt', blobIndex: 1 },
         { type: 'text', text: 'world' },
       ],
     })
 
     const base = { isError: false, value: null, text: '' }
-    expect(parseNodeToolExecutionOutcome({ ...base, content: [] })).toBeUndefined()
+    expect(parseNodeToolExecutionOutcome({ ...base, content: [] }, [])).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: [{ type: 'image', mediaType: 'image/svg+xml', data: 'AQID' }],
-      }),
+      parseNodeToolExecutionOutcome(
+        { ...base, content: [{ type: 'image', mediaType: 'image/png', blobIndex: 0 }] },
+        undefined,
+      ),
     ).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: [{ type: 'image', mediaType: 'image/png', data: 'AB==' }],
-      }),
+      parseNodeToolExecutionOutcome(
+        { ...base, content: [{ type: 'image', mediaType: 'image/png', data: 'AQID' }] },
+        [],
+      ),
     ).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: [{ type: 'image', mediaType: 'image/png', data: 'AQID', name: '../shot.png' }],
-      }),
+      parseNodeToolExecutionOutcome(
+        { ...base, content: [{ type: 'image', mediaType: 'image/svg+xml', blobIndex: 0 }] },
+        [binary[0]],
+      ),
     ).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: [{ type: 'file', data: 'AQID', name: 'nested/report.txt' }],
-      }),
-    ).toBeUndefined()
-    expect(parseNodeToolExecutionOutcome({ ...base, content: [{ type: 'audio', data: 'AQID' }] })).toBeUndefined()
-    expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: Array.from({ length: PROXY_IMAGES_MAX + 1 }, () => ({
-          type: 'image',
-          mediaType: 'image/png',
-          data: 'AQID',
-        })),
-      }),
+      parseNodeToolExecutionOutcome(
+        { ...base, content: [{ type: 'image', mediaType: 'image/png', blobIndex: 0, name: '../shot.png' }] },
+        [binary[0]],
+      ),
     ).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: Array.from({ length: PROXY_CONTENT_BLOCKS_MAX + 1 }, () => ({ type: 'text', text: 'x' })),
-      }),
+      parseNodeToolExecutionOutcome({ ...base, content: [{ type: 'file', name: 'nested/report.txt', blobIndex: 0 }] }, [
+        binary[0],
+      ]),
     ).toBeUndefined()
     expect(
-      parseNodeToolExecutionOutcome({
-        ...base,
-        content: [
-          {
+      parseNodeToolExecutionOutcome({ ...base, content: [{ type: 'file', name: 'report.txt', blobIndex: 1 }] }, [
+        binary[0],
+      ]),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolExecutionOutcome(
+        {
+          ...base,
+          content: [
+            { type: 'image', mediaType: 'image/png', blobIndex: 1 },
+            { type: 'file', name: 'report.txt', blobIndex: 0 },
+          ],
+        },
+        binary,
+      ),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolExecutionOutcome({ ...base, content: [{ type: 'audio', blobIndex: 0 }] }, [binary[0]]),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolExecutionOutcome(
+        {
+          ...base,
+          content: Array.from({ length: PROXY_IMAGES_MAX + 1 }, (_, index) => ({
             type: 'image',
             mediaType: 'image/png',
-            data: Buffer.alloc(PROXY_IMAGE_MAX_BYTES + 1).toString('base64'),
-          },
-        ],
-      }),
+            blobIndex: index,
+          })),
+        },
+        Array.from({ length: PROXY_IMAGES_MAX + 1 }, () => ({ bytes: 1, sha256: sha })),
+      ),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolExecutionOutcome(
+        { ...base, content: Array.from({ length: PROXY_CONTENT_BLOCKS_MAX + 1 }, () => ({ type: 'text', text: 'x' })) },
+        [],
+      ),
+    ).toBeUndefined()
+    expect(
+      parseNodeToolExecutionOutcome({ ...base, content: [{ type: 'image', mediaType: 'image/png', blobIndex: 0 }] }, [
+        { bytes: PROXY_IMAGE_MAX_BYTES + 1, sha256: sha },
+      ]),
     ).toBeUndefined()
   })
 })

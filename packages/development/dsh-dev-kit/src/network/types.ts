@@ -17,14 +17,14 @@ export const DEFAULT_BIND_HOST = '0.0.0.0'
  * Current wire schema version. This product is not released yet: there is deliberately no
  * backward-compatibility path for older schemas; a mismatch is rejected or marked incompatible.
  */
-export const NETWORK_SCHEMA_VERSION = 9
+export const NETWORK_SCHEMA_VERSION = 10
 export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
 
 /**
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 12
+export const NETWORK_PROTOCOL_VERSION = 13
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -36,6 +36,7 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'tools.gateway',
   'tools.scoped',
   'tools.content-blocks',
+  'tools.binary-content',
   'presets',
   'fork.import',
   'fork.export',
@@ -45,6 +46,8 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'gateway.punch',
   'e2ee.peer',
   'mux.stream',
+  'transport.arq-sack',
+  'transport.jumbo-relay',
 ])
 
 /** Complete handshake carried by health, directory and node views. */
@@ -383,11 +386,17 @@ export interface NetworkFileAttachmentRef {
   bytes: number
 }
 
-/** Ordered wire content returned by a remote tool; binary data is canonical base64. */
+/** Binary payload metadata carried in an RPC response header, before the raw blob tail. */
+export interface NetworkBinaryMeta {
+  bytes: number
+  sha256: string
+}
+
+/** Ordered wire content returned by a remote tool; binary payloads live in the RPC blob tail. */
 export type NodeToolContentPart =
   | { type: 'text'; text: string }
-  | { type: 'image'; mediaType: NetworkImageMediaType; data: string; name?: string }
-  | { type: 'file'; data: string; name: string }
+  | { type: 'image'; mediaType: NetworkImageMediaType; blobIndex: number; name?: string }
+  | { type: 'file'; name: string; blobIndex: number }
 
 /** Ordered caller-resolved content: binary data is stored locally and replaced by its reference. */
 export type NodeToolResolvedContentPart =
@@ -489,6 +498,8 @@ export interface NetworkRpcResponse {
   ok: boolean
   result?: unknown
   error?: string
+  /** Raw binary blobs appended after the framed JSON header, in this order. */
+  binary?: NetworkBinaryMeta[]
 }
 
 /** One node/session link in a fork provenance chain. */

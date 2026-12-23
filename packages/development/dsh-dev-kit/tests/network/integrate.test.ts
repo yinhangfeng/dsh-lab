@@ -10,6 +10,8 @@ import {
   NODE_TOOLS_TOOL,
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
+import { NetworkService } from '../../src/network/service.js'
+import type { NodeToolResolvedContentPart } from '../../src/network/types.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
@@ -361,21 +363,57 @@ describe('integrateNetwork', () => {
 
     const nodeCall = fake.tools.get(NODE_CALL_TOOL) as {
       output: { render: (args: unknown, value: unknown) => unknown[] }
+      execute: (args: unknown, exec: unknown) => Promise<{ summary: string; content?: unknown }>
     }
     const image = {
-      type: 'image',
-      attachment: { attachmentId: 'local-image', mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
+      type: 'image' as const,
+      attachment: {
+        attachmentId: 'local-image',
+        mediaType: 'image/png' as const,
+        bytes: 3,
+        width: 1,
+        height: 1,
+      },
     }
-    const file = { type: 'file', attachment: { attachmentId: 'local-file', name: 'report.txt', bytes: 4 } }
-    expect(
-      nodeCall.output.render(
-        {},
-        {
-          summary: '{"isError":false}',
-          content: [{ type: 'text', text: 'ignored' }, image, file],
-        },
-      ),
-    ).toEqual([{ type: 'text', text: '{"isError":false}' }, image, file])
+    const file = {
+      type: 'file' as const,
+      attachment: { attachmentId: 'local-file', name: 'report.txt', bytes: 4 },
+    }
+    const content: NodeToolResolvedContentPart[] = [
+      { type: 'text', text: 'before' },
+      image,
+      { type: 'text', text: 'after' },
+      file,
+    ]
+    const callNodeTool = vi.spyOn(NetworkService.prototype, 'callNodeTool').mockResolvedValue({
+      nodeId: 'peer-1',
+      toolName: 'capture',
+      execution: 'proxy',
+      catalogVersion: 'catalog-1',
+      isError: false,
+      value: { ok: true },
+      text: 'before\nafter',
+      content,
+    })
+    try {
+      const output = await nodeCall.execute(
+        { toolName: 'capture', arguments: {} },
+        { agent: { session: { id: 's1' } }, callId: 'call-1', signal: new AbortController().signal },
+      )
+      const summary = JSON.parse(output.summary) as Record<string, unknown>
+      expect(summary.text).toBeUndefined()
+      expect(summary.value).toEqual({ ok: true })
+      expect(output.content).toEqual(content)
+      expect(nodeCall.output.render({}, output)).toEqual([
+        { type: 'text', text: output.summary },
+        { type: 'text', text: 'before' },
+        image,
+        { type: 'text', text: 'after' },
+        file,
+      ])
+    } finally {
+      callNodeTool.mockRestore()
+    }
 
     await dispose()
     expect(disposeAdapter).toHaveBeenCalledTimes(1)

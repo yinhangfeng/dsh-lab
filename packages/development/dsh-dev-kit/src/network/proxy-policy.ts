@@ -1,4 +1,5 @@
 import type {
+  NetworkBinaryMeta,
   NetworkImageMediaType,
   NodeToolCallErrorCode,
   NodeToolContentPart,
@@ -10,6 +11,7 @@ export const PROXY_ARGUMENTS_MAX_BYTES = 256 * 1024
 export const PROXY_RESULT_MAX_BYTES = 1024 * 1024
 /** Content-block and binary attachment bounds shared by remote tool outcomes. */
 export const PROXY_CONTENT_BLOCKS_MAX = 32
+export const PROXY_BINARY_BLOBS_MAX = 32
 export const PROXY_IMAGES_MAX = 8
 export const PROXY_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 export const PROXY_FILE_MAX_BYTES = 8 * 1024 * 1024
@@ -123,8 +125,32 @@ export function sanitizeToolErrorMessage(message: unknown): string {
   return text.length > PROXY_ERROR_MESSAGE_MAX ? text.slice(0, PROXY_ERROR_MESSAGE_MAX) : text
 }
 
-/** Strictly parse a proxy tool outcome received over RPC. */
-export function parseNodeToolExecutionOutcome(value: unknown): NodeToolExecutionOutcome | undefined {
+const SHA256_HEX = /^[0-9a-f]{64}$/
+
+/** Parse and bound binary blob metadata carried in an RPC response header. */
+export function parseNetworkBinaryMetas(raw: unknown): NetworkBinaryMeta[] | undefined {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > PROXY_BINARY_BLOBS_MAX) return undefined
+  const metas: NetworkBinaryMeta[] = []
+  let total = 0
+  for (const item of raw) {
+    if (!isRecord(item)) return undefined
+    const { bytes, sha256 } = item
+    if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0) return undefined
+    if (typeof sha256 !== 'string' || !SHA256_HEX.test(sha256)) return undefined
+    if (bytes > Math.max(PROXY_IMAGE_MAX_BYTES, PROXY_FILE_MAX_BYTES)) return undefined
+    total += bytes
+    if (total > PROXY_BINARY_TOTAL_MAX_BYTES) return undefined
+    metas.push({ bytes, sha256 })
+  }
+  return metas
+}
+
+/** Strictly parse a proxy tool outcome received over RPC against its binary metadata. */
+export function parseNodeToolExecutionOutcome(
+  value: unknown,
+  rawBinary?: unknown,
+): NodeToolExecutionOutcome | undefined {
   if (!isRecord(value) || typeof value.isError !== 'boolean') return undefined
   if (value.isError) {
     const size = jsonByteLength(value)
@@ -140,48 +166,21 @@ export function parseNodeToolExecutionOutcome(value: unknown): NodeToolExecution
   }
   if (!Object.prototype.hasOwnProperty.call(value, 'value') || !isJsonValue(value.value)) return undefined
   if (typeof value.text !== 'string') return undefined
-  const content = value.content === undefined ? undefined : parseNodeToolContent(value.content)
+  const binary = parseNetworkBinaryMetas(rawBinary)
+  if (binary === undefined) return undefined
+  const content = value.content === undefined ? undefined : parseNodeToolContent(value.content, binary)
   if (value.content !== undefined && content === undefined) return undefined
   const metadata = {
     isError: false as const,
     value: value.value,
     text: value.text,
-    ...(content === undefined
-      ? {}
-      : { content: content.map((part) => (part.type === 'text' ? part : { ...part, data: '' })) }),
+    ...(content === undefined ? {} : { content }),
   }
   const size = jsonByteLength(metadata)
   if (size === undefined || size > PROXY_RESULT_MAX_BYTES) return undefined
   return content === undefined
     ? { isError: false, value: value.value, text: value.text }
     : { isError: false, value: value.value, text: value.text, content }
-}
-
-function base64Sextet(code: number): number | undefined {
-  if (code >= 65 && code <= 90) return code - 65
-  if (code >= 97 && code <= 122) return code - 97 + 26
-  if (code >= 48 && code <= 57) return code - 48 + 52
-  if (code === 43) return 62
-  if (code === 47) return 63
-  return undefined
-}
-
-/** Canonical (no whitespace, valid padding, zeroed trailing bits) base64 decoded byte length, or undefined. */
-export function canonicalBase64Bytes(value: string): number | undefined {
-  if (value.length % 4 !== 0) return undefined
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  const contentLength = value.length - padding
-  for (let index = 0; index < contentLength; index += 1) {
-    if (base64Sextet(value.charCodeAt(index)) === undefined) return undefined
-  }
-  for (let index = contentLength; index < value.length; index += 1) {
-    if (value.charCodeAt(index) !== 61) return undefined
-  }
-  if (padding > 0 && contentLength > 0) {
-    const last = base64Sextet(value.charCodeAt(contentLength - 1))
-    if (last === undefined || (last & (padding === 2 ? 0x0f : 0x03)) !== 0) return undefined
-  }
-  return (value.length / 4) * 3 - padding
 }
 
 export function isNetworkImageMediaType(value: unknown): value is NetworkImageMediaType {
@@ -199,11 +198,12 @@ export function validAttachmentName(value: unknown): value is string {
   return true
 }
 
-function parseNodeToolContent(raw: unknown): NodeToolContentPart[] | undefined {
+function parseNodeToolContent(raw: unknown, binary: readonly NetworkBinaryMeta[]): NodeToolContentPart[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > PROXY_CONTENT_BLOCKS_MAX) return undefined
   const parts: NodeToolContentPart[] = []
+  const referenced = new Set<number>()
   let images = 0
-  let binaryBytes = 0
+  let binaryBlocks = 0
   for (const block of raw) {
     if (!isRecord(block)) return undefined
     if (block.type === 'text') {
@@ -212,31 +212,47 @@ function parseNodeToolContent(raw: unknown): NodeToolContentPart[] | undefined {
       continue
     }
     if (block.type === 'image') {
-      if (!isNetworkImageMediaType(block.mediaType) || typeof block.data !== 'string') return undefined
-      const bytes = canonicalBase64Bytes(block.data)
-      if (bytes === undefined || bytes > PROXY_IMAGE_MAX_BYTES) return undefined
+      if (!isNetworkImageMediaType(block.mediaType)) return undefined
       if (block.name !== undefined && !validAttachmentName(block.name)) return undefined
+      const index = block.blobIndex
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= binary.length)
+        return undefined
+      if (referenced.has(index)) return undefined
+      const meta = binary[index]!
+      if (meta.bytes > PROXY_IMAGE_MAX_BYTES) return undefined
       images += 1
-      binaryBytes += bytes
-      if (images > PROXY_IMAGES_MAX || binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES) return undefined
+      if (images > PROXY_IMAGES_MAX) return undefined
+      referenced.add(index)
+      binaryBlocks += 1
       parts.push({
         type: 'image',
         mediaType: block.mediaType,
-        data: block.data,
+        blobIndex: index,
         ...(block.name === undefined ? {} : { name: block.name }),
       })
       continue
     }
     if (block.type === 'file') {
-      if (typeof block.data !== 'string' || !validAttachmentName(block.name)) return undefined
-      const bytes = canonicalBase64Bytes(block.data)
-      if (bytes === undefined || bytes > PROXY_FILE_MAX_BYTES) return undefined
-      binaryBytes += bytes
-      if (binaryBytes > PROXY_BINARY_TOTAL_MAX_BYTES) return undefined
-      parts.push({ type: 'file', data: block.data, name: block.name })
+      if (!validAttachmentName(block.name)) return undefined
+      const index = block.blobIndex
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= binary.length)
+        return undefined
+      if (referenced.has(index)) return undefined
+      if (binary[index]!.bytes > PROXY_FILE_MAX_BYTES) return undefined
+      referenced.add(index)
+      binaryBlocks += 1
+      parts.push({ type: 'file', name: block.name, blobIndex: index })
       continue
     }
     return undefined
+  }
+  if (referenced.size !== binaryBlocks || referenced.size !== binary.length) return undefined
+  // Blob order is wire order; requiring contiguous indices in content order keeps admission deterministic.
+  let next = 0
+  for (const part of parts) {
+    if (part.type === 'text') continue
+    if (part.blobIndex !== next) return undefined
+    next += 1
   }
   return parts
 }

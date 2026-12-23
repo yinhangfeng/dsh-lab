@@ -1,7 +1,7 @@
 const MAX_PENDING_STREAM_BYTES = 16 * 1024 * 1024
 
 export interface PeerStreamHooks {
-  sendData(streamId: number, chunk: Buffer): void
+  sendData(streamId: number, chunk: Buffer): void | Promise<void>
   sendFin(streamId: number): void
   sendRst(streamId: number): void
   onClosed(streamId: number): void
@@ -49,8 +49,24 @@ export class PeerStream {
   write(data: Buffer | string): boolean {
     if (this.closed || this.localEnded) return false
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
-    if (buffer.length > 0) this.hooks.sendData(this.streamId, buffer)
+    if (buffer.length > 0) {
+      const pending = this.hooks.sendData(this.streamId, buffer)
+      if (pending !== undefined && typeof pending.then === 'function') {
+        void pending.catch(() => undefined)
+      }
+    }
     return true
+  }
+
+  /** Write while honoring transport backpressure. Returns false if the stream is closed. */
+  async writeAsync(data: Buffer | string): Promise<boolean> {
+    if (this.closed || this.localEnded) return false
+    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
+    if (buffer.length > 0) {
+      const pending = this.hooks.sendData(this.streamId, buffer)
+      if (pending !== undefined && typeof pending.then === 'function') await pending
+    }
+    return !this.closed
   }
 
   end(data?: Buffer | string): void {

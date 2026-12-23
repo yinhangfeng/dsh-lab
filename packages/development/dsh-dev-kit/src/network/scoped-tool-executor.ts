@@ -12,7 +12,7 @@ import {
   type RemoteQuestionPayload,
 } from './interaction-policy.js'
 import { sanitizeToolErrorCode, sanitizeToolErrorMessage } from './proxy-policy.js'
-import { encodeRemoteToolOutcome, ToolResultContentError } from './tool-result-wire.js'
+import { prepareRemoteToolOutcome, ToolResultContentError, type PreparedRemoteToolOutcome } from './tool-result-wire.js'
 import type { CatalogToolShape } from './tool-catalog.js'
 import type { NodeToolCallErrorCode, NodeToolExecutionOutcome } from './types.js'
 import { DEVKIT_CUA_MODEL, DEVKIT_CUA_PROVIDER } from './virtual-cua-route.js'
@@ -410,13 +410,18 @@ export class ScopedToolExecutor {
 
   /** Execute one tool in an ephemeral Agent bound to the matched preset, serialized per entry. */
   async execute(request: ScopedExecutionRequest): Promise<NodeToolExecutionOutcome> {
+    return (await this.executePrepared(request)).outcome
+  }
+
+  /** Same as execute, but also returns raw binary blobs for framed RPC responses. */
+  async executePrepared(request: ScopedExecutionRequest): Promise<PreparedRemoteToolOutcome> {
     if (request.scope === 'default' || !validScopedCallerSessionId(request.callerSessionId)) {
       throw new ScopedToolError('invalid-request')
     }
     if (request.signal?.aborted) throw new ScopedToolError('cancelled')
     const entry = await this.getEntry(request)
     entry.inFlight += 1
-    const run = async (): Promise<NodeToolExecutionOutcome> => this.runOnEntry(entry, request)
+    const run = async (): Promise<PreparedRemoteToolOutcome> => this.runOnEntry(entry, request)
     const result = entry.queue.then(run, run)
     entry.queue = result.then(
       () => undefined,
@@ -430,7 +435,7 @@ export class ScopedToolExecutor {
     }
   }
 
-  private async runOnEntry(entry: ExecutionEntry, request: ScopedExecutionRequest): Promise<NodeToolExecutionOutcome> {
+  private async runOnEntry(entry: ExecutionEntry, request: ScopedExecutionRequest): Promise<PreparedRemoteToolOutcome> {
     if (entry.disposed || this.disposed) throw new ScopedToolError('unavailable')
     if (request.signal?.aborted) throw new ScopedToolError('cancelled')
     const tools = this.tools()
@@ -506,26 +511,26 @@ export class ScopedToolExecutor {
       if (result === undefined || typeof result !== 'object') throw new ScopedToolError('unavailable')
       if (result.isError === true) {
         return {
-          isError: true,
-          error: {
-            code: sanitizeToolErrorCode(result.error?.info?.code),
-            message: sanitizeToolErrorMessage(result.error?.message),
+          outcome: {
+            isError: true,
+            error: {
+              code: sanitizeToolErrorCode(result.error?.info?.code),
+              message: sanitizeToolErrorMessage(result.error?.message),
+            },
           },
+          binary: [],
+          blobs: [],
         }
       }
       if (result.isError !== false) throw new ScopedToolError('unavailable')
       const blocks = Array.isArray(result.content) ? result.content : []
       const value = result.value === undefined ? null : result.value
-      try {
-        return await encodeRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
-      } catch (error) {
-        if (error instanceof ToolResultContentError) throw new ScopedToolError(error.code)
-        throw error
-      }
+      return await prepareRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
     } catch (error) {
       if (error instanceof ScopedToolError) throw error
       if (timedOut) throw new ScopedToolError('timeout')
       if (cancelled || request.signal?.aborted || controller.signal.aborted) throw new ScopedToolError('cancelled')
+      if (error instanceof ToolResultContentError) throw new ScopedToolError(error.code)
       throw new ScopedToolError(
         'unavailable',
         sanitizeToolErrorMessage(error instanceof Error ? error.message : undefined),

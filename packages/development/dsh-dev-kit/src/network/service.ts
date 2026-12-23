@@ -65,7 +65,13 @@ import {
   validProxyTimeout,
   validProxyToolName,
 } from './proxy-policy.js'
-import { admitRemoteToolOutcome, encodeRemoteToolOutcome, ToolResultContentError } from './tool-result-wire.js'
+import {
+  admitRemoteToolOutcome,
+  prepareRemoteToolOutcome,
+  ToolResultContentError,
+  type PreparedRemoteToolOutcome,
+} from './tool-result-wire.js'
+import { writeRpcResponse, type RpcResponsePayload } from './rpc-wire.js'
 import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
 import {
   NETWORK_CAPABILITIES,
@@ -116,7 +122,6 @@ import {
   type NodeToolCallResult,
   type NodeToolCatalog,
   type NodeToolDescriptor,
-  type NodeToolExecutionOutcome,
   type NodeToolResolvedOutcome,
   type ToolAttributionOutcome,
   type NetworkSharedWorkspace,
@@ -324,6 +329,10 @@ function networkNotesReady(notes: readonly NetworkNote[]): boolean {
       note === 'port-invalid' ||
       note === 'network-incomplete',
   )
+}
+
+function isPreparedRpc(value: NetworkRpcResponse | RpcResponsePayload): value is RpcResponsePayload {
+  return 'response' in value && 'blobs' in value
 }
 
 export class NetworkService {
@@ -1248,12 +1257,12 @@ export class NetworkService {
     return peer
   }
 
-  private async requestPeerRpc(
+  private async requestPeerRpcRaw(
     nodeId: string,
     body: NetworkRpcRequest,
     timeoutMs = 30_000,
     signal?: AbortSignal,
-  ): Promise<NetworkRpcResponse> {
+  ): Promise<RpcResponsePayload> {
     if (signal?.aborted) throw new NetworkError('cancelled')
     if (this.engine === undefined) throw new NetworkError('unavailable')
     let raw: unknown
@@ -1270,33 +1279,60 @@ export class NetworkService {
       if (message === 'identity-mismatch' || message === 'peer-identity-mismatch') {
         throw new NetworkError('peer-untrusted')
       }
-      if (message === 'stream-timeout' && (body.method === 'tools.execute' || body.method === 'tools.gateway'))
+      if (message === 'stream-timeout' && (body.method === 'tools.execute' || body.method === 'tools.gateway')) {
         throw new NetworkError('timeout')
+      }
       throw new NetworkError('unavailable')
     }
     if (signal?.aborted) throw new NetworkError('cancelled')
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NetworkError('unavailable')
-    const value = raw as Partial<NetworkRpcResponse>
-    if (typeof value.ok !== 'boolean') throw new NetworkError('unavailable')
+    const rawRecord = raw as Record<string, unknown>
+    const payload =
+      'response' in rawRecord && 'blobs' in rawRecord
+        ? (rawRecord as unknown as Partial<RpcResponsePayload>)
+        : ({ response: rawRecord, blobs: [] } as unknown as Partial<RpcResponsePayload>)
+    const value = payload.response
+    if (typeof value !== 'object' || value === null || Array.isArray(value) || typeof value.ok !== 'boolean') {
+      throw new NetworkError('unavailable')
+    }
+    if (!Array.isArray(payload.blobs) || !payload.blobs.every((blob) => blob instanceof Uint8Array)) {
+      throw new NetworkError('unavailable')
+    }
     if (!value.ok && (value.error === 'invalid-request' || value.error === 'unavailable')) {
       throw new NetworkError(value.error)
     }
     return {
-      ok: value.ok,
-      ...(value.result === undefined ? {} : { result: value.result }),
-      ...(typeof value.error === 'string' ? { error: value.error } : {}),
+      response: {
+        ok: value.ok,
+        ...(value.result === undefined ? {} : { result: value.result }),
+        ...(typeof value.error === 'string' ? { error: value.error } : {}),
+        ...(value.binary === undefined ? {} : { binary: value.binary }),
+      },
+      blobs: payload.blobs as Uint8Array[],
     }
   }
 
-  /** Handle one peer RPC stream: read JSON request, run locally, write one JSON response. */
+  private async requestPeerRpc(
+    nodeId: string,
+    body: NetworkRpcRequest,
+    timeoutMs = 30_000,
+    signal?: AbortSignal,
+  ): Promise<NetworkRpcResponse> {
+    return (await this.requestPeerRpcRaw(nodeId, body, timeoutMs, signal)).response
+  }
+
+  /** Handle one peer RPC stream: read JSON request, run locally, write a framed response. */
   handleRpcStream(peerNodeId: string, stream: PeerStream): boolean {
     void (async () => {
       const controller = new AbortController()
+      let closedDuringHandling = false
       if (typeof stream.onClose === 'function') {
         stream.onClose(() => {
+          closedDuringHandling = true
           if (!controller.signal.aborted) controller.abort()
         })
       }
+      let response: RpcResponsePayload | undefined
       try {
         const data = await stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs: 30_000 })
         let request: unknown
@@ -1305,24 +1341,20 @@ export class NetworkService {
         } catch {
           throw new NetworkError('invalid-request')
         }
-        const response = await this.handleRpcRequest(request, peerNodeId, controller.signal)
-        if (!stream.isClosed) {
-          stream.write(JSON.stringify(response))
-          stream.end()
-        }
+        const result = await this.handleRpcRequestInternal(request, peerNodeId, controller.signal)
+        response = isPreparedRpc(result) ? result : { response: result, blobs: [] }
       } catch (error) {
-        const response: NetworkRpcResponse = {
-          ok: false,
-          error: error instanceof NetworkError ? error.code : 'unavailable',
+        response = {
+          response: { ok: false, error: error instanceof NetworkError ? error.code : 'unavailable' },
+          blobs: [],
         }
-        if (!stream.isClosed) {
-          try {
-            stream.write(JSON.stringify(response))
-            stream.end()
-          } catch {
-            // Peer may have disconnected.
-          }
-        }
+      }
+      if (stream.isClosed && !closedDuringHandling) return
+      try {
+        const writeSignal = controller.signal.aborted ? undefined : controller.signal
+        await writeRpcResponse(stream, response.response, response.blobs, writeSignal)
+      } catch {
+        // Peer may have disconnected or cancelled the stream.
       }
     })()
     return true
@@ -1333,6 +1365,26 @@ export class NetworkService {
     authenticatedPeerNodeId?: string,
     signal?: AbortSignal,
   ): Promise<NetworkRpcResponse> {
+    const result = await this.handleRpcRequestInternal(raw, authenticatedPeerNodeId, signal)
+    return isPreparedRpc(result) ? result.response : result
+  }
+
+  private preparedRpcResponse(prepared: PreparedRemoteToolOutcome): RpcResponsePayload {
+    return {
+      response: {
+        ok: true,
+        result: prepared.outcome,
+        ...(prepared.binary.length === 0 ? {} : { binary: prepared.binary }),
+      },
+      blobs: prepared.blobs,
+    }
+  }
+
+  private async handleRpcRequestInternal(
+    raw: unknown,
+    authenticatedPeerNodeId?: string,
+    signal?: AbortSignal,
+  ): Promise<NetworkRpcResponse | RpcResponsePayload> {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       return { ok: false, error: 'invalid-request' }
     }
@@ -1377,12 +1429,12 @@ export class NetworkService {
           if (request.callerPresetId !== undefined && typeof request.callerPresetId !== 'string') {
             throw new NetworkError('invalid-request')
           }
-          let outcome: NodeToolExecutionOutcome
+          let prepared: PreparedRemoteToolOutcome
           if (scope === 'default') {
             if (request.callerPresetId !== undefined && request.callerPresetId !== 'default') {
               throw new NetworkError('preset-mismatch')
             }
-            outcome = await this.executeLocalProxyTool(
+            prepared = await this.executeLocalProxyTool(
               {
                 callId: request.callId,
                 toolName: request.toolName,
@@ -1393,7 +1445,7 @@ export class NetworkService {
               signal,
             )
           } else {
-            outcome = await this.executeLocalScopedTool(
+            prepared = await this.executeLocalScopedTool(
               {
                 callId: request.callId,
                 toolName: request.toolName,
@@ -1408,7 +1460,7 @@ export class NetworkService {
               signal,
             )
           }
-          return { ok: true, result: outcome }
+          return this.preparedRpcResponse(prepared)
         }
         case 'interaction.ask': {
           if (!validProxyCallId(request.callId)) throw new NetworkError('invalid-request')
@@ -1433,7 +1485,7 @@ export class NetworkService {
           if (typeof request.arguments !== 'object' || request.arguments === null || Array.isArray(request.arguments)) {
             throw new NetworkError('invalid-request')
           }
-          const outcome = await this.executeLocalGatewayTool(
+          const prepared = await this.executeLocalGatewayTool(
             {
               callId: request.callId,
               gateway: request.gateway,
@@ -1444,7 +1496,7 @@ export class NetworkService {
             },
             signal,
           )
-          return { ok: true, result: outcome }
+          return this.preparedRpcResponse(prepared)
         }
         case 'fork.import': {
           const result = await this.importFork(request.payload, authenticatedPeerNodeId)
@@ -1475,7 +1527,10 @@ export class NetworkService {
           throw new NetworkError('invalid-request')
       }
     } catch (error) {
-      return { ok: false, error: error instanceof NetworkError ? error.code : 'unavailable' }
+      return {
+        response: { ok: false, error: error instanceof NetworkError ? error.code : 'unavailable' },
+        blobs: [],
+      }
     }
   }
 
@@ -2566,7 +2621,7 @@ export class NetworkService {
       timeoutMs: number
     },
     signal?: AbortSignal,
-  ): Promise<NodeToolExecutionOutcome> {
+  ): Promise<PreparedRemoteToolOutcome> {
     if (signal?.aborted) throw new NetworkError('cancelled')
     const tools = this.ctx.tools as ProxyToolsFace | undefined
     if (typeof tools?.execute !== 'function') throw new NetworkError('unavailable')
@@ -2602,18 +2657,22 @@ export class NetworkService {
       if (result === undefined || typeof result !== 'object') throw new NetworkError('unavailable')
       if (result.isError === true) {
         return {
-          isError: true,
-          error: {
-            code: sanitizeToolErrorCode(result.error?.info?.code),
-            message: sanitizeToolErrorMessage(result.error?.message),
+          outcome: {
+            isError: true,
+            error: {
+              code: sanitizeToolErrorCode(result.error?.info?.code),
+              message: sanitizeToolErrorMessage(result.error?.message),
+            },
           },
+          binary: [],
+          blobs: [],
         }
       }
       if (result.isError !== false) throw new NetworkError('unavailable')
       const blocks = Array.isArray(result.content) ? result.content : []
       const value = result.value === undefined ? null : result.value
       try {
-        return await encodeRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
+        return await prepareRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
       } catch (error) {
         if (error instanceof ToolResultContentError) throw new NetworkError(error.code)
         throw error
@@ -2653,7 +2712,7 @@ export class NetworkService {
   private async executeLocalProxyTool(
     request: NodeToolCallRequest,
     signal?: AbortSignal,
-  ): Promise<NodeToolExecutionOutcome> {
+  ): Promise<PreparedRemoteToolOutcome> {
     const scope = request.scope ?? 'default'
     if (scope !== 'default') throw new NetworkError('not-remote-callable')
     const catalog = await this.toolCatalog(scope)
@@ -2687,7 +2746,7 @@ export class NetworkService {
     },
     authenticatedPeerNodeId?: string,
     signal?: AbortSignal,
-  ): Promise<NodeToolExecutionOutcome> {
+  ): Promise<PreparedRemoteToolOutcome> {
     if (typeof request.callerPresetId !== 'string' || request.callerPresetId !== request.scope) {
       throw new NetworkError('preset-mismatch')
     }
@@ -2714,7 +2773,7 @@ export class NetworkService {
     const executor = this.scopedExecutor
     if (executor === undefined) throw new NetworkError('scoped-execution-unavailable')
     try {
-      return await executor.execute({
+      return await executor.executePrepared({
         callerNodeId: authenticatedPeerNodeId ?? this.identity.nodeId,
         callerSessionId: request.callerSessionId,
         scope: request.scope,
@@ -2823,7 +2882,7 @@ export class NetworkService {
       timeoutMs?: number
     },
     signal?: AbortSignal,
-  ): Promise<NodeToolExecutionOutcome> {
+  ): Promise<PreparedRemoteToolOutcome> {
     const scope = request.scope ?? 'default'
     if (scope !== 'default') throw new NetworkError('not-remote-callable')
     const catalog = await this.toolCatalog(scope)
@@ -2967,9 +3026,9 @@ export class NetworkService {
       })
       this.notifyStateChanged(sessionId)
       const sharedId = scoped ? this.sessionSharedId(sessionId) : null
-      let response: NetworkRpcResponse
+      let payload: RpcResponsePayload
       try {
-        response = await this.requestPeerRpc(
+        payload = await this.requestPeerRpcRaw(
           target,
           {
             method: 'tools.execute',
@@ -2994,13 +3053,14 @@ export class NetworkService {
         await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
         throw error
       }
+      const response = payload.response
       if (!response.ok) {
         const code =
           response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
         await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
         throw new NetworkError(code)
       }
-      const outcome = parseNodeToolExecutionOutcome(response.result)
+      const outcome = parseNodeToolExecutionOutcome(response.result, response.binary)
       if (outcome === undefined) {
         await this.settleCallOutcome(sessionId, callId, 'failed')
         throw new NetworkError('unavailable')
@@ -3010,6 +3070,8 @@ export class NetworkService {
         resolved = await admitRemoteToolOutcome({
           ctx: this.ctx,
           outcome,
+          binary: response.binary,
+          blobs: payload.blobs,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         })
       } catch (error) {
@@ -3090,9 +3152,9 @@ export class NetworkService {
       outcome: 'pending',
     })
     this.notifyStateChanged(sessionId)
-    let response: NetworkRpcResponse
+    let payload: RpcResponsePayload
     try {
-      response = await this.requestPeerRpc(
+      payload = await this.requestPeerRpcRaw(
         target,
         {
           method: 'tools.gateway',
@@ -3111,13 +3173,14 @@ export class NetworkService {
       await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
       throw error
     }
+    const response = payload.response
     if (!response.ok) {
       const code =
         response.error !== undefined && isNodeToolCallErrorCode(response.error) ? response.error : 'unavailable'
       await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
       throw new NetworkError(code)
     }
-    const outcome = parseNodeToolExecutionOutcome(response.result)
+    const outcome = parseNodeToolExecutionOutcome(response.result, response.binary)
     if (outcome === undefined) {
       await this.settleCallOutcome(sessionId, callId, 'failed')
       throw new NetworkError('unavailable')
@@ -3127,6 +3190,8 @@ export class NetworkService {
       resolved = await admitRemoteToolOutcome({
         ctx: this.ctx,
         outcome,
+        binary: response.binary,
+        blobs: payload.blobs,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       })
     } catch (error) {

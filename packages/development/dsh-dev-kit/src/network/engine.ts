@@ -1019,12 +1019,18 @@ export class PeerEngine {
     })
   }
 
-  async requestRpc(nodeId: string, body: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+  async requestRpc(
+    nodeId: string,
+    body: unknown,
+    timeoutMs = 30_000,
+    signal?: AbortSignal,
+    options: { idleTimeoutMs?: number } = {},
+  ): Promise<unknown> {
     if (signal?.aborted) throw new Error('cancelled')
     if (!this.desiredPeers.has(nodeId)) throw new Error('node-offline')
     const session = await this.awaitAbortable(this.ensureSession(nodeId, Math.min(timeoutMs, 8_000)), signal)
-    if (signal === undefined) return session.requestRpc(body, timeoutMs)
-    return session.requestRpc(body, timeoutMs, signal)
+    if (signal === undefined) return session.requestRpc(body, timeoutMs, undefined, options)
+    return session.requestRpc(body, timeoutMs, signal, options)
   }
 
   private awaitAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

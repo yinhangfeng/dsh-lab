@@ -49,14 +49,16 @@ export const NODE_CALL_TOOL = NODE_CALL_TOOL_NAME
 export const NODE_GATEWAY_TOOL = NODE_GATEWAY_TOOL_NAME
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
 
-/** Render a resolved remote tool result as its text summary plus local image/file blocks. */
+/** Render a resolved remote tool result as its metadata summary followed by ordered content blocks. */
 function remoteToolOutputBlocks(summary: string, content: unknown): ContentBlock[] {
   const blocks: ContentBlock[] = [{ type: 'text', text: summary }]
   if (!Array.isArray(content)) return blocks
   for (const part of content) {
     if (typeof part !== 'object' || part === null || Array.isArray(part)) continue
-    const candidate = part as { type?: unknown; attachment?: unknown }
-    if ((candidate.type === 'image' || candidate.type === 'file') && candidate.attachment !== undefined) {
+    const candidate = part as { type?: unknown; text?: unknown; attachment?: unknown }
+    if (candidate.type === 'text' && typeof candidate.text === 'string') {
+      blocks.push({ type: 'text', text: candidate.text })
+    } else if ((candidate.type === 'image' || candidate.type === 'file') && candidate.attachment !== undefined) {
       blocks.push({ type: candidate.type, attachment: candidate.attachment } as ContentBlock)
     }
   }
@@ -65,13 +67,24 @@ function remoteToolOutputBlocks(summary: string, content: unknown): ContentBlock
 
 type ToolOutputJson = null | boolean | number | string | ToolOutputJson[] | { [key: string]: ToolOutputJson }
 
-/** Keep the control tool summary free of base64/attachment block duplication. */
-function remoteToolOutput(result: { isError?: unknown; content?: unknown }): {
+/** Keep the control tool summary free of duplicated attachment content blocks. */
+function remoteToolOutput(result: { isError?: unknown; text?: unknown; content?: unknown }): {
   summary: string
   content?: ToolOutputJson
 } {
   if (result.content === undefined) return { summary: JSON.stringify(result, null, 2) }
   const { content, ...summary } = result
+  const renderedText =
+    Array.isArray(content) &&
+    content.some(
+      (part) =>
+        typeof part === 'object' &&
+        part !== null &&
+        !Array.isArray(part) &&
+        (part as { type?: unknown }).type === 'text',
+    )
+  // Ordered text blocks are rendered from `content`; keep the flattened copy out of the summary.
+  if (renderedText) delete summary.text
   return { summary: JSON.stringify(summary, null, 2), content: content as ToolOutputJson }
 }
 
@@ -464,7 +477,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                   summary: { type: 'string', required: true, description: 'JSON proxy tool execution result.' },
                   content: {
                     type: 'json',
-                    description: 'Ordered resolved image/file blocks returned by the remote tool.',
+                    description: 'Ordered resolved text/image/file blocks returned by the remote tool.',
                   },
                 },
               },
@@ -518,7 +531,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                   summary: { type: 'string', required: true, description: 'JSON gateway action execution result.' },
                   content: {
                     type: 'json',
-                    description: 'Ordered resolved image/file blocks returned by the gateway action.',
+                    description: 'Ordered resolved text/image/file blocks returned by the gateway action.',
                   },
                 },
               },

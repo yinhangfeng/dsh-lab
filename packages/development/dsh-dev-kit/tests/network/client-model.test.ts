@@ -35,7 +35,7 @@ const CAPS = [
 ]
 
 const view: NetworkStateResponse = {
-  schemaVersion: 9,
+  schemaVersion: 10,
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
@@ -87,7 +87,7 @@ const view: NetworkStateResponse = {
 
 function diagnostics() {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
@@ -375,7 +375,7 @@ describe('network selector model', () => {
 
   it('parses remote workspace session summaries defensively', () => {
     const remote = {
-      schemaVersion: 9,
+      schemaVersion: 10,
       enabled: true,
       workspaceId: 'ws-win',
       sharedId: 'dsh-lab',

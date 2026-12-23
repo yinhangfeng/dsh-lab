@@ -14,25 +14,38 @@ import {
   type SessionKeys,
 } from './crypto.js'
 import {
+  ACK_FLAG_SACK,
+  ARQ_ACK_BATCH_PACKETS,
+  ARQ_ACK_DELAY_MS,
   ARQ_MAX_RTO_MS,
+  ARQ_MIN_RTO_MS,
+  ARQ_RECEIVE_WINDOW_PACKETS,
   ARQ_RTO_MS,
   ARQ_TICK_MS,
-  ARQ_WINDOW_PACKETS,
+  ARQ_WINDOW_INITIAL_PACKETS,
+  ARQ_WINDOW_MAX_PACKETS,
   HANDSHAKE_RETRY_MS,
   HANDSHAKE_TIMEOUT_MS,
   MAX_MUX_PAYLOAD_BYTES,
   MAX_STREAMS_PER_SESSION,
+  MAX_UDP_FRAME_BYTES,
+  MAX_UDP_MUX_PAYLOAD_BYTES,
+  MUX_HEADER_BYTES,
   MuxType,
   PEER_IDLE_TIMEOUT_MS,
   PEER_PING_INTERVAL_MS,
   PEER_PUNCH_INTERVAL_MS,
   PEER_UDP_DEMOTE_MS,
+  RELAY_STREAM_DATA_CHUNK,
+  UDP_STREAM_DATA_CHUNK,
   WIRE_HEADER_BYTES,
   WireType,
   decodeMuxFrame,
+  decodeSackBitmap,
   decodeWireFrame,
   encodeHeader,
   encodeMuxFrame,
+  encodeSackBitmap,
   encodeWireFrame,
   parseHandshakeEnvelope,
   type HandshakeEnvelope,
@@ -41,6 +54,7 @@ import {
   type WireFrame,
 } from './protocol.js'
 import { PeerStream, type PeerStreamKind } from './peer-stream.js'
+import { readRpcResponse, type RpcResponsePayload } from './rpc-wire.js'
 
 export type PeerTransportPath = 'lan' | 'p2p' | 'relay'
 export type PeerSessionState = 'connecting' | 'open' | 'closed'
@@ -94,6 +108,10 @@ interface OpeningStream {
   timer: ReturnType<typeof setTimeout>
 }
 
+const OUTBOUND_HIGH_WATER_BYTES = 1024 * 1024
+const OUTBOUND_LOW_WATER_BYTES = 512 * 1024
+const MAX_UDP_MUX_FRAME_BYTES = MUX_HEADER_BYTES + MAX_UDP_MUX_PAYLOAD_BYTES
+
 function networkError(code: string, message = code): Error & { code: string } {
   const error = new Error(message) as Error & { code: string }
   error.code = code
@@ -136,9 +154,17 @@ export class PeerSession {
   private recvNextDataSeq = 1
   private recvBuffer = new Map<number, Buffer>()
   private outQueue: Buffer[] = []
+  private outQueueBytes = 0
+  private outboundWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
   private unacked = new Map<number, UnackedPacket>()
+  private cwnd = ARQ_WINDOW_INITIAL_PACKETS
+  private srttMs: number | undefined
+  private rttvarMs = 0
+  private ackReceived = 0
+  private ackTimer: ReturnType<typeof setTimeout> | undefined
 
   private path: PeerTransportPath = 'relay'
+  private pendingDirectPath: PeerTransportPath | undefined
   private udpEndpoint: UdpEndpoint | undefined
   private lastUdpRxAt = 0
   private lastRxAt = 0
@@ -220,13 +246,14 @@ export class PeerSession {
       return
     }
     if (this.state !== 'open') return
+    if (via.kind === 'udp' && frame.raw.length > MAX_UDP_FRAME_BYTES) return
     const payload = this.decryptFrame(frame)
     if (payload === undefined) return
     this.lastRxAt = this.now()
     if (via.kind === 'udp' && via.endpoint !== undefined) this.markUdpSeen(via.endpoint)
     switch (frame.type) {
       case WireType.ACK:
-        this.handleAck(frame.ack)
+        this.handleAck(frame.ack, payload, frame.flags)
         break
       case WireType.DATA:
         this.handleData(frame.dataSeq, payload)
@@ -442,6 +469,9 @@ export class PeerSession {
     this.streams.clear()
     this.unacked.clear()
     this.outQueue = []
+    this.outQueueBytes = 0
+    this.clearOutboundWaiters(error)
+    this.clearAckTimer()
     this.recvBuffer.clear()
     this.sendCipher = undefined
     this.recvCipher = undefined
@@ -449,6 +479,10 @@ export class PeerSession {
     this.punchAttempts = 0
     this.nextPunchAt = 0
     this.rttMs = undefined
+    this.srttMs = undefined
+    this.rttvarMs = 0
+    this.cwnd = ARQ_WINDOW_INITIAL_PACKETS
+    this.pendingDirectPath = undefined
     this.lastError = undefined
     this.handshakeStarted = false
     this.handshakeStartedAt = 0
@@ -480,7 +514,14 @@ export class PeerSession {
     this.recvNextDataSeq = 1
     this.recvBuffer.clear()
     this.outQueue = []
+    this.outQueueBytes = 0
     this.unacked.clear()
+    this.clearOutboundWaiters(new Error('session-reset'))
+    this.clearAckTimer()
+    this.cwnd = ARQ_WINDOW_INITIAL_PACKETS
+    this.srttMs = undefined
+    this.rttvarMs = 0
+    this.pendingDirectPath = undefined
     if (via.kind === 'udp' && via.endpoint !== undefined) {
       this.udpEndpoint = via.endpoint
       this.path = this.options.classifyUdp(via.endpoint)
@@ -538,19 +579,20 @@ export class PeerSession {
 
   private sendFrame(buffer: Buffer): boolean {
     if (this.state !== 'open') return false
-    if (this.udpEndpoint !== undefined && this.path !== 'relay') {
+    const canUdp = buffer.length <= MAX_UDP_FRAME_BYTES
+    if (canUdp && this.udpEndpoint !== undefined && this.path !== 'relay') {
       if (this.options.sendUdp(buffer, this.udpEndpoint)) return true
     }
     if (this.options.isGatewayReady() && this.options.sendGateway(buffer)) return true
-    if (this.udpEndpoint !== undefined && this.options.sendUdp(buffer, this.udpEndpoint)) return true
+    if (canUdp && this.udpEndpoint !== undefined && this.options.sendUdp(buffer, this.udpEndpoint)) return true
     return false
   }
 
-  private sendControl(type: number, payload: Buffer = Buffer.alloc(0)): boolean {
+  private sendControl(type: number, payload: Buffer = Buffer.alloc(0), flags = 0): boolean {
     if (this.state !== 'open' || this.sendCipher === undefined) return false
     let frame: Buffer
     try {
-      frame = this.sealFrame(type, payload, this.recvNextDataSeq, 0)
+      frame = this.sealFrame(type, payload, this.recvNextDataSeq, 0, flags)
     } catch {
       return false
     }
@@ -568,34 +610,76 @@ export class PeerSession {
     return this.sendFrame(frame)
   }
 
+  private currentRtoMs(): number {
+    if (this.srttMs === undefined) return ARQ_RTO_MS
+    return Math.max(ARQ_MIN_RTO_MS, Math.min(ARQ_MAX_RTO_MS, Math.round(this.srttMs + 4 * this.rttvarMs)))
+  }
+
+  private sampleRtt(sample: number): void {
+    if (this.srttMs === undefined) {
+      this.srttMs = sample
+      this.rttvarMs = sample / 2
+    } else {
+      this.rttvarMs = 0.75 * this.rttvarMs + 0.25 * Math.abs(this.srttMs - sample)
+      this.srttMs = Math.round(0.875 * this.srttMs + 0.125 * sample)
+    }
+    this.rttMs = Math.round(this.srttMs)
+    this.options.onEvent?.({ type: 'rtt', rttMs: this.rttMs })
+  }
+
   private enqueueMux(muxFrame: Buffer): void {
-    if (muxFrame.length > MAX_MUX_PAYLOAD_BYTES) throw new RangeError('mux frame too large')
+    if (muxFrame.length > MUX_HEADER_BYTES + MAX_MUX_PAYLOAD_BYTES) throw new RangeError('mux frame too large')
     this.outQueue.push(muxFrame)
+    this.outQueueBytes += muxFrame.length
     this.flushOutbound()
+  }
+
+  private waitOutboundCapacity(): Promise<void> {
+    if (this.state !== 'open') return Promise.reject(networkError('node-offline'))
+    if (this.outQueueBytes <= OUTBOUND_HIGH_WATER_BYTES || this.outQueue.length === 0) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      this.outboundWaiters.push({ resolve, reject })
+    })
+  }
+
+  private notifyOutboundWaiters(): void {
+    if (this.outboundWaiters.length === 0) return
+    if (this.outQueueBytes > OUTBOUND_LOW_WATER_BYTES && this.outQueue.length > 0) return
+    const waiters = this.outboundWaiters.splice(0)
+    for (const waiter of waiters) waiter.resolve()
+  }
+
+  private clearOutboundWaiters(error: Error): void {
+    const waiters = this.outboundWaiters.splice(0)
+    for (const waiter of waiters) waiter.reject(error)
   }
 
   private flushOutbound(): void {
     if (this.state !== 'open') return
-    while (this.unacked.size < ARQ_WINDOW_PACKETS && this.outQueue.length > 0) {
+    while (this.unacked.size < this.cwnd && this.outQueue.length > 0) {
       const payload = this.outQueue.shift()!
+      this.outQueueBytes -= payload.length
       const dataSeq = this.sendDataSeq
       this.sendDataSeq = (this.sendDataSeq + 1) >>> 0
       if (this.sendDataSeq === 0) this.sendDataSeq = 1
+      const now = this.now()
       const packet: UnackedPacket = {
         dataSeq,
         payload,
-        firstSentAt: this.now(),
-        lastSentAt: this.now(),
-        rto: ARQ_RTO_MS,
+        firstSentAt: now,
+        lastSentAt: now,
+        rto: this.currentRtoMs(),
         tries: 1,
       }
       this.unacked.set(dataSeq, packet)
       const sent = this.sendDataPacket(packet)
       if (!sent) packet.lastSentAt = 0
     }
+    this.notifyOutboundWaiters()
+    this.maybeApplyPendingPath()
   }
 
-  private handleAck(ack: number): void {
+  private handleAck(ack: number, payload: Buffer = Buffer.alloc(0), flags = 0): void {
     let changed = false
     let sample: number | undefined
     for (const [seq, packet] of this.unacked) {
@@ -608,33 +692,80 @@ export class PeerSession {
         }
       }
     }
-    if (sample !== undefined) {
-      this.rttMs = this.rttMs === undefined ? sample : Math.round(this.rttMs * 0.8 + sample * 0.2)
-      this.options.onEvent?.({ type: 'rtt', rttMs: this.rttMs })
+    if ((flags & ACK_FLAG_SACK) !== 0) {
+      for (const seq of decodeSackBitmap(payload, ack)) {
+        const packet = this.unacked.get(seq)
+        if (packet === undefined) continue
+        this.unacked.delete(seq)
+        changed = true
+        if (packet.tries === 1) {
+          const rtt = Math.max(0, this.now() - packet.firstSentAt)
+          sample = sample === undefined ? rtt : Math.min(sample, rtt)
+        }
+      }
     }
-    if (changed) this.flushOutbound()
+    if (sample !== undefined) this.sampleRtt(sample)
+    if (changed) {
+      this.cwnd = Math.min(ARQ_WINDOW_MAX_PACKETS, this.cwnd + 1)
+      this.flushOutbound()
+    }
+    this.notifyOutboundWaiters()
+    this.maybeApplyPendingPath()
+  }
+
+  private scheduleAck(): void {
+    this.ackReceived += 1
+    if (this.ackReceived >= ARQ_ACK_BATCH_PACKETS) {
+      this.sendAckNow()
+      return
+    }
+    if (this.ackTimer !== undefined) return
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = undefined
+      this.sendAckNow()
+    }, ARQ_ACK_DELAY_MS)
+    this.ackTimer.unref?.()
+  }
+
+  private sendAckNow(): void {
+    this.clearAckTimer()
+    this.ackReceived = 0
+    const bitmap = encodeSackBitmap(this.recvBuffer.keys(), this.recvNextDataSeq)
+    this.sendControl(WireType.ACK, bitmap, ACK_FLAG_SACK)
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer !== undefined) clearTimeout(this.ackTimer)
+    this.ackTimer = undefined
+    this.ackReceived = 0
   }
 
   private handleData(dataSeq: number, muxPayload: Buffer): void {
     if (dataSeq === 0) return
     if (dataSeq < this.recvNextDataSeq) {
-      this.sendControl(WireType.ACK)
+      this.sendAckNow()
       return
     }
-    if (dataSeq - this.recvNextDataSeq >= ARQ_WINDOW_PACKETS * 2) {
-      this.sendControl(WireType.ACK)
+    if (dataSeq - this.recvNextDataSeq >= ARQ_RECEIVE_WINDOW_PACKETS) {
+      this.sendAckNow()
       return
     }
     if (!this.recvBuffer.has(dataSeq)) this.recvBuffer.set(dataSeq, muxPayload)
+    let sawStreamEnd = false
     while (this.recvBuffer.has(this.recvNextDataSeq)) {
       const payload = this.recvBuffer.get(this.recvNextDataSeq)!
       this.recvBuffer.delete(this.recvNextDataSeq)
       this.recvNextDataSeq = (this.recvNextDataSeq + 1) >>> 0
       if (this.recvNextDataSeq === 0) this.recvNextDataSeq = 1
       const mux = decodeMuxFrame(payload)
-      if (mux !== undefined) this.handleMux(mux)
+      if (mux !== undefined) {
+        if (mux.type === MuxType.FIN || mux.type === MuxType.RST) sawStreamEnd = true
+        this.handleMux(mux)
+      }
     }
-    this.sendControl(WireType.ACK)
+    // A detected gap (buffered future packets) or stream end is ACKed immediately.
+    if (this.recvBuffer.size > 0 || sawStreamEnd) this.sendAckNow()
+    else this.scheduleAck()
   }
 
   private handleMux(mux: MuxFrame): void {
@@ -721,12 +852,34 @@ export class PeerSession {
     this.enqueueMux(encodeMuxFrame(type, streamId))
   }
 
-  private sendStreamData(streamId: number, chunk: Buffer): void {
-    if (this.state !== 'open') return
-    for (let offset = 0; offset < chunk.length; offset += 900) {
-      const slice = chunk.subarray(offset, Math.min(chunk.length, offset + 900))
+  private streamChunkSize(): number {
+    return this.path === 'relay' && this.pendingDirectPath === undefined
+      ? RELAY_STREAM_DATA_CHUNK
+      : UDP_STREAM_DATA_CHUNK
+  }
+
+  private sendStreamData(streamId: number, chunk: Buffer): void | Promise<void> {
+    if (this.state !== 'open') return Promise.reject(networkError('node-offline'))
+    let offset = 0
+    const enqueueSlice = (): void => {
+      if (this.state !== 'open') throw networkError('node-offline')
+      const size = this.streamChunkSize()
+      const slice = chunk.subarray(offset, Math.min(chunk.length, offset + size))
+      offset += slice.length
       this.enqueueMux(encodeMuxFrame(MuxType.DATA, streamId, slice))
     }
+    while (offset < chunk.length) {
+      if (this.outQueueBytes >= OUTBOUND_HIGH_WATER_BYTES && this.outQueue.length > 0) break
+      enqueueSlice()
+    }
+    if (offset >= chunk.length) return
+    return (async () => {
+      while (offset < chunk.length) {
+        await this.waitOutboundCapacity()
+        if (this.state !== 'open') throw networkError('node-offline')
+        enqueueSlice()
+      }
+    })()
   }
 
   openStream(kind: PeerStreamKind, timeoutMs = 10_000): Promise<PeerStream> {
@@ -761,7 +914,12 @@ export class PeerSession {
     })
   }
 
-  async requestRpc(body: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+  async requestRpc(
+    body: unknown,
+    timeoutMs = 30_000,
+    signal?: AbortSignal,
+    options: { idleTimeoutMs?: number } = {},
+  ): Promise<RpcResponsePayload> {
     if (signal?.aborted) throw networkError('cancelled')
     const stream = await this.openStream('rpc', Math.min(timeoutMs, 10_000))
     if (signal?.aborted) {
@@ -773,16 +931,15 @@ export class PeerSession {
     }
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const responsePromise = stream.collect({ maxBytes: 32 * 1024 * 1024, timeoutMs })
-      stream.write(JSON.stringify(body))
+      const responsePromise = readRpcResponse(stream, {
+        initialTimeoutMs: timeoutMs,
+        idleTimeoutMs: options.idleTimeoutMs ?? 30_000,
+        ...(signal === undefined ? {} : { signal }),
+      })
+      const payload = Buffer.from(JSON.stringify(body), 'utf8')
+      if (!(await stream.writeAsync(payload))) throw networkError('stream-closed')
       stream.end()
-      const data = await responsePromise
-      if (data.length === 0) throw networkError('invalid-response')
-      try {
-        return JSON.parse(data.toString('utf8')) as unknown
-      } catch {
-        throw networkError('invalid-response')
-      }
+      return await responsePromise
     } catch (error) {
       if (signal?.aborted) throw networkError('cancelled')
       throw error
@@ -798,6 +955,31 @@ export class PeerSession {
     return payload
   }
 
+  private hasJumboOutstanding(): boolean {
+    if (this.outQueue.some((frame) => frame.length > MAX_UDP_MUX_FRAME_BYTES)) return true
+    for (const packet of this.unacked.values()) {
+      if (packet.payload.length > MAX_UDP_MUX_FRAME_BYTES) return true
+    }
+    return false
+  }
+
+  private applyPath(nextPath: PeerTransportPath, resend: boolean): void {
+    const changed = this.path !== nextPath
+    this.pendingDirectPath = undefined
+    this.path = nextPath
+    this.punchAttempts = 0
+    this.nextPunchAt =
+      nextPath === 'relay' ? this.now() + PEER_PUNCH_INTERVAL_MS[1] : this.lastUdpRxAt + PEER_PUNCH_INTERVAL_MS[1]
+    if (resend) this.resendUnacked()
+    if (changed) this.options.onEvent?.({ type: 'path', path: this.path })
+  }
+
+  private maybeApplyPendingPath(): void {
+    if (this.pendingDirectPath === undefined || this.state !== 'open') return
+    if (this.hasJumboOutstanding()) return
+    this.applyPath(this.pendingDirectPath, true)
+  }
+
   private markUdpSeen(endpoint: UdpEndpoint): void {
     const changedEndpoint =
       this.udpEndpoint === undefined ||
@@ -807,22 +989,17 @@ export class PeerSession {
     this.lastUdpRxAt = this.now()
     const nextPath = this.options.classifyUdp(endpoint)
     const changedPath = this.path !== nextPath
-    if (changedEndpoint || changedPath) {
-      this.path = nextPath
-      this.punchAttempts = 0
-      this.nextPunchAt = this.lastUdpRxAt + PEER_PUNCH_INTERVAL_MS[1]
-      this.resendUnacked()
-      this.options.onEvent?.({ type: 'path', path: this.path })
+    if (!changedEndpoint && !changedPath) return
+    if (this.hasJumboOutstanding()) {
+      this.pendingDirectPath = nextPath
+      return
     }
+    this.applyPath(nextPath, true)
   }
 
   private demoteToRelay(): void {
-    if (this.path === 'relay') return
-    this.path = 'relay'
-    this.punchAttempts = 0
-    this.nextPunchAt = this.now() + PEER_PUNCH_INTERVAL_MS[1]
-    this.resendUnacked()
-    this.options.onEvent?.({ type: 'path', path: 'relay' })
+    if (this.path === 'relay' && this.pendingDirectPath === undefined) return
+    this.applyPath('relay', true)
   }
 
   private resendUnacked(): void {
@@ -881,10 +1058,15 @@ export class PeerSession {
       this.close(false, 'peer-timeout')
       return
     }
+    let congestionReduced = false
     for (const packet of this.unacked.values()) {
       if (now - packet.lastSentAt >= packet.rto) {
         packet.tries += 1
-        packet.rto = Math.min(ARQ_MAX_RTO_MS, packet.rto * 2)
+        if (packet.tries === 2 && !congestionReduced) {
+          this.cwnd = Math.max(16, Math.floor(this.cwnd / 2))
+          congestionReduced = true
+        }
+        packet.rto = Math.min(ARQ_MAX_RTO_MS, Math.max(ARQ_MIN_RTO_MS, packet.rto * 2))
         if (packet.tries > 24) {
           this.lastError = new Error('delivery-timeout')
           this.close(false, 'delivery-timeout')
@@ -933,6 +1115,10 @@ export class PeerSession {
     this.streams.clear()
     this.unacked.clear()
     this.outQueue = []
+    this.outQueueBytes = 0
+    this.clearOutboundWaiters(error)
+    this.clearAckTimer()
+    this.pendingDirectPath = undefined
     this.recvBuffer.clear()
     this.lastError = this.lastError ?? error
     this.options.onEvent?.({ type: 'close', reason })

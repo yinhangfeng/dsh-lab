@@ -1786,13 +1786,17 @@ same-host/local, then LAN UDP, then P2P UDP discovered through STUN and hole pun
 endpoints must be valid IP literals; STUN replies are accepted only from the probed gateway
 address/ports, and `observed` addresses must be valid, non-loopback, non-link-local,
 non-multicast, non-unspecified IP literals (CGNAT `100.64.0.0/10`, private and ULA addresses
-remain usable for direct paths). Active UDP paths carry ARQ frames directly and enforce the
-per-frame UDP size limit; if the UDP path goes idle or fails, the peer session demotes to
-gateway relay without dropping streams. Inside one authenticated PeerSession, a cumulative-ACK
-sliding-window ARQ retransmits unacked frames across path switches, and stream multiplexing
-carries independent RPC and exec streams (up to 128 streams per session, 64 KiB wire frames,
-1000-byte mux payloads). Nodes remain reachable behind NAT because both sides dial outbound to
-the gateway and can relay through it.
+remain usable for direct paths). UDP frames are capped at 1200 bytes (1120-byte stream chunks);
+gateway relay paths negotiate 16 KiB encrypted jumbo frames (16000-byte stream chunks). If a
+direct UDP path is observed while jumbo mux frames are still queued or unacked, the switch is
+deferred until those jumbo frames drain so no oversized frame is ever sent to UDP; if the UDP path
+goes idle or fails, the peer session demotes back to relay without dropping streams. Inside one
+authenticated PeerSession, a SACK-aware sliding-window ARQ (initial window 64, max 256, 512-packet
+receive window, 32-byte SACK bitmap, batched/delayed ACKs and adaptive RTT/RTO) retransmits only
+missing frames across path switches, while stream backpressure (`writeAsync`) bounds large binary
+transfers. Stream multiplexing carries independent RPC and exec streams (up to 128 streams per
+session). Nodes remain reachable behind NAT because both sides dial outbound to the gateway and
+can relay through it.
 
 **Invite codes.** A gateway formats an invite as
 `dsh-net://host[:port]/<networkId>#<joinKey>` (default port `39871`) or
@@ -1803,11 +1807,12 @@ approved (or immediately authorized when approval is not required).
 
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
-rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 9`
-and `protocolVersion: 12`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `tools.proxy`, `tools.scoped`, `tools.content-blocks`, `presets`, `tools.gateway`,
-`fork.import`, `fork.export`, `sessions.list`, `exec.stream`, `gateway.relay`, `gateway.punch`,
-`e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
+rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 10`
+and `protocolVersion: 13`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `tools.proxy`, `tools.scoped`, `tools.content-blocks`, `tools.binary-content`,
+`presets`, `tools.gateway`, `fork.import`, `fork.export`, `sessions.list`, `exec.stream`,
+`gateway.relay`, `gateway.punch`, `transport.arq-sack`, `transport.jumbo-relay`, `e2ee.peer` and
+`mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1894,14 +1899,22 @@ encrypted peer stream. Inherited root `proxy` entries found in a matched preset 
 so the target re-checks its own root/default catalog and runs the tool through
 `ctx.tools.execute` (normal DSH policy, guard and cancellation pipeline) with no Agent context.
 Arguments are limited to 256 KiB of finite JSON; successful outcomes carry at most 1 MiB of
-JSON/value/text metadata plus ordered `text`, `image` and `file` content blocks. Non-text
-content is read from the executing node's attachment store, base64-encoded on the wire, and
-re-admitted into the calling node's own attachment store before rendering; remote attachment
-identifiers are never reused. Images are limited to 8 per result and 8 MiB each, files to 8 MiB
-each, all binary content to 16 MiB total, and attachment names are bounded and path-free.
-Text-only results keep the `{ value, text }` outcome; results containing binary content add the
-ordered `content` array. If the calling Host lacks an attachment store, binary results fail as
-`result-unsupported`. Timeouts range from 100 ms to 120 s (default 30 s), and errors map to
+JSON/value/text metadata plus ordered `text`, `image` and `file` content blocks. Binary payload
+fields (`data`, `attachment`) embedded in a tool's structured `value` are projected out when the
+same attachment is already carried as a content block, before metadata sizing and transport.
+Non-text content is read from the executing node's attachment store as raw bytes and transported
+without base64: the RPC response is a binary frame (`DRSP` magic, JSON header, then raw blob
+tails), content parts carry `blobIndex` descriptors, and the header's `binary` metadata records
+each blob's byte length and SHA-256. The caller verifies framing, bounds, byte counts and hashes
+incrementally, then admits blobs into its own attachment store before rendering; remote attachment
+identifiers are never reused. Validation of names, media types, metadata, hashes and binary bounds
+completes before the first attachment write, so malformed or oversized later parts do not leave
+earlier parts saved. Callers render ordered `text`, `image` and `file` content blocks in their original
+order; when ordered text blocks are present, the flattened summary `text` copy is omitted from the
+summary JSON. Images are limited to 8 per result and 8 MiB each, files to 8 MiB each, all binary
+content to 16 MiB total, and attachment names are bounded and path-free. Text-only results keep
+the `{ value, text }` outcome; results containing binary content add the ordered `content` array.
+If the calling Host lacks an attachment store, binary results fail as `result-unsupported`. Timeouts range from 100 ms to 120 s (default 30 s), and errors map to
 stable codes (`not-remote-callable`, `tool-not-found`, `preset-mismatch`, `preset-unavailable`,
 `scoped-execution-unavailable`, `needs-approval`, `needs-auth`, `needs-permission`, `timeout`,
 `cancelled`, `result-too-large`, `result-unsupported`, `invalid-request`, `unavailable`) without

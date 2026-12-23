@@ -20,7 +20,7 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     'mux.stream',
   ]
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -77,7 +77,7 @@ const json = (body: unknown, status = 200) =>
 
 function diagnosticsView() {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',

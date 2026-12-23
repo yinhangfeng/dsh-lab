@@ -13,13 +13,27 @@ export const WIRE_HEADER_BYTES = 36
 export const MAX_WIRE_FRAME_BYTES = 64 * 1024
 export const MAX_WIRE_PLAINTEXT_BYTES = MAX_WIRE_FRAME_BYTES - WIRE_HEADER_BYTES - 16
 export const MAX_UDP_FRAME_BYTES = 1200
-export const MAX_MUX_PAYLOAD_BYTES = 1000
-export const MUX_STREAM_DATA_CHUNK = 900
+export const MAX_RELAY_FRAME_BYTES = 16 * 1024
+export const MUX_HEADER_BYTES = 5
+export const MAX_MUX_PAYLOAD_BYTES = MAX_RELAY_FRAME_BYTES - WIRE_HEADER_BYTES - 16 - MUX_HEADER_BYTES
+export const MAX_UDP_MUX_PAYLOAD_BYTES = MAX_UDP_FRAME_BYTES - WIRE_HEADER_BYTES - 16 - MUX_HEADER_BYTES
+export const MUX_STREAM_DATA_CHUNK = 1120
+export const UDP_STREAM_DATA_CHUNK = 1120
+export const RELAY_STREAM_DATA_CHUNK = 16_000
 export const MAX_STREAMS_PER_SESSION = 128
-export const ARQ_WINDOW_PACKETS = 32
+export const ARQ_WINDOW_INITIAL_PACKETS = 64
+export const ARQ_WINDOW_MAX_PACKETS = 256
+export const ARQ_RECEIVE_WINDOW_PACKETS = 512
+export const ARQ_SACK_BITMAP_BYTES = 32
+export const ACK_FLAG_SACK = 1
 export const ARQ_RTO_MS = 250
+export const ARQ_MIN_RTO_MS = 120
 export const ARQ_MAX_RTO_MS = 2_000
 export const ARQ_TICK_MS = 100
+export const ARQ_ACK_BATCH_PACKETS = 8
+export const ARQ_ACK_DELAY_MS = 10
+/* Backward-compatible aliases for callers/tests that still name the old constants. */
+export const ARQ_WINDOW_PACKETS = ARQ_WINDOW_MAX_PACKETS
 export const PEER_PING_INTERVAL_MS = 3_000
 export const PEER_IDLE_TIMEOUT_MS = 20_000
 export const PEER_UDP_DEMOTE_MS = 8_000
@@ -143,6 +157,30 @@ export interface MuxFrame {
   type: number
   streamId: number
   payload: Buffer
+}
+
+export function encodeSackBitmap(seenSeqs: Iterable<number>, ack: number): Buffer {
+  const bitmap = Buffer.alloc(ARQ_SACK_BITMAP_BYTES)
+  for (const seq of seenSeqs) {
+    if (seq <= ack) continue
+    const offset = seq - ack - 1
+    if (offset < 0 || offset >= ARQ_SACK_BITMAP_BYTES * 8) continue
+    bitmap[offset >> 3]! |= 1 << (offset & 7)
+  }
+  return bitmap
+}
+
+export function decodeSackBitmap(payload: Buffer, ack: number): number[] {
+  if (payload.length !== ARQ_SACK_BITMAP_BYTES) return []
+  const seqs: number[] = []
+  for (let index = 0; index < payload.length; index += 1) {
+    const byte = payload[index]!
+    if (byte === 0) continue
+    for (let bit = 0; bit < 8; bit += 1) {
+      if ((byte & (1 << bit)) !== 0) seqs.push(ack + 1 + index * 8 + bit)
+    }
+  }
+  return seqs
 }
 
 export function encodeMuxFrame(type: number, streamId: number, payload: Buffer | Uint8Array = Buffer.alloc(0)): Buffer {

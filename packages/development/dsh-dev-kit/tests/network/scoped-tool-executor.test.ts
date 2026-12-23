@@ -198,18 +198,56 @@ describe('ScopedToolExecutor', () => {
         yield new Uint8Array([6, 7])
       }),
     }
-    await expect(h.executor.execute(request())).resolves.toEqual({
+    const prepared = await h.executor.executePrepared(request())
+    expect(prepared.outcome).toEqual({
       isError: false,
       value: { ok: true },
       text: 'captured',
       content: [
         { type: 'text', text: 'captured' },
-        { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
-        { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+        { type: 'image', mediaType: 'image/png', blobIndex: 0, name: 'shot.png' },
+        { type: 'file', name: 'report.txt', blobIndex: 1 },
       ],
     })
+    expect(prepared.blobs).toEqual([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6, 7])])
+    expect(prepared.binary.map((meta) => meta.bytes)).toEqual([3, 4])
     expect(h.ctx.attachments.readImage).toHaveBeenCalledWith(image, expect.any(AbortSignal))
     expect(h.ctx.attachments.readFileStream).toHaveBeenCalledWith(file, expect.any(AbortSignal))
+  })
+
+  it('reports timeout when the deadline aborts result content encoding', async () => {
+    const image = {
+      attachmentId: 'remote-img',
+      mediaType: 'image/png',
+      bytes: 3,
+      width: 1,
+      height: 1,
+      name: 'shot.png',
+    }
+    const h = setup({
+      execute: async () => ({
+        results: [
+          {
+            result: {
+              isError: false,
+              value: null,
+              content: [{ type: 'image', attachment: image }],
+            },
+          },
+        ],
+      }),
+    })
+    h.ctx.attachments = {
+      readImage: vi.fn(
+        (_ref: unknown, signal?: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error('aborted'), { code: 'ABORTED' }))
+            if (signal?.aborted) abort()
+            else signal?.addEventListener('abort', abort, { once: true })
+          }),
+      ),
+    }
+    await expect(h.executor.execute(request({ timeoutMs: 20 }))).rejects.toMatchObject({ code: 'timeout' })
   })
 
   it('isolates agents by caller node, caller session, scope and cwd, and serializes calls per key', async () => {

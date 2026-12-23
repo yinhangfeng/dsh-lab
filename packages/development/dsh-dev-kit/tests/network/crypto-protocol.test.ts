@@ -23,6 +23,9 @@ import {
   verifySelfCertifyingNodeId,
 } from '../../src/network/crypto.js'
 import {
+  ACK_FLAG_SACK,
+  ARQ_SACK_BITMAP_BYTES,
+  MAX_MUX_PAYLOAD_BYTES,
   MuxType,
   WireType,
   decodeMuxFrame,
@@ -30,6 +33,8 @@ import {
   decodeWireHeaderOnly,
   encodeHeader,
   encodeMuxFrame,
+  encodeSackBitmap,
+  decodeSackBitmap,
   encodeWireFrame,
   endpointKey,
   parseEndpoint,
@@ -180,6 +185,15 @@ describe('wire, mux, handshake and presence codecs', () => {
     expect(() => encodeHeader({ type: 1, src, dst, seq: -1, ack: 0, dataSeq: 0, flags: 0 })).toThrow(RangeError)
   })
 
+  it('encodes and decodes 32-byte SACK bitmaps within the receive window', () => {
+    const seen = [6, 7, 205, 300, 1000]
+    const bitmap = encodeSackBitmap(seen, 5)
+    expect(bitmap.length).toBe(ARQ_SACK_BITMAP_BYTES)
+    expect(decodeSackBitmap(bitmap, 5)).toEqual([6, 7, 205])
+    expect(decodeSackBitmap(Buffer.alloc(31), 5)).toEqual([])
+    expect(ACK_FLAG_SACK).toBe(1)
+  })
+
   it('encodes and decodes mux frames within bounds', () => {
     const frame = encodeMuxFrame(MuxType.DATA, 7, Buffer.from('abc'))
     expect(decodeMuxFrame(frame)).toMatchObject({ type: MuxType.DATA, streamId: 7 })
@@ -189,7 +203,7 @@ describe('wire, mux, handshake and presence codecs', () => {
     badType.writeUInt8(0, 0)
     expect(decodeMuxFrame(badType)).toBeUndefined()
     expect(decodeMuxFrame(Buffer.alloc(2000))).toBeUndefined()
-    expect(() => encodeMuxFrame(MuxType.DATA, 1, Buffer.alloc(1001))).toThrow(RangeError)
+    expect(() => encodeMuxFrame(MuxType.DATA, 1, Buffer.alloc(MAX_MUX_PAYLOAD_BYTES + 1))).toThrow(RangeError)
   })
 
   it('parses signed handshake envelopes strictly', () => {
@@ -288,10 +302,18 @@ describe('PeerStream', () => {
     const calls: string[] = []
     return {
       calls,
-      sendData: (id: number, chunk: Buffer) => calls.push(`data:${id}:${chunk.toString()}`),
-      sendFin: (id: number) => calls.push(`fin:${id}`),
-      sendRst: (id: number) => calls.push(`rst:${id}`),
-      onClosed: (id: number) => calls.push(`closed:${id}`),
+      sendData: (id: number, chunk: Buffer) => {
+        calls.push(`data:${id}:${chunk.toString()}`)
+      },
+      sendFin: (id: number) => {
+        calls.push(`fin:${id}`)
+      },
+      sendRst: (id: number) => {
+        calls.push(`rst:${id}`)
+      },
+      onClosed: (id: number) => {
+        calls.push(`closed:${id}`)
+      },
     }
   }
 

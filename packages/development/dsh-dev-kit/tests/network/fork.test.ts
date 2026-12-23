@@ -137,7 +137,7 @@ function events() {
 
 function payload(overrides: Partial<ForkImportPayload> = {}): ForkImportPayload {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     atSeq: 2,
     inheritedEventCount: 3,
     sourceNode: SOURCE_ID,
@@ -250,7 +250,7 @@ describe('NetworkService.forkToNode', () => {
       {
         method: 'fork.import',
         payload: {
-          schemaVersion: 9,
+          schemaVersion: 10,
           atSeq: 2,
           inheritedEventCount: 3,
           sourceNode: identity.nodeId,

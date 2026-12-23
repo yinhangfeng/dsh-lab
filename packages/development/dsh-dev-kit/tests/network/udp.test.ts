@@ -2,7 +2,12 @@ import { createSocket, type Socket } from 'node:dgram'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateIdentity } from '../../src/network/crypto.js'
 import { encodeWireFrame, WireType } from '../../src/network/protocol.js'
-import { classifyUdpEndpoint, isUsableObservedAddress, UdpTransport } from '../../src/network/udp.js'
+import {
+  classifyUdpEndpoint,
+  isUdpFrameTooLarge,
+  isUsableObservedAddress,
+  UdpTransport,
+} from '../../src/network/udp.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -292,5 +297,12 @@ describe('UDP address validation and classification', () => {
     sender.send(small, port, '127.0.0.1')
     await new Promise((resolve) => setTimeout(resolve, 80))
     expect(frames).toEqual([small.length])
+  })
+})
+
+describe('UDP frame size guard', () => {
+  it('enforces the 1200-byte UDP frame limit used by stream chunking', () => {
+    expect(isUdpFrameTooLarge(Buffer.alloc(1200))).toBe(false)
+    expect(isUdpFrameTooLarge(Buffer.alloc(1201))).toBe(true)
   })
 })

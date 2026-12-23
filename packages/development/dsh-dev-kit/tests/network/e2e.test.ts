@@ -278,6 +278,231 @@ describe('two-node encrypted network flow through the gateway', () => {
     execStream.end()
     await vi.waitFor(() => expect(execStream.isClosed).toBe(true))
   })
+
+  it('carries raw image and file tool results over two real encrypted nodes without base64', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'dev-kit-bin-a-'))
+    const rootB = await mkdtemp(join(tmpdir(), 'dev-kit-bin-b-'))
+    cleanups.push(() => rm(rootA, { recursive: true, force: true }))
+    cleanups.push(() => rm(rootB, { recursive: true, force: true }))
+    const port = await freePort()
+    const networkId = 'e'.repeat(32)
+    const joinKey = 'E'.repeat(43)
+    const imageBytes = Buffer.alloc(64 * 1024 + 123)
+    for (let index = 0; index < imageBytes.length; index += 1) imageBytes[index] = index % 251
+    const fileBytes = Buffer.from('remote-report-bytes')
+    const remoteImage = {
+      attachmentId: 'remote-image',
+      mediaType: 'image/png',
+      bytes: imageBytes.length,
+      width: 640,
+      height: 480,
+      name: 'cua-shot.png',
+    }
+    const remoteFile = { attachmentId: 'remote-file', name: 'report.txt', bytes: fileBytes.length }
+    let savedImage: { data: Uint8Array; mediaType: string; name?: string } | undefined
+    let savedFile: { data: Uint8Array; name?: string } | undefined
+
+    const bCtxBase = nodeContext({
+      workspaces: [{ id: 'ws-b', path: rootB, title: 'dsh-lab' }],
+      cwd: rootB,
+    }) as unknown as Record<string, unknown>
+    Object.assign(bCtxBase, {
+      tools: {
+        getAll: () => [
+          {
+            name: 'capture',
+            description: 'capture raw binary result',
+            parameters: { type: 'object' },
+            remoteCallable: true,
+            approval: 'none',
+            availability: 'ready',
+          },
+        ],
+        execute: async () => ({
+          results: [
+            {
+              result: {
+                isError: false,
+                value: { ok: true },
+                content: [
+                  { type: 'text', text: 'captured' },
+                  { type: 'image', attachment: remoteImage },
+                  { type: 'file', attachment: remoteFile },
+                ],
+              },
+            },
+          ],
+        }),
+      },
+      attachments: {
+        readImage: async () => ({ ref: remoteImage, data: imageBytes }),
+        readFileStream: async function* () {
+          yield fileBytes.subarray(0, 5)
+          yield fileBytes.subarray(5)
+        },
+      },
+    })
+    const aCtxBase = nodeContext({
+      workspaces: [{ id: 'ws-a', path: rootA, title: 'dsh-lab', sessionIds: ['s1'] }],
+      cwd: rootA,
+      sessionQuery: { readSession: async () => ({ events: [], session: { agentPreset: 'coding' } }) },
+    }) as unknown as Record<string, unknown>
+    Object.assign(aCtxBase, {
+      attachments: {
+        saveImages: async (
+          inputs: readonly { data: Uint8Array; mediaType: 'image/png'; name?: string }[],
+        ): Promise<unknown[]> =>
+          inputs.map((input, index) => {
+            savedImage = input
+            return {
+              attachmentId: `local-image-${String(index)}`,
+              mediaType: input.mediaType,
+              bytes: input.data.byteLength,
+              width: 640,
+              height: 480,
+              ...(input.name === undefined ? {} : { name: input.name }),
+            }
+          }),
+        saveFile: async (input: { data: Uint8Array; name?: string }) => {
+          savedFile = input
+          return { attachmentId: 'local-file', name: input.name ?? 'file', bytes: input.data.byteLength }
+        },
+      },
+    })
+
+    const { store: storeA, identity: identityA } = await createStore()
+    const { store: storeB, identity: identityB } = await createStore()
+    const configA: NetworkConfig = {
+      enabled: true,
+      displayName: 'Win11 WSL',
+      role: 'gateway',
+      gatewayUrl: '',
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: port,
+      pendingApproval: false,
+    }
+    const configB: NetworkConfig = {
+      enabled: true,
+      displayName: 'MacBook Pro',
+      role: 'member',
+      gatewayUrl: `http://127.0.0.1:${port}`,
+      networkId,
+      joinKey,
+      gatewayBindHost: '127.0.0.1',
+      gatewayPort: 39871,
+      pendingApproval: false,
+    }
+    const serviceA = new NetworkService(aCtxBase as unknown as Context, {
+      readConfig: () => configA,
+      store: storeA,
+      identity: identityA,
+      workspaceShares: shareProvider({ 'ws-a': 'dsh-lab' }),
+      hostname: () => 'win11',
+      log: () => undefined,
+    })
+    const serviceB = new NetworkService(bCtxBase as unknown as Context, {
+      readConfig: () => configB,
+      store: storeB,
+      identity: identityB,
+      workspaceShares: shareProvider({ 'ws-b': 'dsh-lab' }),
+      hostname: () => 'mac',
+      log: () => undefined,
+    })
+    const gateway = new GatewayServer({
+      networkId,
+      joinKey,
+      bindHost: '127.0.0.1',
+      port,
+      pendingApproval: false,
+      identity: identityA,
+      store: storeA,
+      log: () => undefined,
+    })
+    const engineA = new PeerEngine({
+      config: configA,
+      identity: identityA,
+      store: storeA,
+      pluginVersion: '0.4.4',
+      gateway,
+      getWorkspaces: () => serviceA.sharedWorkspaces(),
+      onRpcStream: (peer, stream) => serviceA.handleRpcStream(peer, stream),
+      onExecStream: () => false,
+      onPeersChanged: () => serviceA.notifyPeersChanged(),
+      log: () => undefined,
+    })
+    const engineB = new PeerEngine({
+      config: configB,
+      identity: identityB,
+      store: storeB,
+      pluginVersion: '0.4.4',
+      getWorkspaces: () => serviceB.sharedWorkspaces(),
+      onRpcStream: (peer, stream) => serviceB.handleRpcStream(peer, stream),
+      onExecStream: () => false,
+      onPeersChanged: () => serviceB.notifyPeersChanged(),
+      log: () => undefined,
+    })
+    serviceA.setEngine(engineA)
+    serviceB.setEngine(engineB)
+    cleanups.push(() => serviceA.dispose())
+    cleanups.push(() => serviceB.dispose())
+    await engineA.start()
+    await engineB.start()
+
+    await vi.waitFor(
+      () => {
+        expect(serviceA.nodes('s1').find((node) => node.id === identityB.nodeId)).toMatchObject({
+          status: 'online',
+          compatible: true,
+        })
+        expect(engineA.peers().find((peer) => peer.nodeId === identityB.nodeId)?.sessionStatus).toBe('open')
+        expect(engineB.peers().find((peer) => peer.nodeId === identityA.nodeId)?.sessionStatus).toBe('open')
+      },
+      { timeout: 15_000, interval: 100 },
+    )
+    await serviceA.setSelection('s1', { mode: 'auto' })
+    await serviceA.switchByAgent('s1', identityB.nodeId)
+
+    const result = await serviceA.callNodeTool('s1', {
+      toolName: 'capture',
+      arguments: {},
+      nodeId: identityB.nodeId,
+      timeoutMs: 10_000,
+      callId: 'call-binary-e2e',
+    })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected successful tool result')
+    expect(result).toMatchObject({
+      nodeId: identityB.nodeId,
+      toolName: 'capture',
+      execution: 'proxy',
+      isError: false,
+      value: { ok: true },
+      text: 'captured',
+    })
+    expect(result.content?.[1]).toEqual({
+      type: 'image',
+      attachment: {
+        attachmentId: 'local-image-0',
+        mediaType: 'image/png',
+        bytes: imageBytes.length,
+        width: 640,
+        height: 480,
+        name: 'cua-shot.png',
+      },
+    })
+    expect(result.content?.[2]).toEqual({
+      type: 'file',
+      attachment: { attachmentId: 'local-file', name: 'report.txt', bytes: fileBytes.length },
+    })
+    expect(savedImage?.data).toBeDefined()
+    expect(Buffer.compare(Buffer.from(savedImage!.data), imageBytes)).toBe(0)
+    expect(savedFile?.data).toBeDefined()
+    expect(Buffer.compare(Buffer.from(savedFile!.data), fileBytes)).toBe(0)
+    expect(JSON.stringify(result)).not.toContain(imageBytes.subarray(0, 32).toString('base64'))
+    expect(JSON.stringify(result)).not.toContain('remote-image')
+  })
 })
 
 describe('gateway relay fallback with UDP endpoints suppressed', () => {

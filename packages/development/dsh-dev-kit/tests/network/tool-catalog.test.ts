@@ -27,7 +27,7 @@ function entry(name: string, overrides: Partial<CatalogToolShape> = {}): Catalog
 
 function catalog(entries: NodeToolDescriptor[], overrides: Partial<NodeToolCatalog> = {}): NodeToolCatalog {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     nodeId: 'node-a',
     scope: 'default',
     catalogVersion: 'a'.repeat(64),
@@ -389,7 +389,7 @@ describe('node tool catalog helpers', () => {
       parseNodeCatalogSummary({ version: 'v', scope: 'default', toolCount: 1, tags: [], updatedAt: NaN }),
     ).toBeUndefined()
 
-    expect(parseNodeToolCatalog(valid, 'node-a', 9)).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 10)).toEqual(valid)
     expect(parseNodeToolCatalog(valid, 'node-b')).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, schemaVersion: 5 })).toBeUndefined()
     expect(parseNodeToolCatalog({ ...valid, scope: '' })).toBeUndefined()
@@ -574,9 +574,9 @@ describe('node tool catalog helpers', () => {
     expect(forkOnly).toMatchObject({ execution: 'fork-required', remoteCallable: false })
 
     const valid = catalog([buildToolDescriptor(entry('echo'), 'default')])
-    expect(parseNodeToolCatalog(valid, 'node-a', 9, 'default')).toEqual(valid)
-    expect(parseNodeToolCatalog(valid, 'node-a', 9, 'desktop')).toBeUndefined()
-    expect(parseNodeToolCatalog(valid, 'node-a', 10)).toBeUndefined()
+    expect(parseNodeToolCatalog(valid, 'node-a', 10, 'default')).toEqual(valid)
+    expect(parseNodeToolCatalog(valid, 'node-a', 10, 'desktop')).toBeUndefined()
+    expect(parseNodeToolCatalog(valid, 'node-a', 11)).toBeUndefined()
 
     expect(
       parseNodeToolCatalogUnchanged({ unchanged: true, scope: 'default', catalogVersion: 'v1' }, 'default'),

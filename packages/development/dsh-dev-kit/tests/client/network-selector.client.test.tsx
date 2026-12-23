@@ -12,7 +12,7 @@ const t = ((key: keyof typeof en) => en[key]) as never
 
 function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateResponse {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
@@ -263,7 +263,7 @@ describe('NetworkSelector', () => {
   })
   it('opens the diagnostics dialog with probe errors and exec-host state', async () => {
     const diagnostics = {
-      schemaVersion: 9,
+      schemaVersion: 10,
       generatedAt: 100,
       enabled: true,
       nodeId: 'win11',

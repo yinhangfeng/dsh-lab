@@ -3,7 +3,7 @@ import { BlockList, isIP } from 'node:net'
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
 import { networkInterfaces as osNetworkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { randomHex, signHex, stunMessage, type IdentityKeyPair } from './crypto.js'
-import { WIRE_HEADER_BYTES, decodeWireFrame, parseEndpoint, type UdpEndpoint } from './protocol.js'
+import { MAX_UDP_FRAME_BYTES, WIRE_HEADER_BYTES, decodeWireFrame, parseEndpoint, type UdpEndpoint } from './protocol.js'
 
 export interface UdpTransportOptions {
   localNodeId: string
@@ -401,5 +401,5 @@ export class UdpTransport {
 }
 
 export function isUdpFrameTooLarge(frame: Buffer): boolean {
-  return frame.length > WIRE_HEADER_BYTES + 16 + 1000
+  return frame.length > MAX_UDP_FRAME_BYTES
 }
