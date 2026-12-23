@@ -11,15 +11,11 @@ import {
   type RemoteQuestionAnswerPayload,
   type RemoteQuestionPayload,
 } from './interaction-policy.js'
-import {
-  PROXY_RESULT_MAX_BYTES,
-  isJsonValue,
-  jsonByteLength,
-  sanitizeToolErrorCode,
-  sanitizeToolErrorMessage,
-} from './proxy-policy.js'
+import { sanitizeToolErrorCode, sanitizeToolErrorMessage } from './proxy-policy.js'
+import { encodeRemoteToolOutcome, ToolResultContentError } from './tool-result-wire.js'
 import type { CatalogToolShape } from './tool-catalog.js'
 import type { NodeToolCallErrorCode, NodeToolExecutionOutcome } from './types.js'
+import { DEVKIT_CUA_MODEL, DEVKIT_CUA_PROVIDER } from './virtual-cua-route.js'
 
 const IDLE_TTL_MS = 10 * 60_000
 const PROBE_TTL_MS = 5 * 60_000
@@ -60,6 +56,7 @@ interface AgentsFace {
     data: ArraySessionData,
     options: {
       mode: 'create'
+      agentOptions?: { provider: string; model: string }
       setup?: (agentCtx: unknown) => Promise<void>
     },
   ) => Promise<AgentHandleShape>
@@ -300,6 +297,7 @@ export class ScopedToolExecutor {
     try {
       const handle = await agents.createFromData(data, {
         mode: 'create',
+        agentOptions: { provider: DEVKIT_CUA_PROVIDER, model: DEVKIT_CUA_MODEL },
         setup: async (agentCtx) => {
           const mounted = await presets.mount!(agentCtx, scope)
           if (mounted === undefined || typeof mounted !== 'object' || typeof mounted.id !== 'string') {
@@ -517,24 +515,13 @@ export class ScopedToolExecutor {
       }
       if (result.isError !== false) throw new ScopedToolError('unavailable')
       const blocks = Array.isArray(result.content) ? result.content : []
-      if (
-        !blocks.every(
-          (block) =>
-            typeof block === 'object' &&
-            block !== null &&
-            (block as { type?: unknown }).type === 'text' &&
-            typeof (block as { text?: unknown }).text === 'string',
-        )
-      ) {
-        throw new ScopedToolError('result-unsupported')
-      }
-      const text = blocks.map((block) => (block as { text: string }).text).join('\n')
       const value = result.value === undefined ? null : result.value
-      if (!isJsonValue(value)) throw new ScopedToolError('result-unsupported')
-      const outcome: NodeToolExecutionOutcome = { isError: false, value, text }
-      const size = jsonByteLength(outcome)
-      if (size === undefined || size > PROXY_RESULT_MAX_BYTES) throw new ScopedToolError('result-too-large')
-      return outcome
+      try {
+        return await encodeRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
+      } catch (error) {
+        if (error instanceof ToolResultContentError) throw new ScopedToolError(error.code)
+        throw error
+      }
     } catch (error) {
       if (error instanceof ScopedToolError) throw error
       if (timedOut) throw new ScopedToolError('timeout')

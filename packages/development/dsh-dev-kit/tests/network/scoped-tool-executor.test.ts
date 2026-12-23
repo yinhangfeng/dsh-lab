@@ -145,6 +145,9 @@ describe('ScopedToolExecutor', () => {
     const outcome = await h.executor.execute(request({ cwd: '/shared/repo' }))
     expect(outcome).toEqual({ isError: false, value: { echoed: { code: 'return 1' } }, text: 'ran cua_run_code' })
     expect(h.agents.createFromData).toHaveBeenCalledTimes(1)
+    expect(h.agents.createFromData.mock.calls[0]![1]).toMatchObject({
+      agentOptions: { provider: 'devkit-cua-virtual', model: 'screenshot-target' },
+    })
     const agent = h.created[0]!
     expect(agent.session.id).toMatch(/^devkit-scoped-/)
     expect(agent.session.header).toMatchObject({ cwd: '/shared/repo', agentPreset: 'standard', isSeeded: false })
@@ -154,6 +157,59 @@ describe('ScopedToolExecutor', () => {
     expect(h.mounted).toEqual([{ agent, scope: 'standard' }])
     await h.executor.close()
     expect(agent.disposed).toBeGreaterThan(0)
+  })
+
+  it('encodes image and file result content blocks from the local attachment store', async () => {
+    const image = {
+      attachmentId: 'remote-img',
+      mediaType: 'image/png',
+      bytes: 3,
+      width: 1,
+      height: 1,
+      name: 'shot.png',
+    }
+    const file = { attachmentId: 'remote-file', name: 'report.txt', bytes: 4 }
+    const h = setup({
+      execute: async (input: any) => {
+        if (input.calls[0].name === 'cua_run_code') {
+          return {
+            results: [
+              {
+                result: {
+                  isError: false,
+                  value: { ok: true },
+                  content: [
+                    { type: 'text', text: 'captured' },
+                    { type: 'image', attachment: image },
+                    { type: 'file', attachment: file },
+                  ],
+                },
+              },
+            ],
+          }
+        }
+        return textResult('ok')
+      },
+    })
+    h.ctx.attachments = {
+      readImage: vi.fn(async (ref: unknown) => ({ ref, data: new Uint8Array([1, 2, 3]) })),
+      readFileStream: vi.fn(async function* () {
+        yield new Uint8Array([4, 5])
+        yield new Uint8Array([6, 7])
+      }),
+    }
+    await expect(h.executor.execute(request())).resolves.toEqual({
+      isError: false,
+      value: { ok: true },
+      text: 'captured',
+      content: [
+        { type: 'text', text: 'captured' },
+        { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
+        { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+      ],
+    })
+    expect(h.ctx.attachments.readImage).toHaveBeenCalledWith(image, expect.any(AbortSignal))
+    expect(h.ctx.attachments.readFileStream).toHaveBeenCalledWith(file, expect.any(AbortSignal))
   })
 
   it('isolates agents by caller node, caller session, scope and cwd, and serializes calls per key', async () => {

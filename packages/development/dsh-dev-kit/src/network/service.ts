@@ -54,7 +54,6 @@ import { normalizeRemoteQuestions } from './interaction-policy.js'
 import { ScopedToolError, ScopedToolExecutor } from './scoped-tool-executor.js'
 import {
   PROXY_ARGUMENTS_MAX_BYTES,
-  PROXY_RESULT_MAX_BYTES,
   PROXY_TIMEOUT_DEFAULT_MS,
   isJsonValue,
   isNodeToolCallErrorCode,
@@ -66,6 +65,7 @@ import {
   validProxyTimeout,
   validProxyToolName,
 } from './proxy-policy.js'
+import { admitRemoteToolOutcome, encodeRemoteToolOutcome, ToolResultContentError } from './tool-result-wire.js'
 import { validGatewayActionName, validGatewayName } from './gateway-policy.js'
 import {
   NETWORK_CAPABILITIES,
@@ -117,6 +117,7 @@ import {
   type NodeToolCatalog,
   type NodeToolDescriptor,
   type NodeToolExecutionOutcome,
+  type NodeToolResolvedOutcome,
   type ToolAttributionOutcome,
   type NetworkSharedWorkspace,
   type NetworkTransportDiagnostics,
@@ -2610,28 +2611,18 @@ export class NetworkService {
       }
       if (result.isError !== false) throw new NetworkError('unavailable')
       const blocks = Array.isArray(result.content) ? result.content : []
-      if (
-        !blocks.every(
-          (block) =>
-            typeof block === 'object' &&
-            block !== null &&
-            (block as { type?: unknown }).type === 'text' &&
-            typeof (block as { text?: unknown }).text === 'string',
-        )
-      ) {
-        throw new NetworkError('result-unsupported')
-      }
-      const text = blocks.map((block) => (block as { text: string }).text).join('\n')
       const value = result.value === undefined ? null : result.value
-      if (!isJsonValue(value)) throw new NetworkError('result-unsupported')
-      const outcome: NodeToolExecutionOutcome = { isError: false, value, text }
-      const size = jsonByteLength(outcome)
-      if (size === undefined || size > PROXY_RESULT_MAX_BYTES) throw new NetworkError('result-too-large')
-      return outcome
+      try {
+        return await encodeRemoteToolOutcome({ ctx: this.ctx, blocks, value, signal: controller.signal })
+      } catch (error) {
+        if (error instanceof ToolResultContentError) throw new NetworkError(error.code)
+        throw error
+      }
     } catch (error) {
-      if (error instanceof NetworkError) throw error
       if (timedOut) throw new NetworkError('timeout')
       if (cancelled || signal?.aborted) throw new NetworkError('cancelled')
+      if (error instanceof NetworkError) throw error
+      if (error instanceof ToolResultContentError) throw new NetworkError(error.code)
       throw new NetworkError('unavailable')
     } finally {
       clearTimeout(timer)
@@ -3014,14 +3005,26 @@ export class NetworkService {
         await this.settleCallOutcome(sessionId, callId, 'failed')
         throw new NetworkError('unavailable')
       }
-      await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
+      let resolved: NodeToolResolvedOutcome
+      try {
+        resolved = await admitRemoteToolOutcome({
+          ctx: this.ctx,
+          outcome,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        })
+      } catch (error) {
+        const code = error instanceof ToolResultContentError ? error.code : 'unavailable'
+        await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+        throw new NetworkError(code)
+      }
+      await this.settleCallOutcome(sessionId, callId, resolved.isError ? 'tool-error' : 'ok')
       return {
         nodeId: target,
         toolName: input.toolName,
         execution: entry.execution,
         catalogVersion: catalog.catalogVersion,
         ...(scoped ? { scope, presetStatus: match.status } : {}),
-        ...outcome,
+        ...resolved,
       }
     } finally {
       input.signal?.removeEventListener('abort', abortPending)
@@ -3119,7 +3122,19 @@ export class NetworkService {
       await this.settleCallOutcome(sessionId, callId, 'failed')
       throw new NetworkError('unavailable')
     }
-    await this.settleCallOutcome(sessionId, callId, outcome.isError ? 'tool-error' : 'ok')
+    let resolved: NodeToolResolvedOutcome
+    try {
+      resolved = await admitRemoteToolOutcome({
+        ctx: this.ctx,
+        outcome,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+    } catch (error) {
+      const code = error instanceof ToolResultContentError ? error.code : 'unavailable'
+      await this.settleCallOutcome(sessionId, callId, this.failureOutcome(code))
+      throw new NetworkError(code)
+    }
+    await this.settleCallOutcome(sessionId, callId, resolved.isError ? 'tool-error' : 'ok')
     return {
       nodeId: target,
       toolName: entry.name,
@@ -3127,7 +3142,7 @@ export class NetworkService {
       gateway: input.gateway,
       action: input.action,
       catalogVersion: catalog.catalogVersion,
-      ...outcome,
+      ...resolved,
     }
   }
 

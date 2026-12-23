@@ -1804,10 +1804,10 @@ approved (or immediately authorized when approval is not required).
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
 rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 9`
-and `protocolVersion: 11`; required capabilities are `health`, `directory`, `rpc.ping`,
-`tools.catalog`, `tools.proxy`, `tools.scoped`, `presets`, `tools.gateway`, `fork.import`,
-`fork.export`, `sessions.list`, `exec.stream`, `gateway.relay`, `gateway.punch`, `e2ee.peer`
-and `mux.stream`. Every health, directory and node view carries the complete handshake
+and `protocolVersion: 12`; required capabilities are `health`, `directory`, `rpc.ping`,
+`tools.catalog`, `tools.proxy`, `tools.scoped`, `tools.content-blocks`, `presets`, `tools.gateway`,
+`fork.import`, `fork.export`, `sessions.list`, `exec.stream`, `gateway.relay`, `gateway.punch`,
+`e2ee.peer` and `mux.stream`. Every health, directory and node view carries the complete handshake
 (`protocolVersion`, non-empty `pluginVersion`, `capabilities`); the Host and Client bundles inject
 `pluginVersion` from `package.json` at build time. Receivers require the exact protocol version
 and every required capability (additional capabilities are allowed). Missing, malformed or
@@ -1893,18 +1893,34 @@ encrypted peer stream. Inherited root `proxy` entries found in a matched preset 
 `execution: 'proxy'` attribution but are sent with `scope: 'default'` (no caller preset fields),
 so the target re-checks its own root/default catalog and runs the tool through
 `ctx.tools.execute` (normal DSH policy, guard and cancellation pipeline) with no Agent context.
-Arguments are limited to 256 KiB of finite JSON, results to
-1 MiB of JSON/text content (non-text content blocks are rejected), timeouts range from 100 ms
-to 120 s (default 30 s), and errors map to stable codes (`not-remote-callable`, `tool-not-found`,
-`preset-mismatch`, `preset-unavailable`, `scoped-execution-unavailable`, `needs-approval`,
-`needs-auth`, `needs-permission`, `timeout`, `cancelled`, `result-too-large`,
-`result-unsupported`, `invalid-request`, `unavailable`) without returning node-local stacks.
+Arguments are limited to 256 KiB of finite JSON; successful outcomes carry at most 1 MiB of
+JSON/value/text metadata plus ordered `text`, `image` and `file` content blocks. Non-text
+content is read from the executing node's attachment store, base64-encoded on the wire, and
+re-admitted into the calling node's own attachment store before rendering; remote attachment
+identifiers are never reused. Images are limited to 8 per result and 8 MiB each, files to 8 MiB
+each, all binary content to 16 MiB total, and attachment names are bounded and path-free.
+Text-only results keep the `{ value, text }` outcome; results containing binary content add the
+ordered `content` array. If the calling Host lacks an attachment store, binary results fail as
+`result-unsupported`. Timeouts range from 100 ms to 120 s (default 30 s), and errors map to
+stable codes (`not-remote-callable`, `tool-not-found`, `preset-mismatch`, `preset-unavailable`,
+`scoped-execution-unavailable`, `needs-approval`, `needs-auth`, `needs-permission`, `timeout`,
+`cancelled`, `result-too-large`, `result-unsupported`, `invalid-request`, `unavailable`) without
+returning node-local stacks.
 Cancellation or peer-stream disconnect aborts the remote tool signal; cancellation/timeout never
 leaves the Session or RPC stream hanging. Proxy attributions record the target node and tool plus
 `catalogVersion`, `execution`, and for scoped calls `scope`/`presetStatus`; the client
 conversation badge marks the execution family (`proxy`, `scoped proxy` with preset scope, or
-`gateway`). `tools.proxy` and `tools.scoped` are advertised
-in the handshake capabilities so diagnostics show proxy/scoped support.
+`gateway`). `tools.proxy`, `tools.scoped` and `tools.content-blocks` are advertised
+in the handshake capabilities so diagnostics show proxy/scoped and text/image/file result support.
+
+**Remote CUA screenshots.** With the network mounted, Dev Kit registers a private virtual LLM
+route (`devkit-cua-virtual` / `screenshot-target`) with the Host's `llm` service. It exposes only
+image-capable model metadata and a fixed long-edge / byte request-image target; its stream fails
+if ever called. Temporary remote-execution Agents pass that route as `agentOptions`, so CUA's
+screenshot store can resolve its metadata without a real model route or editing `ui-cua`
+configuration; the temporary Agent never starts a model turn. Screenshots and any other image or
+file tool results then cross the peer stream as bounded content blocks and are rendered by the
+`dev_kit_node_call` / `dev_kit_node_gateway` control tools after local attachment admission.
 
 **Preset-scoped tool execution.** Native tools visible only inside a matched (or drifted)
 preset Agent catalog are classified as `scoped-proxy`; preset-scoped tools that explicitly set

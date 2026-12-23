@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-storage'
 import { admissionFor } from '../admission.js'
@@ -38,6 +39,7 @@ import {
 } from './types.js'
 import { NETWORK_PLUGIN_VERSION } from './version.js'
 import { NODE_CALL_TOOL_NAME, NODE_GATEWAY_TOOL_NAME } from './tool-catalog.js'
+import { DEVKIT_CUA_PROVIDER, VirtualCuaRouteAdapter } from './virtual-cua-route.js'
 
 export const SWITCH_MACHINE_TOOL = 'switch_machine'
 export const FORK_SESSION_TOOL = 'fork_session'
@@ -46,6 +48,32 @@ export const NODE_TOOLS_TOOL = 'dev_kit_node_tools'
 export const NODE_CALL_TOOL = NODE_CALL_TOOL_NAME
 export const NODE_GATEWAY_TOOL = NODE_GATEWAY_TOOL_NAME
 export const NETWORK_PROBE_INTERVAL_MS = 5_000
+
+/** Render a resolved remote tool result as its text summary plus local image/file blocks. */
+function remoteToolOutputBlocks(summary: string, content: unknown): ContentBlock[] {
+  const blocks: ContentBlock[] = [{ type: 'text', text: summary }]
+  if (!Array.isArray(content)) return blocks
+  for (const part of content) {
+    if (typeof part !== 'object' || part === null || Array.isArray(part)) continue
+    const candidate = part as { type?: unknown; attachment?: unknown }
+    if ((candidate.type === 'image' || candidate.type === 'file') && candidate.attachment !== undefined) {
+      blocks.push({ type: candidate.type, attachment: candidate.attachment } as ContentBlock)
+    }
+  }
+  return blocks
+}
+
+type ToolOutputJson = null | boolean | number | string | ToolOutputJson[] | { [key: string]: ToolOutputJson }
+
+/** Keep the control tool summary free of base64/attachment block duplication. */
+function remoteToolOutput(result: { isError?: unknown; content?: unknown }): {
+  summary: string
+  content?: ToolOutputJson
+} {
+  if (result.content === undefined) return { summary: JSON.stringify(result, null, 2) }
+  const { content, ...summary } = result
+  return { summary: JSON.stringify(summary, null, 2), content: content as ToolOutputJson }
+}
 
 export interface NetworkIntegrationOptions {
   readConfig: () => NetworkConfig | undefined
@@ -216,6 +244,24 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
     const active = service
     const releases: Array<() => void | Promise<void>> = []
     try {
+      const holder = ctx as unknown as { get?: (name: string) => unknown; llm?: unknown }
+      const llm = (typeof holder.get === 'function' ? holder.get('llm') : undefined) ?? holder.llm
+      if (typeof (llm as { registerAdapter?: unknown } | undefined)?.registerAdapter === 'function') {
+        try {
+          const dispose = (
+            llm as {
+              registerAdapter: (providers: string[], adapter: unknown) => unknown
+            }
+          ).registerAdapter([DEVKIT_CUA_PROVIDER], new VirtualCuaRouteAdapter())
+          if (typeof dispose === 'function') releases.push(dispose as () => void)
+        } catch (error) {
+          warn(
+            `virtual CUA LLM route could not be registered: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+      } else {
+        warn('virtual CUA LLM route unavailable: llm service is not available')
+      }
       releases.push(
         ctx.webServer.register({
           kind: 'exact',
@@ -416,9 +462,13 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                 additionalProperties: false,
                 properties: {
                   summary: { type: 'string', required: true, description: 'JSON proxy tool execution result.' },
+                  content: {
+                    type: 'json',
+                    description: 'Ordered resolved image/file blocks returned by the remote tool.',
+                  },
                 },
               },
-              render: (_args, value) => [{ type: 'text', text: value.summary }],
+              render: (_args, value) => remoteToolOutputBlocks(value.summary, value.content),
             },
             execute: async (args, exec) => {
               const sessionId = exec.agent?.session?.id
@@ -436,7 +486,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                 signal: exec.signal,
                 agent: exec.agent,
               })
-              return { summary: JSON.stringify(result, null, 2) }
+              return remoteToolOutput(result)
             },
           }),
         ),
@@ -466,9 +516,13 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                 additionalProperties: false,
                 properties: {
                   summary: { type: 'string', required: true, description: 'JSON gateway action execution result.' },
+                  content: {
+                    type: 'json',
+                    description: 'Ordered resolved image/file blocks returned by the gateway action.',
+                  },
                 },
               },
-              render: (_args, value) => [{ type: 'text', text: value.summary }],
+              render: (_args, value) => remoteToolOutputBlocks(value.summary, value.content),
             },
             execute: async (args, exec) => {
               const sessionId = exec.agent?.session?.id
@@ -489,7 +543,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
                 callId: String(exec.callId),
                 signal: exec.signal,
               })
-              return { summary: JSON.stringify(result, null, 2) }
+              return remoteToolOutput(result)
             },
           }),
         ),

@@ -265,6 +265,7 @@ function context(
     agentRuntime?: Record<string, unknown>
     presets?: unknown
     userQuestions?: unknown
+    attachments?: unknown
     agents?: Map<string, unknown>
     workspaces?: WorkspaceRegistryEntry[]
     registry?: boolean
@@ -320,12 +321,14 @@ function context(
           ? options.presets
           : name === 'userQuestions'
             ? options.userQuestions
-            : name === 'agents' && (options.agents !== undefined || options.agentRuntime !== undefined)
-              ? {
-                  ...(options.agents === undefined ? {} : { get: (id: unknown) => options.agents?.get(String(id)) }),
-                  ...(options.agentRuntime ?? {}),
-                }
-              : undefined
+            : name === 'attachments'
+              ? options.attachments
+              : name === 'agents' && (options.agents !== undefined || options.agentRuntime !== undefined)
+                ? {
+                    ...(options.agents === undefined ? {} : { get: (id: unknown) => options.agents?.get(String(id)) }),
+                    ...(options.agentRuntime ?? {}),
+                  }
+                : undefined
   }
   return ctx as unknown as Context
 }
@@ -703,7 +706,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
-      protocolVersion: 11,
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
       capabilities: [...NETWORK_CAPABILITIES],
     })
     expect(service.directory()).toMatchObject({
@@ -711,7 +714,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
-      protocolVersion: 11,
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
     })
     expect(service.linkedNodesFor('dsh-lab')).toEqual([{ id: MAC_ID, name: 'MacBook Pro' }])
     expect(service.linkedNodesFor('other')).toEqual([])
@@ -1171,7 +1174,9 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       client: { state: 'authorized', gatewayUrl: 'http://127.0.0.1:39871' },
       transport: { natType: 'cone', gatewayUdpPorts: [39871, 39872] },
       execHost: { available: true, registeredIds: [MAC_ID] },
-      peers: [{ nodeId: MAC_ID, execRegistered: true, protocolVersion: 11, compatible: true, rttMs: 7 }],
+      peers: [
+        { nodeId: MAC_ID, execRegistered: true, protocolVersion: NETWORK_PROTOCOL_VERSION, compatible: true, rttMs: 7 },
+      ],
     })
     service.setExecDiagnosticsProvider(() => {
       throw new Error('provider')
@@ -3157,6 +3162,175 @@ describe('NetworkService preset correspondence and scoped execution', () => {
       questions: [expect.objectContaining({ id: 'q1' })],
       signal: expect.any(AbortSignal),
     })
+  })
+})
+
+describe('NetworkService remote content blocks', () => {
+  it('packs image and file tool results on the target node from its attachment store', async () => {
+    const image = {
+      attachmentId: 'remote-img',
+      mediaType: 'image/png',
+      bytes: 3,
+      width: 1,
+      height: 1,
+      name: 'shot.png',
+    }
+    const file = { attachmentId: 'remote-file', name: 'report.txt', bytes: 4 }
+    const attachments = {
+      readImage: vi.fn(async (ref: unknown) => ({ ref, data: new Uint8Array([1, 2, 3]) })),
+      readFileStream: vi.fn(async function* () {
+        yield new Uint8Array([4, 5])
+        yield new Uint8Array([6, 7])
+      }),
+    }
+    const toolsExecute = vi.fn(async () => ({
+      results: [
+        {
+          result: {
+            isError: false,
+            value: { ok: true },
+            content: [
+              { type: 'text', text: 'captured' },
+              { type: 'image', attachment: image },
+              { type: 'file', attachment: file },
+            ],
+          },
+        },
+      ],
+    }))
+    const ctx = context({
+      tools: [defineRemoteTool({ name: 'capture', description: 'capture', parameters: {} })],
+      toolsExecute,
+      attachments,
+    })
+    const { service } = make({ ctx })
+    await expect(
+      service.handleRpcRequest({
+        method: 'tools.execute',
+        callId: 'call-capture',
+        toolName: 'capture',
+        arguments: {},
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      result: {
+        isError: false,
+        value: { ok: true },
+        text: 'captured',
+        content: [
+          { type: 'text', text: 'captured' },
+          { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
+          { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+        ],
+      },
+    })
+  })
+
+  it('admits remote image and file blocks into the caller attachment store', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([
+      descriptor('capture', { execution: 'proxy', remoteCallable: true, approval: 'none' }),
+    ])
+    const attachments = {
+      saveImages: vi.fn(async (inputs: readonly { data: Uint8Array; mediaType: string; name?: string }[]) =>
+        inputs.map((input, index) => ({
+          attachmentId: `caller-image-${String(index)}`,
+          mediaType: input.mediaType,
+          bytes: input.data.byteLength,
+          width: 2,
+          height: 2,
+          ...(input.name === undefined ? {} : { name: input.name }),
+        })),
+      ),
+      saveFile: vi.fn(async (input: { data: Uint8Array; name?: string }) => ({
+        attachmentId: 'caller-file',
+        name: input.name ?? 'file',
+        bytes: input.data.byteLength,
+      })),
+    }
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      if ((body as { method?: string }).method === 'tools.catalog') return { ok: true, result: catalog }
+      return {
+        ok: true,
+        result: {
+          isError: false,
+          value: { ok: true },
+          text: 'captured',
+          content: [
+            { type: 'text', text: 'captured' },
+            { type: 'image', mediaType: 'image/png', data: 'AQID', name: 'shot.png' },
+            { type: 'file', data: 'BAUGBw==', name: 'report.txt' },
+          ],
+        },
+      }
+    })
+    const { service } = make({ engine: mock.engine, ctx: context({ tools: [], attachments }) })
+    const result = await service.callNodeTool('s1', {
+      nodeId: MAC_ID,
+      toolName: 'capture',
+      arguments: {},
+      callId: 'call-capture',
+    })
+    expect(result).toMatchObject({
+      nodeId: MAC_ID,
+      toolName: 'capture',
+      execution: 'proxy',
+      isError: false,
+      text: 'captured',
+      value: { ok: true },
+      content: [
+        { type: 'text', text: 'captured' },
+        {
+          type: 'image',
+          attachment: {
+            attachmentId: 'caller-image-0',
+            mediaType: 'image/png',
+            bytes: 3,
+            width: 2,
+            height: 2,
+            name: 'shot.png',
+          },
+        },
+        { type: 'file', attachment: { attachmentId: 'caller-file', name: 'report.txt', bytes: 4 } },
+      ],
+    })
+    expect(attachments.saveImages).toHaveBeenCalledWith([
+      { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png', name: 'shot.png' },
+    ])
+    expect(attachments.saveFile).toHaveBeenCalledWith({
+      data: new Uint8Array([4, 5, 6, 7]),
+      name: 'report.txt',
+    })
+    expect(JSON.stringify(result)).not.toContain('remote-img')
+  })
+
+  it('fails binary outcomes when the caller has no attachment store', async () => {
+    const mock = mockEngine([peer()])
+    const catalog = remoteCatalog([
+      descriptor('capture', { execution: 'proxy', remoteCallable: true, approval: 'none' }),
+    ])
+    mock.requestRpc.mockImplementation(async (_nodeId: string, body: unknown) => {
+      if ((body as { method?: string }).method === 'tools.catalog') return { ok: true, result: catalog }
+      return {
+        ok: true,
+        result: {
+          isError: false,
+          value: null,
+          text: '',
+          content: [{ type: 'image', mediaType: 'image/png', data: 'AQID' }],
+        },
+      }
+    })
+    const { service, store } = make({ engine: mock.engine, ctx: context({ tools: [] }) })
+    await expect(
+      service.callNodeTool('s1', {
+        nodeId: MAC_ID,
+        toolName: 'capture',
+        arguments: {},
+        callId: 'call-capture',
+      }),
+    ).rejects.toMatchObject({ code: 'result-unsupported' })
+    expect(store.calls.find((call) => call.callId === 'call-capture')).toMatchObject({ outcome: 'failed' })
   })
 })
 

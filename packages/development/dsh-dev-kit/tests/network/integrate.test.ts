@@ -44,6 +44,7 @@ function fakeContext(
     openDelayMs?: number
     stored?: Record<string, Record<string, unknown>>
     existingTools?: unknown[]
+    llm?: unknown
   } = {},
 ) {
   const routes = new Map<string, { handler: (request: unknown, response: unknown) => Promise<void> }>()
@@ -89,6 +90,8 @@ function fakeContext(
       getAll: () => options.existingTools ?? [],
     },
     sessions: { get: () => undefined },
+    ...(options.llm === undefined ? {} : { llm: options.llm }),
+    get: (name: string) => (name === 'llm' ? options.llm : undefined),
     storage: {
       backend: {
         get: () => ({
@@ -330,6 +333,52 @@ describe('integrateNetwork', () => {
     await dispose()
     expect(fake.tools.size).toBe(0)
     expect(existingTools).toEqual(before)
+  })
+
+  it('registers the virtual CUA LLM route while mounted and renders remote image/file blocks', async () => {
+    const port = await freePort()
+    const disposeAdapter = vi.fn()
+    const registerAdapter = vi.fn(() => disposeAdapter)
+    const fake = fakeContext({ llm: { registerAdapter } })
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect(registerAdapter).toHaveBeenCalledTimes(1)
+    const [providers, adapter] = registerAdapter.mock.calls[0] as unknown as [
+      string[],
+      {
+        resolveModel: (provider: string, model: string) => Promise<{ inputModalities?: string[] }>
+        listModels: () => Promise<unknown[]>
+      },
+    ]
+    expect(providers).toEqual(['devkit-cua-virtual'])
+    await expect(adapter.resolveModel('devkit-cua-virtual', 'screenshot-target')).resolves.toMatchObject({
+      inputModalities: ['image'],
+    })
+    await expect(adapter.listModels()).resolves.toEqual([])
+
+    const nodeCall = fake.tools.get(NODE_CALL_TOOL) as {
+      output: { render: (args: unknown, value: unknown) => unknown[] }
+    }
+    const image = {
+      type: 'image',
+      attachment: { attachmentId: 'local-image', mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
+    }
+    const file = { type: 'file', attachment: { attachmentId: 'local-file', name: 'report.txt', bytes: 4 } }
+    expect(
+      nodeCall.output.render(
+        {},
+        {
+          summary: '{"isError":false}',
+          content: [{ type: 'text', text: 'ignored' }, image, file],
+        },
+      ),
+    ).toEqual([{ type: 'text', text: '{"isError":false}' }, image, file])
+
+    await dispose()
+    expect(disposeAdapter).toHaveBeenCalledTimes(1)
   })
 
   it('quarantines a corrupted store on mount and logs a warning instead of failing to mount', async () => {

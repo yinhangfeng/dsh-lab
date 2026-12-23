@@ -24,7 +24,7 @@ export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 11
+export const NETWORK_PROTOCOL_VERSION = 12
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -35,6 +35,7 @@ export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
   'tools.proxy',
   'tools.gateway',
   'tools.scoped',
+  'tools.content-blocks',
   'presets',
   'fork.import',
   'fork.export',
@@ -361,13 +362,51 @@ export interface NodeToolCallRequest {
   callerPresetId?: string
 }
 
+/** Image media types accepted by the attachment service and the remote content wire. */
+export type NetworkImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/** Node-local durable image reference; never accepted from a peer as an identity to reuse. */
+export interface NetworkImageAttachmentRef {
+  attachmentId: string
+  mediaType: NetworkImageMediaType
+  bytes: number
+  width: number
+  height: number
+  name?: string
+  originalDimensions?: { width: number; height: number }
+}
+
+/** Node-local durable file reference; never accepted from a peer as an identity to reuse. */
+export interface NetworkFileAttachmentRef {
+  attachmentId: string
+  name: string
+  bytes: number
+}
+
+/** Ordered wire content returned by a remote tool; binary data is canonical base64. */
+export type NodeToolContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mediaType: NetworkImageMediaType; data: string; name?: string }
+  | { type: 'file'; data: string; name: string }
+
+/** Ordered caller-resolved content: binary data is stored locally and replaced by its reference. */
+export type NodeToolResolvedContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; attachment: NetworkImageAttachmentRef }
+  | { type: 'file'; attachment: NetworkFileAttachmentRef }
+
 /** Tool outcome returned by the executing node; transport-level failures use NetworkRpcResponse.error. */
 export type NodeToolExecutionOutcome =
-  | { isError: false; value: unknown; text: string }
+  | { isError: false; value: unknown; text: string; content?: NodeToolContentPart[] }
+  | { isError: true; error: { code: string; message: string } }
+
+/** Tool outcome after the caller has admitted remote images and files into its own attachment store. */
+export type NodeToolResolvedOutcome =
+  | { isError: false; value: unknown; text: string; content?: NodeToolResolvedContentPart[] }
   | { isError: true; error: { code: string; message: string } }
 
 /** Client-side record of one completed or failed proxy call. */
-export type NodeToolCallResult = NodeToolExecutionOutcome & {
+export type NodeToolCallResult = NodeToolResolvedOutcome & {
   nodeId: string
   toolName: string
   execution: 'proxy' | 'scoped-proxy'
@@ -387,7 +426,7 @@ export interface NodeGatewayCallRequest {
 }
 
 /** Client-side record of one completed or failed gateway call. */
-export type NodeGatewayCallResult = NodeToolExecutionOutcome & {
+export type NodeGatewayCallResult = NodeToolResolvedOutcome & {
   nodeId: string
   toolName: string
   execution: 'gateway'
