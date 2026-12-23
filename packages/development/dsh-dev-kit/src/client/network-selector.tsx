@@ -265,7 +265,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           { id: 'diagnostics', label: t('networkDiagnosticsAction'), disabled: busy },
         ]
       : []),
-    ...(narrow && view.origin
+    ...(view.origin
       ? [
           {
             id: 'origin',
@@ -338,18 +338,6 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
           portal
           listClassName={css.nodeMenu}
         />
-        {view.origin && !narrow ? (
-          <button
-            type="button"
-            className={css.originBadge}
-            data-dev-kit="network-fork-origin"
-            title={t('networkForkOriginBadge').replace('{node}', view.origin.source.nodeName)}
-            aria-haspopup="dialog"
-            onClick={() => setOriginOpen(true)}
-          >
-            {t('networkForkOriginBadge').replace('{node}', view.origin.source.nodeName)}
-          </button>
-        ) : null}
         {error ? (
           <span className={css.notice} role="alert" title={error}>
             {error}

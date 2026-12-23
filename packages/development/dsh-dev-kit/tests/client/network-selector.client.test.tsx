@@ -530,7 +530,7 @@ describe('NetworkSelector', () => {
     store.dispose()
   })
 
-  it('shows a persistent fork-origin badge and a source/path detail dialog', async () => {
+  it('keeps fork-origin details in the node menu without taking toolbar space', async () => {
     const origin = {
       sessionId: 's1',
       source: { nodeId: 'mac', nodeName: 'MacBook Pro', sessionId: 'remote-root', title: 'Remote plan', atSeq: 4 },
@@ -545,8 +545,10 @@ describe('NetworkSelector', () => {
     }
     const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    const badge = await screen.findByRole('button', { name: 'Forked from MacBook Pro' })
-    fireEvent.click(badge)
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    expect(screen.queryByRole('button', { name: /Forked from/ })).toBeNull()
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Fork origin · MacBook Pro/ }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog.textContent).toContain('Fork origin')
     expect(dialog.textContent).toContain('Remote plan')
@@ -604,7 +606,7 @@ describe('NetworkSelector', () => {
     const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
     const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
-    expect(screen.queryByRole('button', { name: 'Forked from MacBook Pro' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Forked from/ })).toBeNull()
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork origin · MacBook Pro/ }))
     const dialog = await screen.findByRole('dialog')
