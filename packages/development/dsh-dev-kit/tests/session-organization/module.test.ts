@@ -308,6 +308,42 @@ describe('organization owned Host module lifecycle', () => {
     expect(open).not.toHaveBeenCalled()
     expect(ctx.webServer.register).not.toHaveBeenCalled()
   })
+  it('does not let a non-ordinary session consume a reserved category', async () => {
+    const { ctx, routes, emit } = setup()
+    ctx.workspaceRegistry.get.mockReturnValue({ sessionIds: ['s'], path: '/release' } as never)
+    const handle = await registerSessionOrganizationData(ctx as never, { storageBackend: 'json' })
+    try {
+      const created = await handle.store.mutate({
+        action: 'create',
+        requestId: 'create',
+        workspaceId: 'ws',
+        draft: { name: 'Category', description: '' },
+        expectedRosterRevision: 0,
+      })
+      const taskSetId = created.taskSets[0]!.id
+      const route = (routes.get(ORGANIZATION_ROUTE) as { handler: OrganizationRoute }).handler
+      const reserved = response()
+      await route(
+        post(
+          Readable.from([
+            Buffer.from(
+              JSON.stringify({ action: 'reserve-category', requestId: 'reserve', workspaceId: 'ws', taskSetId }),
+            ),
+          ]),
+        ) as never,
+        reserved as never,
+      )
+      expect(reserved.status).toBe(200)
+      emit('session/created', { id: 'side', header: { origin: 'side', cwd: '/release' } })
+      await Promise.resolve()
+      expect(handle.store.assignment('ws', 'side')).toBeUndefined()
+      emit('session/created', { id: 'ordinary', header: { cwd: '/release' } })
+      await vi.waitFor(() => expect(handle.store.assignment('ws', 'ordinary')?.taskSetId).toBe(taskSetId))
+      expect(handle.store.assignment('ws', 'side')).toBeUndefined()
+    } finally {
+      await handle.dispose()
+    }
+  })
   it('ignores non-ordinary sessions for turn task-state observation', async () => {
     const { ctx, stateUnit, emit } = setup()
     const handle = await registerSessionOrganizationData(ctx as never, { storageBackend: 'json' })

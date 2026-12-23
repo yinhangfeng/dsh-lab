@@ -5,7 +5,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ORGANIZATION_NS } from './locale.ts'
-import { isOrdinaryOrganizationSession, sessionTitleOf } from './model.ts'
+import { isOrdinaryOrganizationSession, isSubagentOrganizationSession, sessionTitleOf } from './model.ts'
 import type { TaskStateController, TaskStateSnapshot } from './task-state-controller.ts'
 import type { SessionStatusSelector } from '../session-status.ts'
 import css from './completion-button.module.css'
@@ -71,7 +71,10 @@ export function CompletionButton({
     (status?.running ?? summary?.running) === true ||
     status?.pendingInteraction !== undefined ||
     Object.values(sessions.byId).some(
-      (child) => child.parentId === sessionId && (statuses.get(child.id)?.running ?? child.running) === true,
+      (child) =>
+        isSubagentOrganizationSession(child) &&
+        child.parentId === sessionId &&
+        (statuses.get(child.id)?.running ?? child.running) === true,
     )
   const canAcknowledge = eligible && !busy
   const subscribeStates = useCallback(

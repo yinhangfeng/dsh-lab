@@ -74,6 +74,7 @@ import {
 } from './drag.ts'
 import {
   isOrdinaryOrganizationSession,
+  isSubagentOrganizationSession,
   organizationAssignments,
   organizationCatalog,
   organizationWorkspaceMembers,
@@ -165,7 +166,7 @@ function runningSubagentCount(
 ): number {
   let count = 0
   for (const summary of catalog.values()) {
-    if (summary.parentId !== parentId) continue
+    if (!isSubagentOrganizationSession(summary) || summary.parentId !== parentId) continue
     if ((statuses.get(summary.id as SessionId)?.running ?? summary.running) === true) count++
   }
   return count

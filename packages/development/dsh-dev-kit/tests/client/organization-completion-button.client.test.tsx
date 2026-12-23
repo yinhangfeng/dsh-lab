@@ -276,7 +276,10 @@ describe('composer completion authority and eligibility', () => {
         const current = f.sessions.getSnapshot()
         f.sessions.set({
           ...current,
-          byId: { ...current.byId, [child]: { ...summary(child), parentId: task, running: true } },
+          byId: {
+            ...current.byId,
+            [child]: { ...summary(child), parentId: task, origin: 'subagent' as const, running: true },
+          },
         })
       },
     ],
@@ -284,7 +287,10 @@ describe('composer completion authority and eligibility', () => {
       'direct child live status running',
       (f) => {
         const current = f.sessions.getSnapshot()
-        f.sessions.set({ ...current, byId: { ...current.byId, [child]: { ...summary(child), parentId: task } } })
+        f.sessions.set({
+          ...current,
+          byId: { ...current.byId, [child]: { ...summary(child), parentId: task, origin: 'subagent' as const } },
+        })
         updateStatus(f, child, { running: true })
       },
     ],
@@ -310,7 +316,10 @@ describe('composer completion authority and eligibility', () => {
     const current = f.sessions.getSnapshot()
     f.sessions.set({
       ...current,
-      byId: { ...current.byId, [child]: { ...summary(child), parentId: task, running: true } },
+      byId: {
+        ...current.byId,
+        [child]: { ...summary(child), parentId: task, origin: 'subagent' as const, running: true },
+      },
     })
     updateStatus(f, child, { running: false })
     render(<CompletionButton {...f.props} />)
@@ -325,8 +334,23 @@ describe('composer completion authority and eligibility', () => {
       byId: {
         ...current.byId,
         [other]: { ...summary(other), running: true },
-        [child]: { ...summary(child), parentId: task },
-        [grandchild]: { ...summary(grandchild), parentId: child, running: true },
+        [child]: { ...summary(child), parentId: task, origin: 'subagent' as const },
+        [grandchild]: { ...summary(grandchild), parentId: child, origin: 'subagent' as const, running: true },
+      },
+    })
+    render(<CompletionButton {...f.props} />)
+    expect(screen.getByRole('button', { name: label })).toBeTruthy()
+  })
+
+  it('ignores running side conversations and ordinary forks with parent lineage', () => {
+    const f = fixture()
+    const current = f.sessions.getSnapshot()
+    f.sessions.set({
+      ...current,
+      byId: {
+        ...current.byId,
+        [child]: { ...summary(child), parentId: task, origin: 'side' as const, running: true },
+        [grandchild]: { ...summary(grandchild), parentId: task, running: true },
       },
     })
     render(<CompletionButton {...f.props} />)

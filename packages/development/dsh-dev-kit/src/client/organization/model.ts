@@ -36,6 +36,11 @@ export function sessionTitleOf(summary: { readonly title?: string | undefined })
 export function isOrdinaryOrganizationSession(summary: { readonly origin?: string | undefined } | undefined): boolean {
   return summary !== undefined && summary.origin !== 'subagent' && summary.origin !== 'side'
 }
+
+/** Only a subagent child counts as a running child of its parent in sidebar rows. */
+export function isSubagentOrganizationSession(summary: { readonly origin?: string | undefined }): boolean {
+  return summary.origin === 'subagent'
+}
 interface NativeCatalog {
   readonly ids: readonly string[]
   readonly byId: Readonly<Record<string, SessionSummary>>

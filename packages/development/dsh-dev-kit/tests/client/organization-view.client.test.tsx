@@ -1604,6 +1604,24 @@ describe('owned classified source adapter UI', () => {
     expect(parent.querySelector('[data-child-orbit]')).toBeTruthy()
     expect(parent.querySelector('[data-child-track]')).toBeTruthy()
   })
+  it('does not count running side conversations or ordinary forks as subagents', () => {
+    const h = harness()
+    h.sessions.ids.push('side', 'fork')
+    h.sessions.byId.side = { ...h.summary('side'), parentId: 'b', origin: 'side' }
+    h.sessions.byId.fork = { ...h.summary('fork'), parentId: 'b' }
+    h.workspaces.items[0]!.sessionIds.push('side', 'fork')
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) =>
+      select(
+        new Map([
+          ['side', { running: true, pendingInteraction: undefined, completionUnread: false }],
+          ['fork', { running: true, pendingInteraction: undefined, completionUnread: false }],
+        ]),
+      )) as never
+    mount(h.props)
+    const parent = screen.getByRole('treeitem', { name: /^Title b, Idle$/ })
+    expect(parent.querySelector('[data-child-orbit]')).toBeNull()
+    expect(parent.querySelector('[data-child-track]')).toBeNull()
+  })
   it('sorts the same effective states that the dots and counters show, including stale Host records', () => {
     const h = harness({ status: 'ready', snapshot: { ...baseline(), assignments: [] }, pending: false })
     for (const [id, updatedAt] of [
