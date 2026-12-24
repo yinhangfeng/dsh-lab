@@ -25,7 +25,10 @@ export type HandoffPhase =
 export interface HandoffTarget {
   readonly id: string
   readonly title: string
-  readonly detail?: string
+  /** Display name of the Workspace that accounts for the Session. */
+  readonly workspace?: string
+  /** Category (task set) the Session is filed under, when it has one. */
+  readonly category?: string
   /** The target is running a turn; a draft lands once that turn ends. */
   readonly running?: boolean
 }

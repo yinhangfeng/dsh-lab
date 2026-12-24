@@ -18,7 +18,6 @@ import {
   type HandoffDelivery,
   type HandoffExit,
   type HandoffPhase,
-  type HandoffTarget,
 } from './model.ts'
 import {
   blockedReason,
@@ -48,8 +47,9 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   const [phase, setPhase] = React.useState<HandoffPhase>({ kind: 'editing' })
   const [exit, setExit] = React.useState<HandoffExit>('new')
   const [delivery, setDelivery] = React.useState<HandoffDelivery>('draft')
-  const [targets, setTargets] = React.useState<readonly HandoffTarget[]>(NO_TARGETS)
   const [targetId, setTargetId] = React.useState<string | null>(null)
+  /** Bumped whenever the Workspace registry or a category snapshot changes. */
+  const [namesVersion, bumpNames] = React.useReducer((count: number) => count + 1, 0)
   const [delivering, setDelivering] = React.useState(false)
   const [error, setError] = React.useState<string>()
   const generation = React.useRef<GenerationHandle>()
@@ -76,9 +76,26 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     setExit('new')
     setDelivery('draft')
     setError(undefined)
-    setTargets(handoffTargets(services.sessions, asSessionId(request.sessionId)))
     setTargetId(null)
   }, [request, services.sessions])
+
+  // Rows carry title / category / Workspace; the names come from the registry, so
+  // they are re-read whenever it or a category snapshot moves.
+  const targets = React.useMemo(
+    () =>
+      sessionId === undefined
+        ? NO_TARGETS
+        : handoffTargets(services.sessions, asSessionId(sessionId), {
+            workspace: (id) => services.classify?.workspaceName(id),
+            category: (id) => services.classify?.categoryName(id),
+          }),
+    [services, sessionId, namesVersion],
+  )
+  React.useEffect(() => {
+    if (sessionId === undefined || services.classify === undefined) return
+    const ids = services.sessions.list.getSnapshot().ids
+    return services.classify.watch(ids, bumpNames)
+  }, [services, sessionId])
 
   const close = React.useCallback(() => {
     generation.current?.stop()
@@ -180,18 +197,6 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
       onTarget={setTargetId}
       onGenerate={(value) => run(generatorMessage(value))}
       onStop={stop}
-      onRegenerate={(value, fresh) => {
-        const message = generatorMessage(value)
-        if (!fresh && generation.current !== undefined && phase.kind === 'generated') {
-          // Same side conversation: it sees its own previous brief and revises it.
-          setError(undefined)
-          setPhase({ kind: 'generating', text: phase.text })
-          generation.current.extend(message)
-          return
-        }
-        generation.current?.stop()
-        run(message)
-      }}
       onConfirm={(input) => void confirm(input)}
       onClose={close}
     />

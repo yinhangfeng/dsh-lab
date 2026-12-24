@@ -53,10 +53,9 @@ export interface HandoffDialogProps {
   readonly onExit: (exit: HandoffExit) => void
   readonly onDelivery: (delivery: HandoffDelivery) => void
   readonly onTarget: (id: string) => void
+  /** One action: a first draft, or another pass from the current context. */
   readonly onGenerate: (requirement: string) => void
   readonly onStop: () => void
-  /** `fresh` starts a new side conversation instead of extending the current one. */
-  readonly onRegenerate: (requirement: string, fresh: boolean) => void
   readonly onConfirm: (input: HandoffConfirmInput) => void
   readonly onClose: () => void
 }
@@ -108,7 +107,6 @@ export function HandoffDialog({
   onTarget,
   onGenerate,
   onStop,
-  onRegenerate,
   onConfirm,
   onClose,
 }: HandoffDialogProps) {
@@ -132,6 +130,19 @@ export function HandoffDialog({
   }, [generated])
 
   const generating = phase.kind === 'generating'
+  // A brief on a long Session can take a minute or two; a bare "writing" reads as
+  // stuck, so the count is on screen from the first second.
+  const [elapsed, setElapsed] = React.useState(0)
+  React.useEffect(() => {
+    if (!generating) {
+      setElapsed(0)
+      return
+    }
+    const started = Date.now()
+    setElapsed(0)
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [generating])
   const busy = generating || delivering
   const needsBrief = exit !== 'fork'
   const brief = needsBrief ? result.trim() : requirement.trim()
@@ -139,7 +150,9 @@ export function HandoffDialog({
   const visibleTargets = React.useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (needle === '') return targets
-    return targets.filter((row) => `${row.title} ${row.detail ?? ''}`.toLowerCase().includes(needle))
+    return targets.filter((row) =>
+      `${row.title} ${row.workspace ?? ''} ${row.category ?? ''}`.toLowerCase().includes(needle),
+    )
   }, [query, targets])
   const chosen = targets.find((row) => row.id === targetId)
   const canConfirm =
@@ -215,7 +228,6 @@ export function HandoffDialog({
             placeholder={t('handoffRequirementPlaceholder')}
             onChange={(event) => setRequirement(event.currentTarget.value)}
           />
-          <p className={css.hint}>{t('handoffRequirementHint')}</p>
         </div>
 
         {needsBrief && (
@@ -224,7 +236,7 @@ export function HandoffDialog({
               <span className={css.label}>{t('handoffResult')}</span>
               <span className={css.meta}>
                 {generating ? (
-                  t('handoffGenerating')
+                  t('handoffGenerating', { seconds: elapsed })
                 ) : (
                   <>
                     {byteLength(result)} / {HANDOFF_LIMITS.textBytes} B
@@ -247,36 +259,17 @@ export function HandoffDialog({
                   {t('handoffStop')}
                 </Button>
               ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canGenerate}
-                    onClick={() => onRegenerate(requirement.trim(), true)}
-                  >
-                    {t('handoffRegenerateFresh')}
-                  </Button>
-                  {phase.kind === 'generated' && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!canGenerate}
-                      onClick={() => onRegenerate(requirement.trim(), false)}
-                    >
-                      {t('handoffRegenerate')}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={!canGenerate}
-                    onClick={() => onGenerate(requirement.trim())}
-                  >
-                    {t('handoffGenerate')}
-                  </Button>
-                </>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!canGenerate}
+                  onClick={() => onGenerate(requirement.trim())}
+                >
+                  {t(result.trim() === '' ? 'handoffGenerate' : 'handoffRegenerate')}
+                </Button>
               )}
             </div>
+            {generating && <p className={css.hint}>{t('handoffGeneratingHint')}</p>}
             {phase.kind === 'failed' && (
               <>
                 <p className={css.error} role="alert">
@@ -328,7 +321,11 @@ export function HandoffDialog({
                     />
                     <span className={css.targetCopy}>
                       <span className={css.targetName}>{row.title}</span>
-                      {row.detail !== undefined && <span className={css.hint}>{row.detail}</span>}
+                      {(row.workspace !== undefined || row.category !== undefined) && (
+                        <span className={css.hint}>
+                          {[row.category, row.workspace].filter((part) => part !== undefined).join(' · ')}
+                        </span>
+                      )}
                     </span>
                     {row.running === true && <span className={css.meta}>{t('handoffTargetRunning')}</span>}
                   </label>

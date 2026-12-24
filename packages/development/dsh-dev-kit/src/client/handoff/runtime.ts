@@ -28,11 +28,23 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
   }
 }
 
+/** Read-only view of where each Session lives, for the target roster. */
+export interface HandoffClassifier {
+  /** Display name of the Workspace that accounts for a Session. */
+  workspaceName(sessionId: SessionId): string | undefined
+  /** Category (task set) the Session is filed under. */
+  categoryName(sessionId: SessionId): string | undefined
+  /** Keep those names live for the listed Sessions; returns the release. */
+  watch(sessionIds: readonly SessionId[], listener: () => void): () => void
+}
+
 /** The services one handoff needs, narrowed to the verbs it actually calls. */
 export interface HandoffServices {
   readonly sessions: Pick<ISessions, 'list' | 'fork' | 'retain' | 'using' | 'binding'>
   readonly workspace: Pick<UiWorkspace, 'startSession' | 'openSession' | 'forkSession' | 'archiveSession'>
   readonly conversation: Pick<IConversation, 'input'>
+  /** Absent when the Workspace registry or classification is unavailable. */
+  readonly classify?: HandoffClassifier | undefined
 }
 
 /** One entry of the Session event window, narrowed to what folding needs. */
@@ -102,8 +114,26 @@ export function blockedReason(
   return undefined
 }
 
+/** Human-facing names a target row can carry besides its title. */
+export interface HandoffTargetNames {
+  /** Display name of the Workspace that accounts for a Session. */
+  workspace?(sessionId: SessionId): string | undefined
+  /** Category (task set) name the Session is filed under. */
+  category?(sessionId: SessionId): string | undefined
+}
+
+/** The last segment of a path, the same label a Workspace defaults to. */
+function baseName(path: string): string | undefined {
+  const parts = path.split(/[\\/]/u).filter((part) => part !== '')
+  return parts.at(-1)
+}
+
 /** Sessions a brief can be delivered to: ordinary, listed, not the source. */
-export function handoffTargets(sessions: Pick<ISessions, 'list'>, sourceId: SessionId): readonly HandoffTarget[] {
+export function handoffTargets(
+  sessions: Pick<ISessions, 'list'>,
+  sourceId: SessionId,
+  names?: HandoffTargetNames,
+): readonly HandoffTarget[] {
   const state = sessions.list.getSnapshot()
   const rows: HandoffTarget[] = []
   for (const id of state.ids) {
@@ -111,10 +141,17 @@ export function handoffTargets(sessions: Pick<ISessions, 'list'>, sourceId: Sess
     const row = state.byId[id]
     if (row === undefined) continue
     if (row.origin === 'side' || row.origin === 'subagent' || row.parentId !== undefined) continue
+    // The registry owns the real name; a Session in no Workspace still gets the
+    // directory's last segment, never the whole path.
+    const directory =
+      (row.projectionValues as { readonly workingDirectory?: string | null } | undefined)?.workingDirectory ?? row.cwd
+    const workspace = names?.workspace?.(id) ?? (directory === undefined ? undefined : baseName(directory))
+    const category = names?.category?.(id)
     rows.push({
       id,
       title: row.displayTitle,
-      ...(row.cwd === undefined ? {} : { detail: row.cwd }),
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(category === undefined ? {} : { category }),
       ...(row.running ? { running: true } : {}),
     })
   }
@@ -135,8 +172,6 @@ export interface GenerationHandle {
   stop(): void
   /** The side conversation, once the fork landed; the entry archives it after delivery. */
   childId(): SessionId | undefined
-  /** Ask the same side conversation for another pass; it still sees its own previous brief. */
-  extend(requirement: string): void
 }
 
 /**
@@ -184,6 +219,18 @@ export function startGeneration(
     }
     void session.cancel().finally(release)
   }
+  // One budget covers the whole attempt: a fork that never lands and a turn that
+  // never ends both have to end in a visible failure rather than a spinner.
+  const armWatchdog = () => {
+    if (watchdog !== undefined) clearTimeout(watchdog)
+    watchdog = setTimeout(() => {
+      if (settled || stopped) return
+      settled = true
+      void binding?.session.cancel()
+      settle.onFailed('timeout')
+    }, HANDOFF_GENERATION_TIMEOUT_MS)
+  }
+
   const prompt = (text: string) => {
     if (binding === undefined || stopped) return
     const session = binding.session
@@ -194,13 +241,7 @@ export function startGeneration(
     sawRunning = false
     sawTurnEnd = false
     settled = false
-    if (watchdog !== undefined) clearTimeout(watchdog)
-    watchdog = setTimeout(() => {
-      if (settled || stopped) return
-      settled = true
-      void session.cancel()
-      settle.onFailed('timeout')
-    }, HANDOFF_GENERATION_TIMEOUT_MS)
+    armWatchdog()
     void session.prompt([{ type: 'text', text }], 'queue').then(
       (accepted) => {
         if (stopped) return
@@ -230,6 +271,9 @@ export function startGeneration(
     if (text !== '') settle.onText(text)
     return text
   }
+
+  settled = false
+  armWatchdog()
 
   void (async () => {
     try {
@@ -284,7 +328,10 @@ export function startGeneration(
         // The window's own `turn/end` is the only completion signal this
         // reference can trust: `running` comes from the Host list, which does
         // not track a side conversation, so it may stay true forever.
-        sawTurnEnd = sawTurnEnd || hasTurnEnd(entries, attemptStart)
+        // A durable assistant message is only written once the turn closed, so it
+        // settles the attempt even when the window never relays `turn/end`.
+        sawTurnEnd =
+          sawTurnEnd || hasTurnEnd(entries, attemptStart) || hasEvent(entries, attemptStart, 'assistant/message')
         // A generator that reaches for a tool is doing work instead of writing the
         // brief, and its approval prompt has no reader. Stop it there.
         if (!sawTurnEnd && hasEvent(entries, attemptStart, 'approval/asked')) {
@@ -309,7 +356,6 @@ export function startGeneration(
   return {
     stop,
     childId: () => child,
-    extend: (requirement: string) => prompt(requirement),
   }
 }
 

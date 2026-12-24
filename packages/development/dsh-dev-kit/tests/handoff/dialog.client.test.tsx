@@ -27,17 +27,16 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffExitFork: 'Fork 当前会话',
   handoffExitForkHint: 'fork 已带全部历史，不再生成文案。',
   handoffRequirement: '转交要求',
-  handoffRequirementHint: '原样交给生成器。',
-  handoffRequirementPlaceholder: '例如：把部署交给运维会话',
+  handoffRequirementPlaceholder: '要转交什么、转给谁——原样交给生成器。',
   handoffResult: '转交文案',
   handoffResultHint: '投递前可以改。',
   handoffResultEmpty: '生成器什么也没返回。',
   handoffFailed: '生成中断了。',
-  handoffGenerating: '正在写…',
+  handoffGenerating: '正在写… {seconds}s',
+  handoffGeneratingHint: '长会话第一次要一两分钟。',
   handoffStop: '停止',
   handoffGenerate: '生成',
   handoffRegenerate: '重新生成',
-  handoffRegenerateFresh: '按最新上下文重新生成',
   handoffTarget: '目标会话',
   handoffTargetSearch: '搜索会话',
   handoffTargetEmpty: '没有可转交的会话。',
@@ -57,7 +56,7 @@ const t = (key: LocaleKey, params?: Record<string, string | number>): string => 
 }
 
 const TARGETS: readonly HandoffTarget[] = [
-  { id: 's1', title: '部署会话' },
+  { id: 's1', title: '部署会话', workspace: 'dsh-lab', category: '后端' },
   { id: 's2', title: '前端会话', running: true },
 ]
 
@@ -95,7 +94,6 @@ function harness(props: HarnessProps = {}) {
       onTarget={onTarget}
       onGenerate={onGenerate}
       onStop={vi.fn()}
-      onRegenerate={vi.fn()}
       onConfirm={onConfirm}
       onClose={onClose}
     />,
@@ -115,6 +113,18 @@ describe('handoff dialog', () => {
   it('will not generate an empty requirement', () => {
     harness({ initialRequirement: '   ' })
     expect((screen.getByRole('button', { name: '生成' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('regenerates through the same button once a brief exists', () => {
+    const view = harness({ phase: { kind: 'generated', text: '旧文案' } })
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    expect(view.onGenerate).toHaveBeenCalledWith('把部署那摊事交出去')
+    expect(screen.queryByRole('button', { name: '按最新上下文重新生成' })).toBeNull()
+  })
+
+  it('names each target by its category and Workspace, never a path', () => {
+    harness({ exit: 'existing' })
+    expect(screen.getByText('后端 · dsh-lab')).toBeTruthy()
   })
 
   it('stops instead of regenerating while the generator writes', () => {

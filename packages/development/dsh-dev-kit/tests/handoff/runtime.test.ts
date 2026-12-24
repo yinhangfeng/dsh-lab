@@ -87,8 +87,30 @@ describe('handoff targets', () => {
     })
     const rows = handoffTargets(sessions, 'a' as SessionId)
     expect(rows.map((row) => row.title)).toEqual(['目标', '运行中'])
-    expect(rows[0]).toMatchObject({ id: 'b', detail: '/work/x' })
+    expect(rows[0]).toMatchObject({ id: 'b' })
     expect(rows[1]?.running).toBe(true)
+  })
+
+  it('names the Workspace and category when the classifier knows them', () => {
+    const sessions = sessionsOf(['a', 'b'], {
+      a: { displayTitle: '源' },
+      b: { displayTitle: '目标', cwd: '/work/x' },
+    })
+    const rows = handoffTargets(sessions, 'a' as SessionId, {
+      workspace: () => 'dsh-lab',
+      category: () => '后端',
+    })
+    expect(rows[0]).toMatchObject({ id: 'b', workspace: 'dsh-lab', category: '后端' })
+  })
+
+  it('falls back to the directory name when the classifier is silent', () => {
+    const sessions = sessionsOf(['a', 'b'], {
+      a: { displayTitle: '源' },
+      b: { displayTitle: '目标', cwd: '/work/x' },
+    })
+    const rows = handoffTargets(sessions, 'a' as SessionId)
+    expect(rows[0]).toMatchObject({ id: 'b', workspace: 'x' })
+    expect(rows[0]?.category).toBeUndefined()
   })
 
   it('refuses a side source, an unlisted source and a blank source', () => {

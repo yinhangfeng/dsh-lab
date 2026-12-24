@@ -106,7 +106,8 @@ import { registerClassifiedView } from './classified-view.tsx'
 import { createSidebarWidthMemory } from './sidebar-width.ts'
 import { HandoffEntry } from './handoff/HandoffEntry.tsx'
 import { HandoffMenuEntry } from './handoff/HandoffMenuEntry.tsx'
-import type { HandoffServices } from './handoff/runtime.ts'
+import type { HandoffClassifier, HandoffServices } from './handoff/runtime.ts'
+import { createOrganizationController, organizationUrl } from './organization/controller.ts'
 import { DevKitSettingsWithCatalog } from './organization/SettingsWithCatalog.tsx'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
 import {
@@ -537,15 +538,86 @@ export function createClientPlugin() {
     // Handoff hands the conversation (or the part of it the reader describes) to another
     // Session without recording anything in this one. The three seats share one dialog:
     // the button and the menu row only publish a request, the overlay answers it.
+    // The roster names each target's Workspace and category. Categories live behind
+    // the same organization route the classified view reads; the registry supplies
+    // the Workspace a Session belongs to.
+    const handoffOrganization = createOrganizationController({
+      url: () => organizationUrl(document.baseURI, window.location.origin),
+      fetch: (...args) => window.fetch(...args),
+      document,
+    })
+    ctx.effect(() => () => handoffOrganization.dispose(), 'dev-kit: handoff targets')
+    const handoffClassifier = (): HandoffClassifier | undefined => {
+      const service = (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
+        | {
+            readonly list?: {
+              getSnapshot(): {
+                readonly items: readonly {
+                  readonly workspaceId?: string
+                  readonly sessionIds?: readonly string[]
+                  readonly title?: string
+                  readonly path?: string
+                }[]
+              }
+            }
+          }
+        | undefined
+      const list = service?.list
+      if (list === undefined || typeof list.getSnapshot !== 'function') return undefined
+      const rowOf = (id: string) => {
+        for (const row of list.getSnapshot().items) {
+          if (typeof row?.workspaceId === 'string' && Array.isArray(row.sessionIds) && row.sessionIds.includes(id))
+            return row
+        }
+        return undefined
+      }
+      return {
+        workspaceName: (id) => {
+          const row = rowOf(id)
+          if (row === undefined) return undefined
+          if (typeof row.title === 'string' && row.title !== '') return row.title
+          if (typeof row.path !== 'string') return undefined
+          return row.path
+            .split(/[\\/]/u)
+            .filter((part) => part !== '')
+            .at(-1)
+        },
+        categoryName: (id) => {
+          const row = rowOf(id)
+          if (row?.workspaceId === undefined) return undefined
+          const snapshot = handoffOrganization.getSnapshot(row.workspaceId).snapshot
+          if (snapshot === undefined) return undefined
+          const assignment = snapshot.assignments.find((entry) => entry.sessionId === id)
+          const taskSetId = assignment?.taskSetId
+          if (taskSetId == null) return undefined
+          return snapshot.taskSets.find((set) => set.id === taskSetId)?.name
+        },
+        watch: (ids, listener) => {
+          const workspaceIds = [
+            ...new Set(
+              ids.map((id) => rowOf(id)?.workspaceId).filter((value): value is string => typeof value === 'string'),
+            ),
+          ]
+          const leases = workspaceIds.map((workspaceId) => handoffOrganization.retain(workspaceId))
+          const unsubscribes = workspaceIds.map((workspaceId) => handoffOrganization.subscribe(workspaceId, listener))
+          return () => {
+            for (const off of unsubscribes) off()
+            for (const lease of leases) lease.dispose()
+          }
+        },
+      }
+    }
     const handoffServices = (): HandoffServices | undefined => {
       const workspaceUi = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
       const sessions = ctx.get?.('sessions') ?? ctx.sessions
       const conversation = ctx.get?.('conversation') ?? ctx.conversation
       if (workspaceUi === undefined || sessions === undefined || conversation === undefined) return undefined
+      const classify = handoffClassifier()
       return {
         workspace: workspaceUi,
         sessions,
         conversation,
+        ...(classify === undefined ? {} : { classify }),
       }
     }
     // One seat for the whole Dev Kit group: the Host's tool row wraps, so a single
