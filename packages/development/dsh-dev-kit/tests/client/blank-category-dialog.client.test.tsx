@@ -67,6 +67,7 @@ function props(overrides: Partial<BlankCategoryDialogProps> = {}) {
     onApply: vi
       .fn<(selection: Parameters<BlankCategoryDialogProps['onApply']>[0]) => Promise<BlankCategoryApplyResult>>()
       .mockResolvedValue({ status: 'applied' }),
+    onCreate: vi.fn<(name: string) => Promise<BlankCategoryApplyResult>>().mockResolvedValue({ status: 'applied' }),
     onClose: vi.fn(),
     t,
     ...overrides,
@@ -249,7 +250,11 @@ describe('blank category dialog with real shared primitives', () => {
     chooseTemplate()
     fireEvent.change(categorySearch(), { target: { value: query } })
     const group = screen.getByRole('radiogroup', { name: t('category') })
-    expect(within(group).getAllByRole('radio')).toHaveLength(1)
+    // The create option is not a category: only the filtered roster counts here.
+    const rows = (within(group).getAllByRole('radio') as HTMLInputElement[]).filter(
+      (radio) => radio.value !== '__create__',
+    )
+    expect(rows).toHaveLength(1)
     expect(within(group).queryByRole('radio', { name: 'Research' })).toBeNull()
     expect(categoryRadio('Implementation').checked).toBe(false)
     expect(screen.getByText(t('hiddenSelection', { name: 'Research' }))).toBeDefined()
@@ -277,8 +282,14 @@ describe('blank category dialog with real shared primitives', () => {
     expect(categoryRadio('Research').checked).toBe(false)
     fireEvent.change(categorySearch(), { target: { value: 'no matching category' } })
     const group = screen.getByRole('radiogroup', { name: t('category') })
-    expect(within(group).queryAllByRole('radio')).toHaveLength(0)
-    expect(within(group).getByRole('status').textContent).toBe(t('empty'))
+    expect(within(group).queryByRole('radio', { name: 'Research' })).toBeNull()
+    expect(within(group).queryByRole('radio', { name: 'Implementation' })).toBeNull()
+    // No category owns this name, so the roster's last row offers to create it instead
+    // of reporting an empty list.
+    expect(
+      within(group).getByRole('radio', { name: t('createOption', { name: 'no matching category' }) }),
+    ).toBeDefined()
+    expect(within(group).queryByRole('status')).toBeNull()
     expect(screen.getByText(t('hiddenSelection', { name: 'Implementation' }))).toBeDefined()
     expect(screen.getByText('Workspace prompt')).toBeDefined()
     expect(screen.getByText('Implementation Agent')).toBeDefined()
@@ -488,8 +499,17 @@ describe('blank category dialog with real shared primitives', () => {
     expect(screen.getByText(t('hiddenSelection', { name: 'cat-a' }))).toBeDefined()
     expect(applyButton().disabled).toBe(true)
     fireEvent.change(categorySearch(), { target: { value: 'nothing matches this search' } })
-    expect(screen.getByRole('radiogroup').querySelectorAll('input')).toHaveLength(0)
-    expect(within(screen.getByRole('radiogroup')).getByRole('status').textContent).toBe(t('empty'))
+    // The only radio left is the create option: the removed selection stays selected and
+    // remains the reason Confirm is refused.
+    const remaining = Array.from(screen.getByRole('radiogroup').querySelectorAll('input')).filter(
+      (input) => input.type === 'radio' && input.value !== '__create__',
+    )
+    expect(remaining).toHaveLength(0)
+    expect(
+      within(screen.getByRole('radiogroup')).getByRole('radio', {
+        name: t('createOption', { name: 'nothing matches this search' }),
+      }),
+    ).toBeDefined()
     expect(applyButton().disabled).toBe(true)
     fireEvent.click(applyButton())
     expect(p.onApply).not.toHaveBeenCalled()
@@ -783,6 +803,94 @@ describe('blank category dialog with real shared primitives', () => {
     fireEvent.click(screen.getByRole('button', { name: t('cancel') }))
     expect(p.onApply).toHaveBeenCalledTimes(1)
     expect(loadEntryMode('ws-one', 'cat-a')).toBe('template')
+  })
+
+  it('offers the typed name as the last row and creates it only on Confirm', async () => {
+    const p = props({ currentTaskSetId: null })
+    const view = render(<BlankCategoryDialog {...p} />)
+    fireEvent.change(categorySearch(), { target: { value: '  Weekly   review  ' } })
+    const group = screen.getByRole('radiogroup', { name: t('category') })
+    const create = within(group).getByRole('radio', {
+      name: t('createOption', { name: 'Weekly review' }),
+    }) as HTMLInputElement
+    // Last row: after Unspecified and every listed category, never displacing a match.
+    expect(within(group).getAllByRole('radio').at(-1)).toBe(create)
+    expect(create.checked).toBe(false)
+    expect(p.onCreate).not.toHaveBeenCalled()
+    fireEvent.click(create)
+    expect(create.checked).toBe(true)
+    // A name that does not exist yet has nothing configured to apply: no preview, no checkbox column row.
+    expect(screen.queryByRole('region', { name: t('preview') })).toBeNull()
+    expect(screen.getByText(t('createHint', { name: 'Weekly review' }))).toBeDefined()
+    expect(applyButton().disabled).toBe(false)
+    fireEvent.click(applyButton())
+    await flush()
+    // The normalized name is what the owner creates; the selection is never "applied" as an id.
+    expect(p.onCreate).toHaveBeenCalledExactlyOnceWith('Weekly review')
+    expect(p.onApply).not.toHaveBeenCalled()
+    expect(p.onClose).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
+  it('keeps the create row bound to the query and cancels it when the query is cleared', () => {
+    const p = props({ currentTaskSetId: null })
+    render(<BlankCategoryDialog {...p} />)
+    fireEvent.change(categorySearch(), { target: { value: 'Weekly' } })
+    fireEvent.click(categoryRadio(t('createOption', { name: 'Weekly' })))
+    fireEvent.change(categorySearch(), { target: { value: 'Weekly review' } })
+    const group = screen.getByRole('radiogroup', { name: t('category') })
+    const renamed = within(group).getByRole('radio', {
+      name: t('createOption', { name: 'Weekly review' }),
+    }) as HTMLInputElement
+    expect(renamed.checked).toBe(true)
+    fireEvent.change(categorySearch(), { target: { value: '' } })
+    expect(screen.queryByRole('radio', { name: t('createOption', { name: 'Weekly review' }) })).toBeNull()
+    // The row is gone, so the value falls back to Unspecified rather than holding a hidden name.
+    expect(categoryRadio(t('unspecified')).checked).toBe(true)
+    expect(screen.queryByText(t('createHint', { name: 'Weekly review' }))).toBeNull()
+  })
+
+  it('never offers creation for a name a category already owns', () => {
+    const p = props()
+    render(<BlankCategoryDialog {...p} />)
+    fireEvent.change(categorySearch(), { target: { value: ' research ' } })
+    expect(screen.queryByRole('radio', { name: t('createOption', { name: 'research' }) })).toBeNull()
+    const values = (screen.getAllByRole('radio') as HTMLInputElement[]).map((radio) => radio.value)
+    expect(values).not.toContain('__create__')
+    // Typing an existing name keeps the ordinary selection; it does not switch to creation.
+    expect(categoryRadio('Research').checked).toBe(true)
+  })
+
+  it('hands the value back to the category whose name was typed in full', () => {
+    const p = props({ currentTaskSetId: null })
+    render(<BlankCategoryDialog {...p} />)
+    fireEvent.change(categorySearch(), { target: { value: 'Week' } })
+    fireEvent.click(categoryRadio(t('createOption', { name: 'Week' })))
+    fireEvent.change(categorySearch(), { target: { value: 'Research' } })
+    // The create row disappeared with the exact match, so that row owns the value again.
+    expect(categoryRadio('Research').checked).toBe(true)
+    expect(screen.getByRole('region', { name: t('preview') })).toBeDefined()
+  })
+
+  it('reports a create conflict and a created-but-unfiled category without closing', async () => {
+    const onCreate = vi
+      .fn<BlankCategoryDialogProps['onCreate']>()
+      .mockResolvedValueOnce({ status: 'failed', reason: 'createConflict' })
+      .mockResolvedValueOnce({ status: 'failed', reason: 'assignmentFailed', createApplied: true })
+    const p = props({ currentTaskSetId: null, onCreate })
+    render(<BlankCategoryDialog {...p} />)
+    fireEvent.change(categorySearch(), { target: { value: 'Weekly review' } })
+    fireEvent.click(categoryRadio(t('createOption', { name: 'Weekly review' })))
+    fireEvent.click(applyButton())
+    await flush()
+    expect(screen.getByRole('alert').textContent).toBe(t('createConflict'))
+    expect(p.onClose).not.toHaveBeenCalled()
+    // A created-but-unfiled category reports both facts; Confirm stays available for the next step.
+    fireEvent.click(applyButton())
+    await flush()
+    expect(screen.getByRole('alert').textContent).toBe(`${t('categoryCreated')} ${t('assignmentFailed')}`)
+    expect(p.onClose).not.toHaveBeenCalled()
+    expect(onCreate).toHaveBeenCalledTimes(2)
   })
 
   it('falls back to the checked default for a corrupt record and keeps working when storage is unavailable', () => {

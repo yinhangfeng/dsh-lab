@@ -1,7 +1,13 @@
 import * as React from 'react'
 import { Button, Input, Modal, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { rankByName } from './rank-by-name.ts'
-import type { OrganizationSnapshot, TaskSet } from '../../session-organization/types.ts'
+import {
+  ORGANIZATION_LIMITS,
+  normalizedTaskSetName,
+  taskSetNameKey,
+  type OrganizationSnapshot,
+  type TaskSet,
+} from '../../session-organization/types.ts'
 import type { OrganizationPresetsState } from './presets-controller.ts'
 import type { BlankCategoryLocaleKey, BlankCategoryTranslate } from './blank-category-locale.ts'
 import { loadEntryMode, saveEntryMode } from './blank-category-entry-mode.ts'
@@ -22,6 +28,8 @@ export type BlankCategoryApplyReason =
   | 'draftChanged'
   | 'configChanged'
   | 'applyFailed'
+  | 'createFailed'
+  | 'createConflict'
 export interface BlankCategoryApplyResult {
   readonly status: 'applied' | 'confirm-replace' | 'failed' | 'cancelled'
   readonly reason?: BlankCategoryLocaleKey
@@ -29,6 +37,8 @@ export interface BlankCategoryApplyResult {
   readonly confirmation?: string
   /** A later entry-setting failure does not roll back the acknowledged category write. */
   readonly categoryApplied?: boolean
+  /** The category itself was created; only filing this blank into it is outstanding. */
+  readonly createApplied?: boolean
 }
 export interface BlankCategoryDialogProps {
   readonly snapshot: OrganizationSnapshot
@@ -38,6 +48,11 @@ export interface BlankCategoryDialogProps {
   readonly categoryReadFailed?: boolean
   readonly onRetryCategories?: () => void
   readonly onApply: (selection: BlankCategorySelection) => Promise<BlankCategoryApplyResult>
+  /**
+   * Creates the typed name and files this blank into it. The owner performs both writes in
+   * that order; this dialog never writes the roster on its own.
+   */
+  readonly onCreate: (name: string) => Promise<BlankCategoryApplyResult>
   readonly onClose: () => void
   readonly t: BlankCategoryTranslate
 }
@@ -48,18 +63,38 @@ interface CategoryOption {
   readonly detail?: string
   readonly disabled?: boolean
 }
+/** One value for the whole dialog: unspecified, an existing category, or the typed new name. */
+type BlankCategoryChoice =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'existing'; readonly id: string }
+  | { readonly kind: 'new' }
 
-function entryOf(snapshot: OrganizationSnapshot, taskSetId: string | null) {
-  const group = snapshot.taskSets.find((item) => item.id === taskSetId)
-  return {
-    group,
-    prompt: group?.prompt ?? snapshot.defaults?.prompt,
-    agentPreset: group?.agentPreset ?? snapshot.defaults?.agentPreset,
-  }
+function groupOf(snapshot: OrganizationSnapshot, choice: BlankCategoryChoice): TaskSet | undefined {
+  return choice.kind === 'existing' ? snapshot.taskSets.find((item) => item.id === choice.id) : undefined
 }
-function previewKey(snapshot: OrganizationSnapshot, taskSetId: string | null, mode: BlankCategorySelection['mode']) {
-  const { group, prompt, agentPreset } = entryOf(snapshot, taskSetId)
-  return JSON.stringify([snapshot.workspaceId, taskSetId, mode, group?.id, prompt, agentPreset])
+function keyOf(choice: BlankCategoryChoice): string {
+  return choice.kind === 'existing' ? `id:${choice.id}` : choice.kind
+}
+function optionKey(id: string): string {
+  return id === '' ? 'none' : `id:${id}`
+}
+function previewKey(
+  snapshot: OrganizationSnapshot,
+  choice: BlankCategoryChoice,
+  mode: BlankCategorySelection['mode'],
+  name: string,
+) {
+  const group = groupOf(snapshot, choice)
+  return JSON.stringify([
+    snapshot.workspaceId,
+    choice.kind,
+    choice.kind === 'existing' ? choice.id : null,
+    choice.kind === 'new' ? name : null,
+    mode,
+    group?.id,
+    group?.prompt ?? snapshot.defaults?.prompt,
+    group?.agentPreset ?? snapshot.defaults?.agentPreset,
+  ])
 }
 
 /**
@@ -81,11 +116,14 @@ function BlankCategoryDialogBody({
   categoryReadFailed = false,
   onRetryCategories,
   onApply,
+  onCreate,
   onClose,
   t,
 }: BlankCategoryDialogProps) {
   const id = React.useId()
-  const [taskSetId, setTaskSetId] = React.useState<string | null>(currentTaskSetId)
+  const [choice, setChoice] = React.useState<BlankCategoryChoice>(() =>
+    currentTaskSetId === null ? { kind: 'none' } : { kind: 'existing', id: currentTaskSetId },
+  )
   const [query, setQuery] = React.useState('')
   // Each category remembers its own checkbox; an unremembered category opens checked.
   const [mode, setMode] = React.useState<BlankCategorySelection['mode']>(() =>
@@ -97,14 +135,16 @@ function BlankCategoryDialogBody({
   const [confirmation, setConfirmation] = React.useState<string>()
   const [notice, setNotice] = React.useState<BlankCategoryLocaleKey>()
   const [categoryApplied, setCategoryApplied] = React.useState(false)
+  const [categoryCreated, setCategoryCreated] = React.useState(false)
   const [expanded, setExpanded] = React.useState(false)
   const [copyNotice, setCopyNotice] = React.useState<'copied' | 'copyFailed'>()
   const live = React.useRef(true)
   const epoch = React.useRef(0)
   const applying = React.useRef(false)
   const copying = React.useRef(false)
-  const latest = React.useRef({ snapshot, taskSetId, mode, onApply, onClose })
-  latest.current = { snapshot, taskSetId, mode, onApply, onClose }
+  const name = normalizedTaskSetName(query)
+  const latest = React.useRef({ snapshot, choice, name, mode, onApply, onCreate, onClose })
+  latest.current = { snapshot, choice, name, mode, onApply, onCreate, onClose }
   React.useEffect(() => {
     live.current = true
     return () => {
@@ -113,16 +153,40 @@ function BlankCategoryDialogBody({
     }
   }, [])
 
-  const { group, prompt, agentPreset } = entryOf(snapshot, taskSetId)
-  const invalidCategory = taskSetId !== null && group === undefined
+  const creating = choice.kind === 'new'
+  const group = groupOf(snapshot, choice)
+  const invalidCategory = choice.kind === 'existing' && group === undefined
   const classificationOff = snapshot.classificationEnabled === false
-  const key = previewKey(snapshot, taskSetId, mode)
+  // A new name has nothing configured to apply: the create path files the category only.
+  const effectiveMode: BlankCategorySelection['mode'] = creating ? 'category' : mode
+  const exact =
+    name === '' ? undefined : snapshot.taskSets.find((item) => taskSetNameKey(item.name) === taskSetNameKey(name))
+  const exactId = exact?.id
+  const canCreate = name !== '' && exact === undefined
+  const key = previewKey(snapshot, choice, effectiveMode, name)
   const confirming = confirmation === key
   React.useEffect(() => {
     setConfirmation(undefined)
     setExpanded(false)
     setCopyNotice(undefined)
   }, [key])
+  // The typed name is the value while the create option is selected: emptying the search box
+  // cancels that choice, and typing a name that already exists hands the value to that row.
+  React.useEffect(() => {
+    if (choice.kind !== 'new') return
+    setConfirmation(undefined)
+    setNotice(undefined)
+    setCategoryApplied(false)
+    setCategoryCreated(false)
+    if (name === '') {
+      setChoice({ kind: 'none' })
+      return
+    }
+    if (exactId !== undefined) {
+      setChoice({ kind: 'existing', id: exactId })
+      setMode(loadEntryMode(snapshot.workspaceId, exactId))
+    }
+  }, [choice, exactId, name, snapshot.workspaceId])
 
   const options = React.useMemo<readonly CategoryOption[]>(() => {
     const rows: CategoryOption[] = [{ id: '', label: t('unspecified') }]
@@ -130,9 +194,9 @@ function BlankCategoryDialogBody({
       rows.push({ id: item.id, label: item.name, ...(item.description === '' ? {} : { detail: item.description }) })
     }
     // A deleted selection is a refusal, not permission to silently apply Unspecified.
-    if (invalidCategory && taskSetId !== null) rows.push({ id: taskSetId, label: taskSetId, disabled: true })
+    if (invalidCategory && choice.kind === 'existing') rows.push({ id: choice.id, label: choice.id, disabled: true })
     return rows
-  }, [snapshot.taskSets, invalidCategory, taskSetId, t])
+  }, [snapshot.taskSets, invalidCategory, choice, t])
   const visibleOptions = React.useMemo(
     () =>
       rankByName(
@@ -141,13 +205,21 @@ function BlankCategoryDialogBody({
       ).map((item) => item.option),
     [options, query],
   )
-  const selectedCaption =
-    options.find((option) => option.id === (taskSetId ?? ''))?.label ?? taskSetId ?? t('unspecified')
+  const visibleKeys = React.useMemo(
+    () => new Set(visibleOptions.map((option) => optionKey(option.id))),
+    [visibleOptions],
+  )
+  const selectedCaption = creating
+    ? t('createOption', { name })
+    : (options.find((option) => optionKey(option.id) === keyOf(choice))?.label ??
+      (choice.kind === 'existing' ? choice.id : t('unspecified')))
   // A filtered or removed row must not look like "nothing is selected": say so under the search.
-  const selectionHidden = !visibleOptions.some((option) => option.id === (taskSetId ?? ''))
+  const selectionHidden = !creating && !visibleKeys.has(keyOf(choice))
   const choicesDisabled = busy || classificationOff
 
   const rosterReady = presets.status === 'ready' && presets.available
+  const prompt = group?.prompt ?? snapshot.defaults?.prompt
+  const agentPreset = group?.agentPreset ?? snapshot.defaults?.agentPreset
   const preset =
     agentPreset === undefined
       ? presets.presets.find((item) => item.isDefault)
@@ -156,7 +228,12 @@ function BlankCategoryDialogBody({
   const presetBroken = rosterReady && preset?.broken !== undefined
   const presetUsable = rosterReady && preset !== undefined && !presetBroken
   const disabled =
-    busy || categoryReadFailed || invalidCategory || classificationOff || (mode === 'template' && !presetUsable)
+    busy ||
+    categoryReadFailed ||
+    invalidCategory ||
+    classificationOff ||
+    (effectiveMode === 'template' && !presetUsable) ||
+    (creating && name === '')
   const presetCaption = preset?.name ?? preset?.id ?? agentPreset ?? t('presetSourceHost')
 
   const close = () => {
@@ -165,44 +242,69 @@ function BlankCategoryDialogBody({
     epoch.current++
     latest.current.onClose()
   }
+  const resetFeedback = () => {
+    setConfirmation(undefined)
+    setNotice(undefined)
+    setCategoryApplied(false)
+    setCategoryCreated(false)
+  }
   const changeCategory = (next: string) => {
     // An event saved before a roster refresh cannot select a removed category.
     if (applying.current || latest.current.snapshot.classificationEnabled === false) return
     if (next !== '' && !latest.current.snapshot.taskSets.some((item) => item.id === next)) return
-    setTaskSetId(next === '' ? null : next)
+    setChoice(next === '' ? { kind: 'none' } : { kind: 'existing', id: next })
     // The checkbox follows the category being selected, not the one being left.
     setMode(loadEntryMode(latest.current.snapshot.workspaceId, next === '' ? null : next))
-    setConfirmation(undefined)
-    setNotice(undefined)
-    setCategoryApplied(false)
+    resetFeedback()
   }
-  const changeMode = (next: BlankCategorySelection['mode'], target: string | null = taskSetId) => {
+  const changeCreate = () => {
+    if (applying.current || latest.current.snapshot.classificationEnabled === false) return
+    if (latest.current.name === '') return
+    setChoice({ kind: 'new' })
+    resetFeedback()
+  }
+  const changeMode = (next: BlankCategorySelection['mode'], target: string | null = group?.id ?? null) => {
     if (applying.current) return
     // Remember on toggle so the stored value always matches what that category shows now.
     saveEntryMode(latest.current.snapshot.workspaceId, target, next)
     setToggled((previous) => ({ ...previous, [target ?? '']: next }))
     // Toggling another row's checkbox only records that category's choice; it does not select it.
-    if (target !== taskSetId) return
+    if (target !== (group?.id ?? null)) return
     setMode(next)
-    setConfirmation(undefined)
-    setNotice(undefined)
-    setCategoryApplied(false)
+    resetFeedback()
   }
   const apply = async () => {
     if (!live.current || applying.current || disabled) return
     applying.current = true
     setBusy(true)
     setNotice(undefined)
+    // Feedback from an earlier press describes that write, not this one.
+    setCategoryApplied(false)
+    setCategoryCreated(false)
     const captured = epoch.current
-    const selection = { taskSetId, mode, replaceDraft: confirming }
+    const current = latest.current
     try {
-      const result = await latest.current.onApply(selection)
+      const result =
+        current.choice.kind === 'new'
+          ? await current.onCreate(current.name)
+          : await current.onApply({
+              taskSetId: current.choice.kind === 'existing' ? current.choice.id : null,
+              mode: current.mode,
+              replaceDraft: confirming,
+            })
       if (!live.current || epoch.current !== captured) return
       setCategoryApplied(result.categoryApplied === true)
+      setCategoryCreated(result.createApplied === true)
       if (result.status === 'applied') close()
       else if (result.status === 'confirm-replace') {
-        const current = latest.current
-        if (previewKey(current.snapshot, current.taskSetId, current.mode) !== key) {
+        const latestProps = latest.current
+        const latestKey = previewKey(
+          latestProps.snapshot,
+          latestProps.choice,
+          latestProps.choice.kind === 'new' ? 'category' : latestProps.mode,
+          latestProps.name,
+        )
+        if (latestKey !== key) {
           setConfirmation(undefined)
           setNotice('configChanged')
         } else {
@@ -233,7 +335,8 @@ function BlankCategoryDialogBody({
       if (
         live.current &&
         epoch.current === captured &&
-        entryOf(latest.current.snapshot, latest.current.taskSetId).prompt === text
+        (groupOf(latest.current.snapshot, latest.current.choice)?.prompt ??
+          latest.current.snapshot.defaults?.prompt) === text
       )
         setCopyNotice(copied ? 'copied' : 'copyFailed')
     } finally {
@@ -292,6 +395,7 @@ function BlankCategoryDialogBody({
             aria-label={t('search')}
             placeholder={t('search')}
             autoComplete="off"
+            maxLength={ORGANIZATION_LIMITS.name}
             value={query}
             disabled={choicesDisabled}
             onChange={(event) => setQuery(event.currentTarget.value)}
@@ -308,7 +412,7 @@ function BlankCategoryDialogBody({
           >
             {visibleOptions.map((option) => {
               const choiceId = `${id}-category-${option.id === '' ? 'none' : `id-${option.id}`}`
-              const selected = option.id === (taskSetId ?? '')
+              const selected = keyOf(choice) === optionKey(option.id)
               const rowDisabled = choicesDisabled || option.disabled === true
               return (
                 <div key={option.id} className={css.choice} data-selected={selected || undefined}>
@@ -363,12 +467,41 @@ function BlankCategoryDialogBody({
                 </div>
               )
             })}
-            {visibleOptions.length === 0 && (
+            {/* The one create affordance, offered only while no category owns this name: it is a
+                selectable value like any other row, and Confirm is what actually creates it. */}
+            {canCreate && (
+              <div className={css.choice} data-create="" data-selected={creating || undefined}>
+                <label htmlFor={`${id}-create`} className={css.choicePick}>
+                  <input
+                    id={`${id}-create`}
+                    className={css.choiceControl}
+                    type="radio"
+                    name={`${id}-category`}
+                    value="__create__"
+                    checked={creating}
+                    disabled={choicesDisabled}
+                    aria-labelledby={`${id}-create-name`}
+                    onChange={changeCreate}
+                  />
+                  <span className={css.choiceCopy}>
+                    <span id={`${id}-create-name`} className={css.choiceName}>
+                      {t('createOption', { name })}
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+            {visibleOptions.length === 0 && !canCreate && (
               <p className={css.emptyChoices} role="status">
                 {t('empty')}
               </p>
             )}
           </div>
+          {creating && (
+            <p className={css.hint} role="status">
+              {t('createHint', { name })}
+            </p>
+          )}
           {selectionHidden && (
             <p className={css.hint} role="status">
               {t('hiddenSelection', { name: selectedCaption })}
@@ -385,7 +518,7 @@ function BlankCategoryDialogBody({
             </p>
           )}
         </div>
-        {mode === 'template' && (
+        {effectiveMode === 'template' && (
           <section className={css.preview} aria-labelledby={`${id}-preview`}>
             <h3 id={`${id}-preview`} className={css.label}>
               {t('preview')}
@@ -476,13 +609,14 @@ function BlankCategoryDialogBody({
         )}
         {notice && (
           <p className={css.error} role="alert">
+            {categoryCreated && <>{t('categoryCreated')} </>}
             {categoryApplied && <>{t('categoryAlreadyApplied')} </>}
             {t(notice)}
           </p>
         )}
-        {categoryApplied && !notice && (
+        {!notice && (categoryCreated || categoryApplied) && (
           <p className={css.hint} role="status">
-            {t('categoryAlreadyApplied')}
+            {categoryCreated ? t('categoryCreated') : t('categoryAlreadyApplied')}
           </p>
         )}
       </div>

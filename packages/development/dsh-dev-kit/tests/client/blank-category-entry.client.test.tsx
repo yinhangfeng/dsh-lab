@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react'
 import { act, cleanup, fireEvent, render as renderDom, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -19,6 +19,10 @@ import {
   BLANK_CATEGORY_COPY,
   type BlankCategoryTranslate,
 } from '../../src/client/organization/blank-category-locale.ts'
+import type {
+  BlankCategoryApplyResult,
+  BlankCategorySelection,
+} from '../../src/client/organization/BlankCategoryDialog.tsx'
 import type {
   OrganizationPresetsController,
   OrganizationPresetsState,
@@ -111,7 +115,25 @@ function fixture() {
     getSnapshot: (workspaceId) => states.get(workspaceId)!.getSnapshot(),
     subscribe: (workspaceId, listener) => states.get(workspaceId)!.subscribe(listener),
     retain: vi.fn((workspaceId) => ({ dispose: () => released(workspaceId) })),
-    mutate: vi.fn().mockResolvedValue(true),
+    // The category dialog may create a name; answer like the Host: mint a row and publish the roster.
+    mutate: vi.fn(async (operation) => {
+      if (operation.action !== 'create') return true
+      const state = states.get(operation.workspaceId)!
+      const current = state.getSnapshot().snapshot!
+      state.set({
+        status: 'ready',
+        pending: false,
+        snapshot: {
+          ...current,
+          rosterRevision: current.rosterRevision + 1,
+          taskSets: [
+            ...current.taskSets,
+            { id: 'category-created', name: operation.draft.name, description: '', createdAt: 1, updatedAt: 1 },
+          ],
+        },
+      })
+      return true
+    }),
     refresh: vi.fn(),
     dispose: vi.fn(),
   }
@@ -125,9 +147,13 @@ function fixture() {
     dispose: vi.fn(),
   }
   let intent: BlankCategoryIntent | undefined
+  const applies: Array<Mock<(selection: BlankCategorySelection) => Promise<BlankCategoryApplyResult>>> = []
   const createApply = vi.fn<BlankCategoryEntryProps['createApply']>((_workspaceId, _sessionId, value) => {
     intent = value
-    return vi.fn().mockResolvedValue({ status: 'applied' })
+    const apply = vi.fn<(selection: BlankCategorySelection) => Promise<BlankCategoryApplyResult>>()
+    apply.mockResolvedValue({ status: 'applied' })
+    applies.push(apply)
+    return apply
   })
   const props: BlankCategoryEntryProps = {
     sessionId: id,
@@ -148,6 +174,7 @@ function fixture() {
     presets,
     presetRelease,
     createApply,
+    applies,
     intent: () => intent,
   }
 }
@@ -219,6 +246,47 @@ describe('workspace-scoped blank category accessory', () => {
     })
     render(<BlankCategoryEntry {...f.props} />)
     expect(screen.getByRole('button', { name: t('caption', { name: 'Category work-a' }) })).toBeTruthy()
+  })
+  it('creates the typed category, then files the blank into it through the same apply writer', async () => {
+    const f = fixture()
+    render(<BlankCategoryEntry {...f.props} />)
+    open()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Weekly review' } })
+    fireEvent.click(screen.getByRole('radio', { name: t('createOption', { name: 'Weekly review' }) }))
+    fireEvent.click(screen.getByRole('button', { name: t('apply') }))
+    await act(async () => {
+      for (let tick = 0; tick < 8; tick++) await Promise.resolve()
+    })
+    expect(f.controller.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'create',
+        workspaceId: 'work-a',
+        draft: { name: 'Weekly review', description: '' },
+      }),
+    )
+    // One writer for both paths: the new row is filed category-only, with no entry setup.
+    expect(f.applies[0]).toHaveBeenCalledExactlyOnceWith({
+      taskSetId: 'category-created',
+      mode: 'category',
+      replaceDraft: false,
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  it('keeps the dialog open and says the category exists when filing it fails', async () => {
+    const f = fixture()
+    render(<BlankCategoryEntry {...f.props} />)
+    open()
+    f.applies[0]!.mockResolvedValue({ status: 'failed', reason: 'assignmentFailed' })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Weekly review' } })
+    fireEvent.click(screen.getByRole('radio', { name: t('createOption', { name: 'Weekly review' }) }))
+    fireEvent.click(screen.getByRole('button', { name: t('apply') }))
+    await act(async () => {
+      for (let tick = 0; tick < 8; tick++) await Promise.resolve()
+    })
+    // The create write stands; the next press must not create the same name again.
+    expect(screen.getByRole('alert').textContent).toBe(`${t('categoryCreated')} ${t('assignmentFailed')}`)
+    expect(screen.getByRole('radio', { name: 'Weekly review' })).toHaveProperty('checked', true)
+    expect(screen.getByRole('dialog')).toBeTruthy()
   })
   it('releases A and cancels its owned dialog when native membership moves to B, including A-B-A', () => {
     const f = fixture()

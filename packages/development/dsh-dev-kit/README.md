@@ -776,6 +776,14 @@ the public Input and ranking helper; rc.5 primitives has no radio-group componen
 uses native grouped radio inputs with the existing Checkbox's theme-token geometry and native
 keyboard semantics.
 
+Typing a name the roster does not already hold adds one last row, **New category "{name}"**, which
+selects like any other row but carries no entry-settings checkbox: a name that does not exist yet has
+no entry configuration to apply. An exact existing name (case- and width-insensitive, like the Host's
+own uniqueness rule) never offers that row, so the search box only ever filters and is never read as a
+name field; the row's name follows the query, clearing the query falls back to **Unspecified**, and
+typing an existing category's full name hands the selection back to that row. Nothing is written while
+typing: the new row is a choice, not an action.
+
 The dialog has no subtitle and no apply-method tabs. The sentence **Also apply entry prompt and Agent
 preset** appears once as a right-aligned heading over the checkbox column, and every row carries only its own
 checkbox at the right edge, which switches that category between category-only and category-plus-entry
@@ -793,8 +801,16 @@ selected and copied as plain text. Presets show their name and stable id; a rost
 evidence that an id is missing. Missing/broken/default-unavailable presets block entry-setting application,
 while category-only application remains available. No prompt means the existing input stays unchanged.
 
-**Apply** writes the exact current blank's revision-checked manual assignment and confirms its
-acknowledgement. Entry settings then use the public strict `remote.agentPresets.select` on that same
+The submit button reads **Confirm** in every case, so the label never promises a different write than
+the one it performs. It writes the exact current blank's revision-checked manual assignment and
+confirms its acknowledgement. When the selected row is a new name, the same press first creates that
+category — the trimmed name, an empty description — against the current roster revision and then files
+the blank into it, without entry settings. `name-exists` is settled by filing into the row that already
+owns the name; one `conflict` re-reads the roster and retries once with the new revision, and a second
+conflict is reported as such; an over-long or empty name, a full roster or an unavailable Host never
+writes. If creation succeeds but the assignment does not, the dialog says the category was created and
+names the remaining failure, so a second press takes the ordinary existing-category path instead of
+creating a duplicate. Entry settings then use the public strict `remote.agentPresets.select` on that same
 retained Session, never `sessions.create` or navigation to another blank. An unconfigured preset
 resolves to the current read-only roster's unique Host default. A nonempty draft requires explicit
 confirmation before replacing its text; attachments remain. The confirmation is bound to the exact

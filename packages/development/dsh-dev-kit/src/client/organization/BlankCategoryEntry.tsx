@@ -15,6 +15,7 @@ import {
   type BlankCategoryApplyResult,
   type BlankCategorySelection,
 } from './BlankCategoryDialog.tsx'
+import { createBlankCategoryCreate } from './blank-category-create.ts'
 import type { BlankCategoryTranslate } from './blank-category-locale.ts'
 import { BlankCategoryHeroContext } from './blank-category-hero.tsx'
 import { organizationAssignments } from './model.ts'
@@ -52,6 +53,8 @@ interface DialogIntent {
   readonly scope: object
   readonly abort: AbortController
   readonly apply: BlankCategoryApply
+  /** Creates the typed name and files this blank into it, through the same apply closure. */
+  readonly create: (name: string) => Promise<BlankCategoryApplyResult>
 }
 
 /** One native blank, not a cwd reservation or an independently remembered workspace choice. */
@@ -152,10 +155,14 @@ export function BlankCategoryEntry({
       live.current.eligible &&
       live.current.scope === scope &&
       activeDialog.current?.abort === abort
+    // One closure per dialog: creation files through that same acknowledged apply writer,
+    // never a second one, so a replacement confirmation and its busy state stay single-owned.
+    const apply = createApply(workspaceId, sessionId, { current, signal: abort.signal })
     const next: DialogIntent = {
       scope,
       abort,
-      apply: createApply(workspaceId, sessionId, { current, signal: abort.signal }),
+      apply,
+      create: createBlankCategoryCreate({ organization: controller, apply, current }, workspaceId),
     }
     activeDialog.current = next
     setDialog(next)
@@ -201,6 +208,7 @@ export function BlankCategoryEntry({
           categoryReadFailed={failed}
           onRetryCategories={() => controller.refresh(workspaceId!)}
           onApply={dialog.apply}
+          onCreate={dialog.create}
           onClose={close}
           t={t}
         />
