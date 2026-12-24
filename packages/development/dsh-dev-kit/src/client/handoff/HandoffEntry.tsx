@@ -91,6 +91,8 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
           }),
     [services, sessionId, namesVersion],
   )
+  // Titles arrive after mount, so the roster re-reads on every list change.
+  React.useEffect(() => services.sessions.list.subscribe?.(() => bumpNames()) ?? undefined, [services])
   React.useEffect(() => {
     if (sessionId === undefined || services.classify === undefined) return
     const ids = services.sessions.list.getSnapshot().ids

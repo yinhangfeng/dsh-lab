@@ -551,6 +551,7 @@ export function createClientPlugin() {
       const service = (ctx.get?.('workspaces') ?? (ctx as unknown as { workspaces?: unknown }).workspaces) as
         | {
             readonly list?: {
+              subscribe?(listener: () => void): () => void
               getSnapshot(): {
                 readonly items: readonly {
                   readonly workspaceId?: string
@@ -592,33 +593,56 @@ export function createClientPlugin() {
           if (taskSetId == null) return undefined
           return snapshot.taskSets.find((set) => set.id === taskSetId)?.name
         },
+        // Workspaces are retained lazily and kept while the roster is open: the
+        // Session list grows after the dialog mounts, so the set is re-synced on
+        // every list change instead of being frozen at call time.
         watch: (ids, listener) => {
-          const workspaceIds = [
-            ...new Set(
+          const leases = new Map<string, { dispose(): void }>()
+          const unsubscribes = new Map<string, () => void>()
+          const sync = () => {
+            const wanted = new Set(
               ids.map((id) => rowOf(id)?.workspaceId).filter((value): value is string => typeof value === 'string'),
-            ),
-          ]
-          const leases = workspaceIds.map((workspaceId) => handoffOrganization.retain(workspaceId))
-          const unsubscribes = workspaceIds.map((workspaceId) => handoffOrganization.subscribe(workspaceId, listener))
+            )
+            for (const [workspaceId, lease] of leases) {
+              if (wanted.has(workspaceId)) continue
+              unsubscribes.get(workspaceId)?.()
+              unsubscribes.delete(workspaceId)
+              lease.dispose()
+              leases.delete(workspaceId)
+            }
+            for (const workspaceId of wanted) {
+              if (leases.has(workspaceId)) continue
+              leases.set(workspaceId, handoffOrganization.retain(workspaceId))
+              unsubscribes.set(workspaceId, handoffOrganization.subscribe(workspaceId, listener))
+            }
+          }
+          const offList = list.subscribe?.(sync)
+          sync()
           return () => {
-            for (const off of unsubscribes) off()
-            for (const lease of leases) lease.dispose()
+            offList?.()
+            for (const off of unsubscribes.values()) off()
+            for (const lease of leases.values()) lease.dispose()
           }
         },
       }
     }
+    // One stable object per plugin life: the entry keys its roster effect on it, so
+    // a fresh object each render would re-retain Workspaces on every keystroke.
+    let handoffServicesCache: HandoffServices | undefined
     const handoffServices = (): HandoffServices | undefined => {
+      if (handoffServicesCache !== undefined) return handoffServicesCache
       const workspaceUi = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
       const sessions = ctx.get?.('sessions') ?? ctx.sessions
       const conversation = ctx.get?.('conversation') ?? ctx.conversation
       if (workspaceUi === undefined || sessions === undefined || conversation === undefined) return undefined
       const classify = handoffClassifier()
-      return {
+      handoffServicesCache = {
         workspace: workspaceUi,
         sessions,
         conversation,
         ...(classify === undefined ? {} : { classify }),
       }
+      return handoffServicesCache
     }
     // One seat for the whole Dev Kit group: the Host's tool row wraps, so a single
     // child with internal gaps (and its own horizontal scroll) is what keeps the row
