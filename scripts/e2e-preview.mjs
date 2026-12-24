@@ -151,18 +151,22 @@ async function openTaskDirectory(page) {
  * Open one of the right sidebar's tab types through its guide. Tab accessible
  * names do not always equal the guide title (a terminal tab is named after the
  * shell), so the caller passes the pattern the opened tab must match.
+ *
+ * `scope` narrows the search to one Session's panel: every Session that opened
+ * the sidebar keeps its panel mounted (hidden), so an unscoped query can click a
+ * tab or read a body that belongs to a Session the page no longer shows.
  */
-async function openRightTab(page, guideTitle, tabPattern = new RegExp(`^${guideTitle}$`, 'u')) {
+async function openRightTab(page, guideTitle, tabPattern = new RegExp(`^${guideTitle}$`, 'u'), scope = page) {
   const openSide = page.getByRole('button', { name: /^(打开右侧边栏|Open right sidebar)/u })
   if ((await openSide.count()) > 0) {
     await openSide.first().click({ timeout: 10_000 })
     await page.waitForTimeout(1500)
   }
-  const tab = page.locator('[role=tab]').filter({ hasText: tabPattern })
+  const tab = scope.locator('[role=tab]').filter({ hasText: tabPattern })
   if ((await tab.count()) === 0) {
-    const add = page.getByRole('button', { name: /^(新标签页|添加标签页|New tab|Add tab)/u })
+    const add = scope.getByRole('button', { name: /^(新标签页|添加标签页|New tab|Add tab)/u })
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      if ((await page.getByRole('tab', { name: /^(开始|Start)/u }).count()) > 0) break
+      if ((await scope.getByRole('tab', { name: /^(开始|Start)/u }).count()) > 0) break
       if ((await add.count()) === 0) {
         await page.waitForTimeout(500)
         continue
@@ -170,12 +174,10 @@ async function openRightTab(page, guideTitle, tabPattern = new RegExp(`^${guideT
       await add.first().click({ timeout: 10_000 })
       await page.waitForTimeout(1200)
     }
-    const entry = page.getByRole('button', { name: new RegExp(`^${guideTitle}`, 'u') })
+    const entry = scope.getByRole('button', { name: new RegExp(`^${guideTitle}`, 'u') })
     for (let attempt = 0; attempt < 10 && (await entry.count()) === 0; attempt += 1) await page.waitForTimeout(500)
     if ((await entry.count()) === 0) {
-      const titles = await page
-        .locator('[role=tab]')
-        .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+      const titles = await readTabTitles(scope)
       skip(`the tab guide offers no ${guideTitle} (open tabs: ${titles.join(', ') || 'none'})`)
     }
     await entry.first().click({ timeout: 10_000 })
@@ -185,13 +187,23 @@ async function openRightTab(page, guideTitle, tabPattern = new RegExp(`^${guideT
     await page.waitForTimeout(1500)
   }
   if ((await tab.count()) === 0) {
-    const titles = await page
-      .locator('[role=tab]')
-      .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+    const titles = await readTabTitles(scope)
     throw new Error(
       `no tab matched ${String(tabPattern)} after opening ${guideTitle} (open tabs: ${titles.join(', ') || 'none'})`,
     )
   }
+}
+
+/** Tab labels inside one panel, for failure messages and skip reasons. */
+function readTabTitles(scope) {
+  return scope
+    .locator('[role=tab]')
+    .evaluateAll((elements) => elements.map((element) => (element.innerText || '').trim()).filter(Boolean))
+}
+
+/** The right sidebar panel owned by one Session; other Sessions keep hidden panels mounted. */
+function sessionPanel(page, sessionId) {
+  return page.locator(`[data-sidebar-right-panel][data-sidebar-right-session="${sessionId}"]`).last()
 }
 
 /**
@@ -268,6 +280,74 @@ export function devKitGroups(root = ROOT) {
 }
 
 /**
+ * Versions that count as the build under test: the version in the working tree
+ * plus the version of any release tag that describes this exact code.
+ *
+ * A release commit only rewrites `version` fields, so its tarball carries the
+ * same code as the working tree; comparing version strings alone would reject
+ * the published tarball and leave the shell unqualified.
+ */
+export function buildUnderTestVersions(repoVersion, releaseTags = []) {
+  const versions = new Set([repoVersion])
+  for (const tag of releaseTags) if (/^v\d/u.test(tag)) versions.add(tag.slice(1))
+  return [...versions]
+}
+
+/** Tags pointing at one commit, or none when git cannot answer. */
+function tagsAt(root, commit) {
+  const result = spawnSync('git', ['tag', '--points-at', commit], { cwd: root, encoding: 'utf8' })
+  if (result.error || result.status !== 0) return []
+  return result.stdout
+    .split('\n')
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Whether a commit changes nothing but `version` fields in package manifests.
+ *
+ * The release script commits its bump on top of the reviewed tree, so this is
+ * what lets a published tarball stand for the working tree it was cut from.
+ */
+export function onlyVersionBumps(root, commit) {
+  const shown = spawnSync('git', ['show', '--format=', '--unified=0', commit], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  if (shown.error || shown.status !== 0) return false
+  let files = 0
+  for (const line of shown.stdout.split('\n')) {
+    if (line.startsWith('diff --git ')) files += 1
+    else if (/^\+\+\+ b\//u.test(line) && !line.endsWith('/package.json')) return false
+    else if (/^[+-](?![+-])/u.test(line) && !/^[+-]\s*"version":\s*"/u.test(line)) return false
+  }
+  return files > 0
+}
+
+/** Release tags describing HEAD itself or the version-bump commit published on it. */
+export function releaseTagsForHead(root = ROOT) {
+  const tags = new Set(tagsAt(root, 'HEAD'))
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' })
+  if (head.error || head.status !== 0) return [...tags]
+  const commit = head.stdout.trim()
+  // `--all` is what makes the child list complete: `-n 1 HEAD` lists no children,
+  // because a child is only visited when a ref reaches it.
+  const graph = spawnSync('git', ['rev-list', '--all', '--children'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  if (graph.error || graph.status !== 0) return [...tags]
+  const line = graph.stdout.split('\n').find((row) => row.startsWith(commit))
+  for (const child of (line ?? '').split(' ').slice(1).filter(Boolean)) {
+    if (!onlyVersionBumps(root, child)) continue
+    for (const tag of tagsAt(root, child)) tags.add(tag)
+  }
+  return [...tags]
+}
+
+/**
  * Every case states one observable claim about one feature. Ordering follows
  * the plugin, and the id is the label used in the report.
  */
@@ -278,9 +358,21 @@ function cases() {
       section: 'host',
       title: 'page boots from the launch URL',
       async run({ page, url }) {
-        await gotoShell(page, url)
-        if (page.url().includes('token=')) throw new Error('launch token was not consumed by the shell')
-        return page.url().replace(/token=[^&]+/u, 'token=REDACTED')
+        const boot = async (timeout) => {
+          await gotoShell(page, url, timeout)
+          if (page.url().includes('token=')) throw new Error('launch token was not consumed by the shell')
+          return page.url().replace(/token=[^&]+/u, 'token=REDACTED')
+        }
+        try {
+          return await boot(NAV_TIMEOUT_MS)
+        } catch (error) {
+          // The shell parses ~15 MB of module code before it reports DOMContentLoaded,
+          // so a busy machine can miss one deadline. Only a timeout is retried, and the
+          // retry is part of the detail so a slow boot stays visible.
+          const timedOut = error instanceof Error && /Timeout \d+ms exceeded/u.test(error.message)
+          if (!timedOut) throw error
+          return `${await boot(NAV_TIMEOUT_MS * 2)} (booted after one retry)`
+        }
       },
     },
     {
@@ -305,9 +397,10 @@ function cases() {
         if (!existsSync(installedManifest)) skip('dev-kit is not installed in the preview profile')
         const installed = JSON.parse(readFileSync(installedManifest, 'utf8')).version
         const repo = JSON.parse(readFileSync(repoManifest, 'utf8')).version
-        if (installed !== repo)
+        const qualifies = buildUnderTestVersions(repo, releaseTagsForHead())
+        if (!qualifies.includes(installed))
           skip(
-            `preview carries dev-kit ${String(installed)} while the repository is at ${String(repo)}; install the candidate tarball before qualifying it`,
+            `preview carries dev-kit ${String(installed)} while the repository is at ${qualifies.join(' / ')}; install the candidate tarball before qualifying it`,
           )
         return `dev-kit ${String(installed)} matches the repository`
       },
@@ -439,10 +532,27 @@ function cases() {
           if ((await stop.count()) === 0 && attempt > 3) break
           await page.waitForTimeout(2000)
         }
-        await openRightTab(page, '文档')
-        const body = (await page.locator('[data-sidebar-right-panel]').last().innerText()).replace(/\s+/gu, ' ')
+        // The new Session's panel, not whichever panel happens to be last: a
+        // Session that opened the sidebar earlier keeps its own hidden panel, and
+        // the guide's tab list would otherwise match inside that stale one.
+        const panel = sessionPanel(page, sessionId)
+        await openRightTab(page, '文档', undefined, panel)
+        // The viewer loads the listing, then opens the first document in a second
+        // request. Reading the panel while that read is still in flight would let a
+        // stuck viewer pass, and the cleanup below would then delete the file under
+        // the pending request, logging a 404 the shell can never avoid.
+        const deadline = Date.now() + 30_000
+        let body = ''
+        while (Date.now() < deadline) {
+          body = (await panel.innerText()).replace(/\s+/gu, ' ')
+          if (!/正在加载文档|Loading documents/u.test(body)) break
+          await page.waitForTimeout(250)
+        }
+        if (/正在加载文档|Loading documents/u.test(body))
+          throw new Error(`the document never finished loading (${body.slice(0, 120)})`)
         if (/还没有文档|no documents/u.test(body))
           throw new Error(`the agent wrote no document (${body.slice(0, 120)})`)
+        if (!/兼容巡检冒烟/u.test(body)) throw new Error(`the panel shows no document body (${body.slice(0, 120)})`)
         // Write cases restore what they created: drop the docs the turn produced.
         // The Session itself stays, because no public API deletes one.
         const docs = join(previewWorkspace(), '.dsh', sessionId, 'docs')

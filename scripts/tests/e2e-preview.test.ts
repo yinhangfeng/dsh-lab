@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 const helpers = await import(new URL('../e2e-preview.mjs', import.meta.url).href)
-const { chromePath, EXIT } = helpers
+const { buildUnderTestVersions, chromePath, EXIT, onlyVersionBumps, releaseTagsForHead } = helpers
 
 describe('preview E2E launch contract', () => {
   it('honours an explicit browser override', () => {
@@ -14,5 +14,24 @@ describe('preview E2E launch contract', () => {
 
   it('separates a pass, a failure and a partial provider run', () => {
     expect(EXIT).toEqual({ pass: 0, fail: 1, partial: 3 })
+  })
+})
+
+describe('build-under-test qualification', () => {
+  it('accepts the version in the working tree', () => {
+    expect(buildUnderTestVersions('0.4.4-next.0')).toEqual(['0.4.4-next.0'])
+  })
+
+  it('accepts the release tag pointing at HEAD, because it only bumps the version', () => {
+    expect(buildUnderTestVersions('0.4.4-next.0', ['v0.4.4-next.23'])).toContain('0.4.4-next.23')
+  })
+
+  it('ignores tags that carry no version', () => {
+    expect(buildUnderTestVersions('0.4.4-next.0', ['snapshot', 'wip'])).toEqual(['0.4.4-next.0'])
+  })
+
+  it('reports no tags instead of throwing outside a git checkout', () => {
+    expect(releaseTagsForHead('/nonexistent-checkout')).toEqual([])
+    expect(onlyVersionBumps('/nonexistent-checkout', 'HEAD')).toBe(false)
   })
 })
