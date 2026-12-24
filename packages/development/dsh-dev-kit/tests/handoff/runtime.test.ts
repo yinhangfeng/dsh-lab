@@ -5,7 +5,13 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { blockedReason, foldAssistantText, handoffTargets, highestSeq } from '../../src/client/handoff/runtime.ts'
+import {
+  blockedReason,
+  foldAssistantText,
+  generatorSignal,
+  handoffTargets,
+  highestSeq,
+} from '../../src/client/handoff/runtime.ts'
 
 type Entry = Parameters<typeof foldAssistantText>[0][number]
 
@@ -16,12 +22,68 @@ function durable(seq: number, text: string, type = 'assistant/message'): Entry {
   }
 }
 
+/** A step's assistant message that still carries a tool call, i.e. not the brief. */
+function step(seq: number, text: string): Entry {
+  return {
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq,
+      data: {
+        message: {
+          content: [
+            ...(text === '' ? [] : [{ type: 'text', text }]),
+            { type: 'tool-call', id: 'call_1', name: 'bash', arguments: '{}' },
+          ],
+        },
+      },
+    },
+  }
+}
+
+function event(seq: number, type: string): Entry {
+  return { type: 'event', event: { type, seq, data: {} } }
+}
+
 function live(seq: number, text: string): Entry {
   return {
     type: 'transient',
     event: { type: 'assistant/live-chunk', seq, data: { chunk: { type: 'text-delta', text } } },
   }
 }
+
+describe('handoff generator signal', () => {
+  it('treats an intermediate step message as work, not as the brief', () => {
+    const signal = generatorSignal([event(4, 'turn/start'), step(5, '')], 3)
+    expect(signal.usedTool).toBe(true)
+    expect(signal.finished).toBe(false)
+    expect(signal.text).toBe('')
+  })
+
+  it('keeps the prose a tool-happy generator already wrote', () => {
+    const signal = generatorSignal([step(5, '先看看知识库。'), event(6, 'tool/call')], 3)
+    expect(signal.usedTool).toBe(true)
+    expect(signal.text).toBe('先看看知识库。')
+  })
+
+  it('reads a prose-only message as a finished brief', () => {
+    const signal = generatorSignal([durable(5, '简报正文')], 3)
+    expect(signal.usedTool).toBe(false)
+    expect(signal.finished).toBe(true)
+    expect(signal.text).toBe('简报正文')
+  })
+
+  it('ignores the inherited history when judging the attempt', () => {
+    const signal = generatorSignal([step(2, '旧步骤'), durable(3, '旧简报')], 3)
+    expect(signal.usedTool).toBe(false)
+    expect(signal.finished).toBe(false)
+    expect(signal.text).toBe('')
+  })
+
+  it('settles on a turn end even without a durable message', () => {
+    expect(generatorSignal([event(5, 'turn/end')], 3).finished).toBe(true)
+  })
+})
 
 describe('handoff runtime folding', () => {
   it('ignores the inherited history the fork started from', () => {

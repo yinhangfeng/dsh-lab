@@ -97,16 +97,44 @@ export function highestSeq(entries: readonly WindowEntryLike[]): number {
   return highest
 }
 
-/** Whether the window carries one event of `type` after `afterSeq`. */
-function hasEvent(entries: readonly WindowEntryLike[], afterSeq: number, type: string): boolean {
-  return entries.some((entry) => entry.type === 'event' && entry.event.type === type && entry.event.seq > afterSeq)
+/** Blocks of one durable assistant message that tell a tool call from prose. */
+function assistantBlocks(entries: readonly WindowEntryLike[], afterSeq: number) {
+  const blocks: { type: string; text?: string }[] = []
+  for (const entry of entries) {
+    if (entry.type !== 'event' || entry.event.type !== 'assistant/message' || entry.event.seq <= afterSeq) continue
+    const data = entry.event.data as { message?: { content?: readonly { type: string; text?: string }[] } } | undefined
+    blocks.push(...(data?.message?.content ?? []))
+  }
+  return blocks
 }
 
-/** Whether the window carries a turn end after `afterSeq`, i.e. the generator already finished. */
-function hasTurnEnd(entries: readonly WindowEntryLike[], afterSeq: number): boolean {
-  return entries.some(
-    (entry) => entry.type === 'event' && entry.event.type === 'turn/end' && entry.event.seq > afterSeq,
+/**
+ * What one generator window says about the attempt so far.
+ *
+ * A generator that reaches for a tool is doing work instead of writing the brief,
+ * and nobody is reading its approval prompts, so `usedTool` decides the attempt
+ * more than any finished flag does: an intermediate step's assistant message is
+ * durable but is not the brief, and treating it as one reports an empty result.
+ */
+export interface GeneratorSignal {
+  readonly text: string
+  readonly usedTool: boolean
+  readonly finished: boolean
+}
+
+export function generatorSignal(entries: readonly WindowEntryLike[], afterSeq: number): GeneratorSignal {
+  const blocks = assistantBlocks(entries, afterSeq)
+  const calls = blocks.some((block) => block.type === 'tool-call')
+  const durableEvents = entries.filter(
+    (entry) => entry.type === 'event' && entry.event.type !== 'assistant/message' && entry.event.seq > afterSeq,
   )
+  const usedTool =
+    calls || durableEvents.some((entry) => entry.event.type === 'tool/call' || entry.event.type === 'approval/asked')
+  // A durable message made only of prose is a finished brief; one that still
+  // carries a tool call is an intermediate step of a turn that is still working.
+  const prose = blocks.some((block) => block.type === 'text' && (block.text ?? '') !== '') && !calls
+  const finished = prose || durableEvents.some((entry) => entry.event.type === 'turn/end')
+  return { text: foldAssistantText(entries, afterSeq), usedTool, finished }
 }
 
 /** Why a Session cannot hand off at all, as a locale key; undefined when it can. */
@@ -371,24 +399,17 @@ export function startGeneration(
         if (!prompted) return
         // `running` comes from the Host list, which does not track a side
         // conversation, so it may stay true forever; the window's own end events
-        // are the trustworthy signal. A durable assistant message is only written
-        // once the turn closed, so it settles the attempt even without `turn/end`.
-        sawTurnEnd =
-          sawTurnEnd || hasTurnEnd(entries, attemptStart) || hasEvent(entries, attemptStart, 'assistant/message')
-        // A generator that reaches for a tool is doing work instead of writing the
-        // brief, and nobody is reading its approval prompts. Stop it at the first
-        // tool call and keep whatever prose it already wrote.
-        if (
-          !sawTurnEnd &&
-          (hasEvent(entries, attemptStart, 'approval/asked') || hasEvent(entries, attemptStart, 'tool/call'))
-        ) {
+        // are the trustworthy signal.
+        const signal = generatorSignal(entries, attemptStart)
+        sawTurnEnd = sawTurnEnd || signal.finished
+        if (!sawTurnEnd && signal.usedTool) {
           settled = true
           void binding.session.cancel()
           if (text !== '') settle.onDone(text)
           else settle.onFailed('tool-approval')
           return
         }
-        const finished = sawTurnEnd || (!snapshot.running && (sawRunning || text !== ''))
+        const finished = sawTurnEnd || (!signal.usedTool && !snapshot.running && (sawRunning || text !== ''))
         if (!finished) return
         settled = true
         if (text === '') settle.onFailed(snapshot.lastAgentError ?? '')
