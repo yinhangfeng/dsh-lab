@@ -1,0 +1,279 @@
+# DevKit 会话转交（Handoff）：side fork 生成与三路投递
+
+> 状态：**已实现（0.4.4-next.0）**，已在隔离预览实例 3090 上端到端实测；偏差与未做项见 §8、§9。
+> 代码位置：`packages/development/dsh-dev-kit/src/client/handoff/`（纯客户端）；宿主侧不新增路由。
+> 约束：只使用 DSH 公开扩展 API，DSH 源码保持只读；不改 better-sidebar；跨节点投递不在本稿范围。
+
+## 1. 结论
+
+「转交」只有一个动作：**在一个 `origin:'side'` 的 fork 里，按用户写的要求生成一份转交文案（通常是一份自包含的交接文档），再投递到「新会话」或「已有会话」。**
+
+三个出口里只有两个需要生成：
+
+| 出口 | 生成 | 带走的东西 | 落地方式 |
+| --- | --- | --- | --- |
+| 新会话 | 是 | 生成结果 | `startSession({ prompt })` 开草稿，之后用新会话页原生入口调工作区/预设 |
+| 已有会话 | 是 | 生成结果 | 打开目标 + 草稿引用块 |
+| Fork 当前会话 | **否** | 你写的原文 | `forkSession` + 草稿 |
+
+「Fork 继续」不是转交，它是既有 fork 能力加上「把对话框里那句话带进新会话」；它出现在同一个对话框里只是为了少跳一次。
+
+## 2. 目标与非目标
+
+目标：
+
+- 生成过程**不向源会话写入任何事件**（不写消息、不写 task state、不写系统提示）；
+- 生成完成后，生成器会话可归档，不在侧栏、待处理、分类列表里留下痕迹；
+- 投递结果在目标会话里是**可编辑的草稿**（默认），也可选择直接发送；
+- 长会话下成本与延迟可预期：一次生成 = 一次全历史请求，不随交互次数增长。
+
+非目标（本稿明确不做）：
+
+- 跨节点 / 远端会话投递（需要新增 `session.deliver` 类 RPC 与调用端审批归属）；
+- 跨会话迁移附件（没有公开的附件复制 API），文档里只注明原会话的附件数量；
+- 结果回流（目标会话完成后把结论写回源会话）；
+- 批量转交、按规则自动转交。
+
+## 3. 用户模型
+
+### 3.1 两种范围指定
+
+转交哪一部分，由用户用两种方式之一指定，**没有独立的范围控件**：
+
+1. **引用**：复用 composer 原生 quote（`InputState.quotes`，含 `text` / `offset` / `summary`）。用户先把要转的段落引用进输入框，再点转交。
+2. **描述**：直接在输入框写「把前面关于 X 的部分转出去」。范围由生成器自己判断，插件不做检索、不做两阶段确认、不建 outline 索引。
+
+选区不设硬边界。选区只是「用户指得最准的一次指认」，生成器仍可自行回上文补全悬空指代（「方案 B」「上次那个接口」），这正是它可以被信任的地方。
+
+### 3.2 文本角色
+
+同一段文字在不同出口下角色不同，必须显式标注：
+
+| 出口 | 文本角色 | 是否随消息发出 |
+| --- | --- | --- |
+| 新会话 / 已有会话 | 给生成器的目标（被吸收进文档） | 否，只有文档发出 |
+| Fork 当前会话 | 新会话的第一条指令 | 是，原样发出 |
+
+切换出口时不清空文本，只切换输入框标签与提示：「转交要求：怎么写由你决定，原样交给生成器」/「fork 后的第一条指令：原样发送」。
+
+### 3.3 生成物
+
+- **用户的文字原样成为生成器的第一条消息**。插件不解析、不注入模板、不识别斜杠命令，也不判断用户用了哪个技能——写自然语言还是写 `/handoff …`，是用户自己的事。
+- 生成结果就是那条消息的回复：插件不追加用户的原始要求，不做「背景/决策/事实/下一步」的二次加工，也不改写结构。
+- 对话区展示的是模型回复原文。若用户所用的技能把内容写到文件、回复里只给路径，插件照原样展示，**不读文件、不解析路径**（读文件会引入路径校验与权限问题，收益不抵成本）。
+- 若生成结果里带来源标注（如消息序号），按原文展示即可；插件不额外生成引用区块。
+
+## 4. 交互规范
+
+### 4.1 入口
+
+| 位置 | 插槽 | 可见条件 |
+| --- | --- | --- |
+| 输入框左下 | `conversation.input.left` | 草稿非空或有引用 |
+| 会话「更多」菜单 | `sidebar.workspaces.session.menu.item` | 始终（仅整段，无预填文本） |
+
+对话框挂在 `shell.overlay`，与现有 MoveToCategory / 目录菜单同构：菜单或按钮只发布一个 request，overlay 里的 seat 持有租约并渲染对话框，关闭即释放，不留轮询。
+
+不新做消息级选区 UI：范围用 composer 的 quote 表达，减少一个与 Host 渲染耦合的插槽。
+
+### 4.2 对话框
+
+```
+┌────────────────────────────────────────────┐
+│ 转交                  [新会话][已有会话][Fork] │
+├────────────────────────────────────────────┤
+│ 转交要求：________________（可编辑文本域，原样发送）│
+│ 引用范围：2 处 ·「…第 12 条附近…」  [查看]      │
+├────────────────────────────────────────────┤
+│ 生成区（仅前两个出口）                          │
+│  > 流式正文 …                                │
+│  [停止] [重新生成] [基于最新上下文重生成]        │
+├────────────────────────────────────────────┤
+│ 目标会话：（已有会话时）轻列表 /（新会话时）不显示，开完再调  │
+│ 投递： ● 填入草稿   ○ 直接发送                  │
+│                              [取消] [确认]     │
+└────────────────────────────────────────────┘
+```
+
+- 选到 **Fork** 时生成区收起；若已生成过，提示「fork 已带全部历史，这份文档不再需要」，默认不投递。
+- 「重新生成」在同一 fork 内追加一轮（模型会看到上一版，倾向微调）；「基于最新上下文重生成」重新 fork，丢弃旧生成器。
+- 「查看引用范围」展开被引用片段与对应 seq，可跳回源会话核对。
+
+### 4.3 状态机
+
+`editing → generating → generated → selecting → delivering → delivered`
+旁支：`generating → cancelled`、`delivering → failed`（保留文档与目标选择）。
+
+- 关闭对话框：已生成文档保留为本地草稿（内存，单份，不做多份管理）；生成器会话按「归档策略」处理。
+- 生成中关闭：先取消 turn，再按同一条归档策略处理。
+
+### 4.4 空态与失败
+
+| 情况 | 行为 |
+| --- | --- |
+| 文本与引用都为空 | 转交按钮不可用 |
+| 源会话无已完成 turn | 禁用生成，提示「先完成一轮对话再转交」 |
+| 源会话是 subagent / side | 禁用（side 不能作为 side 的源） |
+| 文档为空或只有标题 | 视为失败，保留生成器供排查 |
+| 目标会话归档 / 已删除 | 列表置灰不可选；投递时二次校验，失败保留文档 |
+| 目标 = 源会话 | 不可选 |
+| 目标正在运行 | 允许投递；草稿模式提示「它正在跑，草稿会在本轮结束后可用」 |
+
+## 5. 技术设计
+
+### 5.1 模块与注册
+
+- 目录：`src/client/handoff/`，默认导出一个 `integrateHandoff(ctx, config)`，在 `src/client/index.ts` 按 `handoff.enabled` 门控装配。
+- 类型合并：`SessionReferenceSourceMap` 增加 `devKitHandoff: unknown`，用于 `sessions.using/retain` 的来源标注。
+- locale：并入现有 `dev-kit` 命名空间，新增 `handoff.*` 键（中英）。
+- 设置：并入现有 DevKit 分组，`.volatile()` 叶子，改动即时生效；关闭时整模块不挂载（无对话框、无入口、无 fork）。
+
+### 5.2 生成器
+
+```
+fork:    ctx.sessions.fork({ sessionId, origin: 'side', onCreated })   // 切点 = 最后一个已完成 turn
+retain:  ctx.sessions.retain(childId, { source: 'devKitHandoff', connection: true,
+                                       facets: { conversation: true } })
+prompt:  binding.session.prompt([{ type: 'text', text: 要求原文 }], 'queue')
+stream:  binding.eventSource 的窗口：最后一条 assistant/message + 其后的 live-chunk
+settle:  窗口里出现本轮的 turn/end（或 running 转 false 且有文本）即结算
+stop:    binding.session.cancel()
+archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投递成功后
+```
+
+要点：
+
+- **`facets: { conversation: true }` 必须有**。`connection: true` 只保持事件连接，事件窗口（"reserved for Conversation assembly"）要有人 retain `conversation` facet 才会持续折叠；缺了它，窗口冻结在 fork 的 seed 上，界面会永远停在「正在写」。这是实测踩到的问题，不是可选项。
+- **每个尝试只读自己的那一轮**：`attemptStart` 在每次 `prompt` 前取当前最高 `seq`，折叠与 `turn/end` 判定都从它算起。否则「重新生成」时上一版简报会被当成新输出。
+- **`running` 不能单独作结算依据**：side 会话不在 Host 列表里，`snapshot.running` 可能一直是 `true`。结算以窗口里的 `turn/end` 为准，`running` 只作辅助。
+- **工具有两道闸，当前只有第二道生效**：
+  - 设计意图是「生成器零工具」——在 Host 侧给该 agent 注册 `tools/pre-execute` 全拒。**这一版没做**：客户端 `binding.ctx` 是浏览器侧 Context，拦不到 Host 的工具管线（实测仍会发起工具调用并停在审批上）。要做需要 dev-kit 的服务端半区增加一条 client→host 通道，属于后续工作。
+  - 现有兜底：窗口里一旦出现本轮的 `approval/asked`，立刻 `cancel()` 并按失败结算（`handoffFailedApproval`）。生成器另外有 180s 的看门狗，超时同样取消并结算（`handoffFailedTimeout`）。两者都保证「不会挂死在无人应答的审批上」。
+- **fork 的 workspace attach 失败不算致命**：Host 先建子会话再 attach 到源工作区；源工作区目录已被删时 attach 会抛错，但子会话已经存在且已编目。用 `onCreated` 拿到 id 后继续即可（生成器是私有 side 会话，不进工作区列表）。
+- **归档**：投递成功即归档；失败/取消保留，便于排查（本轮实测的失败生成器都留在 `~/.dsh-preview/sessions/**` 里）。
+- **成本**：首轮请求包含全部继承历史；同 provider/model 时前缀缓存可命中。对话框保持打开期间不重复 fork。
+
+### 5.3 投递
+
+| 出口 | 草稿（默认） | 直接发送 |
+| --- | --- | --- |
+| 新会话 | `workspace.startSession(undefined, { prompt, whenDraftExists: 'append' })`——继承当前工作区，Host 复用/新建 blank | 未实现（对话框里只有草稿与直发两种，直发只对已有会话开放） |
+| 已有会话 | `openSession(target)` → `sessions.binding(target)` → `input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'append' })` | `sessions.using(target, { connection: false }, ref => ref.binding.session.prompt(…, 'queue'))` |
+| Fork | `workspace.forkSession(source)` → `openSession(child)` → `requestDraftInitialization(binding, { prompt: 要求原文, whenDraftExists: 'replace' })` | 同左（fork 不直发：fork 的意义是把话题接着聊） |
+
+必须写进实现的约束：
+
+- **草稿投递会切换当前会话**：`requestDraftInitialization` 只对当前 retained binding 生效，因此「填草稿到已有会话」必然把视图切到目标会话。不想切换就只能用「直接发送」——对话框里已经写明。
+- **已有会话直发不需要打开**：`connection: false` 的引用只保留 Session 对象与本地状态，可用它在后台排队一轮。
+- **`whenDraftExists` 按出口区分**：新会话与已有会话用 `append`（不冲掉别人的草稿）；Fork 用 `replace`——fork 会把源会话的草稿一起带过来，而这次转交的文本才是这个 fork 的全部意义，追加会得到「旧草稿 + 新要求」的拼接串（实测踩到）。
+- **投递成功后清空源输入框**：要求非空（即从 composer 发起）时，用一次 `connection: false` 的 retain 调 `requestDraftInitialization(source, { prompt: '', whenDraftExists: 'replace' })`。失败则不动，用户还能改一改再试。
+- **正文不加工**：原样投递，不加来源前缀；`handoff.provenanceLine` 未实现。
+- **幂等**：未实现。直接发送目前没有 `requestId`，重复点击会排两轮。属于待补项。
+- **Fork 出口的目标**：`forkSession` 产生普通 fork（可进侧栏、可继续干），不带 `origin:'side'`。
+
+### 5.3.1 新会话出口不复制「新建会话页」
+
+不在对话框里复刻工作区、预设、模型的选择器。流程是**生成完再建会话，建完再调设置**：
+
+1. 点确认那一刻才建会话：`startSession(undefined, { prompt, whenDraftExists: 'append' })`——工作区沿用当前会话（client 侧没有可读的「源会话当前 preset」来源，`startSession` 也不接受已知 preset，因此预设走 Host 默认），由 Host 复用/创建 blank 并把文档预填为草稿，视图切到新会话；
+2. 用户在新会话页用 Host 原生入口调整——工作区走目录切换（dev-kit 已有的会话目录菜单），预设走 hero 的 preset 选择器（blank 会话允许 `agentPresets.select`）。
+
+这样既保留了 DSH 新建会话的完整体验，又避免「跳页之后再注入文档」的时序问题：用户一换工作区，blank 会话就被替换，草稿会跟着丢。若以后确实需要在创建前选工作区/预设，再加两个下拉（工作区、预设），但仍然只做这两项，不复刻整个 hero 页。
+
+### 5.4 目标会话列表
+
+- 数据：`ctx.sessions.list`（catalog 快照）+ `sessions.search(query, signal)`；分类名取自现有 organization 快照，**只读**，不持有 organization controller 租约。
+- 过滤：排除源会话自身、`origin` 为 `subagent`/`side`、已归档、远端节点（本稿不做）。
+- 排序：最近活跃优先；运行中的行标出「运行中」。
+- 不复刻侧栏分类树：只做「最近 + 搜索 + 按 Workspace/分类名折叠」的轻列表。真要做分类交互，第二版改成「对话框收成投放条、直接在侧栏投放」，复用现成树，而不是在对话框里再养一棵。
+
+### 5.5 文本与上限
+
+- 文档上限 16 KB（UTF-8），超出提示并阻止投递；生成时要求模型自控长度。
+- 输入的目标描述上限 2 KB。
+- 附件不迁移：若 `InputState.attachmentIds` 非空，文档里加一句「原会话另有 N 个附件，未随转交迁移」。
+
+### 5.6 可观测性
+
+- 只在插件日志里记录：`handoffId`、源会话、生成器会话、出口、目标、耗时、终态。不记录文档正文。
+- 源会话零写入是可验证契约：测试断言源会话 `seq` 在一次完整转交前后不变。
+
+## 6. 设置项
+
+这一版只有总开关一个叶子，其余为后续计划：
+
+| 键 | 默认 | 状态 |
+| --- | --- | --- |
+| `handoff` | `true` | 已实现：模块总开关，关闭即不挂载（无入口、无对话框、无 fork） |
+| `handoff.delivery` | `'draft'` | 未实现：投递默认方式由对话框内选择 |
+| `handoff.generatorTools` | `'none'` | 未实现：见 §9 第一条 |
+| `handoff.keepGenerator` | `false` | 未实现：当前成功后一律归档 |
+| `handoff.provenanceLine` | `false` | 未实现：当前不追加来源行 |
+
+## 7. 测试计划
+
+单元测试（vitest）：
+
+- 状态机迁移：编辑/生成/取消/重生成/投递/失败，关闭对话框的归档副作用；
+- 幂等键：同源同目标同文本只投一次；文本变化产生新键；
+- 目标过滤：自身、归档、subagent/side、远端；
+- 文本角色切换与 `whenDraftExists` 选择；
+- 文档字节上限与附件提示。
+
+组件测试：
+
+- 对话框渲染：三个出口、生成区收起、引用范围展开；
+- 目标轻列表的搜索、折叠、禁用态。
+
+真实 CLI 端到端（显式 opt-in，隔离工作区）：
+
+1. 生成 → 源会话 `seq` 不变、生成器 `origin:'side'`、投递后生成器已归档；
+2. 新会话草稿 / 已有会话草稿 / 已有会话直发（不切换视图）三条路径；
+3. Fork 出口：新会话继承历史，那句话成为第一条用户消息；
+4. 生成器工具被拒绝：让它尝试写文件，断言 `deny` 且文档仍产出；
+5. 取消与失败：生成中取消、目标被归档后投递失败，文档不丢。
+
+## 8. 落地顺序
+
+1. 骨架：开关、三处入口、对话框空壳、目标轻列表；
+2. 生成器：fork + 原样投递用户要求 + 流式 + 停止 + 结算 + 归档；
+3. 三路投递（草稿/直发）；
+4. Fork 出口（带文本）；
+5. 设置项、locale、文档与 `pnpm check` / pack 校验。
+
+进度（2026-12-24，已在隔离预览实例 3090 上实测）：
+
+- 代码：`src/client/handoff/` 六个文件（`model` / `runtime` / `HandoffDialog` / `HandoffEntry` / `HandoffButton` / `HandoffMenuEntry` + CSS module），接到 `src/client/index.ts` 的三个插槽（composer 尾部按钮、会话「更多」菜单行、frame 级 overlay），`src/index.ts` 增加 `handoff` 开关（Host schema + 客户端设置分组），locale 中英各 40+ 键。
+- 验证：`tsc -p tsconfig.client.json`、`tsc -b`、`oxlint`（0 warning）、`oxfmt` 干净；`packages/development/dsh-dev-kit/tests` 全量 270 个测试文件通过（含 `tests/handoff/` 的 24 个用例：模型/对话框/runtime 折叠与目标筛选）。
+- 3090 实测（`pnpm preview:instance` + playwright-core 驱动真实浏览器）：
+  - composer 按钮空草稿时禁用，有草稿时可用；点击后对话框带出草稿原文；
+  - 真实生成：side fork → 流式 → 结算，得到 ~750 B 的简报；确认后新会话建好并把简报填进 composer（`/tmp/handoff-19-settled.png`、`/tmp/handoff-25-final.png`）；
+  - 已有会话出口：目标列表 12 行、搜索可用，填草稿后切到目标会话；
+  - Fork 出口：新 fork 的草稿与要求原文完全一致，且源输入框在投递后被清空；
+  - 源会话零写入：一次完整转交前后源会话文件 25 事件 / 0 字节增长；
+  - 成功后生成器出现在 `workspace.json` 的 `archivedSessionIds` 里。
+- 收尾复验（同一提交打进 tgz 后重装、重启实例再跑一遍）：新会话出口生成 1369 B、用时 32 s，投递后新会话草稿 1392 B（首尾各多一个空行边界），对话框关闭、侧栏与源会话均无残留事件。
+- 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
+
+## 9. 风险与未决
+
+- **生成器继承源会话的全部工具**：这是本版最大的偏差。零工具需要 Host 侧拦截，客户端 Context 做不到；现在的兜底是「一出现审批就取消」，代价是模型有时会先伸手拿工具、这轮就白跑。要彻底解决，需要给 dev-kit 服务端半区加一条最小通道（客户端登记生成器 id → Host 在 `tools/pre-execute` 里按 agent 拒绝），或让 Host 的 fork 支持指定 preset。
+- **长会话首轮成本**：一次生成就是一次全历史请求，缓存未命中时延迟明显；只能靠「不重复 fork」和「草稿保留」摊薄，无法消除。
+- **`/handoff` 之类的技能只是外部依赖，不是契约**：用户写什么就发什么，用了哪个技能、指令写得够不够清楚，都由用户自己负责。插件不识别命令、不校验完整性、不做降级——所以也不会因为技能没装而报错，只会得到一次普通的、不理想的生成结果。
+- **Fork 目标的标题与分类**：`forkSession` 已有 `increaseTitle`，`session.rename` 与 organization 的 `mutate move` 都能实现「fork 时指定标题与分类」，但属于独立任务，本稿不做，也不预留设置项。实测里 fork 出口确实产生了「只回复 OK 的指令测试 (2)」这种递增标题。
+- **生成器可见性**：side 会话虽然不进侧栏，但仍属源会话的 lineage；若 Host 后续给 side 会话加了可见入口，需要重新评估归档策略。
+- **草稿投递必然切换会话**：这是 `requestDraftInitialization` 的约束，不是实现选择；如果以后要「不切换也能填草稿」，得先扩 Host 契约。
+- **幂等与「新会话直发」都没做**：直接发送没有 `requestId`，重复点击会排两轮；新会话出口只有草稿。两者都在设置项表里留着位置。
+- **`startSession` 复用 blank 时的事件顺序**：`whenDraftExists: 'append'` 保证不丢用户文字，但若复用的 blank 原本有草稿，简报会接在它后面。是否改成「有草稿就另建」待定。
+
+## 10. 附：业界对照
+
+| 产品 | 机制 | 可借鉴 | 不适用 |
+| --- | --- | --- | --- |
+| Amp Handoff | `/handoff <目标>` 抽取式生成，草稿落在新线程，可编辑后发送，并给相关文件清单 | 「目标即抽取参数」、草稿可编辑、附文件清单 | 它生成即在新线程，我们是跨会话投递 |
+| Cline `/newtask` | 打包计划/进展/文件/下一步，创建前可批准或修改 | 生成物需要人工闸门 | 它结束当前任务，我们不结束 |
+| Claude Code `/fork`、`/branch` | fork 复制历史；`/fork <prompt>` 立即开工，无 prompt 则等待 | Fork 出口的两种投递语义 | 它没有跨会话简报 |
+| VS Code Copilot handoff | 换 agent 时新会话携带全部历史，原会话归档 | 归档时机 | 它搬历史不写简报 |
+| Codex `/side` | 挂在主会话上的轻量侧边对话 | 生成器用 side 的产品语义 | side 用于理解，不用于产出交付物 |
+
+核心判断：**业界都把「fork 继续」和「带简报离开」分成两个命令**；本稿保持同样的分离，只是把两者放进同一个对话框以省一次跳转。

@@ -153,6 +153,8 @@ export interface ViewConfig {
   docsSkill?: boolean
   outline?: boolean
   repositories?: boolean
+  /** Session handoff entry, dialog and delivery. */
+  handoff?: boolean
   modelFavorites?: boolean
   modelFavoritesCount?: number
   mobileNav?: boolean
@@ -214,6 +216,7 @@ export interface SettingsValues extends NetworkSettingsValues {
   docsSkill: boolean
   outline: boolean
   repositories: boolean
+  handoff: boolean
   modelFavorites: boolean
   modelFavoritesCount: string
   mobileNav: boolean
@@ -329,6 +332,7 @@ export function settingsValues(
     docsSkill: config?.docsSkill !== false,
     outline: config?.outline !== false,
     repositories: config?.repositories !== false,
+    handoff: config?.handoff !== false,
     modelFavorites: config?.modelFavorites !== false,
     modelFavoritesCount: String(config?.modelFavoritesCount ?? DEFAULT_FAVORITE_COUNT),
     mobileNav: config?.mobileNav !== false,
@@ -731,6 +735,7 @@ export const SETTINGS_PATHS: Record<SettingsKey, string[]> = {
   docsSkill: ['docsSkill'],
   outline: ['outline'],
   repositories: ['repositories'],
+  handoff: ['handoff'],
   modelFavorites: ['modelFavorites'],
   modelFavoritesCount: ['modelFavoritesCount'],
   mobileNav: ['mobileNav'],
@@ -1449,6 +1454,7 @@ export function DevKitSettings({
     | 'docsSkill'
     | 'outline'
     | 'repositories'
+    | 'handoff'
     | 'modelFavorites'
     | 'mobileNav'
     | 'mobileDrawerWidth'
@@ -2700,6 +2706,7 @@ export function DevKitSettings({
         ]),
         group('outline', 'moduleOutline', 'moduleOutlineHelp', [check('outline', 'moduleEnabled')]),
         group('repositories', 'moduleRepositories', 'repositoriesHelp', [check('repositories', 'moduleEnabled')]),
+        group('handoff', 'moduleHandoff', 'handoffHelp', [check('handoff', 'moduleEnabled')]),
         group('sidebar-default', 'sidebarDefaultSettings', 'sidebarDefaultHelp', [
           check('sidebarDefaultEnabled', 'moduleEnabled'),
           check('sidebarDefaultAutoOpen', 'sidebarDefaultAutoOpenLabel', !value.sidebarDefaultEnabled),

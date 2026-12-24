@@ -17,6 +17,7 @@
 ## 已实现方案（设计记录）
 
 - [DevKit 节点能力与工具目录：状态驱动的多节点能力平面](plans/dev-kit-node-capability-plane.md)
+- [DevKit 会话转交：side fork 生成与三路投递](plans/dev-kit-session-handoff.md) — 3090 实测通过；余项见该文 §9
 
 ## 待实现方案（提案，非现行契约）
 

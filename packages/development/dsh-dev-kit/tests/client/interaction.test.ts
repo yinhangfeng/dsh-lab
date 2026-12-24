@@ -365,6 +365,9 @@ describe('header apply registration', () => {
       'shell.overlay',
       'conversation.input.left',
       'conversation.input.left',
+      'conversation.input.left',
+      'sidebar.workspaces.session.menu.item',
+      'shell.overlay',
       'conversation.input.overlay',
       'conversation.input.overlay',
       'settings.section',
@@ -386,8 +389,13 @@ describe('header apply registration', () => {
     // The repository picker shares the tool row and the overlay anchor with quick
     // commands, so both surfaces read as one composer toolbar.
     expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    expect(registrations[12].descriptor.id).toBe('dev-kit:quick-commands')
+    // Handoff takes the composer row's tail, the Session menu, and one frame-wide
+    // seat for its dialog, so all three surfaces ship from the same module.
+    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 40 })
+    expect(registrations[12].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 505 })
+    expect(registrations[13].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 96 })
+    expect(registrations[14].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
+    expect(registrations[15].descriptor.id).toBe('dev-kit:quick-commands')
     expect(scopes).toEqual([
       ['sidebarRight', 'webTerminals', 'remote.terminal'],
       ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],

@@ -104,6 +104,10 @@ import { createFavoritesStore } from './model-favorites-store.ts'
 import { registerModelFavorites } from './model-favorites.tsx'
 import { registerClassifiedView } from './classified-view.tsx'
 import { createSidebarWidthMemory } from './sidebar-width.ts'
+import { HandoffButton } from './handoff/HandoffButton.tsx'
+import { HandoffEntry } from './handoff/HandoffEntry.tsx'
+import { HandoffMenuEntry } from './handoff/HandoffMenuEntry.tsx'
+import type { HandoffServices } from './handoff/runtime.ts'
 import { DevKitSettingsWithCatalog } from './organization/SettingsWithCatalog.tsx'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
 import {
@@ -161,6 +165,7 @@ export function createClientPlugin() {
     'uiWorkspace',
     'uiSession',
     'sessions',
+    'conversation',
     'contextMenus',
     'sidebarRight',
     'sidebarRightTabs',
@@ -556,6 +561,54 @@ export function createClientPlugin() {
           return h(RepositoryPickerButton, { t, panelState: repositoryPanelState, sessionId: props.sessionId })
         },
       ),
+    )
+    // Handoff hands the conversation (or the part of it the reader describes) to another
+    // Session without recording anything in this one. The three seats share one dialog:
+    // the button and the menu row only publish a request, the overlay answers it.
+    const handoffServices = (): HandoffServices | undefined => {
+      const workspaceUi = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace
+      const sessions = ctx.get?.('sessions') ?? ctx.sessions
+      const conversation = ctx.get?.('conversation') ?? ctx.conversation
+      if (workspaceUi === undefined || sessions === undefined || conversation === undefined) return undefined
+      return {
+        workspace: workspaceUi,
+        sessions,
+        conversation,
+      }
+    }
+    ctx.slots.inject('conversation.input.left', () =>
+      ctx.slots.register({ name: 'conversation.input.left', id: 'dev-kit:handoff', order: 40, locale: NS }, (props) => {
+        const config = useMenuConfig(form)
+        const draft = props.useInput((state) => state.draft)
+        if (config.value?.handoff === false) return null
+        return h(HandoffButton, { t, sessionId: props.sessionId, draft })
+      }),
+    )
+    ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+      ctx.slots.register(
+        { name: 'sidebar.workspaces.session.menu.item', id: 'dev-kit:handoff', order: 505, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          if (config.value?.handoff === false) return null
+          return h(HandoffMenuEntry, {
+            t,
+            sessionId: props.sessionId,
+            useMenuOpenState: props.useMenuOpenState,
+          })
+        },
+      ),
+    )
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:handoff', order: 96, locale: NS }, () => {
+        const config = useMenuConfig(form)
+        const services = handoffServices()
+        if (config.value?.handoff === false || services === undefined) return null
+        return h(HandoffEntry, {
+          t,
+          services,
+          notify: (message: string) => ctx.contextMenus?.notify(message),
+        })
+      }),
     )
     // The picker is the same popup posture as quick commands: it hangs off the composer
     // card's top edge, so a pick lands in the draft directly above where it was chosen.

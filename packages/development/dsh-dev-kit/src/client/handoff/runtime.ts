@@ -1,0 +1,424 @@
+/**
+ * The handoff runtime: one side conversation that drafts a brief, and three ways
+ * to put that brief somewhere else.
+ *
+ * Everything the plugin is allowed to do to Sessions lives here, so the dialog
+ * stays a pure component and the entry stays React glue. The rules that matter:
+ *
+ * - The generator receives the user's words verbatim; this module never writes a
+ *   prompt of its own, never names a skill and never inspects what came back.
+ * - The source Session is only read. A handoff that fails leaves no event in it.
+ * - A delivered brief lands in the target's composer as a draft by default; the
+ *   reader still owns the send.
+ */
+import type { ISessions, SessionBinding, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type {} from '@deepseek-ai/dsh-tools'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { HANDOFF_LIMITS, type HandoffDelivery, type HandoffExit, type HandoffTarget } from './model.ts'
+
+/** How long one generator attempt may hold the dialog before it is cancelled. */
+const HANDOFF_GENERATION_TIMEOUT_MS = HANDOFF_LIMITS.generationMs
+
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap {
+    /** References a handoff takes on the source, a generator, or a delivery target. */
+    devKitHandoff: unknown
+  }
+}
+
+/** The services one handoff needs, narrowed to the verbs it actually calls. */
+export interface HandoffServices {
+  readonly sessions: Pick<ISessions, 'list' | 'fork' | 'retain' | 'using' | 'binding'>
+  readonly workspace: Pick<UiWorkspace, 'startSession' | 'openSession' | 'forkSession' | 'archiveSession'>
+  readonly conversation: Pick<IConversation, 'input'>
+}
+
+/** One entry of the Session event window, narrowed to what folding needs. */
+interface WindowEntryLike {
+  readonly type: 'event' | 'transient'
+  readonly event: {
+    readonly type: string
+    readonly seq: number
+    readonly data?: unknown
+  }
+}
+
+/** The folded assistant text of one window: the last durable message plus any live deltas after it. */
+export function foldAssistantText(entries: readonly WindowEntryLike[], afterSeq: number): string {
+  let lastDurable = -1
+  let durable = ''
+  entries.forEach((entry, index) => {
+    if (entry.type !== 'event' || entry.event.type !== 'assistant/message' || entry.event.seq <= afterSeq) return
+    const data = entry.event.data as { message?: { content?: readonly { type: string; text?: string }[] } } | undefined
+    const text = (data?.message?.content ?? [])
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text ?? '')
+      .join('')
+    if (text === '') return
+    lastDurable = index
+    durable = text
+  })
+  let live = ''
+  entries.forEach((entry, index) => {
+    if (index <= lastDurable) return
+    if (entry.type !== 'transient' || entry.event.type !== 'assistant/live-chunk') return
+    if (entry.event.seq <= afterSeq) return
+    const data = entry.event.data as { chunk?: { type: string; text?: string } } | undefined
+    if (data?.chunk?.type === 'text-delta') live += data.chunk.text ?? ''
+  })
+  return durable + live
+}
+
+/** The highest durable seq already in the window, so inherited history is never read as output. */
+export function highestSeq(entries: readonly WindowEntryLike[]): number {
+  let highest = 0
+  for (const entry of entries) if (entry.type === 'event' && entry.event.seq > highest) highest = entry.event.seq
+  return highest
+}
+
+/** Whether the window carries one event of `type` after `afterSeq`. */
+function hasEvent(entries: readonly WindowEntryLike[], afterSeq: number, type: string): boolean {
+  return entries.some((entry) => entry.type === 'event' && entry.event.type === type && entry.event.seq > afterSeq)
+}
+
+/** Whether the window carries a turn end after `afterSeq`, i.e. the generator already finished. */
+function hasTurnEnd(entries: readonly WindowEntryLike[], afterSeq: number): boolean {
+  return entries.some(
+    (entry) => entry.type === 'event' && entry.event.type === 'turn/end' && entry.event.seq > afterSeq,
+  )
+}
+
+/** Why a Session cannot hand off at all, as a locale key; undefined when it can. */
+export function blockedReason(
+  sessions: Pick<ISessions, 'list'>,
+  sessionId: SessionId,
+): 'handoffNoTurn' | 'handoffSourceIsSide' | undefined {
+  const row = sessions.list.getSnapshot().byId[sessionId]
+  if (row === undefined) return 'handoffNoTurn'
+  if (row.origin === 'side' || row.origin === 'subagent' || row.parentId !== undefined) return 'handoffSourceIsSide'
+  if (row.blank) return 'handoffNoTurn'
+  return undefined
+}
+
+/** Sessions a brief can be delivered to: ordinary, listed, not the source. */
+export function handoffTargets(sessions: Pick<ISessions, 'list'>, sourceId: SessionId): readonly HandoffTarget[] {
+  const state = sessions.list.getSnapshot()
+  const rows: HandoffTarget[] = []
+  for (const id of state.ids) {
+    if (id === sourceId) continue
+    const row = state.byId[id]
+    if (row === undefined) continue
+    if (row.origin === 'side' || row.origin === 'subagent' || row.parentId !== undefined) continue
+    rows.push({
+      id,
+      title: row.displayTitle,
+      ...(row.cwd === undefined ? {} : { detail: row.cwd }),
+      ...(row.running ? { running: true } : {}),
+    })
+  }
+  return rows
+}
+
+export interface GenerationSettle {
+  /** The generator's text so far, on every publish. */
+  onText(text: string): void
+  /** The turn ended with text. */
+  onDone(text: string): void
+  /** Nothing usable came back; `detail` is the Host's own error when it reported one. */
+  onFailed(detail: string): void
+}
+
+export interface GenerationHandle {
+  /** Cancel the running turn and release the generator; safe before the fork lands. */
+  stop(): void
+  /** The side conversation, once the fork landed; the entry archives it after delivery. */
+  childId(): SessionId | undefined
+  /** Ask the same side conversation for another pass; it still sees its own previous brief. */
+  extend(requirement: string): void
+}
+
+/**
+ * Start the generator: fork a side conversation, send the user's words, fold its
+ * output, then report settlement. The fork is invisible in the sidebar, and the
+ * source Session records nothing.
+ */
+export function startGeneration(
+  services: HandoffServices,
+  input: { readonly sessionId: SessionId; readonly requirement: string },
+  settle: GenerationSettle,
+): GenerationHandle {
+  let stopped = false
+  let child: SessionId | undefined
+  let reference: SessionReference | undefined
+  let unsubscribe: (() => void) | undefined
+  /** Cancels the attempt when the generator stops behaving like a writer. */
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+  let prompted = false
+  let sawRunning = false
+  /** The generator's turn already closed, so an empty window is a settled failure. */
+  let sawTurnEnd = false
+  /** One attempt settles at most once, and the fork stays available for a retry. */
+  let settled = true
+  let binding: SessionBinding | undefined
+  /** Durable seq this attempt started from; anything at or below it is history, not output. */
+  let attemptStart = 0
+
+  const release = () => {
+    unsubscribe?.()
+    unsubscribe = undefined
+    if (watchdog !== undefined) clearTimeout(watchdog)
+    watchdog = undefined
+    reference?.release()
+    reference = undefined
+    binding = undefined
+  }
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    const session = binding?.session
+    if (session === undefined) {
+      release()
+      return
+    }
+    void session.cancel().finally(release)
+  }
+  const prompt = (text: string) => {
+    if (binding === undefined || stopped) return
+    const session = binding.session
+    // Each attempt reads only its own turn: a regenerate keeps the previous
+    // brief in the child's history, which must not be mistaken for new output.
+    attemptStart = highestSeq(binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[])
+    prompted = false
+    sawRunning = false
+    sawTurnEnd = false
+    settled = false
+    if (watchdog !== undefined) clearTimeout(watchdog)
+    watchdog = setTimeout(() => {
+      if (settled || stopped) return
+      settled = true
+      void session.cancel()
+      settle.onFailed('timeout')
+    }, HANDOFF_GENERATION_TIMEOUT_MS)
+    void session.prompt([{ type: 'text', text }], 'queue').then(
+      (accepted) => {
+        if (stopped) return
+        if (!accepted.ok) {
+          settled = true
+          settle.onFailed(session.getSnapshot().lastAgentError ?? '')
+          return
+        }
+        prompted = true
+        // A turn may already be running when the acknowledgement lands.
+        if (session.getSnapshot().running) sawRunning = true
+        read()
+      },
+      () => {
+        if (stopped) return
+        settled = true
+        settle.onFailed('')
+      },
+    )
+  }
+  const read = (): string => {
+    if (binding === undefined) return ''
+    const text = foldAssistantText(
+      binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[],
+      attemptStart,
+    )
+    if (text !== '') settle.onText(text)
+    return text
+  }
+
+  void (async () => {
+    try {
+      let childId: SessionId
+      try {
+        childId = await services.sessions.fork({
+          sessionId: input.sessionId,
+          origin: 'side',
+          // The Host publishes the child before it attaches it to the source
+          // workspace, so a failed attach still leaves a usable generator.
+          onCreated: (created) => {
+            child = created
+          },
+        })
+      } catch (error) {
+        // Attaching the child to the source workspace can fail for reasons that
+        // have nothing to do with this generator — a source workspace whose
+        // directory no longer exists, for one. The child is already created and
+        // catalogued; only the workspace listing is missing, and a side
+        // conversation is never listed anyway.
+        if (child === undefined) throw error
+        childId = child
+      }
+      child = childId
+      if (stopped) {
+        // The fork landed after the reader stopped: archive it instead of leaving an orphan.
+        void services.workspace.archiveSession(childId, { stopActivity: true })
+        return
+      }
+      const referenceValue = services.sessions.retain(childId, {
+        source: 'devKitHandoff',
+        connection: true,
+        // The event window only follows the child while a reference retains the
+        // Conversation facet; without it the window freezes at the fork's seed.
+        facets: { conversation: true },
+      })
+      reference = referenceValue
+      binding = await referenceValue.ready
+      if (stopped) {
+        release()
+        return
+      }
+      const window = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
+      attemptStart = highestSeq(window)
+      unsubscribe = binding.eventSource.subscribe(() => {
+        if (stopped || binding === undefined) return
+        const snapshot = binding.session.getSnapshot()
+        const entries = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
+        const text = read()
+        if (snapshot.running) sawRunning = true
+        if (!prompted || settled) return
+        // The window's own `turn/end` is the only completion signal this
+        // reference can trust: `running` comes from the Host list, which does
+        // not track a side conversation, so it may stay true forever.
+        sawTurnEnd = sawTurnEnd || hasTurnEnd(entries, attemptStart)
+        // A generator that reaches for a tool is doing work instead of writing the
+        // brief, and its approval prompt has no reader. Stop it there.
+        if (!sawTurnEnd && hasEvent(entries, attemptStart, 'approval/asked')) {
+          settled = true
+          void binding.session.cancel()
+          settle.onFailed('tool-approval')
+          return
+        }
+        const finished = sawTurnEnd || (!snapshot.running && (sawRunning || text !== ''))
+        if (!finished) return
+        settled = true
+        if (text === '') settle.onFailed(snapshot.lastAgentError ?? '')
+        else settle.onDone(text)
+      })
+      prompt(input.requirement)
+    } catch {
+      if (!stopped) settle.onFailed('')
+      release()
+    }
+  })()
+
+  return {
+    stop,
+    childId: () => child,
+    extend: (requirement: string) => prompt(requirement),
+  }
+}
+
+/** What a delivery did, for the notice and for the dialog's failure state. */
+export type DeliveryOutcome =
+  | { readonly ok: true; readonly kind: 'new' }
+  | { readonly ok: true; readonly kind: 'existing'; readonly name: string }
+  | { readonly ok: true; readonly kind: 'fork' }
+  | { readonly ok: false }
+
+export interface DeliveryInput {
+  readonly sourceId: SessionId
+  readonly exit: HandoffExit
+  readonly delivery: HandoffDelivery
+  readonly targetId: string | null
+  readonly text: string
+}
+
+/** Wait one frame, so navigation can retain the Session it just opened. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 16)
+      return
+    }
+    requestAnimationFrame(() => resolve())
+  })
+}
+
+/**
+ * Resolve the binding of a Session that was just opened. The shell retains it as
+ * part of publishing the selection; a few frames cover the gap without a poller.
+ */
+async function openedBinding(services: HandoffServices, target: SessionId): Promise<SessionBinding | undefined> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const binding = services.sessions.binding(target)
+    if (binding !== undefined) return binding
+    await nextFrame()
+  }
+  return undefined
+}
+
+/**
+ * Empty the source composer once its text has been handed off.
+ *
+ * The reader typed that sentence to move it somewhere else; leaving it behind
+ * invites the same handoff twice. A failed delivery keeps it.
+ */
+export async function clearComposer(services: HandoffServices, source: SessionId): Promise<void> {
+  try {
+    const reference = services.sessions.retain(source, { source: 'devKitHandoff', connection: false })
+    try {
+      const binding = await reference.ready
+      services.conversation.input.requestDraftInitialization(binding, { prompt: '', whenDraftExists: 'replace' })
+    } finally {
+      reference.release()
+    }
+  } catch {
+    // A composer that cannot be reached is not a delivery failure.
+  }
+}
+
+/**
+ * Put the text into a Session's composer as a draft, then leave the reader to send.
+ *
+ * A fork inherits the source's composer draft, and a handoff's own text is the
+ * whole point of the fork, so it replaces what came across. An ordinary target
+ * keeps whatever its reader had typed.
+ */
+async function fillDraft(
+  services: HandoffServices,
+  target: SessionId,
+  text: string,
+  whenDraftExists: 'append' | 'replace',
+): Promise<boolean> {
+  services.workspace.openSession(target)
+  const binding = await openedBinding(services, target)
+  if (binding === undefined) return false
+  const result = services.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists })
+  return result !== 'blocked'
+}
+
+/** Deliver a brief (or a requirement, on the fork path) to the chosen destination. */
+export async function deliver(services: HandoffServices, input: DeliveryInput): Promise<DeliveryOutcome> {
+  try {
+    if (input.exit === 'fork') {
+      const childId = await services.workspace.forkSession(input.sourceId)
+      const filled = await fillDraft(services, childId, input.text, 'replace')
+      return filled ? { ok: true, kind: 'fork' } : { ok: false }
+    }
+    if (input.exit === 'new') {
+      services.workspace.startSession(undefined, { prompt: input.text, whenDraftExists: 'append' })
+      return { ok: true, kind: 'new' }
+    }
+    const target = input.targetId
+    if (target === null) return { ok: false }
+    const row = services.sessions.list.getSnapshot().byId[target as SessionId]
+    if (row === undefined) return { ok: false }
+    if (input.delivery === 'send') {
+      const accepted = await services.sessions.using(
+        target as SessionId,
+        { source: 'devKitHandoff', connection: false },
+        (reference) => reference.binding.session.prompt([{ type: 'text', text: input.text }], 'queue'),
+      )
+      return accepted.ok ? { ok: true, kind: 'existing', name: row.displayTitle } : { ok: false }
+    }
+    const filled = await fillDraft(services, target as SessionId, input.text, 'append')
+    return filled ? { ok: true, kind: 'existing', name: row.displayTitle } : { ok: false }
+  } catch {
+    return { ok: false }
+  }
+}

@@ -14,6 +14,7 @@ describe('task-wide checkout MRU aggregation', () => {
       'uiWorkspace',
       'uiSession',
       'sessions',
+      'conversation',
       'contextMenus',
       'sidebarRight',
       'sidebarRightTabs',

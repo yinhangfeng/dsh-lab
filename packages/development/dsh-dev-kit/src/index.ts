@@ -117,6 +117,8 @@ export interface Config {
   outline?: boolean
   /** The repository index behind composer repository references. Off unregisters its route. */
   repositories?: boolean
+  /** Session handoff: the composer button, the Session-menu row and the dialog. Off hides all three. */
+  handoff?: boolean
   /** 常用模型 rows in the model menu. Off stops counting, serving and showing them. */
   modelFavorites?: boolean
   /** How many favorites the menu shows; the ranking itself always keeps more. */
@@ -185,6 +187,7 @@ export const Config = z.object({
   sessionDocs: z.boolean().default(true).volatile(),
   outline: z.boolean().default(true).volatile(),
   repositories: z.boolean().default(true).volatile(),
+  handoff: z.boolean().default(true).volatile(),
   modelFavorites: z.boolean().default(true).volatile(),
   sessionOrganization: z.boolean().default(false).volatile(),
   sessionOrganizationDetails: z.boolean().default(false).volatile(),
@@ -256,6 +259,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     modelFavorites: () => liveValue(config.modelFavorites, true),
     sessionOrganization: () => liveValue(config.sessionOrganization, false),
     repositories: () => liveValue(config.repositories, true),
+    handoff: () => liveValue(config.handoff, true),
     modelFavoritesCount: () => liveValue(config.modelFavoritesCount, MODEL_USAGE_LIMITS.defaultFavorites),
   }
   /**
