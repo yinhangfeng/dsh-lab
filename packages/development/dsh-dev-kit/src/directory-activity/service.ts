@@ -526,6 +526,10 @@ export class DirectoryActivityService extends Service {
    * backend refuses to resolve (a denial, an I/O fault) keeps its spelling for this pass
    * and is *not* remembered — identity stays unproven rather than collapsing to a parent,
    * a sibling, or no root at all, and a later pass can still prove it.
+   *
+   * A pure memo: entries are never evicted. Each one is a pair of short paths, so the table
+   * grows with the distinct spellings the process has seen and dies with the process;
+   * evicting instead would let a live root fall back to its spelling under memory pressure.
    * @returns whether any path turned out to name a different directory.
    */
   private async learn(paths: Array<string | null>): Promise<boolean> {
@@ -542,7 +546,6 @@ export class DirectoryActivityService extends Service {
       }
       this.canonicals.set(path, value)
       if (value !== path) changed = true
-      if (this.canonicals.size > 4096) this.canonicals.delete(this.canonicals.keys().next().value!)
     }
     return changed
   }
