@@ -2,6 +2,9 @@
 /**
  * Read-only E2E against the running preview Host, one case per feature.
  *
+ * Feature work that changes what a user can see adds or updates its case here;
+ * docs/testing.md states that rule and what a case must be able to prove.
+ *
  * Each case states what it observes; a case that cannot run in this build
  * reports `NOT RUN` with the reason instead of a silent pass. Nothing here
  * installs, restarts, saves settings or reads credentials; `--providers` is the

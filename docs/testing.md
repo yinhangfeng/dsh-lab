@@ -7,12 +7,27 @@
 | 影响 | 开发内循环 | 交付前需要的独立结论 |
 | --- | --- | --- |
 | 纯逻辑、provider 或 Host 行为 | 目标回归，尤其失败、超时、取消、迟到与清理 | 根提交门禁；按变化补产物与 Host 证据，真实 CLI 另行 opt-in |
-| UI、locale、注册／卸载 | 逻辑／factory 回归及受影响资源检查 | [插件约定](<plugin-development.md>)要求的实际页面、相关主题／窄容器／状态验证 |
+| UI、locale、注册／卸载 | 逻辑／factory 回归及受影响资源检查 | [插件约定](<plugin-development.md>)要求的实际页面、相关主题／窄容器／状态验证，并交付[对应 E2E 用例](<#ui-改动要交-e2e-用例>) |
 | 依赖、构建、exports、files、patch | 静态包与相关脚本测试 | 打包、fresh extracted import／类型消费及目标 Host 加载；安装验证另列 |
 | Host 版本或支持范围 | 精确版本的类型与包声明检查 | 对每个目标版本分别证明 peer 身份、Loader、浏览器及关键行为；不继承其它包结论 |
 | 提交／发布 | 协调冻结被测输入与审阅范围 | [根指南](<../AGENTS.md>)的完整 check／coverage；产物再 pack／fresh import，发布按[发布契约](<release.md>) |
 
 未知影响升级到完整检查并请负责人确认。focused 回归是内循环，不替代现行提交门禁；缺依赖、授权或环境时写 `NOT RUN`，保留范围与恢复条件。
+
+## UI 改动要交 E2E 用例
+
+改到用户能看见的东西——控件、布局、菜单、设置项、locale 文案、注册／卸载带来的入口增减——就在
+[playwright E2E](<preview-instance.md#端到端验证>)（`scripts/e2e-preview.mjs`）里新增或更新用例；只改逻辑、
+不改界面的改动不需要。这条是评审要求，不进 CI：`.github/workflows/check.yml` 只跑 `pnpm check`，
+浏览器证据由提交者在隔离预览实例上跑出来并随提交交出。
+
+- 一条 case 断言一个用户可见结果，沿用现有分段（`H*` host 层、`D*` dev-kit、`P*` preset-manager）。
+  面板、标签页这类面按会话或作用域定位，不靠 `.last()` 依赖挂载顺序。
+- 用例要能失败：断言正文、状态、数量这类可观察事实，不用「渲染出来就行」兜底；不断言模型输出、
+  权限提示与远端任务停止——那些不在本仓的证明范围内。
+- 修 bug 时若落在已有用例覆盖的面上，先用该用例复现再修，用例就是回归证明。
+- 交付时附 `pnpm e2e:preview` 的 passed／failed／not run 与实际 `NOT RUN` 原因。跑不起来（无浏览器、
+  预览实例被他人占用）写 `NOT RUN` 和恢复条件，不省略、不把未执行算通过。
 
 ## 当前工具的证明边界
 
