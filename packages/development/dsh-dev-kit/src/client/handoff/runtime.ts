@@ -197,10 +197,13 @@ export function startGeneration(
   let unsubscribe: (() => void) | undefined
   /** Cancels the attempt when the generator stops behaving like a writer. */
   let watchdog: ReturnType<typeof setTimeout> | undefined
-  /** Polls for a turn that went quiet after it started writing. */
+  /** Polls the window, so a turn that stops notifying is still noticed. */
   let stall: ReturnType<typeof setInterval> | undefined
-  /** When the window last spoke; zero until the generator produces anything. */
-  let lastSignalAt = 0
+  /** Reads the window and settles the attempt; assigned once the binding exists. */
+  let inspect: (() => void) | undefined
+  /** Last observed shape of the window, and when it last changed. */
+  let lastSignature = ''
+  let lastProgressAt = 0
   let prompted = false
   let sawRunning = false
   /** The generator's turn already closed, so an empty window is a settled failure. */
@@ -248,14 +251,16 @@ export function startGeneration(
     }, HANDOFF_GENERATION_TIMEOUT_MS)
     if (stall !== undefined) clearInterval(stall)
     stall = setInterval(() => {
-      if (settled || stopped || lastSignalAt === 0) return
-      if (Date.now() - lastSignalAt < HANDOFF_GENERATION_STALL_MS) return
+      if (settled || stopped) return
+      inspect?.()
+      if (settled || stopped || lastProgressAt === 0) return
+      if (Date.now() - lastProgressAt < HANDOFF_GENERATION_STALL_MS) return
       settled = true
       const text = read()
       void binding?.session.cancel()
       if (text !== '') settle.onDone(text)
       else settle.onFailed('timeout')
-    }, 2_000)
+    }, 1_000)
   }
 
   const prompt = (text: string) => {
@@ -268,7 +273,8 @@ export function startGeneration(
     sawRunning = false
     sawTurnEnd = false
     settled = false
-    lastSignalAt = 0
+    lastSignature = ''
+    lastProgressAt = 0
     armWatchdog()
     void session.prompt([{ type: 'text', text }], 'queue').then(
       (accepted) => {
@@ -348,31 +354,35 @@ export function startGeneration(
       }
       const window = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
       attemptStart = highestSeq(window)
-      unsubscribe = binding.eventSource.subscribe(() => {
-        if (stopped || binding === undefined) return
-        lastSignalAt = Date.now()
+      // One inspection drives both the window subscription and the poller: a window
+      // that stops notifying, or replays, must not be the only thing an attempt
+      // relies on to notice that its turn ended (or that it reached for a tool).
+      const inspectWindow = () => {
+        if (stopped || settled || binding === undefined) return
         const snapshot = binding.session.getSnapshot()
         const entries = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
         const text = read()
+        const signature = `${String(highestSeq(entries))}:${String(entries.length)}:${String(text.length)}`
+        if (signature !== lastSignature) {
+          lastSignature = signature
+          lastProgressAt = Date.now()
+        }
         if (snapshot.running) sawRunning = true
-        if (!prompted || settled) return
-        // The window's own `turn/end` is the only completion signal this
-        // reference can trust: `running` comes from the Host list, which does
-        // not track a side conversation, so it may stay true forever.
-        // A durable assistant message is only written once the turn closed, so it
-        // settles the attempt even when the window never relays `turn/end`.
+        if (!prompted) return
+        // `running` comes from the Host list, which does not track a side
+        // conversation, so it may stay true forever; the window's own end events
+        // are the trustworthy signal. A durable assistant message is only written
+        // once the turn closed, so it settles the attempt even without `turn/end`.
         sawTurnEnd =
           sawTurnEnd || hasTurnEnd(entries, attemptStart) || hasEvent(entries, attemptStart, 'assistant/message')
         // A generator that reaches for a tool is doing work instead of writing the
-        // brief, and nobody is reading its approval prompts: its turn can then stay
-        // open forever, which is what a spinner with no end looks like. Stop it at
-        // the first tool call and keep whatever prose it already wrote.
+        // brief, and nobody is reading its approval prompts. Stop it at the first
+        // tool call and keep whatever prose it already wrote.
         if (
           !sawTurnEnd &&
           (hasEvent(entries, attemptStart, 'approval/asked') || hasEvent(entries, attemptStart, 'tool/call'))
         ) {
           settled = true
-          const text = read()
           void binding.session.cancel()
           if (text !== '') settle.onDone(text)
           else settle.onFailed('tool-approval')
@@ -383,7 +393,9 @@ export function startGeneration(
         settled = true
         if (text === '') settle.onFailed(snapshot.lastAgentError ?? '')
         else settle.onDone(text)
-      })
+      }
+      inspect = inspectWindow
+      unsubscribe = binding.eventSource.subscribe(inspectWindow)
       prompt(input.requirement)
     } catch {
       if (!stopped) settle.onFailed('')
