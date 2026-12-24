@@ -112,6 +112,18 @@
   text-overflow: ellipsis;
 }
 
+.nodeOptionDescription {
+  display: block;
+  min-width: 0;
+  padding-left: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
 .nodeOptionPath {
   display: block;
   min-width: 0;

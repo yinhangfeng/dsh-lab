@@ -1015,21 +1015,32 @@ function cases() {
         for (const role of roles) {
           if (!known.has(role)) throw new Error(`unexpected network role marker "${String(role)}"`)
         }
+        const role = String(roles[0])
+        const description = group.getByLabel(/^(节点描述|Node description)$/u).first()
         const create = group.locator('[data-dev-kit-network-create]')
-        if ((await create.count()) > 0)
-          return `role=${String(roles[0])}; the unconfigured card renders its create action`
+        if ((await create.count()) > 0) {
+          // The create card owns no advanced fields; a description field there would be a defect.
+          if (await description.isVisible().catch(() => false))
+            throw new Error('the unconfigured network card rendered an advanced description field')
+          return `role=${role}; create card only, no advanced fields`
+        }
         const toggle = group.locator('[data-dev-kit-network-advanced-toggle]').first()
         if ((await toggle.count()) === 0) skip('this instance renders no advanced network settings section')
-        await toggle.click({ timeout: 10_000 })
-        await page.waitForTimeout(500)
-        const description = group.getByLabel(/^(节点描述|Node description)$/u).first()
-        if ((await description.count()) === 0)
-          throw new Error('the advanced network settings carry no node description field')
-        const peers = await group.locator('[data-dev-kit-network-trust-peer]').count()
-        const autoToggles = await group.locator('[data-dev-kit-network-trust-action^="auto:"]').count()
-        if (peers > 0 && autoToggles < peers)
-          throw new Error(`only ${String(autoToggles)} of ${String(peers)} peers expose an auto-switch toggle`)
-        return `role=${String(roles[0])}; description field present; ${String(autoToggles)} auto-switch toggle(s)`
+        if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click({ timeout: 10_000 })
+        const revealed = await description
+          .waitFor({ state: 'visible', timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false)
+        if (!revealed) throw new Error('the advanced network settings carry no node description field')
+        const rows = group.locator('[data-dev-kit-network-trust-peer]')
+        const peers = await rows.count()
+        if (peers === 0) return `role=${role}; description field present; no trusted peers to inspect`
+        for (let index = 0; index < peers; index += 1) {
+          const toggles = await rows.nth(index).locator('[data-dev-kit-network-trust-action^="auto:"]').count()
+          if (toggles !== 1)
+            throw new Error(`trust row ${String(index)} exposes ${String(toggles)} auto-switch toggles instead of one`)
+        }
+        return `role=${role}; description field present; ${String(peers)} trust row(s) expose an auto-switch toggle`
       },
     },
     {

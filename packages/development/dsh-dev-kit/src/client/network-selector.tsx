@@ -237,6 +237,7 @@ export function NetworkSelector({ sessionId, t, store }: NetworkSelectorProps) {
             <span className={css.nodeOptionDot} data-status={node.status} aria-hidden="true" />
             <span className={css.nodeOptionLabelText}>{nodeOptionLabel(node, t)}</span>
           </span>
+          {node.description ? <span className={css.nodeOptionDescription}>{node.description}</span> : null}
           {node.workspace ? (
             <span
               className={css.nodeOptionPath}

@@ -168,6 +168,7 @@ function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
   )
   const gatewayAction = vi.fn(async () => undefined)
   const trustPeer = vi.fn(async () => undefined)
+  const setTrustAutoSwitch = vi.fn(async () => true)
   const publishPresence = vi.fn()
   let gatewayRunning = false
   let gatewayLastError: string | null = null
@@ -208,6 +209,7 @@ function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
     openExecStream,
     gatewayAction,
     trustPeer,
+    setTrustAutoSwitch,
     publishPresence,
     get gatewayRunning() {
       return gatewayRunning
@@ -651,12 +653,16 @@ describe('NetworkService workspaces, nodes and selection', () => {
 
   it('exposes node descriptions and enforces the automatic-switch exclusion', async () => {
     const mock = mockEngine([peer({ presence: presence({ description: 'macOS laptop with Xcode' }) })])
+    const pins = new Map<string, { autoSwitch: boolean }>([[MAC_ID, { autoSwitch: true }]])
     const store = memoryStore()
-    const pins = new Map<string, { autoSwitch?: boolean }>([[MAC_ID, { autoSwitch: true }]])
-    Object.assign(store, {
-      getTrustPin: (nodeId: string) => pins.get(nodeId),
+    Object.assign(store, { getTrustPin: (nodeId: string) => pins.get(nodeId) })
+    Object.assign(mock.engine, {
       setTrustAutoSwitch: async (nodeId: string, autoSwitch: boolean) => {
+        const current = pins.get(nodeId)
+        if (current === undefined) throw new Error('peer-unknown')
+        if (current.autoSwitch === autoSwitch) return false
         pins.set(nodeId, { autoSwitch })
+        return true
       },
     })
     const { service } = make({
@@ -673,6 +679,7 @@ describe('NetworkService workspaces, nodes and selection', () => {
       description: 'macOS laptop with Xcode',
       autoSwitch: true,
     })
+    expect(service.diagnostics()).toMatchObject({ description: 'Win11 WSL with the dsh-lab repo' })
     expect(service.diagnostics().peers[0]).toMatchObject({
       description: 'macOS laptop with Xcode',
       autoSwitch: true,
@@ -689,11 +696,69 @@ describe('NetworkService workspaces, nodes and selection', () => {
       activeNode: MAC_ID,
     })
 
+    // A Session already running on a later-excluded node keeps working and says why.
+    await service.setSelection('s1', { mode: 'auto', activeNode: MAC_ID })
+    const staying = await service.switchByAgent('s1', MAC_ID)
+    expect(staying.activeNode).toBe(MAC_ID)
+    expect(staying.notes).toContain('node-excluded')
+    await service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })
+    expect(service.view('s1').notes).not.toContain('node-excluded')
+
     await service.setTrustAutoSwitch(MAC_ID, true)
     await service.setSelection('s1', { mode: 'auto' })
     expect((await service.switchByAgent('s1', MAC_ID)).activeNode).toBe(MAC_ID)
+    expect(service.view('s1').notes).not.toContain('node-excluded')
     await expect(service.setTrustAutoSwitch('9999999999999999', false)).rejects.toMatchObject({
       code: 'invalid-request',
+    })
+  })
+
+  it('keeps trust, presence and compatibility errors ahead of the exclusion preference', async () => {
+    const excluded = (nodeId: string) => [nodeId, { autoSwitch: false }] as const
+    const pins = new Map<string, { autoSwitch: boolean }>([
+      excluded(OFF_ID),
+      excluded('5555555555555555'),
+      excluded('6666666666666666'),
+      excluded('7777777777777777'),
+    ])
+    const store = memoryStore()
+    Object.assign(store, { getTrustPin: (nodeId: string) => pins.get(nodeId) })
+    const mock = mockEngine([
+      peer({ nodeId: OFF_ID, displayName: 'Offline', online: false, sessionStatus: 'none' }),
+      peer({ nodeId: '5555555555555555', displayName: 'Old', compatible: false }),
+      peer({ nodeId: '6666666666666666', displayName: 'Disabled', trustState: 'disabled' }),
+    ])
+    const { service } = make({ store, engine: mock.engine })
+    await service.setSelection('s1', { mode: 'auto' })
+    await expect(service.switchByAgent('s1', OFF_ID)).rejects.toMatchObject({ code: 'node-offline' })
+    await expect(service.switchByAgent('s1', '5555555555555555')).rejects.toMatchObject({ code: 'peer-incompatible' })
+    await expect(service.switchByAgent('s1', '6666666666666666')).rejects.toMatchObject({ code: 'peer-untrusted' })
+    await expect(service.switchByAgent('s1', '7777777777777777')).rejects.toMatchObject({ code: 'node-unknown' })
+    await service.setSelection('s1', { mode: 'fixed', activeNode: identity.nodeId })
+    await expect(service.switchByAgent('s1', MAC_ID)).rejects.toMatchObject({ code: 'fixed-node' })
+  })
+
+  it('carries the description and switching preference on offline peer rows', () => {
+    const pins = new Map<string, { autoSwitch: boolean }>([[OFF_ID, { autoSwitch: false }]])
+    const store = memoryStore()
+    Object.assign(store, { getTrustPin: (nodeId: string) => pins.get(nodeId) })
+    const mock = mockEngine([
+      peer({
+        nodeId: OFF_ID,
+        displayName: 'Offline',
+        online: false,
+        sessionStatus: 'none',
+        presence: presence({ nodeId: OFF_ID, description: 'spare Linux box' }),
+      }),
+    ])
+    const { service } = make({ config: { description: 'win box' }, store, engine: mock.engine })
+    expect(service.nodes(undefined).find((node) => node.id === OFF_ID)).toMatchObject({
+      description: 'spare Linux box',
+      autoSwitch: false,
+      status: 'offline',
+    })
+    expect(service.diagnostics().peers.find((item) => item.nodeId === OFF_ID)).toMatchObject({
+      description: 'spare Linux box',
     })
   })
 

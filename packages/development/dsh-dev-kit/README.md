@@ -1800,8 +1800,7 @@ off by default and stored in the volatile `network` leaf of DevKit settings:
 | --- | --- |
 | `enabled` | Master switch. Off stops the gateway listener/relay, gateway client, UDP transport, peer sessions, probes and exec bridge while keeping workspace-sharing owner routes and saved data; re-enabling does not require a Host restart. |
 | `displayName` | Self-reported display name (falls back to the node id). |
-| `description` | Optional one-line description (at most 200 characters) of what the machine is good for. It travels in presence, so peers and node-picking agents see it in `dev_kit_network_state`; `switch_machine` in auto mode can choose by it. |
-| `autoSwitch` | Owner preference per trusted peer, stored with its TOFU pin and toggled from Settings → Execution nodes (`POST dev-kit/api/network/trust` with `auto:on`/`auto:off`). `false` keeps the node out of agent-driven auto switching (`switch_machine` fails with `node-excluded`); manual fixed selection and direct tool calls are unaffected. |
+| `description` | Optional one-line description (at most 200 characters) of what the machine is good for. It travels in presence, so peers show it in the node selector and the node-picking agent reads it in `dev_kit_network_state`; `switch_machine` in auto mode can choose by it. |
 | `role` | `gateway` hosts the embedded encrypted gateway and dual-stack UDP STUN endpoints (IPv6 when available); `member` connects outbound to a gateway. |
 | `gatewayUrl` | Gateway HTTP(S) origin for members; optional public origin override for a gateway. |
 | `networkId` / `joinKey` | 32 lowercase hex network id and 43-character base64url enrollment secret. The join key lives only in the invite fragment and is used for gateway join proof; it is not a symmetric traffic key. |
@@ -1813,6 +1812,12 @@ identity in the `dev_kit_network` KV store. Its stable `nodeId` is derived from 
 (16 lowercase hex characters), so an id cannot be claimed without the matching key. First contact
 pins the peer's public key (TOFU); a changed key becomes `identity-mismatch` and the peer is
 blocked until the owner explicitly re-trusts or disables it (`POST dev-kit/api/network/trust`).
+Every trusted pin also carries the owner's `autoSwitch` preference, toggled from Settings →
+Execution nodes (`POST dev-kit/api/network/trust` with `auto:on`/`auto:off`) and preserved when the
+key is re-pinned: `false` keeps the node out of agent-driven auto switching, so `switch_machine`
+fails with `node-excluded` and the Session notes the exclusion, while manual fixed selection,
+forking to that node and direct tool calls stay available. Pins written before the preference
+existed stay eligible.
 Peer sessions perform an Ed25519-signed X25519 handshake, derive directional AES-256-GCM keys
 and seal every frame with monotonic per-direction counters and the routing header as AAD. The
 gateway only authenticates members and forwards opaque encrypted frames; it never holds peer

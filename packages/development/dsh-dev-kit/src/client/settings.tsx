@@ -2073,6 +2073,7 @@ export function DevKitSettings({
                 h('strong', null, peer.name || peer.nodeId),
                 h('span', { className: css.networkId }, `(${peer.nodeId})`),
               ),
+              peer.description ? h('p', { className: css.networkPeerDescription }, peer.description) : null,
               h(
                 'div',
                 { className: css.networkItemMeta },

@@ -69,6 +69,14 @@ describe('network config normalization', () => {
     expect(normalizeNetworkConfig(config({ description: 12 as never })).config.description).toBe('')
   })
 
+  it('collapses control characters, newlines and runs of spaces in the node description', () => {
+    const dirty = normalizeNetworkConfig(config({ description: '\u001b[31m  mac\nXcode\u202e   with  browser  ' }))
+    expect(dirty.config.description).toBe('mac Xcode with browser')
+    const long = normalizeNetworkConfig(config({ description: 'y'.repeat(400) })).config.description
+    expect(long).toHaveLength(200)
+    expect(long.endsWith('…')).toBe(true)
+  })
+
   it('reports invalid fields and keeps safe defaults', () => {
     const result = normalizeNetworkConfig({
       ...config(),

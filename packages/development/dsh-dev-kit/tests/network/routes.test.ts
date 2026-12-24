@@ -364,6 +364,12 @@ describe('network routes', () => {
     expect(setTrustAutoSwitch).toHaveBeenLastCalledWith(TARGET_NODE, false)
     expect((await autoPost({ action: 'auto:on', nodeId: TARGET_NODE })).status).toBe(200)
     expect(setTrustAutoSwitch).toHaveBeenLastCalledWith(TARGET_NODE, true)
+    expect((await autoPost({ action: 'auto:on', nodeId: 'bad' })).status).toBe(400)
+    expect((await autoPost({ action: 'auto:on:off', nodeId: TARGET_NODE })).status).toBe(400)
+    setTrustAutoSwitch.mockRejectedValueOnce(new NetworkError('invalid-request'))
+    expect((await autoPost({ action: 'auto:off', nodeId: TARGET_NODE })).status).toBe(400)
+    setTrustAutoSwitch.mockRejectedValueOnce(new NetworkError('unavailable'))
+    expect((await autoPost({ action: 'auto:off', nodeId: TARGET_NODE })).status).toBe(503)
   })
 
   it('serves owner-only remote Session summaries and pull-fork with strict request validation', async () => {

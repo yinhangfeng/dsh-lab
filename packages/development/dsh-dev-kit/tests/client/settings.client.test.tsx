@@ -1909,6 +1909,11 @@ describe('node network settings DOM', () => {
     expect(section.querySelector('#dev-kit-networkGatewayBindHost')).toBeNull()
     fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
     expect(field(section, en.networkDisplayName).value).toBe('Win11 WSL')
+    expect(field(section, en.networkDescription).value).toBe('')
+    fireEvent.change(field(section, en.networkDescription), { target: { value: 'x'.repeat(201) } })
+    expect(within(section).getByText(en.invalidNetworkDescription)).toBeTruthy()
+    fireEvent.change(field(section, en.networkDescription), { target: { value: ' macOS laptop with Xcode ' } })
+    expect(within(section).queryByText(en.invalidNetworkDescription)).toBeNull()
     expect(select(section, en.networkRole).value).toBe('gateway')
     expect(field(section, en.networkGatewayUrl).value).toBe('')
     expect(field(section, en.networkNetworkId).value).toBe(NETWORK_ID)
@@ -1940,6 +1945,7 @@ describe('node network settings DOM', () => {
     expect(revision).toBe(7)
     expect(ops).toEqual([
       { op: 'set', path: ['network', 'displayName'], value: 'Win11 Gateway' },
+      { op: 'set', path: ['network', 'description'], value: 'macOS laptop with Xcode' },
       { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://192.0.2.21:39872' },
       { op: 'set', path: ['network', 'gatewayBindHost'], value: '127.0.0.1' },
       { op: 'set', path: ['network', 'gatewayPort'], value: 39872 },
@@ -1950,6 +1956,8 @@ describe('node network settings DOM', () => {
     const peer = (nodeId: string, trustState: string, extra: Record<string, unknown> = {}) => ({
       nodeId,
       name: nodeId,
+      description: '',
+      autoSwitch: true,
       transport: 'lan',
       status: 'online',
       lastAttemptAt: 1,
@@ -1993,7 +2001,12 @@ describe('node network settings DOM', () => {
           lastError: null,
           members: [],
         },
-        peers: [peer('mac', 'identity-mismatch'), peer('old', 'disabled')],
+        peers: [
+          peer('mac', 'identity-mismatch', { description: 'macOS laptop with Xcode' }),
+          peer('old', 'disabled'),
+          peer('win', 'trusted'),
+          peer('box', 'trusted', { autoSwitch: false }),
+        ],
       }),
     )
     const f = fixture()
@@ -2013,11 +2026,30 @@ describe('node network settings DOM', () => {
         .querySelector('[data-dev-kit-network-trust-peer="old"] [data-trust-state]')
         ?.getAttribute('data-trust-state'),
     ).toBe('disabled')
-    fireEvent.click(section.querySelector('[data-dev-kit-network-trust-action="repin:mac"]')!)
-    await waitFor(() =>
-      expect(mock.mock.calls.some(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))).toBe(true),
+    expect(section.querySelector('[data-dev-kit-network-trust-peer="mac"]')?.textContent).toContain(
+      'macOS laptop with Xcode',
     )
-    const call = mock.mock.calls.find(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))!
-    expect(JSON.parse(String(call[1]?.body))).toEqual({ action: 'repin', nodeId: 'mac' })
+    const autoButton = (nodeId: string) =>
+      section.querySelector(
+        `[data-dev-kit-network-trust-peer="${nodeId}"] [data-dev-kit-network-trust-action^="auto:"]`,
+      ) as HTMLButtonElement
+    expect(autoButton('win').getAttribute('data-dev-kit-network-trust-action')).toBe('auto:off:win')
+    expect(autoButton('win').textContent).toBe(en.networkAutoSwitchOffAction)
+    expect(autoButton('box').getAttribute('data-dev-kit-network-trust-action')).toBe('auto:on:box')
+    expect(autoButton('box').textContent).toBe(en.networkAutoSwitchOnAction)
+    expect(autoButton('old').disabled).toBe(true)
+    expect(autoButton('mac').disabled).toBe(false)
+    fireEvent.click(section.querySelector('[data-dev-kit-network-trust-action="repin:mac"]')!)
+    fireEvent.click(autoButton('win'))
+    await waitFor(() =>
+      expect(mock.mock.calls.filter(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))).toHaveLength(2),
+    )
+    const bodies = mock.mock.calls
+      .filter(([url]) => String(url).endsWith('/dev-kit/api/network/trust'))
+      .map(([, init]) => JSON.parse(String(init?.body)))
+    expect(bodies).toEqual([
+      { action: 'repin', nodeId: 'mac' },
+      { action: 'auto:off', nodeId: 'win' },
+    ])
   })
 })

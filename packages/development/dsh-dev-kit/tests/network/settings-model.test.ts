@@ -31,7 +31,8 @@ describe('node network settings value model', () => {
     expect(values.networkDescription).toBe('macOS laptop with Xcode')
     expect(networkSettingsValues(undefined).networkDescription).toBe('')
     expect(networkSettingValue('networkDescription', '  macOS laptop  ')).toBe('macOS laptop')
-    expect(networkSettingValue('networkDescription', 'x'.repeat(300))).toHaveLength(200)
+    // The draft is kept verbatim so the visible length error can fire; the Host normalizer clamps.
+    expect(networkSettingValue('networkDescription', 'x'.repeat(300))).toHaveLength(300)
   })
 
   it('keeps the draft within the Host limit before saving', () => {
@@ -48,5 +49,14 @@ describe('node network settings value model', () => {
     const saved = String(networkSettingValue('networkDescription', '  macOS laptop with Xcode  '))
     expect(normalizeNetworkConfig(config({ description: saved })).config.description).toBe(saved)
     expect(normalizeNetworkConfig(config({ description: saved })).notes).toEqual([])
+  })
+
+  it('leaves dirty and over-long drafts to the Host normalizer', () => {
+    const dirty = String(networkSettingValue('networkDescription', '  mac\nXcode\u202e  '))
+    expect(dirty).toBe('mac\nXcode\u202e')
+    expect(normalizeNetworkConfig(config({ description: dirty })).config.description).toBe('mac Xcode')
+    const long = String(networkSettingValue('networkDescription', 'x'.repeat(400)))
+    expect(long).toHaveLength(400)
+    expect(normalizeNetworkConfig(config({ description: long })).config.description).toHaveLength(200)
   })
 })

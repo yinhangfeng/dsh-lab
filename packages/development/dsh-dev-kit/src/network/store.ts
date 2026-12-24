@@ -332,16 +332,6 @@ export class NetworkStore {
     })
   }
 
-  async setTrustAutoSwitch(nodeId: string, autoSwitch: boolean): Promise<void> {
-    const existing = this.trustPins.get(nodeId)
-    if (existing === undefined || existing.autoSwitch === autoSwitch) return
-    await this.mutate(async () => {
-      const next = new Map(this.trustPins)
-      next.set(nodeId, { ...existing, autoSwitch, updatedAt: Date.now() })
-      await this.commitTrustPins(next)
-    })
-  }
-
   async removeTrustPin(nodeId: string): Promise<void> {
     if (!this.trustPins.has(nodeId)) return
     await this.mutate(async () => {

@@ -1123,6 +1123,9 @@ export class NetworkService {
         } else if (!activePeer.compatible) {
           notes.push('peer-incompatible')
         }
+        // Automatic mode only: the owner excluded the node this Session currently runs on, which
+        // explains why the agent can no longer pick it again.
+        if (state.mode === 'auto' && !activePeer.autoSwitch) notes.push('node-excluded')
       }
     }
     return {
@@ -1214,8 +1217,9 @@ export class NetworkService {
     const current = this.sessionState(sessionId)
     if (current.mode === 'fixed') throw new NetworkError('fixed-node')
     this.assertSelectableTarget(target)
-    if (this.autoSwitchExcluded(target)) throw new NetworkError('node-excluded')
+    // Staying on the current node is a no-op even when the owner later excluded it.
     if (current.activeNode === target) return this.view(sessionId)
+    if (this.autoSwitchExcluded(target)) throw new NetworkError('node-excluded')
     const generation = this.nextSelectionGeneration(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
     await this.syncSelectionCapability(sessionId, current.activeNode, target, generation)
@@ -3662,13 +3666,21 @@ export class NetworkService {
     return this.engine.gatewayMemberDiagnostics()
   }
 
-  /** Owner-only TOFU re-pin/disable/enable for a peer. */
+  /** Owner-only preference: keep a trusted peer in or out of agent-driven automatic switching. */
   async setTrustAutoSwitch(nodeId: string, autoSwitch: boolean): Promise<void> {
-    if (this.options.store.getTrustPin(nodeId) === undefined) throw new NetworkError('invalid-request')
-    await this.options.store.setTrustAutoSwitch(nodeId, autoSwitch)
-    this.notifyPeersChanged()
+    if (this.engine === undefined) throw new NetworkError('unavailable')
+    let changed: boolean
+    try {
+      changed = await this.engine.setTrustAutoSwitch(nodeId, autoSwitch)
+    } catch (error) {
+      const message = errorMessageOf(error)
+      if (message === 'identity-invalid' || message === 'peer-unknown') throw new NetworkError('invalid-request')
+      throw new NetworkError('unavailable')
+    }
+    if (changed) this.notifyPeersChanged()
   }
 
+  /** Owner-only TOFU re-pin/disable/enable for a peer. */
   async trustPeer(action: 'repin' | 'disable' | 'enable', nodeId: string): Promise<void> {
     if (this.engine === undefined) throw new NetworkError('unavailable')
     try {

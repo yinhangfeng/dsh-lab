@@ -403,6 +403,7 @@ export class GatewayServer {
     const presence = parsePeerPresence({
       nodeId,
       displayName: message.displayName,
+      description: message.description,
       publicKeyHex,
       protocolVersion: message.protocolVersion,
       pluginVersion: message.pluginVersion,

@@ -169,6 +169,8 @@ export function parseNetworkDiagnostics(value: unknown): NetworkDiagnostics | un
     if (
       typeof row.nodeId !== 'string' ||
       typeof row.name !== 'string' ||
+      typeof row.description !== 'string' ||
+      typeof row.autoSwitch !== 'boolean' ||
       !NODE_TRANSPORTS.includes(row.transport as (typeof NODE_TRANSPORTS)[number]) ||
       !PEER_STATUSES.includes(row.status as (typeof PEER_STATUSES)[number]) ||
       !isNullableNumber(row.lastAttemptAt) ||
@@ -255,6 +257,7 @@ const NOTES: readonly NetworkNote[] = [
   'workspace-share-missing',
   'peer-incompatible',
   'peer-untrusted',
+  'node-excluded',
   'preset-unavailable',
   'category-unavailable',
 ]
@@ -553,6 +556,8 @@ export function parseNetworkState(value: unknown): NetworkStateResponse | undefi
     if (
       typeof node.id !== 'string' ||
       typeof node.name !== 'string' ||
+      typeof node.description !== 'string' ||
+      typeof node.autoSwitch !== 'boolean' ||
       (node.url !== null && typeof node.url !== 'string') ||
       typeof node.local !== 'boolean' ||
       !PEER_STATUSES.includes(node.status as (typeof PEER_STATUSES)[number]) ||
@@ -734,6 +739,7 @@ const REASON_KEYS: Record<string, LocaleKey> = {
   'workspace-share-missing': 'networkReasonWorkspaceShareMissing',
   'peer-incompatible': 'networkReasonPeerIncompatible',
   'peer-untrusted': 'networkReasonPeerUntrusted',
+  'node-excluded': 'networkReasonNodeExcluded',
   'preset-unavailable': 'networkReasonPresetUnavailable',
   'preset-mismatch': 'networkReasonPresetMismatch',
   'scoped-execution-unavailable': 'networkReasonScopedExecutionUnavailable',

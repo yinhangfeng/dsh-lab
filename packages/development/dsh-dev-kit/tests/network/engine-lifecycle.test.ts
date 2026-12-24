@@ -149,7 +149,7 @@ describe('PeerEngine gateway control messages', () => {
   })
 
   it('answers a valid challenge with a signed auth frame', () => {
-    const { engine, identity, internals } = createEngine()
+    const { engine, identity, internals } = createEngine({ config: { description: 'idle Linux box' } })
     const socket = fakeSocket()
     internals.handleChallenge(socket, {
       challenge: 'c'.repeat(64),
@@ -165,6 +165,7 @@ describe('PeerEngine gateway control messages', () => {
       publicKeyHex: identity.publicKeyHex,
       networkId: engine.config.networkId,
       protocolVersion: NETWORK_PROTOCOL_VERSION,
+      description: 'idle Linux box',
     })
     expect(typeof auth.signature).toBe('string')
     expect(typeof auth.joinKeyProof).toBe('string')
@@ -277,6 +278,41 @@ describe('PeerEngine trust actions', () => {
     await engine.trustPeer(presence.nodeId, 'repin')
     expect(internals.mismatchByNode.has(presence.nodeId)).toBe(false)
     expect(engine.peers()[0]?.trustState).toBe('trusted')
+  })
+
+  it('reports the presence description and keeps the switching preference across repins', async () => {
+    const { engine, internals, onPeersChanged } = createEngine()
+    const peer = createEngine({ config: { description: '  macOS laptop  ' } })
+    const presence = peer.internals.buildPresence()
+    internals.gatewayWs = fakeSocket()
+    internals.clientState = 'authorized'
+    internals.handlePresenceMessage({ nodeId: presence.nodeId, presence })
+    internals.members.set(presence.nodeId, {
+      nodeId: presence.nodeId,
+      displayName: presence.displayName,
+      publicKeyHex: presence.publicKeyHex,
+      state: 'authorized',
+      online: true,
+      presence,
+    })
+    expect(engine.peerDiagnostics()[0]).toMatchObject({ description: 'macOS laptop', autoSwitch: true })
+
+    expect(await engine.setTrustAutoSwitch(presence.nodeId, false)).toBe(true)
+    expect(engine.peerDiagnostics()[0]?.autoSwitch).toBe(false)
+    expect(onPeersChanged).toHaveBeenCalled()
+
+    onPeersChanged.mockClear()
+    expect(await engine.setTrustAutoSwitch(presence.nodeId, false)).toBe(false)
+    expect(onPeersChanged).not.toHaveBeenCalled()
+
+    internals.mismatchByNode.set(presence.nodeId, {
+      observedPublicKeyHex: presence.publicKeyHex,
+      displayName: presence.displayName,
+    })
+    await engine.trustPeer(presence.nodeId, 'repin')
+    expect(engine.peerDiagnostics()[0]?.autoSwitch).toBe(false)
+
+    await expect(engine.setTrustAutoSwitch(generateIdentity().nodeId, false)).rejects.toThrow('peer-unknown')
   })
 })
 

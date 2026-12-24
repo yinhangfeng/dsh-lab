@@ -287,6 +287,8 @@ describe('wire, mux, handshake and presence codecs', () => {
     expect(parsePeerPresence({ ...presence, publicKeyHex: 'bad' })).toBeUndefined()
     expect(parsePeerPresence({ ...presence, displayName: 1 })).toBeUndefined()
     expect(parsePeerPresence({ ...presence, description: '  macOS laptop  ' })?.description).toBe('macOS laptop')
+    expect(parsePeerPresence({ ...presence, description: '  mac\nXcode\u202e  ' })?.description).toBe('mac Xcode')
+    expect(parsePeerPresence({ ...presence, description: 'z'.repeat(400) })?.description).toHaveLength(200)
     expect(parsePeerPresence({ ...presence, description: '   ' })).not.toHaveProperty('description')
     expect(parsePeerPresence({ ...presence, description: 1 })).not.toHaveProperty('description')
     expect(parsePeerPresence({ ...presence, protocolVersion: '6' })).toBeUndefined()

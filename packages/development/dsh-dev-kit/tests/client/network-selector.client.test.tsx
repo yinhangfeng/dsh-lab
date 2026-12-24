@@ -59,7 +59,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
       {
         id: 'mac',
         name: 'MacBook',
-        description: '',
+        description: 'macOS laptop with Xcode',
         autoSwitch: true,
         url: 'http://192.168.1.3:3080',
         local: false,
@@ -91,7 +91,7 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
         id: 'linux',
         name: 'Linux Box',
         description: '',
-        autoSwitch: true,
+        autoSwitch: false,
         url: 'http://192.168.1.4:3080',
         local: false,
         status: 'online',
@@ -181,6 +181,9 @@ describe('NetworkSelector', () => {
     fireEvent.click(trigger)
     const target = await screen.findByRole('menuitem', { name: /MacBook/ })
     expect(target.textContent).toContain('/work/dsh-lab')
+    expect(target.textContent).toContain('macOS laptop with Xcode')
+    const excluded = await screen.findByRole('menuitem', { name: /Linux Box/ })
+    expect(excluded.textContent).toContain('auto off')
     expect(target.querySelector('[title="Workspace path: /work/dsh-lab"]')?.textContent).toContain('/work/dsh-lab')
     fireEvent.click(target)
     await waitFor(() =>
@@ -282,6 +285,8 @@ describe('NetworkSelector', () => {
         {
           nodeId: 'mac',
           name: 'MacBook',
+          description: '',
+          autoSwitch: true,
           transport: 'lan',
           status: 'offline',
           lastAttemptAt: 100,
@@ -315,6 +320,8 @@ describe('NetworkSelector', () => {
         {
           nodeId: 'mac-relay',
           name: 'Mac Relay',
+          description: '',
+          autoSwitch: true,
           transport: 'relay',
           status: 'online',
           lastAttemptAt: 100,

@@ -642,6 +642,8 @@ export class PeerEngine {
       nodeId: this.identity.nodeId,
       publicKeyHex: this.identity.publicKeyHex,
       displayName: presence.displayName,
+      // Carried on the bootstrap frame too, so a gateway member is described before its first presence.
+      ...(presence.description === undefined ? {} : { description: presence.description }),
       protocolVersion: NETWORK_PROTOCOL_VERSION,
       pluginVersion: this.options.pluginVersion,
       capabilities: [...NETWORK_CAPABILITIES],
@@ -1130,7 +1132,8 @@ export class PeerEngine {
         updatedAt: now,
         disabled: false,
         trusted: true,
-        autoSwitch: true,
+        // Re-pinning restores trust in the key, not the owner's switching preference.
+        autoSwitch: existing?.autoSwitch ?? true,
       }
       this.trustPins.set(normalized, record)
       this.mismatchByNode.delete(normalized)
@@ -1191,6 +1194,27 @@ export class PeerEngine {
     runtime.consecutiveFailures = 0
     this.reconcilePeers()
     this.notify()
+  }
+
+  /**
+   * Owner preference: keep a trusted peer in or out of agent-driven automatic switching.
+   * Writes the persisted pin and the engine copy together, so diagnostics never report the
+   * previous value after a toggle.
+   * @returns whether the preference actually changed.
+   */
+  async setTrustAutoSwitch(nodeId: string, autoSwitch: boolean): Promise<boolean> {
+    const normalized = normalizeNodeId(nodeId)
+    if (normalized === undefined) throw new Error('identity-invalid')
+    const existing = this.trustPins.get(normalized)
+    if (existing === undefined) throw new Error('peer-unknown')
+    if (existing.autoSwitch === autoSwitch) return false
+    const record: TrustPinRecord = { ...existing, autoSwitch, updatedAt: this.now() }
+    this.trustPins.set(normalized, record)
+    await this.store.setTrustPin(record).catch((error) => {
+      this.log(`trust pin persist failed: ${errorMessage(error)}`)
+    })
+    this.notify()
+    return true
   }
 
   async gatewayAction(action: 'approve' | 'pause' | 'revoke' | 'remove', nodeId: string): Promise<GatewayMemberView[]> {

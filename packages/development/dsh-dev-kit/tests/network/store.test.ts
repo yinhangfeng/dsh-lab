@@ -457,18 +457,30 @@ describe('NetworkStore', () => {
     await store.load()
     await store.setTrustPin(pin())
     expect(store.getTrustPin(NODE_ID)?.autoSwitch).toBe(true)
-    await store.setTrustAutoSwitch(NODE_ID, false)
+    await store.setTrustPin(pin({ autoSwitch: false }))
     expect(store.getTrustPin(NODE_ID)).toMatchObject({ autoSwitch: false, trusted: true })
     const reloaded = new NetworkStore(unit({ pins: u.records.get('trust:pins') }) as never)
     await reloaded.load()
     expect(reloaded.getTrustPin(NODE_ID)?.autoSwitch).toBe(false)
-    await reloaded.setTrustAutoSwitch('missing', false)
-    await store.setTrustAutoSwitch(NODE_ID, false)
+
     const legacy = pin() as unknown as Record<string, unknown>
     delete legacy.autoSwitch
     const legacyStore = new NetworkStore(unit({ pins: { schemaVersion: 3, pins: { [NODE_ID]: legacy } } }) as never)
     await legacyStore.load()
     expect(legacyStore.getTrustPin(NODE_ID)?.autoSwitch).toBe(true)
+
+    const storedFalse = new NetworkStore(
+      unit({ pins: { schemaVersion: 3, pins: { [NODE_ID]: { ...legacy, autoSwitch: false } } } }) as never,
+    )
+    await storedFalse.load()
+    expect(storedFalse.getTrustPin(NODE_ID)?.autoSwitch).toBe(false)
+
+    const invalid = new NetworkStore(
+      unit({ pins: { schemaVersion: 3, pins: { [NODE_ID]: { ...legacy, autoSwitch: 1 } } } }) as never,
+    )
+    await invalid.load()
+    expect(invalid.recovered).toBe(true)
+    expect(invalid.listTrustPins()).toEqual([])
   })
 
   it('persists and sorts TOFU trust pins', async () => {

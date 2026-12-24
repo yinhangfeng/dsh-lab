@@ -104,6 +104,8 @@ function diagnostics() {
       {
         nodeId: 'fedcba9876543210',
         name: 'MacBook Pro',
+        description: 'macOS laptop with Xcode',
+        autoSwitch: true,
         transport: 'p2p' as const,
         status: 'online' as const,
         lastAttemptAt: 100,
@@ -206,6 +208,8 @@ describe('network selector model', () => {
     expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, rttMs: 'fast' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, capabilities: [1] }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, incompatibleReason: 2 }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, description: 2 }] })).toBeUndefined()
+    expect(parseNetworkState({ ...view, nodes: [{ ...view.nodes[1]!, autoSwitch: 'yes' }] })).toBeUndefined()
     expect(parseNetworkState({ ...view, notes: ['node-offline', 'unknown-note', 3] })).toEqual({
       ...view,
       notes: ['node-offline'],
@@ -227,6 +231,19 @@ describe('network selector model', () => {
     expect(
       nodeOptionLabel({
         ...view.nodes[1]!,
+        autoSwitch: false,
+        preset: { status: 'drifted', localPresetId: 'standard', warning: 'preset-drift', remoteDigest: 'b'.repeat(64) },
+      }),
+    ).toBe('MacBook · online · LAN · auto off · preset differs · calls allowed')
+    expect(nodeOptionLabel({ ...view.nodes[1]!, autoSwitch: false, status: 'offline' })).toBe(
+      'MacBook · offline · LAN · auto off',
+    )
+    expect(nodeOptionLabel({ ...view.nodes[1]!, autoSwitch: false, compatible: false })).toBe(
+      'MacBook · online · LAN · incompatible · align versions · auto off',
+    )
+    expect(
+      nodeOptionLabel({
+        ...view.nodes[1]!,
         toolCatalog: { version: 'v1', scope: 'default', toolCount: 7, tags: [], updatedAt: 1 },
       }),
     ).toBe('MacBook · online · LAN · 7 tools')
@@ -243,6 +260,8 @@ describe('network selector model', () => {
     expect(reasonLabel('preset-mismatch')).toBe('preset scope does not match the caller')
     expect(reasonLabel('scoped-execution-unavailable')).toBe('preset-scoped execution is unavailable on the node')
     expect(reasonLabel('gateway-action-unknown')).toBe('gateway action not found')
+    expect(reasonLabel('node-excluded')).toBe('the owner excluded this node from auto switch')
+    expect(notesLabel(['node-excluded'])).toBe('Network notes: the node is excluded from auto switch')
     expect(reasonLabel('something-new')).toBe('unknown error')
   })
 
@@ -292,6 +311,10 @@ describe('network selector model', () => {
     expect(
       parseNetworkDiagnostics({ ...valid, gateway: { ...valid.gateway, members: [{ nodeId: 'x' }] } }),
     ).toBeUndefined()
+    const { autoSwitch: _autoSwitch, ...peerWithoutPreference } = valid.peers[0]!
+    expect(parseNetworkDiagnostics({ ...valid, peers: [peerWithoutPreference] })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, peers: [{ ...valid.peers[0]!, autoSwitch: 'on' }] })).toBeUndefined()
+    expect(parseNetworkDiagnostics({ ...valid, peers: [{ ...valid.peers[0]!, description: 3 }] })).toBeUndefined()
     expect(parseNetworkDiagnostics({ ...valid, client: { ...valid.client, state: 'wrong' } })).toBeUndefined()
     expect(
       parseNetworkDiagnostics({ ...valid, transport: { ...valid.transport, gatewayUdpPorts: ['x'] } }),

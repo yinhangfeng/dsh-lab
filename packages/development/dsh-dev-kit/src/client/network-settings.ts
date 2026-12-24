@@ -121,7 +121,6 @@ export function networkSettingValue(key: NetworkSettingsKey, value: unknown): bo
   if (key === 'networkPendingApproval') return value === true
   if (key === 'networkRole') return value === 'gateway' ? 'gateway' : 'member'
   if (key === 'networkGatewayPort') return Number(String(value).trim())
-  if (key === 'networkDescription') return String(value).trim().slice(0, MAX_DESCRIPTION)
   if (key === 'networkGatewayUrl') return canonicalNetworkUrl(String(value)) ?? String(value).trim()
   return String(value).trim()
 }
