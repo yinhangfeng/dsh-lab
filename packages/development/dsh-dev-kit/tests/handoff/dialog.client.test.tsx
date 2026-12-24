@@ -38,7 +38,8 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffGenerate: '生成',
   handoffRegenerate: '重新生成',
   handoffTarget: '目标会话',
-  handoffTargetSearch: '搜索会话',
+  handoffTargetPlaceholder: '选择会话',
+  handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可转交的会话。',
   handoffTargetRunning: '运行中',
   handoffDelivery: '投递方式',
@@ -124,7 +125,10 @@ describe('handoff dialog', () => {
 
   it('names each target by its category and Workspace, never a path', () => {
     harness({ exit: 'existing' })
-    expect(screen.getByText('后端 · dsh-lab')).toBeTruthy()
+    const option = screen.getByRole('option', { name: '部署会话 · 后端' })
+    expect(option).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'dsh-lab' })).toBeTruthy()
+    expect(screen.queryByText(/dsh-lab\/packages\//)).toBeNull()
   })
 
   it('stops instead of regenerating while the generator writes', () => {
@@ -155,16 +159,25 @@ describe('handoff dialog', () => {
   it('requires a chosen Session on the existing-destination path', () => {
     const view = harness({ exit: 'existing', phase: { kind: 'generated', text: '文案' } })
     expect((screen.getByRole('button', { name: '转交' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(screen.getByRole('radio', { name: /部署会话/ }))
+    fireEvent.change(screen.getByLabelText('目标会话'), { target: { value: 's1' } })
     expect(view.onTarget).toHaveBeenCalledWith('s1')
   })
 
-  it('filters the Session roster by the search field', () => {
+  it('keeps the roster one row tall and marks a running target', () => {
     harness({ exit: 'existing' })
-    fireEvent.change(screen.getByLabelText('搜索会话'), { target: { value: '前端' } })
-    expect(screen.queryByRole('radio', { name: /部署会话/ })).toBeNull()
-    expect(screen.getByRole('radio', { name: /前端会话/ })).toBeTruthy()
-    expect(screen.getByText('运行中')).toBeTruthy()
+    const picker = screen.getByLabelText('目标会话') as HTMLSelectElement
+    expect(picker.tagName).toBe('SELECT')
+    expect(picker.value).toBe('')
+    expect(picker.options[0]?.textContent).toBe('选择会话')
+    // A Session with no Workspace still has to land somewhere, not vanish.
+    expect(screen.getByRole('group', { name: '其他会话' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
+  })
+
+  it('repeats the chosen target under the picker with its Workspace', () => {
+    harness({ exit: 'existing', targetId: 's1' })
+    expect((screen.getByLabelText('目标会话') as HTMLSelectElement).value).toBe('s1')
+    expect(screen.getByText('后端 · dsh-lab')).toBeTruthy()
   })
 
   it('drops the generator on the fork path and sends the requirement itself', () => {

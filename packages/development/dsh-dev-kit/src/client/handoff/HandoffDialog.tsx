@@ -8,7 +8,7 @@
  * delivery keeps the dialog open with its text intact so the reader can retry.
  */
 import * as React from 'react'
-import { Button, Input, Modal, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Modal, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   HANDOFF_LIMITS,
   NO_TARGETS,
@@ -122,7 +122,6 @@ export function HandoffDialog({
   const narrow = useNarrow()
   const [requirement, setRequirement] = React.useState(initialRequirement)
   const [result, setResult] = React.useState('')
-  const [query, setQuery] = React.useState('')
   const live = React.useRef(true)
   React.useEffect(
     () => () => {
@@ -155,13 +154,18 @@ export function HandoffDialog({
   const needsBrief = exit !== 'fork'
   const brief = needsBrief ? result.trim() : requirement.trim()
   const tooLong = needsBrief && !withinBytes(brief)
-  const visibleTargets = React.useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (needle === '') return targets
-    return targets.filter((row) =>
-      `${row.title} ${row.workspace ?? ''} ${row.category ?? ''}`.toLowerCase().includes(needle),
-    )
-  }, [query, targets])
+  // One native select: a long roster stays one row in the dialog, grouped by the
+  // Workspace that accounts for each Session, with the picker's own type-ahead.
+  const groups = React.useMemo(() => {
+    const byWorkspace = new Map<string, HandoffTarget[]>()
+    for (const row of targets) {
+      const key = row.workspace ?? ''
+      const rows = byWorkspace.get(key)
+      if (rows === undefined) byWorkspace.set(key, [row])
+      else rows.push(row)
+    }
+    return [...byWorkspace]
+  }, [targets])
   const chosen = targets.find((row) => row.id === targetId)
   const canConfirm =
     !busy &&
@@ -301,48 +305,38 @@ export function HandoffDialog({
 
         {exit === 'existing' && (
           <div className={css.field}>
-            <span className={css.label}>{t('handoffTarget')}</span>
-            <Input
-              type="search"
-              value={query}
-              aria-label={t('handoffTargetSearch')}
-              placeholder={t('handoffTargetSearch')}
-              autoComplete="off"
-              disabled={delivering}
-              onChange={(event) => setQuery(event.currentTarget.value)}
-            />
-            <div className={css.targets} role="radiogroup" aria-label={t('handoffTarget')}>
-              {visibleTargets.map((row) => {
-                const rowId = `${id}-target-${row.id}`
-                const current = row.id === targetId
-                return (
-                  <label key={row.id} htmlFor={rowId} className={css.target} data-selected={current || undefined}>
-                    <input
-                      id={rowId}
-                      type="radio"
-                      name={`${id}-target`}
-                      className={css.targetControl}
-                      value={row.id}
-                      checked={current}
-                      disabled={delivering}
-                      onChange={() => onTarget(row.id)}
-                    />
-                    <span className={css.targetCopy}>
-                      <span className={css.targetName}>{row.title}</span>
-                      {/* A nameless Session is titled by its Workspace; repeating it
-                          underneath would read as two different things. */}
-                      {targetHint(row).length > 0 && <span className={css.hint}>{targetHint(row).join(' · ')}</span>}
-                    </span>
-                    {row.running === true && <span className={css.meta}>{t('handoffTargetRunning')}</span>}
-                  </label>
-                )
-              })}
-              {visibleTargets.length === 0 && (
-                <p className={css.hint} role="status">
-                  {t('handoffTargetEmpty')}
-                </p>
-              )}
-            </div>
+            <label className={css.label} htmlFor={`${id}-target`}>
+              {t('handoffTarget')}
+            </label>
+            {targets.length === 0 ? (
+              <p className={css.hint} role="status">
+                {t('handoffTargetEmpty')}
+              </p>
+            ) : (
+              <select
+                id={`${id}-target`}
+                className={css.select}
+                value={targetId ?? ''}
+                disabled={delivering}
+                onChange={(event) => onTarget(event.currentTarget.value)}
+              >
+                <option value="">{t('handoffTargetPlaceholder')}</option>
+                {groups.map(([workspace, rows]) => (
+                  <optgroup key={workspace} label={workspace === '' ? t('handoffTargetNoWorkspace') : workspace}>
+                    {rows.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {row.category === undefined ? row.title : `${row.title} · ${row.category}`}
+                        {row.running === true ? ` · ${t('handoffTargetRunning')}` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+            {/* The chosen row repeats what the option could not show at length. */}
+            {chosen !== undefined && targetHint(chosen).length > 0 && (
+              <p className={css.hint}>{targetHint(chosen).join(' · ')}</p>
+            )}
           </div>
         )}
 

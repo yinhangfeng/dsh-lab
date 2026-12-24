@@ -86,53 +86,21 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.targets {
-  min-width: 0;
-  max-height: 220px;
-  overflow-y: auto;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-}
-.target {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+.select {
   box-sizing: border-box;
-  min-height: 40px;
-  padding: 6px 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
-  cursor: pointer;
+  font: inherit;
 }
-.target:hover,
-.target[data-selected] {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.target:has(input:disabled) {
-  opacity: 0.5;
-  cursor: default;
-}
-.targetControl {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  margin: 3px 0 0;
-  accent-color: var(--dsw-alias-brand-primary);
-  cursor: inherit;
-}
-.targetControl:focus-visible {
+.select:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
-}
-.targetCopy {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-}
-.targetName {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 /* The composer trigger is a 28px square icon, the same box as the other composer
    icon buttons: a phone row has no room for a word, and mixed sizes read as noise. */
