@@ -21,6 +21,13 @@ import { HANDOFF_LIMITS, type HandoffDelivery, type HandoffExit, type HandoffTar
 /** How long one generator attempt may hold the dialog before it is cancelled. */
 const HANDOFF_GENERATION_TIMEOUT_MS = HANDOFF_LIMITS.generationMs
 
+/**
+ * How long a generator that already started writing may go silent before the
+ * attempt is treated as stalled. A turn waiting on a tool nobody answers emits
+ * nothing at all, so silence is the only signal that it stopped working.
+ */
+const HANDOFF_GENERATION_STALL_MS = 30_000
+
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
     /** References a handoff takes on the source, a generator, or a delivery target. */
@@ -190,6 +197,10 @@ export function startGeneration(
   let unsubscribe: (() => void) | undefined
   /** Cancels the attempt when the generator stops behaving like a writer. */
   let watchdog: ReturnType<typeof setTimeout> | undefined
+  /** Polls for a turn that went quiet after it started writing. */
+  let stall: ReturnType<typeof setInterval> | undefined
+  /** When the window last spoke; zero until the generator produces anything. */
+  let lastSignalAt = 0
   let prompted = false
   let sawRunning = false
   /** The generator's turn already closed, so an empty window is a settled failure. */
@@ -205,6 +216,8 @@ export function startGeneration(
     unsubscribe = undefined
     if (watchdog !== undefined) clearTimeout(watchdog)
     watchdog = undefined
+    if (stall !== undefined) clearInterval(stall)
+    stall = undefined
     reference?.release()
     reference = undefined
     binding = undefined
@@ -226,9 +239,23 @@ export function startGeneration(
     watchdog = setTimeout(() => {
       if (settled || stopped) return
       settled = true
+      const text = read()
       void binding?.session.cancel()
-      settle.onFailed('timeout')
+      // Whatever the generator managed to write is still usable; only a silent
+      // budget overrun is a failure.
+      if (text !== '') settle.onDone(text)
+      else settle.onFailed('timeout')
     }, HANDOFF_GENERATION_TIMEOUT_MS)
+    if (stall !== undefined) clearInterval(stall)
+    stall = setInterval(() => {
+      if (settled || stopped || lastSignalAt === 0) return
+      if (Date.now() - lastSignalAt < HANDOFF_GENERATION_STALL_MS) return
+      settled = true
+      const text = read()
+      void binding?.session.cancel()
+      if (text !== '') settle.onDone(text)
+      else settle.onFailed('timeout')
+    }, 2_000)
   }
 
   const prompt = (text: string) => {
@@ -241,6 +268,7 @@ export function startGeneration(
     sawRunning = false
     sawTurnEnd = false
     settled = false
+    lastSignalAt = 0
     armWatchdog()
     void session.prompt([{ type: 'text', text }], 'queue').then(
       (accepted) => {
@@ -320,6 +348,7 @@ export function startGeneration(
       attemptStart = highestSeq(window)
       unsubscribe = binding.eventSource.subscribe(() => {
         if (stopped || binding === undefined) return
+        lastSignalAt = Date.now()
         const snapshot = binding.session.getSnapshot()
         const entries = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
         const text = read()
@@ -333,11 +362,18 @@ export function startGeneration(
         sawTurnEnd =
           sawTurnEnd || hasTurnEnd(entries, attemptStart) || hasEvent(entries, attemptStart, 'assistant/message')
         // A generator that reaches for a tool is doing work instead of writing the
-        // brief, and its approval prompt has no reader. Stop it there.
-        if (!sawTurnEnd && hasEvent(entries, attemptStart, 'approval/asked')) {
+        // brief, and nobody is reading its approval prompts: its turn can then stay
+        // open forever, which is what a spinner with no end looks like. Stop it at
+        // the first tool call and keep whatever prose it already wrote.
+        if (
+          !sawTurnEnd &&
+          (hasEvent(entries, attemptStart, 'approval/asked') || hasEvent(entries, attemptStart, 'tool/call'))
+        ) {
           settled = true
+          const text = read()
           void binding.session.cancel()
-          settle.onFailed('tool-approval')
+          if (text !== '') settle.onDone(text)
+          else settle.onFailed('tool-approval')
           return
         }
         const finished = sawTurnEnd || (!snapshot.running && (sawRunning || text !== ''))
