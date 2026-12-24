@@ -44,10 +44,11 @@
   align-items: center;
 }
 
-/* Phone: the Host withholds about 15px more than the icons need, so the strip is capped
-   to roughly three icons and scrolls; handoff leads so the newest action stays reachable
-   without swiping. The fade on the right edge is the affordance that tells you so. */
-@media (max-width: 420px) {
+/* Small phones only: below ~380px the row cannot host four icons plus the Host's own
+   controls, so the strip is capped to three icons and scrolls; handoff leads so the
+   newest action stays reachable without swiping. 390px keeps all four. The fade on the
+   right edge is the affordance that tells you the rest is a swipe away. */
+@media (max-width: 379px) {
   .strip {
     max-width: 80px;
     mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent);
