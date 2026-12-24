@@ -142,6 +142,36 @@ describe('confirmed evidence and literal boundaries', () => {
     })
     expect(shellLiteralPaths('echo /mention', '/w').paths).toEqual([])
   })
+  it('keeps a leading cd across the pipeline that follows it', () => {
+    // A pipe or a redirect keeps the status of the list it belongs to, so the `cd`
+    // still proves the directory when the whole command exits 0.
+    expect(shellLiteralPaths('cd /repo && ls | head -20', '/w')).toEqual({ paths: ['/repo'], incomplete: true })
+    expect(shellLiteralPaths('cd /repo && ls -la 2>&1 | tail -5', '/w')).toEqual({
+      paths: ['/repo'],
+      incomplete: true,
+    })
+    expect(shellLiteralPaths('cd /repo && grep -rn "x" . > /dev/null', '/w')).toEqual({
+      paths: ['/repo'],
+      incomplete: true,
+    })
+    // A statement that runs even when the cd failed no longer proves anything.
+    expect(shellLiteralPaths('cd /repo && ls > /dev/null', '/w')).toEqual({ paths: ['/repo'], incomplete: true })
+    // `|&` is the `2>&1 |` shorthand: still one pipeline, still the list's status.
+    expect(shellLiteralPaths('cd /repo && ls |& head -20', '/w')).toEqual({ paths: ['/repo'], incomplete: true })
+    // Only the adjacent `>&`/`&>` spellings redirect: `2> &1` names a file `&1`.
+    expect(shellLiteralPaths('cd /repo && ls 2> &1', '/w').paths).toEqual([])
+    // A connector with nothing after it never runs the cd, so the probe proves nothing.
+    expect(shellLiteralPaths('cd /repo &&', '/w')).toEqual({ paths: ['/repo'], incomplete: true })
+    expect(shellLiteralPaths('cd /repo &&   ', '/w')).toEqual({ paths: ['/repo'], incomplete: true })
+    // A statement that runs even when the cd failed no longer proves anything.
+    expect(shellLiteralPaths('cd /repo && ls; rm -rf build', '/w').paths).toEqual([])
+    expect(shellLiteralPaths('cd /repo && ls &', '/w').paths).toEqual([])
+    expect(shellLiteralPaths('cd /repo && ls || true', '/w').paths).toEqual([])
+    // `git -C` has no `&&` guarding it, so a pipeline hides its own failure.
+    expect(shellLiteralPaths('git -C /repo status | head', '/w').paths).toEqual([])
+    expect(shellLiteralPaths('git -C /repo status |& head', '/w').paths).toEqual([])
+    expect(shellLiteralPaths('git -C /repo status', '/w')).toEqual({ paths: ['/repo'], incomplete: false })
+  })
   it.each([
     'cd "$ROOT" && pwd',
     'cd $(pwd) && pwd',

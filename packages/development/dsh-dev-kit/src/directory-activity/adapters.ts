@@ -18,8 +18,21 @@ export function resolvePath(input: string, cwd: string | null): string | undefin
   return cwd ? api.resolve(cwd, input) : undefined
 }
 
-/** A deliberately small literal lexer. No expansion, comments, redirections or execution. */
-function literalWords(command: string): string[] | undefined {
+interface LiteralPrefix {
+  words: string[]
+  /** Index of the separator that ended the prefix; absent when the prefix is the command. */
+  truncatedAt?: number
+}
+
+/**
+ * A deliberately small literal lexer. No expansion, comments, redirections or execution.
+ *
+ * A command separator ends the prefix instead of discarding it. `cd repo && ls | head`
+ * names a directory the Session certainly reached, and one pipe anywhere used to erase
+ * the whole command: the Session that only ever wrote pipelines looked like it had never
+ * entered a repository at all.
+ */
+function literalWords(command: string): LiteralPrefix | undefined {
   if (command.length > 65_536) return undefined
   const words: string[] = []
   let token = '',
@@ -73,13 +86,69 @@ function literalWords(command: string): string[] | undefined {
       i++
       continue
     }
-    if (';&|<>(){}#*?[]~'.includes(ch)) return undefined
+    if (';&|<>()'.includes(ch)) {
+      if (active) words.push(token)
+      return { words, truncatedAt: i }
+    }
+    // A word this lexer cannot spell literally invalidates the whole prefix.
+    if ('{}#*?[]~\n\r'.includes(ch)) return undefined
     token += ch
     active = true
   }
   if (quote) return undefined
   if (active) words.push(token)
-  return words
+  return { words }
+}
+
+/**
+ * Whether every statement after the prefix still aborts together with it.
+ *
+ * A leading `cd X && …` proves X through the exit status alone: when the shell skipped
+ * the rest, the failure *is* the `cd`. A `;`, a lone `&`, an `||` or a newline starts a
+ * statement that runs regardless of the `cd`, so its success would no longer prove it.
+ * Pipes — `|` and its `|&` shorthand — keep the status of the list they belong to, and an
+ * adjacent `>&`/`&>` redirects a stream rather than starting one, so both stay transparent.
+ * Only the adjacent redirect spellings are recognized: `2> &1` names a file `&1`, so the
+ * spaced form stays conservatively rejected.
+ */
+function keepsPrefixStatus(command: string, from: number): boolean {
+  let quote = ''
+  for (let i = from; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = ''
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = ''
+      else if (ch === '\\') i++
+      continue
+    }
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';') return false
+    if (ch === '&') {
+      if (command[i + 1] === '&') {
+        i++
+        continue
+      }
+      if (command[i - 1] === '>' || command[i + 1] === '>') continue
+      return false
+    }
+    if (ch === '|') {
+      if (command[i + 1] === '|') return false
+      // `|&` is the `2>&1 |` shorthand: still one pipeline, still the list's status.
+      if (command[i + 1] === '&') i++
+      continue
+    }
+  }
+  return true
 }
 
 export interface ShellLiteral {
@@ -87,24 +156,33 @@ export interface ShellLiteral {
   incomplete: boolean
 }
 export function shellLiteralPaths(command: string, cwd: string): ShellLiteral {
-  const words = literalWords(command)
-  if (!words?.length) return { paths: [], incomplete: true }
+  const prefix = literalWords(command)
+  const words = prefix?.words
+  if (!prefix || !words?.length) return { paths: [], incomplete: true }
+  // The exit status proves the leading `cd` only while the tail cannot outlive it.
+  const proven = prefix.truncatedAt === undefined || keepsPrefixStatus(command, prefix.truncatedAt)
   let base = cwd,
     index = 0
   const paths: string[] = []
   if (words[0] === 'cd' && words[1] && words[2] === '&&' && !words[1].startsWith('-')) {
     base = resolvePath(words[1], cwd) ?? cwd
-    paths.push(base)
+    if (proven) paths.push(base)
     index = 3
   }
   if (words[index] === 'git' && words[index + 1] === '-C' && words[index + 2] && !words[index + 2]!.startsWith('-')) {
     const candidate = resolvePath(words[index + 2]!, base)
-    if (candidate) paths.push(candidate)
+    // A truncated command's status belongs to the pipeline tail, where a failed `git -C`
+    // is invisible; only a complete command proves the literal directory was reached.
+    if (candidate && !prefix.truncatedAt) paths.push(candidate)
     index += 3
   }
   // Even a static leading cd cannot reveal subsequent script/shell directory changes.
   const tail = words.slice(index)
   const incomplete =
+    prefix.truncatedAt !== undefined ||
+    // A connector with nothing after it is a syntax error, not a finished command: the
+    // shell never runs the `cd`, so neither the paths nor the outcome are what they read.
+    words.at(-1) === '&&' ||
     tail.includes('cd') ||
     tail.includes('pushd') ||
     tail.includes('popd') ||
