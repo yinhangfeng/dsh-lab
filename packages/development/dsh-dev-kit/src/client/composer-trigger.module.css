@@ -24,7 +24,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 100%;
+  max-width: min(108px, max(48px, calc(100vw - 259px)));
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -44,17 +44,13 @@
   align-items: center;
 }
 
-/* Small phones only: below ~380px the row cannot host four icons plus the Host's own
-   controls, so the strip is capped to three icons and scrolls; handoff leads so the
-   newest action stays reachable without swiping. 390px keeps all four. The fade on the
-   right edge is the affordance that tells you the rest is a swipe away. */
-@media (max-width: 379px) {
+/* Only when four icons no longer fit: the strip scrolls, so lead with handoff and the
+   node status dot; quick commands and the repository picker are a swipe away. The fade
+   on the right edge is the affordance that says so. */
+@media (max-width: 374px) {
   .strip {
-    max-width: 80px;
     mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent);
   }
-  /* Exactly three icons fit: handoff (the new action), the node status dot, quick
-     commands. The repository picker is the one that scrolls. */
   .entry[data-entry='handoff'] {
     order: -2;
   }

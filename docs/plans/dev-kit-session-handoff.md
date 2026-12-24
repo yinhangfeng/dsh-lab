@@ -78,10 +78,10 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 
 - **尺寸**：共享 `composer-trigger.module.css` 的 `.trigger` —— 桌面 28×28，`≤767px` 24×24；四个入口（含 network selector 的方形化）全部改用它，不再写内联尺寸。
 - **单插槽聚合**：四个入口合并成一个插槽 `dev-kit:composer-tools`（`composer-tools.tsx`），每个入口外包 `span.entry[data-entry=...]`，便于统一排布与定位；不再各注册一个 `conversation.input.left`。
-- **窄屏横向滚动**：容器 `.strip` 为 `display:flex` + `overflow-x:auto`（隐藏滚动条、`overscroll-behavior-x:contain`），`≤379px` 时 `max-width:80px` 并加右侧渐隐 mask —— 小屏一行放三个图标、其余横向滑动；390/414 这类宽度仍是一次显示全部四个。无论哪档都不把 Host 的 trailing 组顶下去。
-- **窄屏顺序**：`≤379px` 时视觉顺序为 转交 → 节点状态点 → 快捷指令，仓库引用排最后（需要滑动才出现）。转交排最前是刻意的：它是本插件主动作，且不能因为裁切而不可达。
+- **窄屏横向滚动**：容器 `.strip` 为 `display:flex` + `overflow-x:auto`（隐藏滚动条、`overscroll-behavior-x:contain`），宽度上限不是固定断点，而是从 Host 行宽反推：`max-width: min(108px, max(48px, calc(100vw - 259px)))`（行内宽 = 100vw−55，减 trailing 94、gap 12、Host 自己的 32+50 与两个 8px 间隙 98）。这样任意宽度下条带都只占「刚好放得下」的宽度、内部滚动，绝不会把 trailing 组逼到第二行；`≤374px`（四个图标已放不下）才加右侧渐隐 mask。
+- **窄屏顺序**：`≤374px` 时视觉顺序为 转交 → 节点状态点 → 快捷指令，仓库引用排最后（需要滑动才出现）。转交排最前是刻意的：它是本插件主动作，且不能因为裁切而不可达。
 
-实测（线上 3080，360 / 390 / 414 三档）：工具行回到单行（`barH 116`，发送键与工具行同一 y），360 时 strip `clientWidth 80 / scrollWidth 108`（可滑 + 渐隐），390 与 414 时 `108 / 108`（四个全显、无需滑动）。
+实测（线上 3080，320 / 336 / 344 / 360 / 375 / 390 / 393 / 412 / 428 九档）：全部单行（发送键与工具行同一 y）。strip 可用宽随视口变化：320 → 61、336 → 77、344 → 85、360 → 101、375 及以上 → 108（四个全显、无需滑动），内容 108 不变，溢出即横向滑动。
 
 对话框挂在 `shell.overlay`，与现有 MoveToCategory / 目录菜单同构：菜单或按钮只发布一个 request，overlay 里的 seat 持有租约并渲染对话框，关闭即释放，不留轮询。
 
@@ -264,7 +264,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
   - 源会话零写入：一次完整转交前后源会话文件 25 事件 / 0 字节增长；
   - 成功后生成器出现在 `workspace.json` 的 `archivedSessionIds` 里。
 - 手机（390×844，线上 3080）：图标入口 24×24、右侧留白充足；空草稿点开对话框正常；三个出口在窄屏改用短标签（New / Existing / Fork、新建 / 已有 / Fork），不再折行。
-- composer 入口统一（见 §4.1.1，线上 3080 实测 360 / 390）：四个入口合并为 `dev-kit:composer-tools` 单插槽、统一 28/24 两档尺寸，窄屏改为横向滚动条带（`≤379px` 上限 80px + 渐隐，390 以上四个全显），工具行恢复单行，`barH` 由 160 降到 116。
+- composer 入口统一（见 §4.1.1，线上 3080 实测 360 / 390）：四个入口合并为 `dev-kit:composer-tools` 单插槽、统一 28/24 两档尺寸，窄屏改为横向滚动条带（宽度上限按视口反推，`≤374px` 才加渐隐），工具行在 320–428 全部单行，`barH` 由 160 降到 116。
 - 收尾复验（同一提交打进 tgz 后重装、重启实例再跑一遍）：新会话出口生成 1369 B、用时 32 s，投递后新会话草稿 1392 B（首尾各多一个空行边界），对话框关闭、侧栏与源会话均无残留事件。
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
 
