@@ -91,6 +91,14 @@ function useNarrow(): boolean {
   return narrow
 }
 
+/** The Workspace and category, minus whatever the row already says as its title. */
+function targetHint(row: HandoffTarget): readonly string[] {
+  const parts = [row.category, row.workspace].filter(
+    (part): part is string => part !== undefined && part !== '' && part !== row.title,
+  )
+  return parts
+}
+
 export function HandoffDialog({
   t,
   phase,
@@ -321,11 +329,9 @@ export function HandoffDialog({
                     />
                     <span className={css.targetCopy}>
                       <span className={css.targetName}>{row.title}</span>
-                      {(row.workspace !== undefined || row.category !== undefined) && (
-                        <span className={css.hint}>
-                          {[row.category, row.workspace].filter((part) => part !== undefined).join(' · ')}
-                        </span>
-                      )}
+                      {/* A nameless Session is titled by its Workspace; repeating it
+                          underneath would read as two different things. */}
+                      {targetHint(row).length > 0 && <span className={css.hint}>{targetHint(row).join(' · ')}</span>}
                     </span>
                     {row.running === true && <span className={css.meta}>{t('handoffTargetRunning')}</span>}
                   </label>
