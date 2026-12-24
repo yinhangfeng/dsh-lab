@@ -530,3 +530,30 @@ describe('third-party plugin resolution', () => {
     expect(await helpers.newestAdmitting('p', '0.2.3-alpha.2', { fetchImpl })).toBe('1.1.0')
   })
 })
+
+describe('runtime provisioning contract', () => {
+  it('installs a dist-tag into the configured prefix and records the exact version', () => {
+    const args = helpers.provisionHostArgs(config, 'latest')
+    expect(args.slice(0, 2)).toEqual(['install', '--prefix'])
+    expect(args[2]).toBe('/tmp/dsh-lab-npm-runtime')
+    expect(args).toContain('@deepseek-ai/dsh@latest')
+    expect(args).toContain('--save-exact')
+    expect(args).toContain('--ignore-scripts')
+    expect(args).toContain('--no-audit')
+    expect(args[args.indexOf('--registry') + 1]).toBe('https://registry.npmjs.org')
+  })
+
+  it('accepts an exact version and rejects an unsafe spec, a non-HTTP registry and a source checkout', () => {
+    expect(helpers.provisionHostArgs(config, '0.3.0-rc.4')).toContain('@deepseek-ai/dsh@0.3.0-rc.4')
+    expect(() => helpers.provisionHostArgs(config, 'latest; rm -rf /')).toThrow('invalid DSH version or dist-tag')
+    expect(() => helpers.provisionHostArgs(config, 'latest', 'file:///tmp/registry')).toThrow('registry')
+    const source = resolveConfig({ DSH_SOURCE: '/tmp/dsh-source' })
+    expect(() => helpers.provisionHostArgs(source, 'latest')).toThrow('independent npm installation')
+  })
+
+  it('carries DSH_TEST_VERSION into the resolved config so provisioning can pin a release', () => {
+    expect(resolveConfig({ DSH_TEST_VERSION: ' 0.3.0-rc.4 ' }).version).toBe('0.3.0-rc.4')
+    expect(resolveConfig({ DSH_TEST_VERSION: ' ' }).version).toBeUndefined()
+    expect(config.version).toBeUndefined()
+  })
+})

@@ -18,8 +18,12 @@
 | 日志 | `/tmp/dsh-<profile>-<port>.log` |
 
 全部可用环境变量覆盖：`DSH_TEST_PORT`、`DSH_TEST_HOST`、`DSH_TEST_PUBLIC_URL`、
-`DSH_TEST_PROFILE`、`DSH_TEST_HOME`、`DSH_TEST_TLS_CERT`、`DSH_TEST_TLS_KEY`。
+`DSH_TEST_PROFILE`、`DSH_TEST_HOME`、`DSH_TEST_TLS_CERT`、`DSH_TEST_TLS_KEY`、
+`DSH_TEST_VERSION`（`provision` 的默认版本，缺省用 `latest` dist-tag）。
 HTTPS 需要同时给出证书与私钥，公开仓不内置任何证书路径。
+
+`start` 与 `upgrade-host` 发现前缀里没有运行时，会先按 `DSH_TEST_VERSION`（缺省 `latest`）
+装一份再继续；`provision` 可以把这一步单独跑，幂等。
 
 ## 命令
 
@@ -27,7 +31,9 @@ HTTPS 需要同时给出证书与私钥，公开仓不内置任何证书路径�
 pnpm preview:instance status --redacted   # 实例、版本、归属与锁（只读）
 pnpm preview:instance busy                # 锁持有者与活动信号（只读）
 pnpm preview:instance lock --reason "…"   # 为整个验证流程取锁
+pnpm preview:instance provision           # 安装运行时并初始化 profile（缺省 latest）
 pnpm preview:instance start               # 启动
+```
 pnpm preview:instance stop                # 停止
 pnpm preview:instance restart             # 重启
 pnpm preview:instance unlock              # 释放锁

@@ -100,6 +100,7 @@ export function resolveConfig(env = {}, cwd = REPO) {
     runtime: resolveRuntime(env, cwd),
     home: resolve(cwd, env.DSH_TEST_HOME ?? join(homedir(), '.dsh-preview')),
     profile,
+    version: env.DSH_TEST_VERSION?.trim() || undefined,
     port: String(Number(port)),
     host,
     publicUrl,
@@ -437,8 +438,52 @@ function ensureRuntime(config) {
   if (config.runtime.mode === 'source')
     throw new Error(`no built source Host at ${config.runtime.bin}; explicitly build that DSH_SOURCE checkout first`)
   throw new Error(
-    `no installed npm Host at ${config.runtime.bin}; install @deepseek-ai/dsh@latest into an independent npm prefix (default ${DEFAULT_INSTALL}), or set DSH_INSTALL; this helper does not install/build DSH`,
+    `no installed npm Host at ${config.runtime.bin}; run \`pnpm preview:instance provision [--version <version|dist-tag>]\`, or set DSH_INSTALL to an existing prefix`,
   )
+}
+
+/** The npm that ships beside the running Node, so an nvm install is not shadowed by PATH. */
+function npmBinary() {
+  const beside = join(dirname(process.execPath), 'npm')
+  return existsSync(beside) ? beside : 'npm'
+}
+
+/** Exact, script-free npm install of one release or dist-tag into the configured prefix. */
+export function provisionHostArgs(config, spec = 'latest', registry = 'https://registry.npmjs.org') {
+  if (!valid(spec) && !/^[a-z][a-z0-9-]*$/u.test(spec)) throw new Error('invalid DSH version or dist-tag')
+  if (!/^https?:\/\//u.test(registry)) throw new Error('registry must be an HTTP(S) URL')
+  return [
+    'install',
+    '--prefix',
+    installPrefix(config),
+    '--save-exact',
+    `@deepseek-ai/dsh@${spec}`,
+    '--registry',
+    registry,
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund',
+  ]
+}
+
+/** Install DSH into an empty prefix and report the exact version that landed. */
+function provisionRuntime(config, spec = 'latest') {
+  if (config.runtime.mode !== 'install')
+    throw new Error(`no built source Host at ${config.runtime.bin}; explicitly build that DSH_SOURCE checkout first`)
+  const prefix = installPrefix(config)
+  mkdirSync(prefix, { recursive: true })
+  console.log(`runtime: installing @deepseek-ai/dsh@${spec} into ${prefix}`)
+  const result = spawnSync(npmBinary(), provisionHostArgs(config, spec), { cwd: prefix, stdio: 'inherit' })
+  if (result.error) throw result.error
+  if (result.status !== 0)
+    throw new Error(`installing @deepseek-ai/dsh@${spec} exited ${String(result.status)}; nothing was started`)
+  if (!existsSync(config.runtime.bin))
+    throw new Error(`install reported success but ${config.runtime.bin} is missing; nothing was started`)
+  const installed = versionAt(config.runtime.manifest)
+  if (!valid(installed))
+    throw new Error(`installed manifest at ${config.runtime.manifest} has no valid version; nothing was started`)
+  console.log(`runtime: installed dsh ${installed}`)
+  return installed
 }
 
 function ensureProfile(config) {
@@ -486,7 +531,8 @@ function awaitLaunch(config, child) {
 
 async function start(config) {
   assertIsolatedHome(config)
-  ensureRuntime(config)
+  if (!existsSync(config.runtime.bin) || !valid(versionAt(config.runtime.manifest)))
+    provisionRuntime(config, config.version ?? 'latest')
   assertTlsFiles(config)
   const existing = observe(config)
   if (existing.listeners.length) {
@@ -719,7 +765,7 @@ export function incompatiblePlugins(plugins, version) {
 
 /** Install one exact DSH release into the configured npm prefix. */
 function npmInstallHost(config, version, registry) {
-  const result = spawnSync('npm', hostUpgradeArgs(config, version, registry), {
+  const result = spawnSync(npmBinary(), hostUpgradeArgs(config, version, registry), {
     cwd: installPrefix(config),
     stdio: 'inherit',
   })
@@ -788,9 +834,10 @@ async function awaitHostVersion(config, version) {
  */
 async function upgradeHost(config, version, { registry, plugins = [], replace = [], pluginRegistry }) {
   assertIsolatedHome(config)
-  ensureRuntime(config)
   if (!valid(version)) throw new Error(`invalid DSH version: ${version}`)
-  const previous = versionAt(config.runtime.manifest)
+  const present = existsSync(config.runtime.bin) ? versionAt(config.runtime.manifest) : undefined
+  const previous = valid(present) ? present : undefined
+  if (previous === undefined) provisionRuntime(config, version)
   if (previous === version) {
     console.log(`already dsh ${version}; no upgrade performed`)
     return
@@ -818,11 +865,11 @@ async function upgradeHost(config, version, { registry, plugins = [], replace = 
         )}. Supply a compatible build with --plugin, name it in --replace to drop it, or wait for its publisher; nothing was changed`,
     )
   const snapshot = profileDeps(config)
-  console.log(`runtime: dsh ${previous} -> ${version} (${installPrefix(config)})`)
+  console.log(`runtime: dsh ${previous ?? '(none)'} -> ${version} (${installPrefix(config)})`)
   try {
     // The runtime install is inside the rollback scope: a failure here leaves the
     // prefix on a half-written version, which the catch below repairs.
-    npmInstallHost(config, version, registry)
+    if (previous !== undefined) npmInstallHost(config, version, registry)
     for (const upgrade of upgrades) {
       console.log(`plugin:  ${upgrade.name} ${upgrade.from} -> ${upgrade.to}`)
       const result = spawnSync(
@@ -838,6 +885,10 @@ async function upgradeHost(config, version, { registry, plugins = [], replace = 
     await restartHost(config)
     await awaitHostVersion(config, version)
   } catch (error) {
+    if (previous === undefined)
+      throw new Error(
+        `provisioning dsh ${version} failed: ${error instanceof Error ? error.message : String(error)}; nothing was rolled back`,
+      )
     console.error(
       `upgrade failed after installing dsh ${version}: ${error instanceof Error ? error.message : String(error)}`,
     )
@@ -1052,6 +1103,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       requirePreviewLock(config, env, worktreeRoot())
       await start(config)
       break
+    case 'provision': {
+      requirePreviewLock(config, env, worktreeRoot())
+      const explicit = readFlag(args, '--version') ?? config.version
+      const installed = existsSync(config.runtime.bin) ? versionAt(config.runtime.manifest) : undefined
+      if (explicit === undefined && valid(installed))
+        console.log(`runtime: dsh ${installed} already installed at ${installPrefix(config)}`)
+      else provisionRuntime(config, explicit ?? 'latest')
+      ensureProfile(config)
+      printStatus(config)
+      break
+    }
     case 'stop':
       requirePreviewLock(config, env, worktreeRoot())
       await stop(config)
