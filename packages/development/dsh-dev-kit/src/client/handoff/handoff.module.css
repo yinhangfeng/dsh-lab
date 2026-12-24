@@ -134,11 +134,21 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* The composer trigger is an icon: a phone composer row has no room for a word. */
+/* The composer trigger is a 28px square icon, the same box as the other composer
+   icon buttons: a phone row has no room for a word, and mixed sizes read as noise. */
 .trigger.trigger {
   flex: none;
   padding: 0;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  justify-content: center;
+}
+
+@media (max-width: 767px) {
+  .trigger.trigger {
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+  }
 }

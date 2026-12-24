@@ -1,0 +1,63 @@
+/* One size for every Dev Kit control in the composer tool row.
+   Desktop keeps the Host's 28px icon box; a phone row is a few pixels too narrow for
+   four of them plus the Host's own controls, so the same class steps down to 24px. */
+.trigger.trigger {
+  width: 28px;
+  min-width: 28px;
+  flex: 0 0 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+@media (max-width: 767px) {
+  .trigger.trigger {
+    width: 24px;
+    min-width: 24px;
+    flex: 0 0 24px;
+  }
+}
+
+/* The Dev Kit group itself: one flex child of the Host's tool row, so its internal
+   gaps are ours and its width can shrink instead of forcing the row to wrap. */
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.strip::-webkit-scrollbar {
+  display: none;
+}
+.strip > * {
+  flex: 0 0 auto;
+}
+
+/* Each entry gets a box so a phone can reorder the group without moving DOM nodes. */
+.entry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+/* Phone: the Host withholds about 15px more than the icons need, so the strip is capped
+   to roughly three icons and scrolls; handoff leads so the newest action stays reachable
+   without swiping. The fade on the right edge is the affordance that tells you so. */
+@media (max-width: 420px) {
+  .strip {
+    max-width: 80px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent);
+  }
+  /* Exactly three icons fit: handoff (the new action), the node status dot, quick
+     commands. The repository picker is the one that scrolls. */
+  .entry[data-entry='handoff'] {
+    order: -2;
+  }
+  .entry[data-entry='network'] {
+    order: -1;
+  }
+}

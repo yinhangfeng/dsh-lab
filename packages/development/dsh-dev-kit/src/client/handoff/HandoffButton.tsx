@@ -27,6 +27,7 @@ export function HandoffButton({ t, sessionId, draft }: HandoffButtonProps) {
         size="sm"
         variant="ghost"
         className={css.trigger}
+        data-dev-kit="handoff"
         icon={<IconShareOutlineRegular size={16} />}
         aria-label={t('handoffTitle')}
         onClick={() => requestHandoff(sessionId, draft)}

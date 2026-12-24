@@ -26,7 +26,7 @@ import { validPath } from './directory-validation.ts'
 import { currentDirectorySummary } from './markers.ts'
 import { hostUrl, useDirectorySummary } from './directory-store.ts'
 import { aggregateRecentDirectories, pathKey, relativeWorkspacePath } from './directory-model.ts'
-import { S } from './styles.ts'
+import triggerCss from './composer-trigger.module.css'
 import { record } from './directory-validation.ts'
 
 /**
@@ -308,7 +308,7 @@ export function QuickCommandButton({ t, panelState, sessionId }: QuickButtonProp
     h(Button, {
       variant: 'ghost',
       size: 'sm',
-      style: S.button,
+      className: triggerCss.trigger,
       icon: h(CommandGlyph),
       title: t('quickTitle'),
       'aria-label': t('quickTitle'),

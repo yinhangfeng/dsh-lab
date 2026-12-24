@@ -53,7 +53,7 @@ import { createDirectoryStripActions } from './directory-strip-actions.ts'
 import { createRepositoryIndexStore } from './repositories-store.ts'
 import { createRepositoryReferencesStore } from './repository-references-store.ts'
 import { referenceInsertionText } from './repository-model.ts'
-import { createRepositoryPanelState, RepositoryPickerButton, RepositoryPickerPanel } from './repository-picker.tsx'
+import { createRepositoryPanelState, RepositoryPickerPanel } from './repository-picker.tsx'
 import { isNarrowViewport, useNarrowLayout } from './viewport.ts'
 import {
   browserStorage,
@@ -104,7 +104,6 @@ import { createFavoritesStore } from './model-favorites-store.ts'
 import { registerModelFavorites } from './model-favorites.tsx'
 import { registerClassifiedView } from './classified-view.tsx'
 import { createSidebarWidthMemory } from './sidebar-width.ts'
-import { HandoffButton } from './handoff/HandoffButton.tsx'
 import { HandoffEntry } from './handoff/HandoffEntry.tsx'
 import { HandoffMenuEntry } from './handoff/HandoffMenuEntry.tsx'
 import type { HandoffServices } from './handoff/runtime.ts'
@@ -132,7 +131,7 @@ import {
   safeCodeLink,
   shortcutActions,
 } from './header-menu.tsx'
-import { NetworkSelector } from './network-selector.tsx'
+import { ComposerTools } from './composer-tools.tsx'
 
 const LIMITS = CLIENT_LIMITS
 
@@ -422,12 +421,6 @@ export function createClientPlugin() {
         },
       ),
     )
-    ctx.slots.inject('conversation.input.left', () =>
-      ctx.slots.register(
-        { name: 'conversation.input.left', id: 'dev-kit:network-selector', order: 30, locale: NS },
-        (props) => h(NetworkSelector, { sessionId: props.sessionId, t }),
-      ),
-    )
     ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
       ctx.slots.register(
         { name: 'sidebar.workspaces.session.menu.item', id: 'dev-kit:recent-directories', order: 500 },
@@ -539,29 +532,8 @@ export function createClientPlugin() {
         return null
       }),
     )
-    ctx.slots.inject('conversation.input.left', () =>
-      ctx.slots.register(
-        { name: 'conversation.input.left', id: 'dev-kit:quick-commands', order: 10, locale: NS },
-        (props) => {
-          const config = useMenuConfig(form)
-          // The module switch hides the entry; saved commands and the owner-only route stay intact.
-          if (config.value?.quickCommands === false) return null
-          return h(QuickCommandButton, { t, panelState: quickPanelState, sessionId: props.sessionId })
-        },
-      ),
-    )
     // Repository references ride the same tool row as quick commands: one button that
     // opens the checkout picker. Off hides the entry; the Host index and its route stay.
-    ctx.slots.inject('conversation.input.left', () =>
-      ctx.slots.register(
-        { name: 'conversation.input.left', id: 'dev-kit:repository-picker', order: 20, locale: NS },
-        (props) => {
-          const config = useMenuConfig(form)
-          if (config.value?.repositories === false) return null
-          return h(RepositoryPickerButton, { t, panelState: repositoryPanelState, sessionId: props.sessionId })
-        },
-      ),
-    )
     // Handoff hands the conversation (or the part of it the reader describes) to another
     // Session without recording anything in this one. The three seats share one dialog:
     // the button and the menu row only publish a request, the overlay answers it.
@@ -576,13 +548,28 @@ export function createClientPlugin() {
         conversation,
       }
     }
+    // One seat for the whole Dev Kit group: the Host's tool row wraps, so a single
+    // child with internal gaps (and its own horizontal scroll) is what keeps the row
+    // on one line on a phone. Switches are read here, once, and passed down.
     ctx.slots.inject('conversation.input.left', () =>
-      ctx.slots.register({ name: 'conversation.input.left', id: 'dev-kit:handoff', order: 40, locale: NS }, (props) => {
-        const config = useMenuConfig(form)
-        const draft = props.useInput((state) => state.draft)
-        if (config.value?.handoff === false) return null
-        return h(HandoffButton, { t, sessionId: props.sessionId, draft })
-      }),
+      ctx.slots.register(
+        { name: 'conversation.input.left', id: 'dev-kit:composer-tools', order: 10, locale: NS },
+        (props) => {
+          const config = useMenuConfig(form)
+          const draft = props.useInput((state) => state.draft)
+          const value = config.value
+          return h(ComposerTools, {
+            t,
+            sessionId: props.sessionId,
+            draft,
+            quickPanelState,
+            repositoryPanelState,
+            showQuickCommands: value?.quickCommands !== false,
+            showRepository: value?.repositories !== false,
+            showHandoff: value?.handoff !== false,
+          })
+        },
+      ),
     )
     ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
       ctx.slots.register(

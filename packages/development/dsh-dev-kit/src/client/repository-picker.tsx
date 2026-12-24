@@ -43,6 +43,7 @@ import {
 } from './repository-model.ts'
 import type { Translate } from './locale.ts'
 import { S } from './styles.ts'
+import triggerCss from './composer-trigger.module.css'
 
 /** Long enough for the widest label the panel draws, short enough to stay a picker. */
 const MAX_ROWS = 60
@@ -104,7 +105,7 @@ export function RepositoryPickerButton({ t, panelState, sessionId }: RepositoryP
     h(Button, {
       variant: 'ghost',
       size: 'sm',
-      style: S.button,
+      className: triggerCss.trigger,
       // Layers, not a branch: a branch glyph here reads as the checkout's branch, and the
       // folder glyphs already mean directories elsewhere in this composer.
       icon: h(IconLayersOutlineRegular, { size: 16 }),

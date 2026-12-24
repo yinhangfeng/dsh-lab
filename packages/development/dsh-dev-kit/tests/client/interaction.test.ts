@@ -355,7 +355,6 @@ describe('header apply registration', () => {
     client.apply(ctx)
     expect(registrations.map((item) => item.descriptor.name)).toEqual([
       'conversation.session.header.utilities',
-      'conversation.input.left',
       'sidebar.workspaces.session.menu.item',
       'shell.overlay',
       'conversation.composer.dock',
@@ -364,8 +363,6 @@ describe('header apply registration', () => {
       'shell.overlay',
       'shell.overlay',
       'conversation.input.left',
-      'conversation.input.left',
-      'conversation.input.left',
       'sidebar.workspaces.session.menu.item',
       'shell.overlay',
       'conversation.input.overlay',
@@ -373,29 +370,28 @@ describe('header apply registration', () => {
       'settings.section',
     ])
     expect(registrations[0].descriptor.id).toBe('dev-kit:recent-directories')
-    expect(registrations[1].descriptor.id).toBe('dev-kit:network-selector')
+    // The header and the Session menu are the same seat kind, one per location.
+    expect(registrations[1].descriptor.id).toBe('dev-kit:recent-directories')
     // The strip registers for both composer rows; each instance renders in one viewport band.
+    expect(registrations[3].descriptor.id).toBe('dev-kit:directory-strip')
     expect(registrations[4].descriptor.id).toBe('dev-kit:directory-strip')
-    expect(registrations[5].descriptor.id).toBe('dev-kit:directory-strip')
     // One seat holds every phone affordance: the swipes, the widened drawer and the
     // card's way out.
-    expect(registrations[6].descriptor).toMatchObject({ id: 'dev-kit:phone', order: 90 })
+    expect(registrations[5].descriptor).toMatchObject({ id: 'dev-kit:phone', order: 90 })
     // Conversation navigation owns its own overlay seat: it is not a panel affordance.
-    expect(registrations[7].descriptor).toMatchObject({ id: 'dev-kit:question-jump', order: 91 })
+    expect(registrations[6].descriptor).toMatchObject({ id: 'dev-kit:question-jump', order: 91 })
     // The turn rail holds a body attribute and draws nothing, but it is still a frame-wide
     // concern rather than a conversation one, so it takes an overlay seat of its own.
-    expect(registrations[8].descriptor).toMatchObject({ id: 'dev-kit:turn-rail', order: 92 })
-    expect(registrations[9].descriptor.id).toBe('dev-kit:quick-commands')
-    // The repository picker shares the tool row and the overlay anchor with quick
-    // commands, so both surfaces read as one composer toolbar.
-    expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    // Handoff takes the composer row's tail, the Session menu, and one frame-wide
-    // seat for its dialog, so all three surfaces ship from the same module.
-    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 40 })
-    expect(registrations[12].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 505 })
-    expect(registrations[13].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 96 })
-    expect(registrations[14].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    expect(registrations[15].descriptor.id).toBe('dev-kit:quick-commands')
+    expect(registrations[7].descriptor).toMatchObject({ id: 'dev-kit:turn-rail', order: 92 })
+    // One seat carries the whole composer group: quick commands, repository picker,
+    // network selector and handoff all live inside it, so the Host row keeps one child.
+    expect(registrations[8].descriptor).toMatchObject({ id: 'dev-kit:composer-tools', order: 10 })
+    // Handoff keeps the Session menu row and one frame-wide seat for its dialog; its
+    // composer trigger rides the shared group above.
+    expect(registrations[9].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 505 })
+    expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 96 })
+    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
+    expect(registrations[12].descriptor.id).toBe('dev-kit:quick-commands')
     expect(scopes).toEqual([
       ['sidebarRight', 'webTerminals', 'remote.terminal'],
       ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],

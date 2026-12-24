@@ -133,11 +133,11 @@ it('registers the original source faces and gives only owned styles, readers and
     apply(ctx)
     expect(Array.from(registrations.keys())).toEqual([
       'conversation.session.header.utilities',
-      'conversation.input.left',
       'sidebar.workspaces.session.menu.item',
       'shell.overlay',
       'conversation.composer.dock',
       'conversation.input.dock',
+      'conversation.input.left',
       'conversation.input.overlay',
       'settings.section',
     ])

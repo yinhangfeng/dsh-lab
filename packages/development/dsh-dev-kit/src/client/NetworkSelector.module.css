@@ -772,10 +772,15 @@
     display: none;
   }
 
+  /* Phone: the label is gone, so the trigger shrinks to the shared composer icon box
+     (24px, the same class the other Dev Kit triggers use) instead of a text chip. */
   .trigger.trigger {
+    width: 24px;
+    min-width: 24px;
     max-width: none;
-    gap: 1px;
-    padding-inline: 1px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
   }
 
   .forkBody {
