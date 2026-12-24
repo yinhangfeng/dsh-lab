@@ -296,7 +296,9 @@ export function startGeneration(
       binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[],
       attemptStart,
     )
-    if (text !== '') settle.onText(text)
+    // After settlement the window keeps replaying history; streaming then would
+    // flip a finished brief back to a spinner.
+    if (text !== '' && !settled) settle.onText(text)
     return text
   }
 
