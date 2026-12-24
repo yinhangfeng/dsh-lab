@@ -14,9 +14,10 @@ import {
 } from '../../src/network/types.js'
 
 /**
- * Plugin-level end-to-end flow: two real `integrateNetwork` mounts with their own host
- * contexts, one embedded gateway and one member, driven only through the owner HTTP
- * routes and agent tools the plugin actually registers.
+ * In-process integration flow, not the browser E2E suite: two `integrateNetwork` mounts
+ * with their own host contexts, one embedded gateway and one member, driven only through
+ * the owner HTTP routes and agent tools the plugin actually registers. The real page
+ * flow lives in scripts/e2e-preview.mjs.
  */
 
 type Route = { handler: (request: unknown, response: unknown) => Promise<void> }
@@ -144,7 +145,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-describe('plugin-mounted two-node network', () => {
+describe('plugin-mounted two-node network (in-process integration)', () => {
   it('mounts both plugins and serves state, diagnostics and remote tool catalogs over the real gateway', async () => {
     const rootA = await mkdtemp(join(tmpdir(), 'dev-kit-plugin-a-'))
     const rootB = await mkdtemp(join(tmpdir(), 'dev-kit-plugin-b-'))
