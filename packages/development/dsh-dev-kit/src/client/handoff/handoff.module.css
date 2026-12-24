@@ -134,3 +134,11 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* The composer trigger is an icon: a phone composer row has no room for a word. */
+.trigger.trigger {
+  flex: none;
+  padding: 0;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+}

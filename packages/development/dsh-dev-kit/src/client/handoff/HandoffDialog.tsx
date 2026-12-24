@@ -67,6 +67,31 @@ const EXIT_LABELS = {
   fork: 'handoffExitFork',
 } as const satisfies Record<HandoffExit, LocaleKey>
 
+/** The same three exits when the dialog is a phone width: the long labels wrap. */
+const EXIT_LABELS_NARROW = {
+  new: 'handoffExitNewShort',
+  existing: 'handoffExitExistingShort',
+  fork: 'handoffExitForkShort',
+} as const satisfies Record<HandoffExit, LocaleKey>
+
+const NARROW_QUERY = '(max-width: 520px)'
+
+/** Tracks a phone-width viewport; jsdom has no matchMedia, so it degrades to wide. */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = React.useState(
+    () => typeof window !== 'undefined' && (window.matchMedia?.(NARROW_QUERY).matches ?? false),
+  )
+  React.useEffect(() => {
+    const query = window.matchMedia?.(NARROW_QUERY)
+    if (!query) return
+    const sync = () => setNarrow(query.matches)
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
+  return narrow
+}
+
 export function HandoffDialog({
   t,
   phase,
@@ -88,6 +113,7 @@ export function HandoffDialog({
   onClose,
 }: HandoffDialogProps) {
   const id = React.useId()
+  const narrow = useNarrow()
   const [requirement, setRequirement] = React.useState(initialRequirement)
   const [result, setResult] = React.useState('')
   const [query, setQuery] = React.useState('')
@@ -124,10 +150,11 @@ export function HandoffDialog({
     (exit !== 'existing' || chosen !== undefined) &&
     (exit !== 'fork' || requirementReady(requirement))
   const canGenerate = !busy && blocked === undefined && requirementReady(requirement)
+  const labels = narrow ? EXIT_LABELS_NARROW : EXIT_LABELS
   const exitItems: readonly [SegmentedTab<HandoffExit>, ...SegmentedTab<HandoffExit>[]] = [
-    { value: 'new', id: `${id}-exit-new`, panelId: `${id}-panel-new`, label: t(EXIT_LABELS.new) },
-    { value: 'existing', id: `${id}-exit-existing`, panelId: `${id}-panel-existing`, label: t(EXIT_LABELS.existing) },
-    { value: 'fork', id: `${id}-exit-fork`, panelId: `${id}-panel-fork`, label: t(EXIT_LABELS.fork) },
+    { value: 'new', id: `${id}-exit-new`, panelId: `${id}-panel-new`, label: t(labels.new) },
+    { value: 'existing', id: `${id}-exit-existing`, panelId: `${id}-panel-existing`, label: t(labels.existing) },
+    { value: 'fork', id: `${id}-exit-fork`, panelId: `${id}-panel-fork`, label: t(labels.fork) },
   ]
   const close = () => {
     if (delivering) return

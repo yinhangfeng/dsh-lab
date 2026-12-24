@@ -69,7 +69,7 @@
 
 | 位置 | 插槽 | 可见条件 |
 | --- | --- | --- |
-| 输入框左下 | `conversation.input.left` | 草稿非空或有引用 |
+| 输入框左下 | `conversation.input.left` | 始终；图标按钮（`IconShareOutline`，24×24），有草稿则预填 |
 | 会话「更多」菜单 | `sidebar.workspaces.session.menu.item` | 始终（仅整段，无预填文本） |
 
 对话框挂在 `shell.overlay`，与现有 MoveToCategory / 目录菜单同构：菜单或按钮只发布一个 request，overlay 里的 seat 持有租约并渲染对话框，关闭即释放，不留轮询。
@@ -111,7 +111,7 @@
 
 | 情况 | 行为 |
 | --- | --- |
-| 文本与引用都为空 | 转交按钮不可用 |
+| 文本与引用都为空 | 仍可打开对话框，改在「转交要求」里写；只有「生成」需要非空要求 |
 | 源会话无已完成 turn | 禁用生成，提示「先完成一轮对话再转交」 |
 | 源会话是 subagent / side | 禁用（side 不能作为 side 的源） |
 | 文档为空或只有标题 | 视为失败，保留生成器供排查 |
@@ -246,12 +246,13 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 代码：`src/client/handoff/` 六个文件（`model` / `runtime` / `HandoffDialog` / `HandoffEntry` / `HandoffButton` / `HandoffMenuEntry` + CSS module），接到 `src/client/index.ts` 的三个插槽（composer 尾部按钮、会话「更多」菜单行、frame 级 overlay），`src/index.ts` 增加 `handoff` 开关（Host schema + 客户端设置分组），locale 中英各 40+ 键。
 - 验证：`tsc -p tsconfig.client.json`、`tsc -b`、`oxlint`（0 warning）、`oxfmt` 干净；`packages/development/dsh-dev-kit/tests` 全量 270 个测试文件通过（含 `tests/handoff/` 的 24 个用例：模型/对话框/runtime 折叠与目标筛选）。
 - 3090 实测（`pnpm preview:instance` + playwright-core 驱动真实浏览器）：
-  - composer 按钮空草稿时禁用，有草稿时可用；点击后对话框带出草稿原文；
+  - composer 尾部是图标按钮（24×24，`IconShareOutline`，`aria-label` 为「转交/Hand off」），空草稿也可点；有草稿时对话框带出原文；
   - 真实生成：side fork → 流式 → 结算，得到 ~750 B 的简报；确认后新会话建好并把简报填进 composer（`/tmp/handoff-19-settled.png`、`/tmp/handoff-25-final.png`）；
   - 已有会话出口：目标列表 12 行、搜索可用，填草稿后切到目标会话；
   - Fork 出口：新 fork 的草稿与要求原文完全一致，且源输入框在投递后被清空；
   - 源会话零写入：一次完整转交前后源会话文件 25 事件 / 0 字节增长；
   - 成功后生成器出现在 `workspace.json` 的 `archivedSessionIds` 里。
+- 手机（390×844，线上 3080）：图标入口 24×24、右侧留白充足；空草稿点开对话框正常；三个出口在窄屏改用短标签（New / Existing / Fork、新建 / 已有 / Fork），不再折行。
 - 收尾复验（同一提交打进 tgz 后重装、重启实例再跑一遍）：新会话出口生成 1369 B、用时 32 s，投递后新会话草稿 1392 B（首尾各多一个空行边界），对话框关闭、侧栏与源会话均无残留事件。
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
 

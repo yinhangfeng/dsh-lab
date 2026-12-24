@@ -1,13 +1,16 @@
 /**
- * The composer-side entry: one button that carries what the reader already typed
- * into the handoff dialog.
+ * The composer-side entry: one icon button that opens the handoff dialog, carrying
+ * whatever the reader already typed into it.
  *
  * It publishes a request and nothing else — the draft text is read here because
- * the frame-wide dialog cannot see this composer.
+ * the frame-wide dialog cannot see this composer. The trigger stays enabled on an
+ * empty draft: the dialog has its own request field, and a phone composer has no
+ * room to insist on typing there first.
  */
 import * as React from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconShareOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from '../locale.ts'
+import css from './handoff.module.css'
 import { requestHandoff } from './model.ts'
 
 export interface HandoffButtonProps {
@@ -18,16 +21,16 @@ export interface HandoffButtonProps {
 }
 
 export function HandoffButton({ t, sessionId, draft }: HandoffButtonProps) {
-  const ready = draft.trim() !== ''
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      disabled={!ready}
-      title={t('handoffTitle')}
-      onClick={() => requestHandoff(sessionId, draft)}
-    >
-      {t('handoffTitle')}
-    </Button>
+    <Tooltip label={t('handoffTitle')} delayMs={300}>
+      <Button
+        size="sm"
+        variant="ghost"
+        className={css.trigger}
+        icon={<IconShareOutlineRegular size={16} />}
+        aria-label={t('handoffTitle')}
+        onClick={() => requestHandoff(sessionId, draft)}
+      />
+    </Tooltip>
   )
 }
