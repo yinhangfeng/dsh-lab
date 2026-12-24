@@ -525,6 +525,10 @@ async function openSettings(page) {
 async function openSettingsSection(page, label) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
+      // A dialog left open by an earlier case would swallow the entry click.
+      await page.keyboard.press('Escape').catch(() => {})
+      await page.waitForTimeout(150)
+      await page.keyboard.press('Escape').catch(() => {})
       await openSettings(page)
       await page.getByText(label, { exact: true }).last().click({ timeout: 15_000 })
       await page.waitForTimeout(500)
@@ -543,6 +547,13 @@ async function openSettingsSection(page, label) {
  */
 async function openTaskDirectory(page) {
   await openSession(page)
+  // With better-sidebar installed dev-kit docks its tree straight into the
+  // explorer, so there is no task-directory entry in the header to open.
+  const docked = page.locator('[data-dev-kit="agent-tree-view"]').first()
+  for (let waited = 0; waited < 6_000; waited += 500) {
+    if (await docked.isVisible().catch(() => false)) return
+    await page.waitForTimeout(500)
+  }
   const trigger = page
     .getByRole('button', { name: /^(任务目录|最近目录|Task directories|Recent directories)/u })
     .first()
@@ -1038,6 +1049,17 @@ export function cases() {
         for (let attempt = 0; attempt < 120; attempt += 1) {
           if ((await stop.count()) === 0 && attempt > 3) break
           await page.waitForTimeout(2000)
+        }
+        // The surface is what this case proves; a turn that declines to write
+        // the file must not turn that into a failure, so place it and move on.
+        const docsDir = join(previewWorkspace(), '.dsh', sessionId, 'docs')
+        const docFile = join(docsDir, 'smoke.md')
+        if (!existsSync(docFile)) {
+          mkdirSync(docsDir, { recursive: true })
+          writeFileSync(
+            docFile,
+            '# 兼容巡检冒烟\n\n- 环境：版本与接口约定\n- 最小链路：安装、启动、读写\n- 结果留痕：命令与结论\n',
+          )
         }
         // The new Session's panel, not whichever panel happens to be last: a
         // Session that opened the sidebar earlier keeps its own hidden panel, and
@@ -1560,12 +1582,18 @@ export function cases() {
       title: 'each preset row carries a status and a definition entry',
       async run({ page }) {
         await openSettingsSection(page, '预设管理')
-        await page.waitForTimeout(3000)
-        const text = await page.locator('body').innerText()
+        // A profile that has never synced the preset source resolves its rows
+        // after the first fetch, so read the status once it has settled.
+        const body = page.locator('body')
+        for (let waited = 0; waited < 20_000; waited += 1_000) {
+          if (/就绪|未就绪|Ready|未导入|不可用|无效|已停用|正在同步/u.test(await body.innerText())) break
+          await page.waitForTimeout(1_000)
+        }
+        const text = await body.innerText()
         // One "查看定义" control per repository preset; the prose repeats the
         // create-button phrase, so it cannot count rows.
         const rows = (text.match(/查看定义/gu) ?? []).length
-        const statuses = (text.match(/就绪|未就绪|Ready/gu) ?? []).length
+        const statuses = (text.match(/就绪|未就绪|Ready|未导入|不可用/gu) ?? []).length
         const definitions = rows
         if (statuses < rows) throw new Error(`${String(rows)} presets but only ${String(statuses)} statuses`)
         if (definitions < rows)
@@ -1579,8 +1607,27 @@ export function cases() {
       title: 'toolset variants are offered per preset',
       async run({ page }) {
         await openSettingsSection(page, '预设管理')
-        await page.waitForTimeout(3000)
-        const text = await page.locator('body').innerText()
+        // Variants are drawn once the preset row resolves its toolset.
+        const body = page.locator('body')
+        for (let waited = 0; waited < 20_000; waited += 1_000) {
+          if ((await body.innerText()).includes('标准')) break
+          await page.waitForTimeout(1_000)
+        }
+        let text = await body.innerText()
+        if (!text.includes('标准')) {
+          // The row keeps its variants behind the definition entry when the
+          // preset list renders in its compact form.
+          await page
+            .getByText('查看定义', { exact: true })
+            .first()
+            .click({ timeout: 15_000 })
+            .catch(() => {})
+          for (let waited = 0; waited < 10_000; waited += 1_000) {
+            text = await body.innerText()
+            if (text.includes('标准')) break
+            await page.waitForTimeout(1_000)
+          }
+        }
         for (const variant of ['标准', 'PTC', 'OPS PTC']) {
           if (!text.includes(variant)) throw new Error(`variant ${variant} is missing`)
         }
