@@ -126,7 +126,7 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 | 文本与引用都为空 | 仍可打开对话框，改在「转交要求」里写；只有「生成」需要非空要求 |
 | 源会话无已完成 turn | 禁用生成，提示「先完成一轮对话再转交」 |
 | 源会话是 subagent | 禁用（子代理的面板没人看，转交没有去处） |
-| 源会话是 side（侧边会话） | 允许：它的历史是「父会话 + 自己这一轮」，Host 照常 fork 它，简报因此带上侧边这段上下文 |
+| 源会话是 side（侧边会话） | 允许：它的历史是「父会话 + 自己这一轮」，简报因此带上侧边这段上下文。生成器不能是 side 的 side（Host 拒绝），所以从侧边会话发起的生成改用**普通 fork**，投递后照样归档 |
 | 文档为空或只有标题 | 视为失败，保留生成器供排查 |
 | 目标会话归档 / 已删除 | 列表置灰不可选；投递时二次校验，失败保留文档 |
 | 目标 = 源会话 | 不可选 |
@@ -157,6 +157,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 
 要点：
 
+- **side 会话发起生成时，生成器改用普通 fork**：Host 不接受 `origin:'side'` 的 side-of-side fork（会直接报错，子会话都建不出来），而侧边会话本身是合法的转交起点。所以 `startGeneration` 先看源行的 `origin`，是 `side` 就不传 `origin`——子会话内容一样是「父 + 侧边这一轮」，投递成功后由入口归档，侧栏不会多一条。
 - **`facets: { conversation: true }` 必须有**。`connection: true` 只保持事件连接，事件窗口（"reserved for Conversation assembly"）要有人 retain `conversation` facet 才会持续折叠；缺了它，窗口冻结在 fork 的 seed 上，界面会永远停在「正在写」。这是实测踩到的问题，不是可选项。
 - **每个尝试只读自己的那一轮**：`attemptStart` 在每次 `prompt` 前取当前最高 `seq`，折叠与 `turn/end` 判定都从它算起。否则「重新生成」时上一版简报会被当成新输出。
 - **`running` 不能单独作结算依据**：side 会话不在 Host 列表里，`snapshot.running` 可能一直是 `true`。结算以窗口里的 `turn/end` 为准，`running` 只作辅助。

@@ -317,7 +317,8 @@ export function startGeneration(
         if (stopped) return
         if (!accepted.ok) {
           settled = true
-          settle.onFailed(session.getSnapshot().lastAgentError ?? '')
+          // The Host's own words explain a refused prompt; the Agent error is the fallback.
+          settle.onFailed(session.getSnapshot().lastAgentError ?? accepted.error.message)
           return
         }
         prompted = true
@@ -350,10 +351,16 @@ export function startGeneration(
   void (async () => {
     try {
       let childId: SessionId
+      // A side fork of a side conversation is the one fork the Host refuses, and a
+      // side conversation is a legitimate place to hand off from. Forking it as an
+      // ordinary child keeps the same seed; the entry archives that child right
+      // after delivery, so it never lingers in the sidebar.
+      const sourceRow = services.sessions.list.getSnapshot().byId[input.sessionId]
+      const origin = sourceRow?.origin === 'side' ? undefined : ('side' as const)
       try {
         childId = await services.sessions.fork({
           sessionId: input.sessionId,
-          origin: 'side',
+          ...(origin === undefined ? {} : { origin }),
           // The Host publishes the child before it attaches it to the source
           // workspace, so a failed attach still leaves a usable generator.
           onCreated: (created) => {
