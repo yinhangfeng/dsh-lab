@@ -51,6 +51,8 @@ const view: NetworkStateResponse = {
     {
       id: 'win11',
       name: 'Win11 WSL',
+      description: '',
+      autoSwitch: true,
       url: null,
       local: true,
       status: 'self',
@@ -66,6 +68,8 @@ const view: NetworkStateResponse = {
     {
       id: 'mac',
       name: 'MacBook',
+      description: '',
+      autoSwitch: true,
       url: 'http://192.168.1.3:39871',
       local: false,
       status: 'online',
@@ -92,6 +96,7 @@ function diagnostics() {
     enabled: true,
     nodeId: '0123456789abcdef',
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway' as const,
     networkId: 'a'.repeat(32),
     notes: [],
@@ -218,6 +223,7 @@ describe('network selector model', () => {
     expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online · LAN')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'p2p' })).toBe('MacBook · online · P2P')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'none' })).toBe('MacBook · online')
+    expect(nodeOptionLabel({ ...view.nodes[1]!, autoSwitch: false })).toBe('MacBook · online · LAN · auto off')
     expect(
       nodeOptionLabel({
         ...view.nodes[1]!,
@@ -303,6 +309,8 @@ describe('network selector model', () => {
     const incompatible = {
       id: 'mac',
       name: 'Mac',
+      description: '',
+      autoSwitch: true,
       url: 'http://192.168.1.3:39871',
       local: false,
       status: 'online' as const,

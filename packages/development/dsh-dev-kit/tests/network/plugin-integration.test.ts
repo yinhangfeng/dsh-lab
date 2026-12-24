@@ -156,6 +156,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId: 'c'.repeat(32),
@@ -167,6 +168,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
     const configB: NetworkConfig = {
       ...configA,
       displayName: 'MacBook Pro',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
     }
@@ -267,6 +269,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId: 'd'.repeat(32),
@@ -278,6 +281,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
     const configB: NetworkConfig = {
       ...configA,
       displayName: 'MacBook Pro',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
     }

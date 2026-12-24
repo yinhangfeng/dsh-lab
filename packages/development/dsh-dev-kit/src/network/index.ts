@@ -329,7 +329,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: NETWORK_STATE_TOOL,
             host: 'independent',
             description:
-              'Read this Session node network state: current mode, active node, local node, shared workspace id, associated nodes with self-reported ids/names/online status, and their resolved workspace path when the same shared workspace id is present. Use this before switch_machine or fork_session to discover node ids and whether a shared workspace match exists.',
+              'Read this Session node network state: current mode, active node, local node, shared workspace id, associated nodes with self-reported ids/names/descriptions/online status, whether each node takes part in automatic switching (autoSwitch), and their resolved workspace path when the same shared workspace id is present. In auto mode pick the node whose description fits the job; nodes with autoSwitch=false must not be chosen. Use this before switch_machine or fork_session to discover node ids and whether a shared workspace match exists.',
             parameters: {},
             output: {
               schema: {
@@ -353,7 +353,7 @@ export async function integrateNetwork(ctx: Context, options: NetworkIntegration
             name: SWITCH_MACHINE_TOOL,
             host: 'independent',
             description:
-              'Switch this Session to another associated DSH node. Only available while the user has selected automatic node mode; fixed mode rejects the call. Call dev_kit_network_state first to discover self-reported node ids and whether the current workspace is shared with the target. Subsequent steps then use the target node, while earlier steps and history stay on their original nodes.',
+              'Switch this Session to another associated DSH node. Only available while the user has selected automatic node mode; fixed mode rejects the call, and so does a target the owner excluded from automatic switching (autoSwitch=false, error node-excluded). Call dev_kit_network_state first to discover self-reported node ids, their descriptions, and whether the current workspace is shared with the target. Subsequent steps then use the target node, while earlier steps and history stay on their original nodes.',
             parameters: {
               node: { type: 'string', required: true, description: 'Self-reported target node id to switch to.' },
             },

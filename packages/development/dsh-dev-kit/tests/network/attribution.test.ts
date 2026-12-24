@@ -27,6 +27,8 @@ const nodes: NetworkNodeView[] = [
   {
     id: 'win11',
     name: 'Win11',
+    description: '',
+    autoSwitch: true,
     url: null,
     local: true,
     status: 'self',
@@ -38,6 +40,8 @@ const nodes: NetworkNodeView[] = [
   {
     id: 'mac',
     name: 'MacBook',
+    description: '',
+    autoSwitch: true,
     url: 'http://192.168.1.3:3080',
     local: false,
     status: 'online',

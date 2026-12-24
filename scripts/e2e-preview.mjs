@@ -1001,6 +1001,38 @@ function cases() {
       },
     },
     {
+      id: 'D26',
+      section: 'dev-kit',
+      title: 'node network settings carry a node description and an auto-switch toggle',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'network')
+        const roles = await group
+          .locator('[data-dev-kit-network-role]')
+          .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-dev-kit-network-role')))
+        if (roles.length === 0) skip('this preview instance exposes no dev-kit network settings')
+        const known = new Set(['unconfigured', 'incomplete', 'gateway', 'member'])
+        for (const role of roles) {
+          if (!known.has(role)) throw new Error(`unexpected network role marker "${String(role)}"`)
+        }
+        const create = group.locator('[data-dev-kit-network-create]')
+        if ((await create.count()) > 0)
+          return `role=${String(roles[0])}; the unconfigured card renders its create action`
+        const toggle = group.locator('[data-dev-kit-network-advanced-toggle]').first()
+        if ((await toggle.count()) === 0) skip('this instance renders no advanced network settings section')
+        await toggle.click({ timeout: 10_000 })
+        await page.waitForTimeout(500)
+        const description = group.getByLabel(/^(节点描述|Node description)$/u).first()
+        if ((await description.count()) === 0)
+          throw new Error('the advanced network settings carry no node description field')
+        const peers = await group.locator('[data-dev-kit-network-trust-peer]').count()
+        const autoToggles = await group.locator('[data-dev-kit-network-trust-action^="auto:"]').count()
+        if (peers > 0 && autoToggles < peers)
+          throw new Error(`only ${String(autoToggles)} of ${String(peers)} peers expose an auto-switch toggle`)
+        return `role=${String(roles[0])}; description field present; ${String(autoToggles)} auto-switch toggle(s)`
+      },
+    },
+    {
       id: 'P1',
       section: 'preset-manager',
       title: 'settings page lists repository presets',

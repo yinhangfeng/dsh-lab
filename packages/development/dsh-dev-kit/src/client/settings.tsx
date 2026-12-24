@@ -1476,6 +1476,7 @@ export function DevKitSettings({
     | 'codePort'
     | 'codeBasePath'
     | 'networkDisplayName'
+    | 'networkDescription'
     | 'networkGatewayUrl'
     | 'networkNetworkId'
     | 'networkJoinKey'
@@ -2154,6 +2155,22 @@ export function DevKitSettings({
                       },
                       t('networkTrustDisableAction'),
                     ),
+              h(
+                Button,
+                {
+                  key: 'auto-switch',
+                  variant: 'ghost',
+                  size: 'sm',
+                  disabled: disabled || peer.trustState === 'disabled',
+                  'data-dev-kit-network-trust-action': `${peer.autoSwitch ? 'auto:off' : 'auto:on'}:${peer.nodeId}`,
+                  onClick: () =>
+                    void networkAdminPost('dev-kit/api/network/trust', {
+                      action: peer.autoSwitch ? 'auto:off' : 'auto:on',
+                      nodeId: peer.nodeId,
+                    }),
+                },
+                peer.autoSwitch ? t('networkAutoSwitchOffAction') : t('networkAutoSwitchOnAction'),
+              ),
             ),
           ),
         ),
@@ -2459,6 +2476,7 @@ export function DevKitSettings({
   }
   const networkAdvancedFields: FieldKey[] = [
     'networkDisplayName',
+    'networkDescription',
     'networkGatewayUrl',
     'networkNetworkId',
     'networkJoinKey',
@@ -2521,6 +2539,14 @@ export function DevKitSettings({
                   'networkDisplayName',
                   'networkDisplayNameHelp',
                   '',
+                  {},
+                  !value.networkEnabled,
+                ),
+                field(
+                  'networkDescription',
+                  'networkDescription',
+                  'networkDescriptionHelp',
+                  'e.g. macOS laptop with Xcode and a browser',
                   {},
                   !value.networkEnabled,
                 ),

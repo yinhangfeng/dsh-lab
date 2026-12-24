@@ -217,9 +217,14 @@ export function networkTrustRoute(connection: RequestAdmission, service: Network
       const keys = Object.keys(body)
       if (keys.some((key) => !['action', 'nodeId'].includes(key))) throw new NetworkError('invalid-request')
       const action = body.action
-      if (action !== 'repin' && action !== 'disable' && action !== 'enable') throw new NetworkError('invalid-request')
       const nodeId = nodeIdOf(body.nodeId)
-      await service.trustPeer(action, nodeId)
+      if (action === 'auto:on' || action === 'auto:off') {
+        await service.setTrustAutoSwitch(nodeId, action === 'auto:on')
+      } else if (action === 'repin' || action === 'disable' || action === 'enable') {
+        await service.trustPeer(action, nodeId)
+      } else {
+        throw new NetworkError('invalid-request')
+      }
       json(response, 200, { ok: true })
     } catch (error) {
       json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })

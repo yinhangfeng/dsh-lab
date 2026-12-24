@@ -24,7 +24,7 @@ export const WORKSPACE_SHARES_SCHEMA_VERSION = 1
  * Current interop protocol version. Nodes must speak this exact version and advertise every
  * required capability; missing or mismatched handshakes are incompatible.
  */
-export const NETWORK_PROTOCOL_VERSION = 13
+export const NETWORK_PROTOCOL_VERSION = 14
 
 /** Required capabilities every compatible node must advertise during the handshake. */
 export const NETWORK_CAPABILITIES: readonly string[] = Object.freeze([
@@ -63,6 +63,8 @@ export type NetworkRole = 'gateway' | 'member'
 export interface NetworkConfig {
   enabled: boolean
   displayName: string
+  /** Free-form node description broadcast to peers and shown to agents choosing a node. */
+  description: string
   role: NetworkRole
   /** Gateway HTTP(S) origin for member nodes; optional public origin override for a gateway. */
   gatewayUrl: string
@@ -81,6 +83,7 @@ export interface NetworkConfig {
 export const DEFAULT_NETWORK_CONFIG: NetworkConfig = Object.freeze({
   enabled: false,
   displayName: '',
+  description: '',
   role: 'member',
   gatewayUrl: '',
   networkId: '',
@@ -204,6 +207,10 @@ export interface NodeToolBrief {
 export interface NetworkNodeView {
   id: string
   name: string
+  /** Self-reported node description; empty when the node has none. */
+  description: string
+  /** False when the owner excluded this node from automatic selection. */
+  autoSwitch: boolean
   url: string | null
   local: boolean
   status: NetworkNodeStatus
@@ -296,6 +303,7 @@ export type NetworkNote =
   | 'workspace-share-missing'
   | 'peer-incompatible'
   | 'peer-untrusted'
+  | 'node-excluded'
   | 'preset-unavailable'
   | 'category-unavailable'
 
@@ -699,6 +707,10 @@ export type PeerTrustState = 'trusted' | 'pinned' | 'identity-mismatch' | 'disab
 export interface NetworkPeerDiagnostics {
   nodeId: string
   name: string
+  /** Self-reported node description, or empty when the peer advertises none. */
+  description: string
+  /** Owner preference for automatic switching; false excludes the node from agent-driven selection. */
+  autoSwitch: boolean
   transport: NetworkNodeTransport
   status: NetworkNodeStatus
   lastAttemptAt: number | null
@@ -762,6 +774,7 @@ export interface NetworkDiagnostics {
   enabled: boolean
   nodeId: string
   displayName: string
+  description: string
   role: NetworkRole
   networkId: string
   notes: NetworkNote[]

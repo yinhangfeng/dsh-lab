@@ -149,6 +149,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId,
@@ -160,6 +161,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     const configB: NetworkConfig = {
       enabled: true,
       displayName: 'MacBook Pro',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
       networkId,
@@ -375,6 +377,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId,
@@ -386,6 +389,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     const configB: NetworkConfig = {
       enabled: true,
       displayName: 'MacBook Pro',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
       networkId,
@@ -521,6 +525,7 @@ describe('gateway relay fallback with UDP endpoints suppressed', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Gateway A',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId,
@@ -532,6 +537,7 @@ describe('gateway relay fallback with UDP endpoints suppressed', () => {
     const configB: NetworkConfig = {
       enabled: true,
       displayName: 'Member B',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
       networkId,

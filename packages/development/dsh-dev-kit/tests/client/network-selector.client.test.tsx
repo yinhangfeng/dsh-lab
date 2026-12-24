@@ -28,6 +28,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
       {
         id: 'win11',
         name: 'Win11 WSL',
+        description: '',
+        autoSwitch: true,
         url: null,
         local: true,
         status: 'self',
@@ -57,6 +59,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
       {
         id: 'mac',
         name: 'MacBook',
+        description: '',
+        autoSwitch: true,
         url: 'http://192.168.1.3:3080',
         local: false,
         status: 'online',
@@ -86,6 +90,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
       {
         id: 'linux',
         name: 'Linux Box',
+        description: '',
+        autoSwitch: true,
         url: 'http://192.168.1.4:3080',
         local: false,
         status: 'online',
@@ -268,6 +274,7 @@ describe('NetworkSelector', () => {
       enabled: true,
       nodeId: 'win11',
       displayName: 'Win11 WSL',
+      description: '',
       role: 'member',
       networkId: 'a'.repeat(32),
       notes: [],

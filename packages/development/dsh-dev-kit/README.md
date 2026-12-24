@@ -1800,6 +1800,8 @@ off by default and stored in the volatile `network` leaf of DevKit settings:
 | --- | --- |
 | `enabled` | Master switch. Off stops the gateway listener/relay, gateway client, UDP transport, peer sessions, probes and exec bridge while keeping workspace-sharing owner routes and saved data; re-enabling does not require a Host restart. |
 | `displayName` | Self-reported display name (falls back to the node id). |
+| `description` | Optional one-line description (at most 200 characters) of what the machine is good for. It travels in presence, so peers and node-picking agents see it in `dev_kit_network_state`; `switch_machine` in auto mode can choose by it. |
+| `autoSwitch` | Owner preference per trusted peer, stored with its TOFU pin and toggled from Settings → Execution nodes (`POST dev-kit/api/network/trust` with `auto:on`/`auto:off`). `false` keeps the node out of agent-driven auto switching (`switch_machine` fails with `node-excluded`); manual fixed selection and direct tool calls are unaffected. |
 | `role` | `gateway` hosts the embedded encrypted gateway and dual-stack UDP STUN endpoints (IPv6 when available); `member` connects outbound to a gateway. |
 | `gatewayUrl` | Gateway HTTP(S) origin for members; optional public origin override for a gateway. |
 | `networkId` / `joinKey` | 32 lowercase hex network id and 43-character base64url enrollment secret. The join key lives only in the invite fragment and is used for gateway join proof; it is not a symmetric traffic key. |
@@ -1856,7 +1858,7 @@ approved (or immediately authorized when approval is not required).
 **Strict protocol and versions (unpublished stage).** There is no backward compatibility with
 older nodes, old configuration fields or old stored schemas: incompatible versions are rejected
 rather than migrated or downgraded. Current wire/state/diagnostics schema is `schemaVersion: 10`
-and `protocolVersion: 13`; required capabilities are `health`, `directory`, `rpc.ping`,
+and `protocolVersion: 14`; required capabilities are `health`, `directory`, `rpc.ping`,
 `tools.catalog`, `tools.proxy`, `tools.scoped`, `tools.content-blocks`, `tools.binary-content`,
 `presets`, `tools.gateway`, `fork.import`, `fork.export`, `sessions.list`, `exec.stream`,
 `gateway.relay`, `gateway.punch`, `transport.arq-sack`, `transport.jumbo-relay`, `e2ee.peer` and

@@ -454,6 +454,7 @@ export class PeerEngine {
     return {
       nodeId: this.identity.nodeId,
       displayName: this.displayName,
+      ...(this.config.description.trim() === '' ? {} : { description: this.config.description.trim() }),
       publicKeyHex: this.identity.publicKeyHex,
       protocolVersion: NETWORK_PROTOCOL_VERSION,
       pluginVersion: this.options.pluginVersion,
@@ -791,6 +792,7 @@ export class PeerEngine {
         updatedAt: now,
         disabled: false,
         trusted: false,
+        autoSwitch: true,
       }
       this.trustPins.set(nodeId, record)
       this.persistTrust(record)
@@ -1128,6 +1130,7 @@ export class PeerEngine {
         updatedAt: now,
         disabled: false,
         trusted: true,
+        autoSwitch: true,
       }
       this.trustPins.set(normalized, record)
       this.mismatchByNode.delete(normalized)
@@ -1170,6 +1173,7 @@ export class PeerEngine {
         updatedAt: now,
         disabled: false,
         trusted: true,
+        autoSwitch: true,
       }
       this.trustPins.set(normalized, record)
       await this.store.setTrustPin(record).catch((error) => {
@@ -1251,6 +1255,8 @@ export class PeerEngine {
     return this.peers().map((peer) => ({
       nodeId: peer.nodeId,
       name: peer.displayName,
+      description: peer.presence?.description ?? '',
+      autoSwitch: this.trustPins.get(peer.nodeId)?.autoSwitch !== false,
       transport: peer.sessionStatus === 'open' ? peer.transport : 'none',
       status: peer.online ? 'online' : 'offline',
       lastAttemptAt: peer.lastAttemptAt,

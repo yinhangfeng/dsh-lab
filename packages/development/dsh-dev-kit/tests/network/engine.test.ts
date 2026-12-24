@@ -59,6 +59,7 @@ function createEngine(): PeerEngine {
   const config: NetworkConfig = {
     enabled: true,
     displayName: 'test-node',
+    description: '',
     role: 'member',
     gatewayUrl: 'http://127.0.0.1:39871',
     networkId: 'a'.repeat(32),
@@ -121,6 +122,7 @@ describe('PeerEngine real gateway reconciliation and waiters', () => {
     const configA: NetworkConfig = {
       enabled: true,
       displayName: 'Gateway A',
+      description: '',
       role: 'gateway',
       gatewayUrl: '',
       networkId,
@@ -132,6 +134,7 @@ describe('PeerEngine real gateway reconciliation and waiters', () => {
     const configB: NetworkConfig = {
       enabled: true,
       displayName: 'Member B',
+      description: '',
       role: 'member',
       gatewayUrl: `http://127.0.0.1:${port}`,
       networkId,

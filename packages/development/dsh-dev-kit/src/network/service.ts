@@ -180,6 +180,10 @@ export interface WorkspaceRegistryFace {
 export interface RuntimePeer {
   readonly id: string
   readonly name: string
+  /** Self-reported node description; empty when the node advertises none. */
+  readonly description: string
+  /** False when the owner excluded this node from automatic selection. */
+  readonly autoSwitch: boolean
   readonly status: NetworkNodeStatus
   readonly transport: NetworkNodeTransport
   readonly workspaces: readonly NetworkSharedWorkspace[]
@@ -750,6 +754,8 @@ export class NetworkService {
       rows.push({
         id: snapshot.nodeId,
         name: snapshot.displayName,
+        description: presence?.description ?? '',
+        autoSwitch: this.options.store.getTrustPin(snapshot.nodeId)?.autoSwitch !== false,
         status: !ready ? 'unconfigured' : snapshot.online ? 'online' : 'offline',
         transport: snapshot.sessionStatus === 'open' ? snapshot.transport : 'none',
         workspaces,
@@ -1028,6 +1034,8 @@ export class NetworkService {
       {
         id: this.identity.nodeId,
         name: config.displayName,
+        description: config.description,
+        autoSwitch: true,
         url: config.role === 'gateway' ? this.effectiveAdvertiseUrl() || null : null,
         local: true,
         status: 'self',
@@ -1049,6 +1057,8 @@ export class NetworkService {
       rows.push({
         id: peer.id,
         name: peer.name,
+        description: peer.description,
+        autoSwitch: peer.autoSwitch,
         url: null,
         local: false,
         status: peer.status,
@@ -1134,6 +1144,11 @@ export class NetworkService {
     }
   }
 
+  private autoSwitchExcluded(target: string): boolean {
+    if (target === this.identity.nodeId) return false
+    return this.options.store.getTrustPin(target)?.autoSwitch === false
+  }
+
   private assertSelectableTarget(target: string): void {
     if (!this.knownNode(target)) {
       const snapshot = this.engine?.peers().find((node) => node.nodeId === target)
@@ -1199,6 +1214,7 @@ export class NetworkService {
     const current = this.sessionState(sessionId)
     if (current.mode === 'fixed') throw new NetworkError('fixed-node')
     this.assertSelectableTarget(target)
+    if (this.autoSwitchExcluded(target)) throw new NetworkError('node-excluded')
     if (current.activeNode === target) return this.view(sessionId)
     const generation = this.nextSelectionGeneration(sessionId)
     await this.options.store.setSession(sessionId, { mode: current.mode, activeNode: target, updatedAt: this.now() })
@@ -3615,6 +3631,7 @@ export class NetworkService {
       enabled: config.enabled,
       nodeId: this.identity.nodeId,
       displayName: config.displayName,
+      description: config.description,
       role: config.role,
       networkId: config.networkId,
       notes,
@@ -3646,6 +3663,12 @@ export class NetworkService {
   }
 
   /** Owner-only TOFU re-pin/disable/enable for a peer. */
+  async setTrustAutoSwitch(nodeId: string, autoSwitch: boolean): Promise<void> {
+    if (this.options.store.getTrustPin(nodeId) === undefined) throw new NetworkError('invalid-request')
+    await this.options.store.setTrustAutoSwitch(nodeId, autoSwitch)
+    this.notifyPeersChanged()
+  }
+
   async trustPeer(action: 'repin' | 'disable' | 'enable', nodeId: string): Promise<void> {
     if (this.engine === undefined) throw new NetworkError('unavailable')
     try {

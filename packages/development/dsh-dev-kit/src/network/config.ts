@@ -8,10 +8,12 @@ import {
   type NetworkRole,
   type NetworkSharedWorkspace,
 } from './types.js'
+import { sanitizeDisplayText } from './display-text.js'
 
 export const NetworkConfigSchema: z<NetworkConfig> = z.object({
   enabled: z.boolean().default(false),
   displayName: z.string().default(''),
+  description: z.string().default(''),
   role: z.union([z.const('gateway'), z.const('member')]).default('member'),
   gatewayUrl: z.string().default(''),
   networkId: z.string().default(''),
@@ -197,6 +199,7 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
 
   const enabled = raw.enabled === true
   const displayName = typeof raw.displayName === 'string' ? raw.displayName.trim().slice(0, 128) : ''
+  const description = sanitizeDisplayText(raw.description, 200, '')
 
   let role: NetworkRole = 'member'
   if (raw.role === 'gateway' || raw.role === 'member') role = raw.role
@@ -252,6 +255,7 @@ export function normalizeNetworkConfig(raw: NetworkConfig | undefined): Normaliz
     config: {
       enabled,
       displayName,
+      description,
       role,
       gatewayUrl,
       networkId,

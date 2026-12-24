@@ -84,6 +84,8 @@ export interface TrustPinRecord {
   updatedAt: number
   disabled: boolean
   trusted: boolean
+  /** Owner preference: false keeps the node out of automatic (agent-chosen) switching. */
+  autoSwitch: boolean
 }
 
 interface StoredIdentity {
@@ -327,6 +329,16 @@ export class NetworkStore {
       next.set(record.nodeId, record)
       await this.commitTrustPins(next)
       return record
+    })
+  }
+
+  async setTrustAutoSwitch(nodeId: string, autoSwitch: boolean): Promise<void> {
+    const existing = this.trustPins.get(nodeId)
+    if (existing === undefined || existing.autoSwitch === autoSwitch) return
+    await this.mutate(async () => {
+      const next = new Map(this.trustPins)
+      next.set(nodeId, { ...existing, autoSwitch, updatedAt: Date.now() })
+      await this.commitTrustPins(next)
     })
   }
 
@@ -816,7 +828,8 @@ function validTrustPin(candidate: unknown): candidate is TrustPinRecord {
     Number.isSafeInteger(value.updatedAt) &&
     value.updatedAt >= 0 &&
     typeof value.disabled === 'boolean' &&
-    typeof value.trusted === 'boolean'
+    typeof value.trusted === 'boolean' &&
+    (value.autoSwitch === undefined || typeof value.autoSwitch === 'boolean')
   )
 }
 
@@ -834,5 +847,6 @@ function readTrustPins(record: unknown): Map<string, TrustPinRecord> {
   if (entries.length > 4096 || entries.some(([, pin]) => !validTrustPin(pin))) {
     throw new Error('Invalid Dev Kit network trust pins')
   }
-  return new Map(entries)
+  // Pins written before the preference existed stay eligible for automatic switching.
+  return new Map(entries.map(([nodeId, pin]) => [nodeId, { ...pin, autoSwitch: pin.autoSwitch !== false }]))
 }

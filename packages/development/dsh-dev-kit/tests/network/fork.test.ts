@@ -23,6 +23,7 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     gatewayUrl: '',
     networkId: 'a'.repeat(32),
@@ -105,6 +106,7 @@ function makeStore() {
     calls,
     getSession: () => undefined,
     setSession: async (_id: string, state: unknown) => state,
+    getTrustPin: () => undefined,
     recordCall: async (entry: Record<string, unknown>) => {
       calls.push(entry)
       return entry

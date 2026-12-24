@@ -79,6 +79,7 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
   const config: NetworkConfig = {
     enabled: true,
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     gatewayUrl: '',
     networkId: 'a'.repeat(32),
@@ -250,6 +251,7 @@ describe('network routes', () => {
       enabled: true,
       nodeId,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       networkId: 'a'.repeat(32),
       notes: [],
@@ -340,6 +342,28 @@ describe('network routes', () => {
     expect((await post({ action: 'disable', nodeId: TARGET_NODE })).status).toBe(400)
     trustPeer.mockRejectedValueOnce(new Error('boom'))
     expect((await post({ action: 'enable', nodeId: TARGET_NODE })).status).toBe(503)
+
+    const setTrustAutoSwitch = vi.fn(async () => {})
+    server.close()
+    server!.closeAllConnections()
+    const autoFake = { setTrustAutoSwitch } as unknown as NetworkService
+    server = createServer((request, response) => {
+      void networkTrustRoute(admission, autoFake)(request, response)
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const autoAddress = server.address()
+    if (autoAddress === null || typeof autoAddress === 'string') throw new Error('test server did not bind')
+    const autoUrl = `http://127.0.0.1:${autoAddress.port}${NETWORK_TRUST_ROUTE}`
+    const autoPost = (body: unknown) =>
+      fetch(autoUrl, {
+        method: 'POST',
+        headers: { ...owner, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    expect((await autoPost({ action: 'auto:off', nodeId: TARGET_NODE })).status).toBe(200)
+    expect(setTrustAutoSwitch).toHaveBeenLastCalledWith(TARGET_NODE, false)
+    expect((await autoPost({ action: 'auto:on', nodeId: TARGET_NODE })).status).toBe(200)
+    expect(setTrustAutoSwitch).toHaveBeenLastCalledWith(TARGET_NODE, true)
   })
 
   it('serves owner-only remote Session summaries and pull-fork with strict request validation', async () => {

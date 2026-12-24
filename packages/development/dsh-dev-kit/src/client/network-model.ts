@@ -687,11 +687,12 @@ export function nodeOptionLabel(node: NetworkNodeView, t: Translate = fallbackTe
       ? withTransport
       : `${withTransport} · ${t('networkToolCatalogCount').replace('{count}', String(node.toolCatalog.toolCount))}`
   const withCompatibility = node.compatible ? withTools : `${withTools} · ${t('networkIncompatible')}`
-  if (node.status !== 'online') return withCompatibility
-  if (node.preset.status === 'drifted') return `${withCompatibility} · ${t('networkPresetDrifted')}`
-  if (node.preset.status === 'missing') return `${withCompatibility} · ${t('networkPresetMissing')}`
-  if (node.preset.status === 'broken') return `${withCompatibility} · ${t('networkPresetBroken')}`
-  return withCompatibility
+  const withAutoSwitch = node.autoSwitch ? withCompatibility : `${withCompatibility} · ${t('networkAutoSwitchBadge')}`
+  if (node.status !== 'online') return withAutoSwitch
+  if (node.preset.status === 'drifted') return `${withAutoSwitch} · ${t('networkPresetDrifted')}`
+  if (node.preset.status === 'missing') return `${withAutoSwitch} · ${t('networkPresetMissing')}`
+  if (node.preset.status === 'broken') return `${withAutoSwitch} · ${t('networkPresetBroken')}`
+  return withAutoSwitch
 }
 
 const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {
@@ -708,6 +709,7 @@ const NOTE_KEYS: Record<NetworkNote, LocaleKey> = {
   'workspace-share-missing': 'networkNoteWorkspaceShareMissing',
   'peer-incompatible': 'networkNotePeerIncompatible',
   'peer-untrusted': 'networkNotePeerUntrusted',
+  'node-excluded': 'networkNoteNodeExcluded',
   'preset-unavailable': 'networkNotePresetUnavailable',
   'category-unavailable': 'networkNoteCategoryUnavailable',
 }

@@ -22,6 +22,7 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: '  Win11  ',
+    description: '',
     role: 'gateway',
     gatewayUrl: 'https://Gateway.Example:39871/',
     networkId: NETWORK_ID.toUpperCase(),
@@ -47,6 +48,7 @@ describe('network config normalization', () => {
     expect(gateway.config).toMatchObject({
       enabled: true,
       displayName: 'Win11',
+      description: '',
       role: 'gateway',
       gatewayUrl: 'https://gateway.example:39871',
       networkId: NETWORK_ID,
@@ -57,6 +59,14 @@ describe('network config normalization', () => {
     })
     expect(normalizeNetworkConfig(config({ role: 'unknown' as never })).config.role).toBe('member')
     expect(normalizeNetworkConfig(config({ displayName: 12 as never })).config.displayName).toBe('')
+  })
+
+  it('trims the node description and keeps it within one short line', () => {
+    expect(normalizeNetworkConfig(config({ description: '  macOS laptop with Xcode  ' })).config.description).toBe(
+      'macOS laptop with Xcode',
+    )
+    expect(normalizeNetworkConfig(config({ description: 'x'.repeat(300) })).config.description).toHaveLength(200)
+    expect(normalizeNetworkConfig(config({ description: 12 as never })).config.description).toBe('')
   })
 
   it('reports invalid fields and keeps safe defaults', () => {

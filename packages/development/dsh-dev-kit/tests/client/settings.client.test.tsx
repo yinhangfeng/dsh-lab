@@ -747,6 +747,7 @@ describe('node network settings', () => {
     expect(settingsValues(undefined, undefined)).toMatchObject({
       networkEnabled: false,
       networkDisplayName: '',
+      networkDescription: '',
       networkRole: 'member',
       networkGatewayUrl: '',
       networkNetworkId: '',
@@ -761,6 +762,7 @@ describe('node network settings', () => {
           network: {
             enabled: true,
             displayName: 'Win11 Gateway',
+            description: 'macOS laptop with Xcode',
             role: 'gateway',
             gatewayUrl: 'http://gateway.example:39871',
             networkId: NETWORK_ID,
@@ -775,6 +777,7 @@ describe('node network settings', () => {
     ).toMatchObject({
       networkEnabled: true,
       networkDisplayName: 'Win11 Gateway',
+      networkDescription: 'macOS laptop with Xcode',
       networkRole: 'gateway',
       networkGatewayUrl: 'http://gateway.example:39871',
       networkNetworkId: NETWORK_ID,
@@ -789,6 +792,7 @@ describe('node network settings', () => {
       settingsOperations({
         networkEnabled: true,
         networkDisplayName: ' Win11 ',
+        networkDescription: ' macOS laptop ',
         networkRole: 'gateway',
         networkGatewayUrl: ' http://gateway.example:39871/ ',
         networkNetworkId: ` ${NETWORK_ID} `,
@@ -800,6 +804,7 @@ describe('node network settings', () => {
     ).toEqual([
       { op: 'set', path: ['network', 'enabled'], value: true },
       { op: 'set', path: ['network', 'displayName'], value: 'Win11' },
+      { op: 'set', path: ['network', 'description'], value: 'macOS laptop' },
       { op: 'set', path: ['network', 'role'], value: 'gateway' },
       { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://gateway.example:39871' },
       { op: 'set', path: ['network', 'networkId'], value: NETWORK_ID },
@@ -1567,6 +1572,7 @@ describe('node network settings DOM', () => {
   ): NonNullable<ViewConfig['network']> => ({
     enabled: false,
     displayName: '',
+    description: '',
     role: 'member',
     gatewayUrl: '',
     networkId: '',
@@ -1582,6 +1588,7 @@ describe('node network settings DOM', () => {
     enabled: true,
     nodeId: 'win11',
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     networkId: NETWORK_ID,
     notes: [],

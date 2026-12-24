@@ -11,6 +11,7 @@ import type { LocaleKey } from './locale.ts'
 export interface NetworkSettingsValues {
   networkEnabled: boolean
   networkDisplayName: string
+  networkDescription: string
   networkRole: NetworkRole
   networkGatewayUrl: string
   networkNetworkId: string
@@ -25,6 +26,7 @@ export type NetworkSettingsKey = keyof Omit<NetworkSettingsValues, 'networkRole'
 export const NETWORK_SETTING_PATHS: Record<NetworkSettingsKey, string[]> = {
   networkEnabled: ['network', 'enabled'],
   networkDisplayName: ['network', 'displayName'],
+  networkDescription: ['network', 'description'],
   networkRole: ['network', 'role'],
   networkGatewayUrl: ['network', 'gatewayUrl'],
   networkNetworkId: ['network', 'networkId'],
@@ -45,6 +47,7 @@ export const NETWORK_ID_PATTERN = /^[0-9a-f]{32}$/
 export const JOIN_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const MAX_NAME = 128
+const MAX_DESCRIPTION = 200
 
 export function isNetworkSettingKey(key: string): key is NetworkSettingsKey {
   return NETWORK_KEYS.has(key)
@@ -54,6 +57,7 @@ export function networkSettingsValues(config: NetworkConfig | undefined): Networ
   return {
     networkEnabled: config?.enabled === true,
     networkDisplayName: config?.displayName ?? '',
+    networkDescription: config?.description ?? '',
     networkRole: config?.role ?? 'member',
     networkGatewayUrl: config?.gatewayUrl ?? '',
     networkNetworkId: config?.networkId ?? '',
@@ -117,6 +121,7 @@ export function networkSettingValue(key: NetworkSettingsKey, value: unknown): bo
   if (key === 'networkPendingApproval') return value === true
   if (key === 'networkRole') return value === 'gateway' ? 'gateway' : 'member'
   if (key === 'networkGatewayPort') return Number(String(value).trim())
+  if (key === 'networkDescription') return String(value).trim().slice(0, MAX_DESCRIPTION)
   if (key === 'networkGatewayUrl') return canonicalNetworkUrl(String(value)) ?? String(value).trim()
   return String(value).trim()
 }
@@ -128,6 +133,8 @@ export function networkSettingsErrors(
   const errors: Partial<Record<NetworkSettingsKey, LocaleKey>> = {}
   if (edited.has('networkDisplayName') && value.networkDisplayName.trim().length > MAX_NAME)
     errors.networkDisplayName = 'invalidNetworkDisplayName'
+  if (edited.has('networkDescription') && value.networkDescription.trim().length > MAX_DESCRIPTION)
+    errors.networkDescription = 'invalidNetworkDescription'
   const gatewayUrl = value.networkGatewayUrl.trim()
   const networkId = value.networkNetworkId.trim()
   const joinKey = value.networkJoinKey.trim()

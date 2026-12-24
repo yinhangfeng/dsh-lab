@@ -34,6 +34,7 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     gatewayUrl: '',
     networkId: 'a'.repeat(32),
@@ -185,6 +186,8 @@ function mockEngine(initialPeers: EnginePeerSnapshot[] = []) {
       peers.map((item) => ({
         nodeId: item.nodeId,
         name: item.displayName,
+        description: item.presence?.description ?? '',
+        autoSwitch: true,
         transport: item.sessionStatus === 'open' ? item.transport : 'none',
         status: item.online ? 'online' : 'offline',
         lastAttemptAt: item.lastAttemptAt,
@@ -644,6 +647,54 @@ describe('NetworkService workspaces, nodes and selection', () => {
     expect((await service.switchByAgent('s1', MAC_ID)).activeNode).toBe(MAC_ID)
     const disabled = make({ config: { enabled: false } }).service
     await expect(disabled.switchByAgent('s1', identity.nodeId)).rejects.toMatchObject({ code: 'disabled' })
+  })
+
+  it('exposes node descriptions and enforces the automatic-switch exclusion', async () => {
+    const mock = mockEngine([peer({ presence: presence({ description: 'macOS laptop with Xcode' }) })])
+    const store = memoryStore()
+    const pins = new Map<string, { autoSwitch?: boolean }>([[MAC_ID, { autoSwitch: true }]])
+    Object.assign(store, {
+      getTrustPin: (nodeId: string) => pins.get(nodeId),
+      setTrustAutoSwitch: async (nodeId: string, autoSwitch: boolean) => {
+        pins.set(nodeId, { autoSwitch })
+      },
+    })
+    const { service } = make({
+      config: { description: 'Win11 WSL with the dsh-lab repo' },
+      engine: mock.engine,
+      store,
+    })
+    const rows = service.nodes(undefined)
+    expect(rows.find((node) => node.local)).toMatchObject({
+      description: 'Win11 WSL with the dsh-lab repo',
+      autoSwitch: true,
+    })
+    expect(rows.find((node) => node.id === MAC_ID)).toMatchObject({
+      description: 'macOS laptop with Xcode',
+      autoSwitch: true,
+    })
+    expect(service.diagnostics().peers[0]).toMatchObject({
+      description: 'macOS laptop with Xcode',
+      autoSwitch: true,
+    })
+
+    await service.setTrustAutoSwitch(MAC_ID, false)
+    expect(pins.get(MAC_ID)).toEqual({ autoSwitch: false })
+    expect(service.nodes(undefined).find((node) => node.id === MAC_ID)?.autoSwitch).toBe(false)
+
+    await service.setSelection('s1', { mode: 'auto' })
+    await expect(service.switchByAgent('s1', MAC_ID)).rejects.toMatchObject({ code: 'node-excluded' })
+    // A manual fixed choice belongs to the user and is not constrained by the preference.
+    await expect(service.setSelection('s1', { mode: 'fixed', activeNode: MAC_ID })).resolves.toMatchObject({
+      activeNode: MAC_ID,
+    })
+
+    await service.setTrustAutoSwitch(MAC_ID, true)
+    await service.setSelection('s1', { mode: 'auto' })
+    expect((await service.switchByAgent('s1', MAC_ID)).activeNode).toBe(MAC_ID)
+    await expect(service.setTrustAutoSwitch('9999999999999999', false)).rejects.toMatchObject({
+      code: 'invalid-request',
+    })
   })
 
   it('resolves remote workspace only for shared compatible peers and attributes tool calls', async () => {
@@ -1164,6 +1215,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       enabled: true,
       nodeId: identity.nodeId,
       displayName: 'Win11 WSL',
+      description: '',
       role: 'gateway',
       networkId: 'a'.repeat(32),
       notes: [],

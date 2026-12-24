@@ -36,6 +36,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
       {
         id: 'win11',
         name: 'Win11 WSL',
+        description: '',
+        autoSwitch: true,
         url: null,
         local: true,
         status: 'self',
@@ -51,6 +53,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
       {
         id: 'mac',
         name: 'MacBook',
+        description: '',
+        autoSwitch: true,
         url: 'http://192.168.1.3:39871',
         local: false,
         status: 'online',
@@ -82,6 +86,7 @@ function diagnosticsView() {
     enabled: true,
     nodeId: '0123456789abcdef',
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     networkId: 'a'.repeat(32),
     notes: [],

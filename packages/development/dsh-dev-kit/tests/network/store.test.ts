@@ -81,6 +81,7 @@ function pin(overrides: Partial<TrustPinRecord> = {}): TrustPinRecord {
     updatedAt: 2,
     disabled: false,
     trusted: true,
+    autoSwitch: true,
     ...overrides,
   }
 }
@@ -448,6 +449,26 @@ describe('NetworkStore', () => {
     const store3 = new NetworkStore(u3 as never)
     await store3.load()
     expect(store3.recovered).toBe(true)
+  })
+
+  it('persists the automatic-switch preference and defaults older pins to eligible', async () => {
+    const u = unit()
+    const store = new NetworkStore(u as never)
+    await store.load()
+    await store.setTrustPin(pin())
+    expect(store.getTrustPin(NODE_ID)?.autoSwitch).toBe(true)
+    await store.setTrustAutoSwitch(NODE_ID, false)
+    expect(store.getTrustPin(NODE_ID)).toMatchObject({ autoSwitch: false, trusted: true })
+    const reloaded = new NetworkStore(unit({ pins: u.records.get('trust:pins') }) as never)
+    await reloaded.load()
+    expect(reloaded.getTrustPin(NODE_ID)?.autoSwitch).toBe(false)
+    await reloaded.setTrustAutoSwitch('missing', false)
+    await store.setTrustAutoSwitch(NODE_ID, false)
+    const legacy = pin() as unknown as Record<string, unknown>
+    delete legacy.autoSwitch
+    const legacyStore = new NetworkStore(unit({ pins: { schemaVersion: 3, pins: { [NODE_ID]: legacy } } }) as never)
+    await legacyStore.load()
+    expect(legacyStore.getTrustPin(NODE_ID)?.autoSwitch).toBe(true)
   })
 
   it('persists and sorts TOFU trust pins', async () => {

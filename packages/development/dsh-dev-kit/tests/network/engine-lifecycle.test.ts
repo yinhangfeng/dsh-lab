@@ -4,7 +4,7 @@ import { PeerEngine, type EnginePeerRuntime } from '../../src/network/engine.js'
 import type { GatewayServer } from '../../src/network/gateway.js'
 import type { PeerSession, PeerSessionEvent } from '../../src/network/peer-session.js'
 import type { PeerPresence } from '../../src/network/protocol.js'
-import type { NetworkConfig } from '../../src/network/types.js'
+import { NETWORK_PROTOCOL_VERSION, type NetworkConfig } from '../../src/network/types.js'
 
 interface FakeSocket {
   open: boolean
@@ -65,6 +65,7 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: 'test-node',
+    description: '',
     role: 'member',
     gatewayUrl: 'http://127.0.0.1:39871',
     networkId: 'a'.repeat(32),
@@ -154,7 +155,7 @@ describe('PeerEngine gateway control messages', () => {
       challenge: 'c'.repeat(64),
       networkId: 'a'.repeat(32),
       ts: 1_700_000_000_000,
-      protocolVersion: 13,
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
     })
     expect(socket.destroyed).toBe(0)
     const auth = JSON.parse(socket.sent[0]!) as Record<string, unknown>
@@ -163,7 +164,7 @@ describe('PeerEngine gateway control messages', () => {
       nodeId: identity.nodeId,
       publicKeyHex: identity.publicKeyHex,
       networkId: engine.config.networkId,
-      protocolVersion: 13,
+      protocolVersion: NETWORK_PROTOCOL_VERSION,
     })
     expect(typeof auth.signature).toBe('string')
     expect(typeof auth.joinKeyProof).toBe('string')
@@ -211,6 +212,13 @@ describe('PeerEngine gateway control messages', () => {
     internals.handlePresenceMessage({ nodeId: 'zzz', presence })
     internals.handlePresenceMessage({ nodeId: presence.nodeId, presence: { nodeId: presence.nodeId } })
     expect(internals.presenceByNode.size).toBe(0)
+  })
+
+  it('broadcasts the configured node description in presence and omits it when empty', () => {
+    const described = createEngine({ config: { description: '  macOS laptop with Xcode  ' } })
+    expect(described.internals.buildPresence()).toMatchObject({ description: 'macOS laptop with Xcode' })
+    const plain = createEngine({ config: { description: '   ' } })
+    expect(plain.internals.buildPresence()).not.toHaveProperty('description')
   })
 
   it('keeps fatal error codes sticky and reports benign ones through diagnostics', () => {

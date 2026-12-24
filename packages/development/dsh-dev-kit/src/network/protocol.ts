@@ -277,6 +277,8 @@ export interface UdpEndpoint {
 export interface PeerPresence {
   nodeId: string
   displayName: string
+  /** Optional free-form description the node broadcasts for humans and node-picking agents. */
+  description?: string
   publicKeyHex: string
   protocolVersion: number
   pluginVersion: string
@@ -366,9 +368,11 @@ export function parsePeerPresence(value: unknown): PeerPresence | undefined {
   // hide the node's identity, path or handshake.
   const toolCatalog = record.toolCatalog === undefined ? undefined : parseNodeCatalogSummary(record.toolCatalog)
   const presets = parseNetworkPresetAds(record.presets)
+  const description = sanitizeDisplayText(record.description, 200, '')
   return {
     nodeId,
     displayName: sanitizeDisplayText(record.displayName, 128, nodeId.slice(0, 12)),
+    ...(description === '' ? {} : { description }),
     publicKeyHex,
     protocolVersion: record.protocolVersion,
     pluginVersion: record.pluginVersion.slice(0, 128),

@@ -36,6 +36,7 @@ function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: 'Win11 WSL',
+    description: '',
     role: 'gateway',
     gatewayUrl: '',
     networkId: 'a'.repeat(32),
@@ -106,6 +107,7 @@ function ledger() {
     origins,
     sources,
     getSession: () => undefined,
+    getTrustPin: () => undefined,
     setSession: async (_id: string, state: unknown) => state,
     recordCall: async (entry: unknown) => entry,
     getForkImport: (key: string) => imports.get(key),

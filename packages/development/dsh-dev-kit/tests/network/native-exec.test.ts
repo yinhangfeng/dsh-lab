@@ -29,6 +29,7 @@ function baseConfig(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
     displayName: 'Win11',
+    description: '',
     role: 'member',
     gatewayUrl: 'http://127.0.0.1:39871',
     networkId: 'a'.repeat(32),

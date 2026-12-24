@@ -12,6 +12,7 @@ import type { NetworkConfig } from '../../src/network/types.js'
 const base: NetworkConfig = {
   enabled: true,
   displayName: 'gw',
+  description: '',
   role: 'gateway',
   gatewayUrl: '',
   networkId: '0123456789abcdef0123456789abcdef',
