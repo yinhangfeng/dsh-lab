@@ -371,6 +371,7 @@ function restoreBetterSidebar(backup) {
  */
 async function gotoShell(page, url, timeout = NAV_TIMEOUT_MS) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout })
+  await dismissPreviewNotice(page)
   await page
     .waitForFunction(
       () => {
@@ -386,6 +387,33 @@ async function gotoShell(page, url, timeout = NAV_TIMEOUT_MS) {
     )
     .catch(() => {})
   await page.waitForTimeout(600)
+}
+
+/**
+ * Acknowledge the product-wide preview notice when it shows.
+ *
+ * The notice is versioned: every Host release that bumps its copy renders a
+ * blocking dialog and keeps the application root inert until someone presses
+ * `Continue`. It is not an E2E target, so booting the shell means dismissing it;
+ * when the profile has already acknowledged the current copy nothing renders.
+ */
+async function dismissPreviewNotice(page) {
+  // The modal portals outside `#root` and makes that root inert; the button is
+  // the only reliable handle, because the dialog carries no ARIA role of its own.
+  const appRootInert = () => page.evaluate(() => document.getElementById('root')?.inert === true)
+  const acknowledge = page.getByRole('button', { name: /^(Continue|继续|続行)$/u }).first()
+  const appeared = await acknowledge
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!appeared) return
+  if (!(await appRootInert())) return
+  await acknowledge.click({ timeout: 15_000 })
+  for (let waited = 0; waited < 20_000; waited += 250) {
+    if (!(await appRootInert())) return
+    await page.waitForTimeout(250)
+  }
+  throw new Error('the preview notice did not close; its acknowledgement was not saved')
 }
 
 /** Open Settings through the entry this shell exposes. */
@@ -1051,6 +1079,7 @@ export function cases() {
       async run({ browser, url }) {
         const context = await browser.newContext({
           ignoreHTTPSErrors: true,
+          locale: 'zh-CN',
           viewport: { width: 390, height: 844 },
           isMobile: true,
           hasTouch: true,
@@ -1158,6 +1187,7 @@ export function cases() {
       async run({ browser, url }) {
         const context = await browser.newContext({
           ignoreHTTPSErrors: true,
+          locale: 'zh-CN',
           viewport: { width: 390, height: 844 },
           isMobile: true,
           hasTouch: true,
@@ -1498,7 +1528,11 @@ export async function main(argv = process.argv.slice(2)) {
   const only = onlyIndex >= 0 && argv[onlyIndex + 1] ? new Set(argv[onlyIndex + 1].split(',')) : undefined
   const url = launchUrl()
   const browser = await chromium.launch({ executablePath: chromePath(), headless: !argv.includes('--headed') })
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    locale: 'zh-CN',
+    viewport: { width: 1440, height: 900 },
+  })
   const page = await context.newPage()
   const pageErrors = []
   const consoleErrors = []
