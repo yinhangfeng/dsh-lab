@@ -206,6 +206,33 @@ describe('repository catalog selection', () => {
     expect(primary.textContent).toContain(t('repoCurrent'))
   })
 
+  // The Session's own checkout stays marked when the two sides differ only in how the
+  // platform spells the same directory, not in which directory they name.
+  it('marks the current checkout across a trailing separator', () => {
+    const f = fixture(t)
+    const snapshot = {
+      status: 'ready',
+      summary: {
+        schemaVersion: 1,
+        sessionId: 'session',
+        state: 'ready',
+        workspaceRoot: '/workspace',
+        currentCwd: '/workspace/owner/alpha/src',
+        checkoutRoot: '/workspace/owner/alpha/',
+        revision: '1',
+        recent: [],
+      },
+    }
+    const summaryStore = {
+      subscribe: () => () => {},
+      retain: () => ({ dispose() {} }),
+      getSnapshot: () => snapshot,
+    }
+    f.rerender(<RepositoryPickerPanel {...f.props} summaryStore={summaryStore as never} />)
+    f.expand()
+    expect(f.container.querySelector('[data-repository-checkout="primary"]')!.textContent).toContain(t('repoCurrent'))
+  })
+
   it('cancels the owning read when its panel is hidden', () => {
     const f = fixture(t)
     f.store.cancel = vi.fn()

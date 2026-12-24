@@ -5,6 +5,7 @@
  * tested without a browser, and so both panels (button and future surfaces) agree.
  */
 import type { RepositoryCheckout, RepositoryEntry } from '../repositories/types.js'
+import { pathIdentity } from './directory-model.ts'
 import { fallbackText, type LocaleKey, type Translate } from './locale.ts'
 
 /** Checkout location, not owner/name, distinguishes independent clones and hosts. */
@@ -36,7 +37,10 @@ const REMAINDER_RANK = 2_000_000
 /** Newest-first paths as a first-seen index; a repeated path keeps its best seat. */
 function firstIndex(paths: readonly string[] | undefined): Map<string, number> {
   const index = new Map<string, number>()
-  for (const [position, path] of (paths ?? []).entries()) if (!index.has(path)) index.set(path, position)
+  for (const [position, path] of (paths ?? []).entries()) {
+    const key = pathIdentity(path) ?? path
+    if (!index.has(key)) index.set(key, position)
+  }
   return index
 }
 
@@ -53,10 +57,11 @@ function checkoutRank(ordering: CheckoutOrdering): (checkout: RepositoryCheckout
   const referenced = firstIndex(ordering.referencedPaths)
   const recent = firstIndex(ordering.recentPaths)
   return (checkout) => {
-    if (ordering.currentCwd && checkout.path === ordering.currentCwd) return 0
-    const picked = referenced.get(checkout.path)
+    const path = pathIdentity(checkout.path)
+    if (ordering.currentCwd && path !== undefined && path === pathIdentity(ordering.currentCwd)) return 0
+    const picked = path === undefined ? undefined : referenced.get(path)
     if (picked !== undefined) return REFERENCED_BASE + picked
-    const used = recent.get(checkout.path)
+    const used = path === undefined ? undefined : recent.get(path)
     if (used !== undefined) return ACTIVITY_BASE + used
     if (checkout.kind === 'primary') return PRIMARY_RANK
     return REMAINDER_RANK
@@ -68,13 +73,16 @@ function repositoryRank(ordering: CheckoutOrdering): (repo: RepositoryEntry) => 
   const referenced = firstIndex(ordering.referencedPaths)
   const recent = firstIndex(ordering.recentPaths)
   return (repo) => {
-    if (ordering.currentCwd && repo.checkouts.some((checkout) => checkout.path === ordering.currentCwd)) return 0
+    const current = pathIdentity(ordering.currentCwd)
+    if (current !== undefined && repo.checkouts.some((checkout) => pathIdentity(checkout.path) === current)) return 0
     let picked = Number.POSITIVE_INFINITY
     let used = Number.POSITIVE_INFINITY
     for (const checkout of repo.checkouts) {
-      const at = referenced.get(checkout.path)
+      const path = pathIdentity(checkout.path)
+      if (path === undefined) continue
+      const at = referenced.get(path)
       if (at !== undefined && at < picked) picked = at
-      const index = recent.get(checkout.path)
+      const index = recent.get(path)
       if (index !== undefined && index < used) used = index
     }
     if (Number.isFinite(picked)) return REFERENCED_BASE + picked

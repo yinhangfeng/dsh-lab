@@ -25,6 +25,17 @@ export function pathKey(path: unknown): string | undefined {
     : path.replace(/\/+$/, '')
 }
 
+/**
+ * `pathKey` plus the equivalence the platform itself grants: Windows compares case
+ * insensitively and accepts either separator, POSIX compares literally. Every caller that
+ * decides "same directory" goes through this so the reader cannot have two answers.
+ */
+export function pathIdentity(path: unknown): string | undefined {
+  const key = pathKey(path)
+  if (key === undefined) return undefined
+  return /^[A-Za-z]:[\\/]/.test(key) || key.startsWith('\\\\') ? key.replace(/\\/g, '/').toLowerCase() : key
+}
+
 /** Display-only relative spelling; absolute operation paths remain untouched. */
 export function relativeWorkspacePath(path: string, workspaceRoot: string | null | undefined): string {
   if (!validPath(path) || !validPath(workspaceRoot)) return path
@@ -220,13 +231,9 @@ export function latestTaskDirectory(snapshot: ClientSnapshot | undefined) {
 
 /** Canonical path containment with a separator boundary; POSIX backslashes are literal. */
 export function containsCwd(root: unknown, cwd: unknown): boolean {
-  const base = pathKey(root),
-    target = pathKey(cwd)
-  if (!base || !target) return false
-  const windows = /^[A-Za-z]:[\\/]/.test(base) || base.startsWith('\\\\')
-  const normalize = (value: string) => (windows ? value.replace(/\\/g, '/').toLowerCase() : value)
-  const left = normalize(base),
-    right = normalize(target)
+  const left = pathIdentity(root),
+    right = pathIdentity(cwd)
+  if (left === undefined || right === undefined) return false
   return right === left || right.startsWith(left.endsWith('/') ? left : left + '/')
 }
 

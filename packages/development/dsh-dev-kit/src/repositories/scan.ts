@@ -76,7 +76,11 @@ export interface ScanOptions {
 }
 
 export async function scanRepositories(root: string, options: ScanOptions = {}): Promise<RepositoryIndex> {
-  const base = resolve(root)
+  const requested = resolve(root)
+  // Everything downstream compares these paths against the directory layer's realpaths, so
+  // the walk starts at the physical root: a Session opened through a symlink would otherwise
+  // index the operator's spelling, which no published checkout can ever equal.
+  const base = await realpath(requested).catch(() => requested)
   const maxDepth = options.maxDepth ?? REPOSITORY_LIMITS.depth
   const maxCheckouts = options.maxCheckouts ?? REPOSITORY_LIMITS.checkouts
   const maxDirectories = options.maxDirectories ?? REPOSITORY_LIMITS.directories
@@ -181,7 +185,9 @@ export async function scanRepositories(root: string, options: ScanOptions = {}):
     } else return undefined
     if (!configs.has(common)) configs.set(common, parseOrigin((await readText(join(common, 'config'))) ?? ''))
     return {
-      path,
+      // A checkout reached through a link keeps its physical path too; `git` reports the
+      // physical toplevel, so the only path the reader can match is that one.
+      path: await realpath(path).catch(() => path),
       kind,
       common,
       branch: parseHead((await readText(join(gitDir, 'HEAD'))) ?? ''),

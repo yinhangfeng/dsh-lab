@@ -42,6 +42,7 @@ import {
   repositoryKey,
 } from './repository-model.ts'
 import type { Translate } from './locale.ts'
+import { pathIdentity } from './directory-model.ts'
 import { S } from './styles.ts'
 import triggerCss from './composer-trigger.module.css'
 
@@ -259,7 +260,9 @@ export function RepositoryPickerPanel({
       },
       h('span', { className: css.rowIcon, 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 15 })),
       h('span', { className: css.rowName }, checkoutLabel(checkout, t)),
-      checkout.path === currentCwd ? h(Tag, { key: 'current', tone: 'success' }, t('repoCurrent')) : null,
+      pathIdentity(checkout.path) === pathIdentity(currentCwd)
+        ? h(Tag, { key: 'current', tone: 'success' }, t('repoCurrent'))
+        : null,
       checkout.kind === 'primary' ? h(Tag, { key: 'primary', tone: 'info' }, t('repoPrimary')) : null,
     )
 

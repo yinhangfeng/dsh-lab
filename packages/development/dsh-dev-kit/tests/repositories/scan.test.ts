@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -24,7 +24,10 @@ async function fixture(files: Record<string, string>): Promise<string> {
     await mkdir(join(full, '..'), { recursive: true })
     await writeFile(full, body)
   }
-  return root
+  // The index reports physical paths, so the fixture hands out the physical root too: a
+  // platform whose temp directory is itself a link (macOS) would otherwise compare a
+  // spelling against a realpath.
+  return realpath(root)
 }
 
 async function write(path: string, body: string): Promise<void> {
@@ -209,5 +212,20 @@ describe('repository scan', () => {
     const root = await fixture({ 'plain/readme.md': 'x\n' })
     const index = await scanRepositories(root)
     expect(index).toMatchObject({ schemaVersion: 1, root, repos: [], notes: [] })
+  })
+
+  it('indexes the physical path when the workspace was opened through a link', async () => {
+    const root = await fixture({
+      'work/alpha/.git/config': CONFIG,
+      'work/alpha/.git/HEAD': 'ref: refs/heads/main\n',
+    })
+    const alias = join(root, 'alias')
+    await symlink(join(root, 'work'), alias, 'dir')
+    const index = await scanRepositories(alias)
+    // `git` reports the physical toplevel for a checkout reached through a link, so an index
+    // that kept the operator's spelling could never equal a published checkout path.
+    expect(index.root).toBe(join(root, 'work'))
+    expect(index.repos.map((repo) => repo.id)).toEqual(['acme/alpha'])
+    expect(index.repos[0]?.checkouts[0]?.path).toBe(join(root, 'work', 'alpha'))
   })
 })

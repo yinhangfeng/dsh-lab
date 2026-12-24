@@ -94,6 +94,19 @@ describe('repository order', () => {
     expect(ordered.map((entry) => entry.id)).toEqual(['acme/alpha', 'acme/gamma', 'acme/beta'])
   })
 
+  // The Host publishes one physical spelling for the cwd and for the index, so what is left
+  // is only how the platform itself spells a path: a Windows drive is case-insensitive and
+  // accepts either separator, and a trailing one names the same directory.
+  it('matches the session cwd across the spelling differences a platform allows', () => {
+    const ordered = orderRepositories([repo('acme/win', [primary('C:\\Work\\Repo')]), beta], {
+      currentCwd: 'c:/work/repo/',
+    })
+    expect(ordered.map((entry) => entry.id)).toEqual(['acme/win', 'acme/beta'])
+    const checkouts = [primary('C:\\Work\\Repo'), primary('C:\\Work\\Other')]
+    expect(orderCheckouts(checkouts, { currentCwd: 'c:/work/other' })[0]?.path).toBe('C:\\Work\\Other')
+    expect(orderCheckouts(checkouts, { recentPaths: ['c:/work/repo/'] })[0]?.path).toBe('C:\\Work\\Repo')
+  })
+
   it('takes the best rank among a repository checkouts', () => {
     const ordered = orderRepositories([alpha, beta, gamma], { referencedPaths: ['/w/alpha@a'] })
     expect(ordered.map((entry) => entry.id)).toEqual(['acme/alpha', 'acme/beta', 'acme/gamma'])
