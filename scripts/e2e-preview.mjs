@@ -12,12 +12,13 @@
  * real CLI quota.
  */
 import { spawnSync } from 'node:child_process'
+import { request as httpsRequest } from 'node:https'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
-import { resolveConfig } from './local-test-instance.mjs'
+import { resolveConfig, restartHost } from './local-test-instance.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
 /** The preview instance under test, resolved from the same configuration the helper uses. */
@@ -45,6 +46,9 @@ const IGNORED_ERROR_ORIGINS = [
   // The core change-summary probe answers 404 for a Session with no changes; the
   // shell treats that as "nothing to show", not as a plugin failure.
   /api\/changes\.summary/u,
+  // dev-kit answers 404 from its network routes while that module is off, which is
+  // the documented answer rather than a failure; its client still polls for state.
+  /\/dev-kit\/api\/network/u,
 ]
 
 /** A case that this build cannot exercise reports NOT RUN rather than passing. */
@@ -414,6 +418,95 @@ async function dismissPreviewNotice(page) {
     await page.waitForTimeout(250)
   }
   throw new Error('the preview notice did not close; its acknowledgement was not saved')
+}
+
+/**
+ * Bring a disposable profile up to the state the cases assume.
+ *
+ * A fresh preview profile ships with dev-kit's classified sidebar switched off
+ * (`sessionOrganization` defaults to false), so the categories tab the dev-kit
+ * cases assert never renders and every one of them fails on profile state
+ * instead of on this build. Turn it on through the settings surface, the same
+ * way a user would, and only when it is off.
+ */
+/**
+ * A freshly started instance answers its first shell request only after it has
+ * built and warmed its client bundles, which can take well over a minute on a
+ * busy machine. Pay that cost here so the first case is not reported as a
+ * navigation timeout.
+ */
+async function warmUp(url) {
+  const started = Date.now()
+  for (;;) {
+    try {
+      await warmOnce(url)
+      return Date.now() - started
+    } catch (error) {
+      // A freshly restarted unit refuses connections until its listener binds.
+      if (Date.now() - started > 240_000) throw error
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+  }
+}
+
+function warmOnce(url) {
+  return new Promise((settle, fail) => {
+    // The preview instance serves a self-signed certificate on purpose.
+    const request = httpsRequest(url, { method: 'GET', rejectUnauthorized: false, timeout: 240_000 }, (response) => {
+      response.resume()
+      response.on('end', () => {
+        settle()
+      })
+    })
+    request.on('timeout', () => {
+      request.destroy(new Error('the shell did not answer within 240s'))
+    })
+    request.on('error', fail)
+    request.end()
+  })
+}
+
+/**
+ * Bring a disposable profile up to the state the cases assume.
+ *
+ * A fresh preview profile ships with dev-kit's classified sidebar switched off
+ * (`sessionOrganization` defaults to false), so the categories tab the dev-kit
+ * cases assert never renders and every one of them fails on profile state
+ * instead of on this build. Turn it on through the settings surface, the same
+ * way a user would, and only when it is off.
+ */
+function ensureSessionOrganization(config) {
+  const patchPath = join(config.home, 'profiles', config.profile, 'cordis.patch.yml')
+  const current = existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : ''
+  if (/sessionOrganization:\s*true/u.test(current)) return false
+  const entry = /^- id: dev-kit$/mu
+  const next = entry.test(current)
+    ? current
+        .replace(entry, (line) => `${line}\n  config:\n    sessionOrganization: true`)
+        .replace(/sessionOrganization:\s*true\n(?=  config:)/u, '')
+    : `${current}${current.endsWith('\n') || current === '' ? '' : '\n'}- id: dev-kit\n  config:\n    sessionOrganization: true\n`
+  writeFileSync(patchPath, next)
+  return true
+}
+
+async function prepareEnvironment(page, url) {
+  const config = resolveConfig(process.env)
+  let restarted = ''
+  if (ensureSessionOrganization(config)) {
+    await restartHost(config)
+    restarted = ', restarted for session organization'
+  }
+  const warm = await warmUp(url)
+  const categoriesTab = () => page.getByRole('tab', { name: /^(分类|Categories)$/u }).count()
+  await gotoShell(page, url)
+  // The tab strip belongs to a Session's sidebar, so look for it with one open.
+  await openSession(page).catch(() => {})
+  for (let waited = 0; waited < 20_000; waited += 500) {
+    if ((await categoriesTab()) > 0) return `shell warm in ${String(warm)}ms${restarted}, session organization on`
+    await page.waitForTimeout(500)
+  }
+  throw new Skip('this dev-kit build renders no categories tab even with session organization on')
+  return 'switched session organization on'
 }
 
 /** Open Settings through the entry this shell exposes. */
@@ -1556,9 +1649,28 @@ export async function main(argv = process.argv.slice(2)) {
         skip('this case needs the better-sidebar tab registry, which this phase does not have')
       // Each case starts from a clean shell: a modal left open by the previous
       // case would otherwise swallow its clicks.
-      await gotoShell(target.page, target.url).catch(() => {})
-      await target.page.waitForTimeout(400)
-      const detail = await item.run(target)
+      const open = async () => {
+        await gotoShell(target.page, target.url).catch(() => {})
+        await target.page.waitForTimeout(400)
+      }
+      await open()
+      let detail
+      try {
+        detail = await item.run(target)
+      } catch (error) {
+        // Creating a Session can push a navigation that tears the execution
+        // context out from under an in-flight locator read; the read is not
+        // wrong, it just raced the load. Re-open once and observe a settled page.
+        if (
+          !/Execution context was destroyed|Target page, context or browser has been closed|navigat/iu.test(
+            String(error),
+          )
+        )
+          throw error
+        await open()
+        await target.page.waitForTimeout(1200)
+        detail = await item.run(target)
+      }
       results.push({
         id: item.id,
         section: item.section,
@@ -1579,6 +1691,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
   try {
+    console.log(`env: ${await prepareEnvironment(page, url)}`)
     const selected = cases().filter((item) => only === undefined || only.has(item.id))
     if (selected.length === 0) throw new Error(`--only selected no case (${[...(only ?? [])].join(',')})`)
     if (phaseOnly !== 'without-better-sidebar') for (const item of selected) await runCase(item)

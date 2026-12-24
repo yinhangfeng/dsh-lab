@@ -901,7 +901,7 @@ function restoreProfilePlugins(config, snapshot) {
 }
 
 /** Restart the service-managed unit, or the helper-owned instance when no unit owns the port. */
-async function restartHost(config) {
+export async function restartHost(config) {
   const unit = inspectUnit(config.port)
   const verb = unit.active ? 'restart' : 'start'
   if (unit.active || unit.known) {
