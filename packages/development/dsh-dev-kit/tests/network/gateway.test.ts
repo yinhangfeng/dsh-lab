@@ -446,3 +446,35 @@ describe('GatewayServer upgrade and STUN boundaries', () => {
     })
   })
 })
+
+describe('GatewayServer lifecycle surface', () => {
+  it('reports running, bound url and udp ports, and records a listen failure', async () => {
+    const { gateway, port, identity, store, networkId, joinKey } = await setupGateway()
+    expect(gateway.running).toBe(true)
+    expect(gateway.boundUrl).toBe(`http://127.0.0.1:${port}`)
+    expect(gateway.lastError).toBeNull()
+    expect(gateway.boundUdpPorts.length).toBeGreaterThan(0)
+    await gateway.start()
+    expect(gateway.running).toBe(true)
+
+    const blocked = new GatewayServer({
+      networkId,
+      joinKey,
+      bindHost: '127.0.0.1',
+      port,
+      pendingApproval: false,
+      identity,
+      store,
+      log: () => undefined,
+    })
+    await expect(blocked.start()).rejects.toThrow()
+    expect(blocked.lastError).toMatch(/EADDRINUSE/)
+    expect(blocked.running).toBe(false)
+    expect(blocked.boundUrl).toBe(`http://127.0.0.1:${port}`)
+
+    await gateway.stop()
+    expect(gateway.running).toBe(false)
+    await gateway.stop()
+    expect(gateway.running).toBe(false)
+  })
+})

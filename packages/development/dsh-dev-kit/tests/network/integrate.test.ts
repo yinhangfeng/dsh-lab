@@ -10,7 +10,7 @@ import {
   NODE_TOOLS_TOOL,
   SWITCH_MACHINE_TOOL,
 } from '../../src/network/index.js'
-import { NetworkService } from '../../src/network/service.js'
+import { NetworkError, NetworkService } from '../../src/network/service.js'
 import type { NodeToolResolvedContentPart } from '../../src/network/types.js'
 import {
   NETWORK_DIAGNOSTICS_ROUTE,
@@ -47,6 +47,9 @@ function fakeContext(
     stored?: Record<string, Record<string, unknown>>
     existingTools?: unknown[]
     llm?: unknown
+    workspaceIds?: string[]
+    storageFails?: boolean
+    noKv?: boolean
   } = {},
 ) {
   const routes = new Map<string, { handler: (request: unknown, response: unknown) => Promise<void> }>()
@@ -93,29 +96,39 @@ function fakeContext(
     },
     sessions: { get: () => undefined },
     ...(options.llm === undefined ? {} : { llm: options.llm }),
-    get: (name: string) => (name === 'llm' ? options.llm : undefined),
+    get: (name: string) => {
+      if (name === 'llm') return options.llm
+      if (name === 'workspaceRegistry' && options.workspaceIds !== undefined) {
+        return { list: () => options.workspaceIds!.map((id) => ({ id })) }
+      }
+      return undefined
+    },
     storage: {
       backend: {
-        get: () => ({
-          kv: {
-            open: async (descriptor: { name: string; tables: string[] }) => {
-              opens += 1
-              if (options.openDelayMs) await new Promise((resolve) => setTimeout(resolve, options.openDelayMs))
-              const tables: Record<string, Record<string, unknown>> = {}
-              for (const table of descriptor.tables) {
-                const record = options.stored?.[descriptor.name]?.[table]
-                if (record !== undefined) tables[table] = { [table]: record }
-              }
-              return {
-                loadAll: async () => ({ tables }),
-                putRecord: async () => {},
-                close: async () => {
-                  closes += 1
-                },
-              }
+        get: () => {
+          if (options.storageFails) throw new Error('no storage backend')
+          if (options.noKv) return {}
+          return {
+            kv: {
+              open: async (descriptor: { name: string; tables: string[] }) => {
+                opens += 1
+                if (options.openDelayMs) await new Promise((resolve) => setTimeout(resolve, options.openDelayMs))
+                const tables: Record<string, Record<string, unknown>> = {}
+                for (const table of descriptor.tables) {
+                  const record = options.stored?.[descriptor.name]?.[table]
+                  if (record !== undefined) tables[table] = { [table]: record }
+                }
+                return {
+                  loadAll: async () => ({ tables }),
+                  putRecord: async () => {},
+                  close: async () => {
+                    closes += 1
+                  },
+                }
+              },
             },
-          },
-        }),
+          }
+        },
       },
     },
   } as unknown as Context
@@ -136,9 +149,24 @@ function fakeContext(
 function invokeRoute(
   route: { handler: (request: unknown, response: unknown) => Promise<void> },
   method = 'GET',
+  body?: unknown,
 ): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
   return new Promise((resolve) => {
-    const request = { method, headers: {}, url: '' }
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+    const request = {
+      method,
+      headers:
+        payload === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(payload.length) },
+      url: '',
+      ...(payload === undefined
+        ? {}
+        : {
+            async *[Symbol.asyncIterator]() {
+              yield payload
+            },
+          }),
+      destroy() {},
+    }
     const response = {
       status: 0,
       setHeader() {},
@@ -436,5 +464,179 @@ describe('integrateNetwork', () => {
     expect(fake.routes.size).toBe(9)
     expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
     await dispose()
+  })
+  it('keeps the runtime down while an enabled config is still incomplete', async () => {
+    const port = await freePort()
+    const fake = fakeContext()
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, networkId: '', gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect(fake.routes.size).toBe(9)
+    expect(fake.tools.size).toBe(6)
+    // No gateway must be bound: an incomplete network still mounts the control surface.
+    const probe = createServer()
+    await new Promise<void>((resolve, reject) => {
+      probe.once('error', reject)
+      probe.listen(port, '127.0.0.1', () => resolve())
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    await dispose()
+  })
+
+  it('answers the session control tools and validates their arguments', async () => {
+    const port = await freePort()
+    const fake = fakeContext()
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    const exec = { agent: { session: { id: 's1' } }, callId: 'c1', signal: new AbortController().signal }
+    const view = vi.spyOn(NetworkService.prototype, 'view').mockReturnValue({
+      mode: 'auto',
+      activeNode: 'local',
+      localNode: 'local',
+      sharedWorkspaceId: null,
+      nodes: [],
+    } as never)
+    const brief = vi
+      .spyOn(NetworkService.prototype, 'nodeToolBrief')
+      .mockResolvedValue({ nodeId: 'n1', preset: { status: 'none' }, tools: [] } as never)
+    const switchByAgent = vi
+      .spyOn(NetworkService.prototype, 'switchByAgent')
+      .mockResolvedValue({ activeNode: 'n1', localNode: 'local' } as never)
+    const forkToNode = vi.spyOn(NetworkService.prototype, 'forkToNode').mockResolvedValue({ sessionId: 'new' } as never)
+    try {
+      const state = fake.tools.get(NETWORK_STATE_TOOL) as {
+        execute: (args: unknown, exec: unknown) => Promise<{ summary: string }>
+      }
+      await expect(state.execute({}, { callId: 'c' })).rejects.toThrow('requires an active Session')
+      expect(JSON.parse((await state.execute({}, exec)).summary)).toMatchObject({ mode: 'auto' })
+      expect(view).toHaveBeenCalledWith('s1')
+
+      const nodeTools = fake.tools.get(NODE_TOOLS_TOOL) as {
+        execute: (args: unknown, exec: unknown) => Promise<{ summary: string }>
+      }
+      await expect(nodeTools.execute({}, { callId: 'c' })).rejects.toThrow('requires an active Session')
+      await expect(nodeTools.execute({ execution: 'bogus' }, exec)).rejects.toThrow('must be one of')
+      await expect(nodeTools.execute({ availability: 'bogus' }, exec)).rejects.toThrow('must be one of')
+      await nodeTools.execute({ query: '   ', execution: 'proxy', availability: 'ready' }, exec)
+      expect(brief).toHaveBeenCalledWith('s1', undefined, { execution: 'proxy', availability: 'ready' })
+
+      const switchTool = fake.tools.get(SWITCH_MACHINE_TOOL) as {
+        execute: (args: unknown, exec: unknown) => Promise<{ summary: string }>
+      }
+      await expect(switchTool.execute({ node: 'n1' }, { callId: 'c' })).rejects.toThrow('requires an active Session')
+      const switched = JSON.parse((await switchTool.execute({ node: 'n1' }, exec)).summary) as Record<string, unknown>
+      expect(switched).toMatchObject({ activeNode: 'n1', nodeTools: { nodeId: 'n1' } })
+      expect(switchByAgent).toHaveBeenCalledWith('s1', 'n1')
+
+      brief.mockRejectedValueOnce(new NetworkError('node-offline'))
+      const degraded = JSON.parse((await switchTool.execute({ node: 'n1' }, exec)).summary) as Record<string, unknown>
+      expect(degraded).toMatchObject({ nodeToolsError: 'node-offline' })
+
+      const forkTool = fake.tools.get(FORK_SESSION_TOOL) as {
+        execute: (args: unknown, exec: unknown) => Promise<{ summary: string }>
+      }
+      await expect(forkTool.execute({ node: 'n1' }, { callId: 'c' })).rejects.toThrow('requires an active Session')
+      await expect(forkTool.execute({ node: '' }, exec)).rejects.toThrow('requires a target node')
+      await forkTool.execute({ node: 'n1', atSeq: 3 }, exec)
+      expect(forkToNode).toHaveBeenCalledWith('s1', 'n1', 3)
+    } finally {
+      view.mockRestore()
+      brief.mockRestore()
+      switchByAgent.mockRestore()
+      forkToNode.mockRestore()
+    }
+    await dispose()
+  })
+  it('serves the workspace sharing route from a lazily opened store while the network is off', async () => {
+    const fake = fakeContext({ workspaceIds: ['w1', 'w2'] })
+    const dispose = await integrateNetwork(fake.ctx, {
+      readConfig: () => ({ ...enabled, enabled: false }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    const route = fake.routes.get(NETWORK_WORKSPACES_ROUTE)!
+    const listed = await invokeRoute(route)
+    expect(listed.status).toBe(200)
+    expect(listed.body).toMatchObject({
+      schemaVersion: 1,
+      networkEnabled: false,
+      workspaces: [],
+      sharedIdOptions: [],
+    })
+    expect(fake.opens()).toBe(1)
+    expect((await invokeRoute(route, 'PUT')).status).toBe(405)
+    expect((await invokeRoute(route, 'POST', { workspaceId: 'w1', shared: true, extra: 1 })).status).toBe(400)
+    expect((await invokeRoute(route, 'POST', { workspaceId: 'missing', shared: true })).status).toBe(404)
+    expect((await invokeRoute(route, 'POST', { workspaceId: 'w1', shared: true })).status).toBe(400)
+    const sharedId = 'b'.repeat(32)
+    const shared = await invokeRoute(route, 'POST', { workspaceId: 'w1', shared: true, sharedId })
+    expect(shared.status).toBe(200)
+    expect(shared.body).toMatchObject({ workspaces: [{ workspaceId: 'w1', sharedId, linkedNodes: [] }] })
+    expect((await invokeRoute(route, 'POST', { workspaceId: 'w2', shared: true, sharedId })).status).toBe(409)
+    const unshared = await invokeRoute(route, 'POST', { workspaceId: 'w1', shared: false })
+    expect(unshared.status).toBe(200)
+    expect(unshared.body).toMatchObject({ workspaces: [] })
+    expect(fake.opens()).toBe(1)
+    await dispose()
+    expect(fake.closes()).toBe(1)
+  })
+
+  it('keeps the control surface off when the storage backend is missing or without kv support', async () => {
+    const failing = fakeContext({ storageFails: true })
+    const disposeFailing = await integrateNetwork(failing.ctx, {
+      readConfig: () => ({ ...enabled }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect([...failing.routes.keys()]).toEqual([NETWORK_WORKSPACES_ROUTE])
+    expect(failing.tools.size).toBe(0)
+    expect((await invokeRoute(failing.routes.get(NETWORK_WORKSPACES_ROUTE)!)).status).toBe(503)
+    await disposeFailing()
+
+    const noKv = fakeContext({ noKv: true })
+    const disposeNoKv = await integrateNetwork(noKv.ctx, {
+      readConfig: () => ({ ...enabled }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect([...noKv.routes.keys()]).toEqual([NETWORK_WORKSPACES_ROUTE])
+    expect(noKv.tools.size).toBe(0)
+    expect((await invokeRoute(noKv.routes.get(NETWORK_WORKSPACES_ROUTE)!)).status).toBe(503)
+    await disposeNoKv()
+  })
+
+  it('mounts anyway when the virtual CUA route is missing or fails to register', async () => {
+    const port = await freePort()
+    const missing = fakeContext()
+    const disposeMissing = await integrateNetwork(missing.ctx, {
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect(missing.routes.size).toBe(9)
+    expect(missing.warnings.some((line) => line.includes('llm service is not available'))).toBe(true)
+    await disposeMissing()
+
+    const throwing = fakeContext({
+      llm: {
+        registerAdapter: () => {
+          throw new Error('adapter registry is locked')
+        },
+      },
+    })
+    const disposeThrowing = await integrateNetwork(throwing.ctx, {
+      readConfig: () => ({ ...enabled, gatewayPort: port }),
+      storageBackend: 'json',
+      probeIntervalMs: 0,
+    })
+    expect(throwing.routes.size).toBe(9)
+    expect(throwing.tools.size).toBe(6)
+    expect(throwing.warnings.some((line) => line.includes('virtual CUA LLM route could not be registered'))).toBe(true)
+    await disposeThrowing()
   })
 })

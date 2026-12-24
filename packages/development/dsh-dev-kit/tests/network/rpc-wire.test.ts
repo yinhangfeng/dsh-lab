@@ -47,6 +47,16 @@ function feedStream(chunks: readonly Buffer[]) {
   return stream
 }
 
+/** A reader whose remote side never sends FIN, for close and timeout cases. */
+function feedStreamNoEnd() {
+  return new PeerStream(3, 'rpc', {
+    sendData: () => undefined,
+    sendFin: () => undefined,
+    sendRst: () => undefined,
+    onClosed: () => undefined,
+  })
+}
+
 function frameBytes(prefix: Buffer, tail = Buffer.alloc(0)): Buffer {
   return Buffer.concat([prefix, tail])
 }
@@ -195,6 +205,82 @@ describe('framed binary RPC responses', () => {
         initialTimeoutMs: 1000,
         idleTimeoutMs: 1000,
       }),
+    ).rejects.toMatchObject({ code: 'invalid-response' })
+  })
+})
+
+describe('framed binary RPC failure handling', () => {
+  it('refuses cancelled, closed, unserializable and oversized writes without ending the stream', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const aborted = captureStream()
+    await expect(writeRpcResponse(aborted.stream, { ok: true }, [], controller.signal)).rejects.toMatchObject({
+      code: 'cancelled',
+    })
+    expect(aborted.isEnded()).toBe(false)
+
+    const closed = captureStream()
+    closed.stream.destroy(new Error('peer reset'))
+    await expect(writeRpcResponse(closed.stream, { ok: true }, [])).rejects.toMatchObject({
+      code: 'stream-closed',
+    })
+
+    const unserializable = captureStream()
+    await expect(
+      writeRpcResponse(unserializable.stream, { ok: true, result: { n: 1n } } as unknown as NetworkRpcResponse, []),
+    ).rejects.toMatchObject({ code: 'invalid-response' })
+
+    const oversized = captureStream()
+    await expect(
+      writeRpcResponse(oversized.stream, { ok: true, result: 'x'.repeat(RPC_RESPONSE_MAX_HEADER_BYTES) }, []),
+    ).rejects.toMatchObject({ code: 'result-too-large' })
+    expect(oversized.isEnded()).toBe(false)
+
+    const badBlob = captureStream()
+    await expect(
+      writeRpcResponse(badBlob.stream, imageResponse(4, sha256(Buffer.from([1, 2, 3, 4]))), [null as never]),
+    ).rejects.toMatchObject({ code: 'invalid-response' })
+  })
+
+  it('drops an empty binary list instead of advertising zero blobs', async () => {
+    const capture = captureStream()
+    await writeRpcResponse(capture.stream, { ok: true, result: null, binary: [] }, [])
+    const framed = capture.bytes()
+    const headerLength = framed.readUInt32BE(4)
+    const header = JSON.parse(
+      framed.subarray(RPC_RESPONSE_PREFIX_BYTES, RPC_RESPONSE_PREFIX_BYTES + headerLength).toString('utf8'),
+    ) as Record<string, unknown>
+    expect(header).not.toHaveProperty('binary')
+    const payload = await readRpcResponse(feedStream([framed]), { initialTimeoutMs: 1000, idleTimeoutMs: 1000 })
+    expect(payload.response).toEqual({ ok: true, result: null })
+  })
+
+  it('fails reads on idle timeout, peer close and cancellation', async () => {
+    await expect(readRpcResponse(feedStreamNoEnd(), { initialTimeoutMs: 30, idleTimeoutMs: 30 })).rejects.toMatchObject(
+      { code: 'stream-timeout' },
+    )
+
+    const closed = feedStreamNoEnd()
+    const pendingClose = readRpcResponse(closed, { initialTimeoutMs: 500, idleTimeoutMs: 500 })
+    closed.destroy()
+    await expect(pendingClose).rejects.toMatchObject({ code: 'stream-closed' })
+
+    const reset = feedStreamNoEnd()
+    const pendingReset = readRpcResponse(reset, { initialTimeoutMs: 500, idleTimeoutMs: 500 })
+    reset.destroy(new Error('peer reset'))
+    await expect(pendingReset).rejects.toThrow('peer reset')
+
+    const controller = new AbortController()
+    const pendingAbort = readRpcResponse(feedStreamNoEnd(), {
+      initialTimeoutMs: 1000,
+      idleTimeoutMs: 1000,
+      signal: controller.signal,
+    })
+    controller.abort()
+    await expect(pendingAbort).rejects.toMatchObject({ code: 'cancelled' })
+
+    await expect(
+      readRpcResponse(feedStream([Buffer.from([1, 2, 3])]), { initialTimeoutMs: 1000, idleTimeoutMs: 1000 }),
     ).rejects.toMatchObject({ code: 'invalid-response' })
   })
 })

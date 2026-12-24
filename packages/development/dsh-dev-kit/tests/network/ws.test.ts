@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { createServer, request as httpRequest, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
-import { acceptWebSocket, connectWebSocket, MiniWebSocket } from '../../src/network/ws.js'
+import { acceptWebSocket, connectWebSocket, MiniWebSocket, writeHttpError } from '../../src/network/ws.js'
 
 function waitFor<T extends unknown[]>(emitter: EventEmitter, event: string, timeoutMs = 1_000): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -349,3 +349,73 @@ async function nextServerInfo(): Promise<{ port: number }> {
   if (address === null || typeof address === 'string') throw new Error('no address')
   return { port: address.port }
 }
+
+describe('minimal WebSocket failure surfaces', () => {
+  it('writes HTTP error responses with status text, headers and a JSON body', () => {
+    const written: string[] = []
+    const socket = {
+      destroyed: false,
+      end: (text: string) => {
+        written.push(text)
+      },
+      destroy: () => {
+        throw new Error('should not destroy a live socket')
+      },
+    }
+    writeHttpError(socket as unknown as Duplex, 426, 'upgrade-required', { 'Sec-WebSocket-Version': '13' })
+    expect(written[0]).toContain('HTTP/1.1 426 Upgrade Required')
+    expect(written[0]).toContain('Connection: close')
+    expect(written[0]).toContain('Sec-WebSocket-Version: 13')
+    expect(written[0]).toContain(`Content-Length: ${Buffer.byteLength('{"error":"upgrade-required"}')}`)
+    expect(written[0]!.endsWith('{"error":"upgrade-required"}')).toBe(true)
+    writeHttpError(socket as unknown as Duplex, 418, 'teapot')
+    expect(written[1]).toContain('HTTP/1.1 418 Error')
+
+    const destroying = {
+      destroyed: false,
+      end: () => {
+        throw new Error('socket gone')
+      },
+      destroy: () => {},
+    }
+    expect(() => writeHttpError(destroying as unknown as Duplex, 400, 'bad-request')).not.toThrow()
+    const dead = {
+      destroyed: true,
+      end: () => {
+        throw new Error('must not write')
+      },
+      destroy: () => {},
+    }
+    expect(() => writeHttpError(dead as unknown as Duplex, 401, 'unauthorized')).not.toThrow()
+  })
+
+  it('rejects a dial that is aborted, refused, times out or answers without an upgrade', async () => {
+    const aborted = new AbortController()
+    aborted.abort(new Error('caller-cancelled'))
+    await expect(connectWebSocket('ws://127.0.0.1:1/ws', { signal: aborted.signal })).rejects.toThrow(
+      'caller-cancelled',
+    )
+
+    const plain = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      response.end('ok')
+    })
+    servers.push(plain)
+    const plainPort = await listening(plain)
+    await expect(connectWebSocket(`ws://127.0.0.1:${plainPort}/ws`)).rejects.toThrow('websocket-upgrade-rejected:200')
+
+    const silent = createServer(() => undefined)
+    servers.push(silent)
+    const silentPort = await listening(silent)
+    await expect(connectWebSocket(`ws://127.0.0.1:${silentPort}/ws`, { timeoutMs: 100 })).rejects.toThrow(
+      'websocket-handshake-timeout',
+    )
+
+    const refused = createServer()
+    const refusedPort = await listening(refused)
+    await new Promise<void>((resolve) => refused.close(() => resolve()))
+    await expect(connectWebSocket(`ws://127.0.0.1:${refusedPort}/ws`, { timeoutMs: 2_000 })).rejects.toThrow(
+      /ECONNREFUSED/,
+    )
+  })
+})
