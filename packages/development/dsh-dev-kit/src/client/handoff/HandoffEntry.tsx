@@ -54,12 +54,27 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   const [error, setError] = React.useState<string>()
   const generation = React.useRef<GenerationHandle>()
   const live = React.useRef(true)
+  /**
+   * Drop the generator and archive its conversation.
+   *
+   * A generator forked from a side source is an ordinary child, so it is listed
+   * like any Session: every path that abandons one — close, stop, unmount, a
+   * regenerate that replaces it — has to archive it, not only a successful
+   * delivery. Delivery failure is the one exception, and it keeps the generator
+   * because the reader may retry.
+   */
+  const reap = React.useCallback(() => {
+    const child = generation.current?.childId()
+    generation.current?.stop()
+    generation.current = undefined
+    if (child !== undefined) void services.workspace.archiveSession(child, { stopActivity: true }).catch(() => {})
+  }, [services])
   React.useEffect(
     () => () => {
       live.current = false
-      generation.current?.stop()
+      reap()
     },
-    [],
+    [reap],
   )
   // Adopt one request. A Session the Session controller no longer lists is not a
   // source; retiring the request is the honest outcome rather than an empty dialog.
@@ -68,8 +83,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     clearHandoff(request.serial)
     const row = services.sessions.list.getSnapshot().byId[asSessionId(request.sessionId)]
     if (row === undefined) return
-    generation.current?.stop()
-    generation.current = undefined
+    reap()
     setSessionId(request.sessionId)
     setRequirement(request.requirement)
     setPhase({ kind: 'editing' })
@@ -77,7 +91,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     setDelivery('draft')
     setError(undefined)
     setTargetId(null)
-  }, [request, services.sessions])
+  }, [request, reap, services.sessions])
 
   // Rows carry title / category / Workspace; the names come from the registry, so
   // they are re-read whenever it or a category snapshot moves.
@@ -92,7 +106,10 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     [services, sessionId, namesVersion],
   )
   // Titles arrive after mount, so the roster re-reads on every list change.
-  React.useEffect(() => services.sessions.list.subscribe?.(() => bumpNames()) ?? undefined, [services])
+  React.useEffect(() => {
+    const unsubscribe = services.sessions.list.subscribe?.(() => bumpNames())
+    return () => unsubscribe?.()
+  }, [services])
   React.useEffect(() => {
     if (sessionId === undefined || services.classify === undefined) return
     const ids = services.sessions.list.getSnapshot().ids
@@ -100,15 +117,15 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   }, [services, sessionId])
 
   const close = React.useCallback(() => {
-    generation.current?.stop()
-    generation.current = undefined
+    reap()
     setSessionId(undefined)
-  }, [])
+  }, [reap])
 
   const run = React.useCallback(
     (text: string) => {
       if (sessionId === undefined) return
-      generation.current?.stop()
+      // Regenerate forks a fresh generator, so the previous one is spent.
+      reap()
       setError(undefined)
       setPhase({ kind: 'generating', text: '' })
       generation.current = startGeneration(
@@ -135,15 +152,15 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
         },
       )
     },
-    [services, sessionId],
+    [reap, services, sessionId],
   )
 
   const stop = React.useCallback(() => {
     const text = phase.kind === 'generating' ? phase.text : ''
-    generation.current?.stop()
-    generation.current = undefined
+    // A stopped generator is never resumed: the next attempt forks again.
+    reap()
     setPhase({ kind: 'failed', text, detail: '' })
-  }, [phase])
+  }, [phase, reap])
 
   const confirm = React.useCallback(
     async (input: HandoffConfirmInput) => {
@@ -164,10 +181,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
         return
       }
       if (input.requirement !== '') void clearComposer(services, asSessionId(sessionId))
-      const child = generation.current?.childId()
-      generation.current?.stop()
-      generation.current = undefined
-      if (child !== undefined) void services.workspace.archiveSession(child, { stopActivity: true }).catch(() => {})
+      reap()
       notify(
         outcome.kind === 'existing'
           ? t('handoffDelivered', { name: outcome.name })
@@ -177,7 +191,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
       )
       close()
     },
-    [close, notify, services, sessionId, t],
+    [close, notify, reap, services, sessionId, t],
   )
 
   if (sessionId === undefined) return null

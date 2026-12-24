@@ -91,14 +91,6 @@ function useNarrow(): boolean {
   return narrow
 }
 
-/** The Workspace and category, minus whatever the row already says as its title. */
-function targetHint(row: HandoffTarget): readonly string[] {
-  const parts = [row.category, row.workspace].filter(
-    (part): part is string => part !== undefined && part !== '' && part !== row.title,
-  )
-  return parts
-}
-
 export function HandoffDialog({
   t,
   phase,
@@ -305,37 +297,45 @@ export function HandoffDialog({
 
         {exit === 'existing' && (
           <div className={css.field}>
-            <label className={css.label} htmlFor={`${id}-target`}>
-              {t('handoffTarget')}
-            </label>
             {targets.length === 0 ? (
-              <p className={css.hint} role="status">
-                {t('handoffTargetEmpty')}
-              </p>
+              <>
+                <span className={css.label}>{t('handoffTarget')}</span>
+                <p className={css.hint} role="status">
+                  {t('handoffTargetEmpty')}
+                </p>
+              </>
             ) : (
-              <select
-                id={`${id}-target`}
-                className={css.select}
-                value={targetId ?? ''}
-                disabled={delivering}
-                onChange={(event) => onTarget(event.currentTarget.value)}
-              >
-                <option value="">{t('handoffTargetPlaceholder')}</option>
-                {groups.map(([workspace, rows]) => (
-                  <optgroup key={workspace} label={workspace === '' ? t('handoffTargetNoWorkspace') : workspace}>
-                    {rows.map((row) => (
-                      <option key={row.id} value={row.id}>
-                        {row.category === undefined ? row.title : `${row.title} · ${row.category}`}
-                        {row.running === true ? ` · ${t('handoffTargetRunning')}` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            )}
-            {/* The chosen row repeats what the option could not show at length. */}
-            {chosen !== undefined && targetHint(chosen).length > 0 && (
-              <p className={css.hint}>{targetHint(chosen).join(' · ')}</p>
+              <>
+                <label className={css.label} htmlFor={`${id}-target`}>
+                  {t('handoffTarget')}
+                </label>
+                <select
+                  id={`${id}-target`}
+                  className={css.select}
+                  value={targetId ?? ''}
+                  disabled={delivering}
+                  onChange={(event) => onTarget(event.currentTarget.value)}
+                >
+                  <option value="">{t('handoffTargetPlaceholder')}</option>
+                  {groups.map(([workspace, rows]) => (
+                    <optgroup key={workspace} label={workspace === '' ? t('handoffTargetNoWorkspace') : workspace}>
+                      {rows.map((row) => (
+                        <option key={row.id} value={row.id}>
+                          {row.category === undefined || row.category === ''
+                            ? row.title
+                            : `${row.title} · ${row.category}`}
+                          {row.running === true ? ` · ${t('handoffTargetRunning')}` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                {/* The option already carries the category; this line adds only what
+                    the picker cannot show at length — the Workspace. */}
+                {chosen !== undefined && chosen.workspace !== undefined && chosen.workspace !== chosen.title && (
+                  <p className={css.hint}>{chosen.workspace}</p>
+                )}
+              </>
             )}
           </div>
         )}

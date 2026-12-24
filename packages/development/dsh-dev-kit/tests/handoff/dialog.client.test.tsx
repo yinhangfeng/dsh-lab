@@ -174,10 +174,12 @@ describe('handoff dialog', () => {
     expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
   })
 
-  it('repeats the chosen target under the picker with its Workspace', () => {
+  it('repeats only the Workspace under the picker, never the category twice', () => {
     harness({ exit: 'existing', targetId: 's1' })
     expect((screen.getByLabelText('目标会话') as HTMLSelectElement).value).toBe('s1')
-    expect(screen.getByText('后端 · dsh-lab')).toBeTruthy()
+    // The option already says "部署会话 · 后端"; the line below adds the Workspace.
+    expect(screen.getByText('dsh-lab')).toBeTruthy()
+    expect(screen.queryByText('后端 · dsh-lab')).toBeNull()
   })
 
   it('drops the generator on the fork path and sends the requirement itself', () => {

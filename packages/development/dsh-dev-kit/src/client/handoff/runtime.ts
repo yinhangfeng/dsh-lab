@@ -150,9 +150,9 @@ export function blockedReason(
 ): 'handoffNoTurn' | 'handoffSourceIsSubagent' | undefined {
   const row = sessions.list.getSnapshot().byId[sessionId]
   if (row === undefined) return 'handoffNoTurn'
-  if (row.origin === 'subagent' || (row.origin !== 'side' && row.parentId !== undefined)) {
-    return 'handoffSourceIsSubagent'
-  }
+  // Only `origin` marks a subagent. A fork — ordinary or side — records its source
+  // as `parentId` and is still a conversation the reader can hand off from.
+  if (row.origin === 'subagent') return 'handoffSourceIsSubagent'
   if (row.blank) return 'handoffNoTurn'
   return undefined
 }
@@ -199,6 +199,30 @@ export function handoffTargets(
     })
   }
   return rows
+}
+
+/**
+ * The fork that carries one generator.
+ *
+ * The Host refuses a side fork of a side conversation, and a side conversation is
+ * a legitimate place to hand off from, so a side source forks an ordinary child
+ * (the same seed; the entry archives it). A source missing from the list is not
+ * guessed at: the caller reports failure instead.
+ */
+export function generatorFork(
+  sessions: Pick<ISessions, 'list'>,
+  sessionId: SessionId,
+): {
+  readonly sessionId: SessionId
+  readonly origin?: 'side'
+} {
+  const row = sessions.list.getSnapshot().byId[sessionId]
+  return row?.origin === 'side' ? { sessionId } : { sessionId, origin: 'side' }
+}
+
+/** Why a prompt was refused, preferring this turn's Host message over an older Agent error. */
+export function promptRefusal(agentError: string | null | undefined, message: string | undefined): string {
+  return message !== undefined && message !== '' ? message : (agentError ?? '')
 }
 
 export interface GenerationSettle {
@@ -317,8 +341,7 @@ export function startGeneration(
         if (stopped) return
         if (!accepted.ok) {
           settled = true
-          // The Host's own words explain a refused prompt; the Agent error is the fallback.
-          settle.onFailed(session.getSnapshot().lastAgentError ?? accepted.error.message)
+          settle.onFailed(promptRefusal(session.getSnapshot().lastAgentError, accepted.error.message))
           return
         }
         prompted = true
@@ -351,16 +374,12 @@ export function startGeneration(
   void (async () => {
     try {
       let childId: SessionId
-      // A side fork of a side conversation is the one fork the Host refuses, and a
-      // side conversation is a legitimate place to hand off from. Forking it as an
-      // ordinary child keeps the same seed; the entry archives that child right
-      // after delivery, so it never lingers in the sidebar.
-      const sourceRow = services.sessions.list.getSnapshot().byId[input.sessionId]
-      const origin = sourceRow?.origin === 'side' ? undefined : ('side' as const)
+      if (services.sessions.list.getSnapshot().byId[input.sessionId] === undefined) {
+        throw new Error('handoffSourceMissing')
+      }
       try {
         childId = await services.sessions.fork({
-          sessionId: input.sessionId,
-          ...(origin === undefined ? {} : { origin }),
+          ...generatorFork(services.sessions, input.sessionId),
           // The Host publishes the child before it attaches it to the source
           // workspace, so a failed attach still leaves a usable generator.
           onCreated: (created) => {
@@ -379,7 +398,7 @@ export function startGeneration(
       child = childId
       if (stopped) {
         // The fork landed after the reader stopped: archive it instead of leaving an orphan.
-        void services.workspace.archiveSession(childId, { stopActivity: true })
+        void services.workspace.archiveSession(childId, { stopActivity: true }).catch(() => {})
         return
       }
       const referenceValue = services.sessions.retain(childId, {

@@ -8,9 +8,11 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   blockedReason,
   foldAssistantText,
+  generatorFork,
   generatorSignal,
   handoffTargets,
   highestSeq,
+  promptRefusal,
 } from '../../src/client/handoff/runtime.ts'
 
 type Entry = Parameters<typeof foldAssistantText>[0][number]
@@ -138,6 +140,35 @@ function sessionsOf(ids: string[], byId: Record<string, Row>) {
   } as unknown as Parameters<typeof handoffTargets>[0]
 }
 
+describe('handoff generator fork', () => {
+  it('forks an ordinary child from a side source', () => {
+    const sessions = sessionsOf(['a'], { a: { displayTitle: '侧边', origin: 'side' } })
+    expect(generatorFork(sessions, 'a' as SessionId)).toEqual({ sessionId: 'a' })
+    expect('origin' in generatorFork(sessions, 'a' as SessionId)).toBe(false)
+  })
+
+  it('forks a side child from an ordinary source', () => {
+    const sessions = sessionsOf(['a'], { a: { displayTitle: '普通' } })
+    expect(generatorFork(sessions, 'a' as SessionId)).toEqual({ sessionId: 'a', origin: 'side' })
+  })
+})
+
+describe('handoff prompt refusal', () => {
+  it("reports this turn's Host message", () => {
+    expect(promptRefusal(null, '权限不足')).toBe('权限不足')
+  })
+
+  it('prefers it over an older Agent error', () => {
+    expect(promptRefusal('上一轮的错误', '权限不足')).toBe('权限不足')
+  })
+
+  it('falls back to the Agent error only when the message is empty', () => {
+    expect(promptRefusal('旧错误', '')).toBe('旧错误')
+    expect(promptRefusal('旧错误', undefined)).toBe('旧错误')
+    expect(promptRefusal('', '')).toBe('')
+  })
+})
+
 describe('handoff targets', () => {
   it('lists ordinary Sessions only, never the source itself', () => {
     const sessions = sessionsOf(['a', 'b', 'c', 'd', 'e'], {
@@ -176,14 +207,18 @@ describe('handoff targets', () => {
   })
 
   it('lets a side conversation hand off, like the ordinary Session it forked from', () => {
-    const sessions = sessionsOf(['a', 'b', 'c', 'd'], {
+    const sessions = sessionsOf(['a', 'b', 'c', 'd', 'e'], {
       a: { displayTitle: '侧边', origin: 'side', parentId: 'src' },
       b: { displayTitle: '空白', blank: true },
       c: { displayTitle: '普通' },
-      d: { displayTitle: '子代理', parentId: 'c' },
+      d: { displayTitle: '子代理', origin: 'subagent', parentId: 'c' },
+      // A fork — ordinary or side — records its source as parentId and is still a
+      // conversation the reader can hand off from.
+      e: { displayTitle: 'fork 出来的普通会话', parentId: 'c' },
     })
     expect(blockedReason(sessions, 'a' as SessionId)).toBeUndefined()
     expect(blockedReason(sessions, 'c' as SessionId)).toBeUndefined()
+    expect(blockedReason(sessions, 'e' as SessionId)).toBeUndefined()
     expect(blockedReason(sessions, 'd' as SessionId)).toBe('handoffSourceIsSubagent')
     expect(blockedReason(sessions, 'b' as SessionId)).toBe('handoffNoTurn')
     expect(blockedReason(sessions, 'zzz' as SessionId)).toBe('handoffNoTurn')

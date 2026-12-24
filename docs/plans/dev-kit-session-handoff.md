@@ -105,11 +105,11 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 └────────────────────────────────────────────┘
 ```
 
-- 选到 **Fork** 时生成区收起；若已生成过，提示「fork 已带全部历史，这份文档不再需要」，默认不投递。
+- 选到 **Fork** 时生成区收起，并常驻一行提示「fork 已带全部历史，不再生成文案」——不论当前是否已生成过，Fork 出口都不需要这份文档。
 - 只有一个生成动作：文档为空时叫「生成」，已有一版时叫「重新生成」，两者都是**从最新上下文重新 fork** 一遍再写（原先「在同一 side 会话里追加一轮」的 extend 路径已删除）。代价是大会话重试要重新 fork 全量历史，换来的是不会越改越偏。
 - 说明文字只放在 placeholder 里（「要转交什么、转给谁——原样交给生成器」），输入框下方不再有常驻 hint，对话框更短。
 - 生成中显示 `正在写… {seconds}s` 与一行解释（长会话第一次要一两分钟，可继续等或停止）；停止后保留已写出的正文。
-- 目标会话是**一个原生下拉**（`<select>`，按工作区分 `<optgroup>`，选项文字是「标题 · 分类」，运行中的追加「· 运行中」），选中后在下方用一行小字重复「分类 · 工作区」。之所以不用搜索框 + 单选列表：会话多了以后列表要吃掉对话框一半高度，而下拉只占一行，键盘首字母跳转、手机原生选择器都是白送的。只给显示名，不给 path。
+- 目标会话是**一个原生下拉**（`<select>`，按工作区分 `<optgroup>`，选项文字是「标题 · 分类」，运行中的追加「· 运行中」），选中后在下方用一行小字补出 **工作区**——分类已经写在选项里，回显行不再重复它。之所以不用搜索框 + 单选列表：会话多了以后列表要吃掉对话框一半高度，而下拉只占一行，键盘首字母跳转、手机原生选择器都是白送的。只给显示名，不给 path。
 
 ### 4.3 状态机
 
@@ -145,6 +145,8 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 
 ```
 fork:    ctx.sessions.fork({ sessionId, origin: 'side', onCreated })   // 切点 = 最后一个已完成 turn
+         // 例外：源本身是 side 会话时不传 origin —— Host 拒绝 side-of-side，
+         // 此时生成器是一个普通 fork 子会话（因此可见，退出时必须归档）
 retain:  ctx.sessions.retain(childId, { source: 'devKitHandoff', connection: true,
                                        facets: { conversation: true } })
 prompt:  binding.session.prompt([{ type: 'text', text: 要求原文 }], 'queue')
@@ -167,7 +169,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
   - 设计意图是「生成器零工具」——在 Host 侧给该 agent 注册 `tools/pre-execute` 全拒。**这一版没做**：客户端 `binding.ctx` 是浏览器侧 Context，拦不到 Host 的工具管线（实测仍会发起工具调用并停在审批上）。要做需要 dev-kit 的服务端半区增加一条 client→host 通道，属于后续工作。
   - 现有兜底：窗口里一旦出现本轮的 `approval/asked`，立刻 `cancel()` 并按失败结算（`handoffFailedApproval`）。生成器另外有 180s 的看门狗，超时同样取消并结算（`handoffFailedTimeout`）。两者都保证「不会挂死在无人应答的审批上」。
 - **fork 的 workspace attach 失败不算致命**：Host 先建子会话再 attach 到源工作区；源工作区目录已被删时 attach 会抛错，但子会话已经存在且已编目。用 `onCreated` 拿到 id 后继续即可（生成器是私有 side 会话，不进工作区列表）。
-- **归档**：投递成功即归档；失败/取消保留，便于排查（本轮实测的失败生成器都留在 `~/.dsh-preview/sessions/**` 里）。
+- **归档**：生成器的生命周期收在入口的 `reap()` 一处——取 `childId()` → `stop()` → `archiveSession(child, { stopActivity: true })`，在五条退出路径上调用：关闭对话框、停止生成、重新生成前、入口卸载、投递成功。**投递失败是唯一保留生成器的路径**（读者可能直接重试同一份文案）；`runtime` 里 fork 落地就发现已停止的那条兜底也带 `.catch`。侧边源用普通 fork 后生成器是一等会话，漏掉任一出口都会在侧栏留一条，所以这条契约是硬要求。
 - **成本**：首轮请求包含全部继承历史；同 provider/model 时前缀缓存可命中。对话框保持打开期间不重复 fork。
 
 ### 5.3 投递
@@ -201,7 +203,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 
 - 数据：`ctx.sessions.list`（catalog 快照）；分类名取自现有 organization 快照，**只读**，不持有 organization controller 租约。
 - 形态：原生 `<select>` + `<optgroup>` 按工作区分组；没有工作区名的会话进「其他会话」组，不会被吞掉。搜索框已删除——原生下拉自带首字母跳转。
-- 过滤：排除源会话自身、`origin` 为 `subagent`/`side`、已归档、远端节点（本稿不做）。
+- 过滤：排除源会话自身、`origin` 为 `subagent`/`side`、远端节点（本稿不做）。**不排除已归档**：`sessions.list` 保留归档会话，而归档集合只在 ui-workspace 内部（`navigation.ts` 读 `workspaces.list` 快照），`UiWorkspace` 门面不暴露它，客户端拿不到可靠信号。归档会话仍可选、可投递；要置灰得先让 Host 暴露归档集。
 - 排序：最近活跃优先；运行中的行标出「运行中」。
 - 不复刻侧栏分类树：只做「最近 + 按工作区分组」的下拉。真要做分类交互，第二版改成「对话框收成投放条、直接在侧栏投放」，复用现成树，而不是在对话框里再养一棵。
 
@@ -234,14 +236,17 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 
 - 状态机迁移：编辑/生成/取消/重生成/投递/失败，关闭对话框的归档副作用；
 - 幂等键：同源同目标同文本只投一次；文本变化产生新键；
-- 目标过滤：自身、归档、subagent/side、远端；
+- 目标过滤：自身、subagent/side、远端；归档不过滤（理由见 §5.4）；
 - 文本角色切换与 `whenDraftExists` 选择；
 - 文档字节上限与附件提示。
 
 组件测试：
 
 - 对话框渲染：三个出口、生成区收起、引用范围展开；
-- 目标轻列表的搜索、折叠、禁用态。
+- 目标下拉：分组、运行中标记、选中回显、无目标空态；
+- 生成器入参：side 源的 fork 不含 `origin` 键，普通源含 `origin:'side'`；
+- 被拒 prompt 的三级兜底：本次原话 → 历史 Agent 错误 → 空串；
+- 入口生命周期：成功投递归档、投递失败不归档、关闭/停止/重新生成/卸载各自归档旧生成器。
 
 真实 CLI 端到端（显式 opt-in，隔离工作区）：
 
@@ -253,7 +258,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 
 ## 8. 落地顺序
 
-1. 骨架：开关、三处入口、对话框空壳、目标轻列表；
+1. 骨架：开关、三处入口、对话框空壳、目标下拉；
 2. 生成器：fork + 原样投递用户要求 + 流式 + 停止 + 结算 + 归档；
 3. 三路投递（草稿/直发）；
 4. Fork 出口（带文本）；
@@ -266,7 +271,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 3090 实测（`pnpm preview:instance` + playwright-core 驱动真实浏览器）：
   - composer 尾部是图标按钮（24×24，`IconShareOutline`，`aria-label` 为「转交/Hand off」），空草稿也可点；有草稿时对话框带出原文；
   - 真实生成：side fork → 流式 → 结算，得到 ~750 B 的简报；确认后新会话建好并把简报填进 composer（`/tmp/handoff-19-settled.png`、`/tmp/handoff-25-final.png`）；
-  - 已有会话出口：目标列表 12 行、搜索可用，填草稿后切到目标会话；
+  - 已有会话出口：12 个候选按工作区分组进下拉（当时还是搜索框 + 列表，第四轮已改原生 `<select>`），填草稿后切到目标会话；
   - Fork 出口：新 fork 的草稿与要求原文完全一致，且源输入框在投递后被清空；
   - 源会话零写入：一次完整转交前后源会话文件 25 事件 / 0 字节增长；
   - 成功后生成器出现在 `workspace.json` 的 `archivedSessionIds` 里。
@@ -277,6 +282,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 第五轮（3080 真机、work 工作区，`f66c75d` + `3a7d00c`）：三个出口全部走通。新会话出口 2 s / 89 字 → 新会话 `session-4fd19f69`（`cwd=/home/yinhf/work`，只有 3 条事件，即纯草稿）；已有会话出口 3 s / 71 字 → 直接切到目标 `session-8db802a3` 并填入草稿；Fork 出口 → 新 fork `session-4e93bb6b` 自带源会话两条 caddy 消息（35 事件）、草稿即对话框里那段原文。三次投递后 `~/.yhf-knowledge` 均无改动。
 - 第五轮的反面验证（同样是真机）：要求写成「交给新会话，列出要改的清单」时，生成器第一步就去 `bash` 查 3080 端口与 nginx 配置。护栏在 `tool/call` 到达时取消，`tool/result` 是 `Error: tool call aborted`——**工具调用被拦在执行之前**，仓库与系统都没有被碰。这一轮也是「每个 step 都有 assistant/message」这个坑的现场：旧逻辑把它当终稿，于是 0 字失败。
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
+- 第五轮（review 修复，`0a0d6ab` 之后）：侧边源改用普通 fork 带来的「生成器可见」问题收口（`reap()` 五路归档、失败保留）；`promptRefusal` 先本次 RPC 原话再历史错误并判空串；`blockedReason` 只认 `origin === 'subagent'`，普通 fork 子会话不再被误拒；fork 前源行缺失改抛错、不再猜非 side；list 订阅的取消函数收进 effect cleanup；目标回显行只补工作区、空态去掉悬空 `label`、`.select` 补 disabled 样式、分类空串不再留尾部「·」。`tests/handoff/` 45 例（新增 `generatorFork` 2、`promptRefusal` 3、`HandoffEntry` 生命周期 6）。
 
 ## 9. 风险与未决
 
