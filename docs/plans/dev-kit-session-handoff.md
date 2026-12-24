@@ -148,7 +148,8 @@ retain:  ctx.sessions.retain(childId, { source: 'devKitHandoff', connection: tru
                                        facets: { conversation: true } })
 prompt:  binding.session.prompt([{ type: 'text', text: 要求原文 }], 'queue')
 stream:  binding.eventSource 的窗口：最后一条 assistant/message + 其后的 live-chunk
-settle:  窗口里出现本轮的 turn/end（或 running 转 false 且有文本）即结算
+inspect: 订阅 + 1s 轮询，同一个窗口折叠函数两者共用（窗口可能不通知，也可能回放）
+settle:  本轮出现 turn/end，或出现只含正文、不含 tool-call 的 assistant/message
 stop:    binding.session.cancel()
 archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投递成功后
 ```
@@ -158,6 +159,8 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - **`facets: { conversation: true }` 必须有**。`connection: true` 只保持事件连接，事件窗口（"reserved for Conversation assembly"）要有人 retain `conversation` facet 才会持续折叠；缺了它，窗口冻结在 fork 的 seed 上，界面会永远停在「正在写」。这是实测踩到的问题，不是可选项。
 - **每个尝试只读自己的那一轮**：`attemptStart` 在每次 `prompt` 前取当前最高 `seq`，折叠与 `turn/end` 判定都从它算起。否则「重新生成」时上一版简报会被当成新输出。
 - **`running` 不能单独作结算依据**：side 会话不在 Host 列表里，`snapshot.running` 可能一直是 `true`。结算以窗口里的 `turn/end` 为准，`running` 只作辅助。
+- **每个 step 都会写一条 durable `assistant/message`，所以「有 assistant/message 就算结束」是错的**：实测生成器第 1 步的 message 只带 reasoning + `tool-call`，被当成终稿后立刻以「0 字」失败。现在由 `windowSignal(entries, attemptStart)` 统一折叠：有正文且**不含** `tool-call` 的消息、或 `turn/end` 才算结束；出现任何 `tool/call` / `approval/asked` / 带 `tool-call` 的 message 判为「在用工具」，立刻 cancel 并收下已有正文。
+- **窗口不能只靠订阅驱动**：实测出现「turn 已结束、订阅没回调」的窗口，界面就一直停在「正在写」。现在同一份折叠函数既挂订阅也挂 1s 轮询，进度按窗口自身形状（`seq`、条目数、正文长度）判断，所以「沉默」也能被看见。
 - **工具有两道闸，当前只有第二道生效**：
   - 设计意图是「生成器零工具」——在 Host 侧给该 agent 注册 `tools/pre-execute` 全拒。**这一版没做**：客户端 `binding.ctx` 是浏览器侧 Context，拦不到 Host 的工具管线（实测仍会发起工具调用并停在审批上）。要做需要 dev-kit 的服务端半区增加一条 client→host 通道，属于后续工作。
   - 现有兜底：窗口里一旦出现本轮的 `approval/asked`，立刻 `cancel()` 并按失败结算（`handoffFailedApproval`）。生成器另外有 180s 的看门狗，超时同样取消并结算（`handoffFailedTimeout`）。两者都保证「不会挂死在无人应答的审批上」。
@@ -268,11 +271,13 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - composer 入口统一（见 §4.1.1，线上 3080 实测 360 / 390）：四个入口合并为 `dev-kit:composer-tools` 单插槽、统一 28/24 两档尺寸，窄屏改为横向滚动条带（宽度上限按视口反推，`≤374px` 才加渐隐），工具行在 320–428 全部单行，`barH` 由 160 降到 116。
 - 第四轮（3080 实测，`a3e0648` 之后五个提交）：目标行带出分类与工作区（工作区名来自注册表、分类来自 organization 快照，名变化时列表自动重算）；生成按钮合并为一个（空文档=「生成」、有文档=「重新生成」，每次都重新 fork）；要求框下方 hint 收进 placeholder；修掉「一直卡在正在写」（看门狗前移 + `assistant/message` 结算 + 结算后不再重放流式 + `tool/call` 即结算 + 30s 静默停滞判定 + 180s 到点交付已有正文）。实测：小会话 2s 结算、按钮翻成「重新生成」；5.4MB 大会话首字 60s、结算 70–100s。
 - 收尾复验（同一提交打进 tgz 后重装、重启实例再跑一遍）：新会话出口生成 1369 B、用时 32 s，投递后新会话草稿 1392 B（首尾各多一个空行边界），对话框关闭、侧栏与源会话均无残留事件。
+- 第五轮（3080 真机、work 工作区，`f66c75d` + `3a7d00c`）：三个出口全部走通。新会话出口 2 s / 89 字 → 新会话 `session-4fd19f69`（`cwd=/home/yinhf/work`，只有 3 条事件，即纯草稿）；已有会话出口 3 s / 71 字 → 直接切到目标 `session-8db802a3` 并填入草稿；Fork 出口 → 新 fork `session-4e93bb6b` 自带源会话两条 caddy 消息（35 事件）、草稿即对话框里那段原文。三次投递后 `~/.yhf-knowledge` 均无改动。
+- 第五轮的反面验证（同样是真机）：要求写成「交给新会话，列出要改的清单」时，生成器第一步就去 `bash` 查 3080 端口与 nginx 配置。护栏在 `tool/call` 到达时取消，`tool/result` 是 `Error: tool call aborted`——**工具调用被拦在执行之前**，仓库与系统都没有被碰。这一轮也是「每个 step 都有 assistant/message」这个坑的现场：旧逻辑把它当终稿，于是 0 字失败。
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
 
 ## 9. 风险与未决
 
-- **生成器继承源会话的全部工具**：这是本版最大的偏差。零工具需要 Host 侧拦截，客户端 Context 做不到；现在的兜底是「一出现 `tool/call` 或 `approval/asked` 就 cancel」，并把已经写出来的正文当结果收下（一个字都没写才算失败）。要彻底解决，需要给 dev-kit 服务端半区加一条最小通道（客户端登记生成器 id → Host 在 `tools/pre-execute` 里按 agent 拒绝），或让 Host 的 fork 支持指定 preset。
+- **生成器继承源会话的全部工具**：这是本版最大的偏差。零工具需要 Host 侧拦截，客户端 Context 做不到；现在的兜底是「一出现 `tool/call` / `approval/asked` / 带 `tool-call` 的 message 就 cancel」，并把已经写出来的正文当结果收下（一个字都没写才算失败）。**第五轮真机确认这条兜底能拦住执行**：生成器的 bash 调用被取消，结果是 `Error: tool call aborted`，没有产生任何写操作。仍未解决的是「生成器把要求理解成动手办事」这一类要求本身——它会被中止并提示「生成器想调用工具办事而不是写文案」，需要用户换个说法重试。要彻底解决，需要给 dev-kit 服务端半区加一条最小通道（客户端登记生成器 id → Host 在 `tools/pre-execute` 里按 agent 拒绝），或让 Host 的 fork 支持指定 preset。
 - **「一直卡在正在写」的三层原因（本轮已全部修掉）**：① 看门狗原来在 `prompt()` 之后才 arm，fork 阶段卡死就没人管——现在从 `startGeneration` 就 arm；② 完成判定只认 `turn/end`，而窗口未必转发它——现在 durable `assistant/message` 也算该轮结束；③ 更关键的一条：窗口在结算后会继续回放历史事件，每次回放都把同一段文本再「流」一遍，于是刚结算的 `generated` 又被刷回 `generating`。现在只在 attempt 未结算时流式输出。另加两道兜底：strategy 一有 `tool/call` 立刻结算；已开始产出后静默 30s 视为停滞，结算并保留正文；硬预算 180s 到点也改为「有正文就交付」。
 - **大会话实测（3080，5.4MB 源会话）**：fork+首字约 60s，结算约 70–100s；小会话（单轮 OK）2s 内返回。这也是「看起来卡住」的真实来源之一，所以对话框现在显示秒数并说明长会话第一次要一两分钟。
 - **长会话首轮成本**：一次生成就是一次全历史请求，缓存未命中时延迟明显；只能靠「不重复 fork」和「草稿保留」摊薄，无法消除。
