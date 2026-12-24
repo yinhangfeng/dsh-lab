@@ -31,8 +31,26 @@
      must not shift sideways when it crosses the scrollable threshold, and the
      strip stays inside the scroller's own box. */
   scrollbar-gutter: stable;
+  /* Where a reveal is allowed to stop. A row's own `scroll-margin` cannot see a sibling pinned
+     over it, so the container reserves the band the sticky stack occupies: without it a
+     nearest-edge scroll parks the row at the scrollport edge, underneath that whole stack.
+     The band is the toolbar (36) + the Workspace row (32) + one category header (32) + the 8px
+     gap a revealed row keeps above itself, i.e. the `+40px`. Measured in Chromium: 36 bare,
+     144 reserved, header bottom at 136. Capped so a short sidebar still scrolls to the row
+     instead of inverting the band. Both edges live here, on the scroller that owns the offsets:
+     a margin on the row as well would add to these the way a box's margin and its container's
+     padding do, and the two numbers would have to be kept in step by hand. */
+  --dev-kit-reveal-start: calc(var(--dev-kit-pinned-toolbar, 36px) + var(--dev-kit-pinned-workspace, 32px) + 40px);
+  scroll-padding-block-start: min(var(--dev-kit-reveal-start), 45%);
+  scroll-padding-block-end: 16px;
   color: var(--dsw-alias-label-primary);
   font: inherit;
+}
+/* The attention list is one flat list under the toolbar: no Workspace row and no category
+   header is pinned over it, so a reveal there stops under the toolbar and the 8px gap, not
+   64px above the row for a stack that is not drawn. */
+.scroller[data-organization-presentation='attention'] {
+  --dev-kit-reveal-start: calc(var(--dev-kit-pinned-toolbar, 36px) + 8px);
 }
 .workspaceButton {
   display: inline-flex;

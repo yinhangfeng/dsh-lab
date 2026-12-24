@@ -88,7 +88,11 @@ const en = {
   showMore: 'Show {n} more sessions',
   showLess: 'Show less',
   noWorkspace: 'No workspace is available.',
+  // `loading` is also the copy for a Workspace whose snapshot has not answered yet: the list's
+  // status message is the status name itself (`organizationMessage`), so this key stays.
   loading: 'Loading organization…',
+  loadingCategories: 'Loading categories…',
+  loadingSessions: 'Loading sessions…',
   unavailable: 'Organization is unavailable or read-only for this connection.',
   failed: 'Organization could not be updated. Previous data is kept. Refresh before trying again.',
   cancelled: 'The update was cancelled because the view closed. Refresh to review.',
@@ -352,6 +356,8 @@ export const ORGANIZATION_COPY = {
     showLess: '收起',
     noWorkspace: '暂无可用工作区。',
     loading: '正在读取分类…',
+    loadingCategories: '正在读取分类…',
+    loadingSessions: '正在读取会话…',
     unavailable: '当前连接的分类功能不可用或为只读。',
     failed: '分类未能更新，已保留原有数据。请刷新后再试。',
     cancelled: '视图已关闭，本次更新被取消。请刷新确认。',

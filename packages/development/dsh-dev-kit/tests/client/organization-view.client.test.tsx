@@ -9,9 +9,14 @@ if (!('ResizeObserver' in globalThis)) {
   }
   Object.defineProperty(globalThis, 'ResizeObserver', { value: ResizeObserverStub, configurable: true })
 }
+// jsdom implements no scrolling at all: the reveal path must be observable rather than throw.
+if (!('scrollIntoView' in Element.prototype)) {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: () => {}, configurable: true, writable: true })
+}
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CATEGORY_PREVIEW_AUTO_MAX,
   OrganizationBody,
   AttentionBody,
   OrganizationSecondary,
@@ -1987,6 +1992,156 @@ describe('owned classified source adapter UI', () => {
     expect(keys).toContain('session:p11')
     expect(keys).not.toContain('overflow:task-set:g')
   })
+  it('keeps the Session the main view holds inside its category preview', () => {
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    // The reader reloaded while p11 — the last row of the category — was in front. Nothing in
+    // this list was touched, so only the main view can say why the row has to be here.
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    const keys = [...screen.getByRole('list', { name: 'Category' }).querySelectorAll('[data-row-key]')].map((element) =>
+      element.getAttribute('data-row-key'),
+    )
+    expect(keys).toContain('session:p11')
+    // The preview now covers the whole category, so there is nothing left to unfold.
+    expect(keys).not.toContain('overflow:task-set:g')
+    expect(
+      document.querySelector('[data-row-key="session:p11"] [role="treeitem"]')!.getAttribute('aria-selected'),
+    ).toBe('true')
+  })
+  it('shows the Session the main view holds past the automatic attention maximum', () => {
+    const h = harness()
+    const filed = Array.from({ length: 60 }, (_, index) => `c${String(index + 1).padStart(2, '0')}`)
+    for (const id of filed) fileSession(h, id, 'g')
+    // c60 sorts last and sits past `CATEGORY_PREVIEW_AUTO_MAX`: attention stops raising the
+    // preview there, but the Session in front is not attention and is not capped.
+    ;(h.sessions.byId.c60 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    const keys = [...screen.getByRole('list', { name: 'Category' }).querySelectorAll('[data-row-key]')].map((element) =>
+      element.getAttribute('data-row-key'),
+    )
+    expect(keys).toContain('session:c60')
+  })
+  it('scrolls the Session the main view holds into view once per Session', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    const view = mount(h.props)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    // A repaint — a poll, a status change, a category snapshot — never moves the list again.
+    repaint(view, h.props)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    // Another Session in front owes exactly one more reveal; a reveal is never replayed.
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = {}
+    ;(h.sessions.byId.p10 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    repaint(view, h.props)
+    expect(scroll).toHaveBeenCalledTimes(2)
+    repaint(view, h.props)
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+  it('stops a category at fifty attention rows and leaves the rest to "show more"', () => {
+    const h = harness()
+    // The baseline already files `a` here, so fifty-nine more make the sixty rows the cap has
+    // to leave ten of.
+    const filed = Array.from({ length: 59 }, (_, index) => `c${String(index + 1).padStart(2, '0')}`)
+    for (const id of filed) fileSession(h, id, 'g')
+    for (const id of ['a', ...filed]) h.tasks.set(id, 'unviewed')
+    h.publishTasks()
+    mount(h.props)
+    const keys = [...screen.getByRole('list', { name: 'Category' }).querySelectorAll('[data-row-key]')].map((element) =>
+      element.getAttribute('data-row-key'),
+    )
+    // Attention raises a preview by itself only up to the automatic maximum: past it the reader
+    // presses "show more", so a category of sixty unread rows cannot unfold itself whole.
+    expect(keys.filter((key) => key?.startsWith('session:'))).toHaveLength(CATEGORY_PREVIEW_AUTO_MAX)
+    expect(keys).toContain('overflow:task-set:g')
+    expect(screen.getByRole('button', { name: 'Show 10 more sessions' })).toBeTruthy()
+  })
+  it('leaves the seat to a drag in flight and reveals after it ends', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    const view = mount(h.props)
+    expect(scroll).not.toHaveBeenCalled()
+    const { dataTransfer } = dragData()
+    const source = document.querySelector('[data-session-id="b"]')!
+    fireEvent(source, dragEvent('dragstart', dataTransfer))
+    // The main view moves while the pointer is scrolling this very seat: the reveal stays owed
+    // rather than yanking the row out from under the drop.
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    repaint(view, h.props)
+    expect(scroll).not.toHaveBeenCalled()
+    fireEvent(source, dragEvent('dragend', dataTransfer))
+    // The drop ends the drag and the owed reveal lands on that commit, exactly once.
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+  it('holds the reveal until the Workspace it is folded into opens', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    const view = mount(h.props)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse workspace Workspace one' }))
+    // A fold the reader set on purpose renders no row, so there is nothing to reveal: the
+    // owed Session waits for the section to open instead of scrolling a closed list.
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = {}
+    ;(h.sessions.byId.p10 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    repaint(view, h.props)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Expand workspace Workspace one' }))
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+  it('reveals the Session in front only in the Workspace that holds it', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    // `c` belongs to Workspace two, so eleven Workspace one sections have nothing in front —
+    // each list derives its own `watched`, and only the owner may move.
+    ;(h.sessions.byId.c as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(document.querySelector('[data-workspace-id="other"] [data-row-key="session:c"]')).not.toBeNull()
+    expect(document.querySelector('[data-workspace-id="ws"] [data-row-key="session:c"]')).toBeNull()
+  })
+  it('holds the reveal until the category in front is unfolded', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    const header = () => document.querySelector('[data-group-key="task-set:g"]') as HTMLElement
+    const view = mount(h.props)
+    expect(scroll).not.toHaveBeenCalled()
+    // The reader folded this category before the main view landed in it: a category fold is
+    // theirs, so the reveal waits for the unfold instead of scrolling a closed group.
+    fireEvent.click(within(header()).getByRole('button', { name: /Collapse/ }))
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    repaint(view, h.props)
+    expect(scroll).not.toHaveBeenCalled()
+    fireEvent.click(within(header()).getByRole('button', { name: /Expand/ }))
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+  it('does not raise a category for a Session the archive filter hides', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    h.workspaces.archivedSessionIds = ['p11']
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount(h.props)
+    // An archived Session is not a member of this list at all, so nothing is owed: raising the
+    // preview for it would unfold a category to reveal a row the filter removed.
+    expect(document.querySelector('[data-row-key="session:p11"]')).toBeNull()
+    expect(scroll).not.toHaveBeenCalled()
+  })
+  it('does not move a seat the connection cannot act on', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const h = harness()
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']) fileSession(h, id, 'g')
+    ;(h.sessions.byId.p11 as unknown as { retainedBy: unknown }).retainedBy = { mainView: 1 }
+    mount({ ...h.props, active: false })
+    // A read-only or hidden seat keeps its rows where they are; only an active one follows.
+    expect(scroll).not.toHaveBeenCalled()
+  })
   it('shows a placeholder, not Untitled, while the title projection is still in flight', async () => {
     const h = harness()
     // The Host's displayTitle falls back to the project basename; the row must not borrow it.
@@ -3662,6 +3817,76 @@ describe('independent attention body integration', () => {
     mount(h.props)
     expect(screen.getByText(ORGANIZATION_COPY.en.workspacesSection)).toBeTruthy()
     expect(document.querySelector('[data-attention-counts]')).toBeNull()
+  })
+
+  it('says the roster is still arriving instead of calling the list empty', () => {
+    // A page load answers the workspace list before the Session list, so the first frames hold
+    // an empty roster: "no sessions to show" there is a lie the reader sees on every refresh.
+    const h = harness()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'pending' })
+    const view = mount({ ...h.props, attentionFirst: true })
+    expect(screen.getByText(ORGANIZATION_COPY.en.loadingSessions)).toBeTruthy()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.emptySessions)).toBeNull()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'ready' })
+    repaint(view, { ...h.props, attentionFirst: true })
+    // An answered roster with nothing in it is the only case that earns the empty line.
+    expect(screen.getByText(ORGANIZATION_COPY.en.emptySessions)).toBeTruthy()
+    view.unmount()
+  })
+
+  it('withholds the category tree until the roster answers once', () => {
+    const h = harness()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'pending' })
+    const view = mount(h.props)
+    expect(screen.getByText(ORGANIZATION_COPY.en.loadingCategories)).toBeTruthy()
+    // Every category would otherwise draw "no sessions in this category" for a frame.
+    expect(view.container.querySelector('[data-row-key^="empty:"]')).toBeNull()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'ready' })
+    repaint(view, h.props)
+    expect(screen.queryByText(ORGANIZATION_COPY.en.loadingCategories)).toBeNull()
+    view.unmount()
+  })
+
+  it('keeps the rows it already listed while the roster re-answers', () => {
+    const h = harness()
+    // A reconnect clears the projection stores. The rows already on screen are still the truth,
+    // so this is not the cold start the loading copy exists for: the gate needs both an empty
+    // roster and an unanswered read.
+    h.replaceSessions({ ...h.sessions, phase: 'pending' })
+    const view = mount(h.props)
+    expect(screen.queryByText(ORGANIZATION_COPY.en.loadingCategories)).toBeNull()
+    expect(document.querySelector('[data-row-key="session:a"]')).not.toBeNull()
+    view.unmount()
+  })
+
+  it('withholds every Workspace at once, not one placeholder per Workspace', () => {
+    const h = harness()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'pending' })
+    const view = mount(h.props)
+    // Two Workspaces, one loading line: a half-drawn tree would show every Workspace row over
+    // an empty category list, which reads as "this Workspace has nothing" for a frame.
+    expect(screen.getAllByText(ORGANIZATION_COPY.en.loadingCategories)).toHaveLength(1)
+    expect(document.querySelector('[data-workspace-id]')).toBeNull()
+    view.unmount()
+  })
+
+  it('answers a search only once the roster has answered', () => {
+    const h = harness()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'pending' })
+    const view = mount({ ...h.props, attentionFirst: true })
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    fireEvent.change(screen.getByPlaceholderText(ORGANIZATION_COPY.en.searchPlaceholder), {
+      target: { value: 'nothing-matches' },
+    })
+    // A query typed into the first frames cannot have matched anything, so the search verdict
+    // would send the reader to clear a query that is fine.
+    expect(screen.getByText(ORGANIZATION_COPY.en.loadingSessions)).toBeTruthy()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.noMatch)).toBeNull()
+    h.replaceSessions({ ...h.sessions, ids: [], byId: {}, phase: 'ready' })
+    repaint(view, { ...h.props, attentionFirst: true })
+    // An answered roster is what earns the search its verdict.
+    expect(screen.getByText(ORGANIZATION_COPY.en.noMatch)).toBeTruthy()
+    view.unmount()
   })
 
   it('applies all three attention ordering controls and reloads their independent browser preference', () => {

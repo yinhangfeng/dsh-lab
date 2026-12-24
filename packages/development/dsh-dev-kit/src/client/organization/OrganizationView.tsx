@@ -42,7 +42,8 @@ import {
   type WorkspaceLinkedNode,
   type WorkspaceSharedIdOption,
 } from './workspace-share.ts'
-import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
+import { mainViewHolds, useSessionEngagement, watchedSessionOf } from './engagement.ts'
+import { useRevealRow } from './reveal.ts'
 import { browserStorage } from '../sidebar-default.ts'
 import {
   readAttentionSort,
@@ -525,6 +526,10 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
             : content.hasMore
               ? t('searchHasMore', { n: content.limit })
               : t('searchContentHits', { n: contentRows })
+  // A page load reaches here with an empty roster for a frame or two: the Client answers the
+  // workspace list and the Session list separately, and their summaries arrive after. Until the
+  // Session list has answered once, an empty tree means "not yet", never "nothing to show".
+  const rosterPending = sessions.phase === 'pending' && rows.size === 0
   return (
     <section
       ref={bindScroller}
@@ -569,7 +574,11 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
             countsReady={workspaces.phase !== 'pending' && sessions.phase !== 'pending'}
             onCountsChange={publishFlatCounts}
             emptyState={
-              workspaces.phase === 'pending' ? 'loading' : workspaces.state === 'error' ? 'failed' : 'emptySessions'
+              workspaces.phase === 'pending' || rosterPending
+                ? 'loading'
+                : workspaces.state === 'error'
+                  ? 'failed'
+                  : 'emptySessions'
             }
             enabled={enabled}
             rows={rows}
@@ -592,6 +601,10 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
               )
             }
           />
+        ) : rosterPending ? (
+          <p className={css.notice} role="status">
+            {t('loadingCategories')}
+          </p>
         ) : (
           <>
             {workspaces.items.map((workspace: WorkspaceView) => (
@@ -918,16 +931,24 @@ export const CATEGORY_PREVIEW_AUTO_MAX = 50
 
 /**
  * Smallest preview that covers every row the reader must not have to ask for: running,
- * waiting for input, carrying a running subagent, holding an unread completion, or the row
- * the keyboard just moved to.
+ * waiting for input, carrying a running subagent, holding an unread completion, the Session
+ * the main view is showing, or the row the keyboard just moved to.
+ *
+ * The Session in front is the one row that is neither attention nor capped. A reader reaches
+ * one without touching this list — a page load, a fork, a menu elsewhere — and then has no way
+ * to unfold the category that hides it, so its position has to be honoured however deep it
+ * sorts. Attention past {@link CATEGORY_PREVIEW_AUTO_MAX} keeps waiting for "show more".
  */
-function requiredPreview(rows: readonly Row[], attention: (row: Row) => boolean, revealId?: string): number {
+function requiredPreview(rows: readonly Row[], attention: (row: Row) => boolean, current?: string): number {
   let index = 0
   let required = 0
   for (const row of rows) {
     index += 1
-    if (index > CATEGORY_PREVIEW_AUTO_MAX) break
-    if (row.summary.id === revealId || attention(row)) required = index
+    if (row.summary.id === current) {
+      required = index
+      continue
+    }
+    if (index <= CATEGORY_PREVIEW_AUTO_MAX && attention(row)) required = index
   }
   return required
 }
@@ -1828,6 +1849,9 @@ function OrganizationList({
         runningSubagents={row.runningSubagents}
         pinned={row.pinned}
         archived={row.archived}
+        // The same fact the category rows and the official row read: this is the Session the
+        // main view holds, whichever list shape is showing it.
+        selected={mainViewHolds(row.summary)}
         {...sessionRowDrag(row)}
         disabled={disabled}
         orderable={!!snapshot && !row.pinned}
@@ -1894,9 +1918,9 @@ function OrganizationList({
   }, [collapsed, opened, springOpen, classificationEnabled, snapshot, filedByGroup])
   const groupContentPrefix = React.useId()
   // A category previews the rows a reader must see instead of its whole history. Searching
-  // and dragging both need the real list, so they bypass it. Running, waiting and unread
-  // rows raise the preview by themselves; `unacknowledged` does not, because it stays until
-  // the reader presses done and would unfold nearly every category.
+  // and dragging both need the real list, so they bypass it. Running, waiting, unread and
+  // current rows raise the preview by themselves; `unacknowledged` does not, because it stays
+  // until the reader presses done and would unfold nearly every category.
   const previewBypass = query.trim() !== ''
   const previewOf = (id: string, members: readonly Row[]) => {
     // Searching needs the real list; dragging only needs the one category under the pointer,
@@ -1905,11 +1929,15 @@ function OrganizationList({
       return { rows: members, hidden: 0, expanded: false, watermark: members.length }
     const base = Math.max(
       CATEGORY_PREVIEW_ROWS,
-      requiredPreview(members, (row) => {
-        if (row.pinned) return true
-        const state = taskStateOf(row, taskStates)
-        return state === 'running' || state === 'waiting' || state === 'unviewed'
-      }),
+      requiredPreview(
+        members,
+        (row) => {
+          if (row.pinned) return true
+          const state = taskStateOf(row, taskStates)
+          return state === 'running' || state === 'waiting' || state === 'unviewed'
+        },
+        watched,
+      ),
     )
     const watermark = Math.max(base, previewMore[id] ?? 0)
     const rows = watermark >= members.length ? members : members.slice(0, watermark)
@@ -1943,6 +1971,21 @@ function OrganizationList({
     ]
   })
   const now = Date.now()
+  // The Session the main view holds keeps its place in this list too; see `useRevealRow` for the
+  // one-scroll contract. `currentShown` is a fact about this render, not the rendered list: the
+  // key array is rebuilt on every render, and a dependency that changed identity each pass would
+  // run the reveal on every poll and every keystroke.
+  const currentShown = watched !== undefined && rowKeys.includes(`session:${watched}`)
+  useRevealRow({
+    enabled,
+    current: watched,
+    bypassed: previewBypass,
+    armed: workspaceExpanded && currentShown,
+    // A drag owns this seat's scroll position: the pointer is scrolling it, and a reveal on top
+    // of that would move the row out from under the drop.
+    dragging: drag !== undefined,
+    container: listElement,
+  })
   const message = organizationMessage(state)
   return (
     <section
@@ -1973,7 +2016,7 @@ function OrganizationList({
         classificationConfigurable
         // The official ProjectRow marks the Workspace that holds the Session the main view
         // is showing; `retainedBy.mainView` is that same fact.
-        current={rows.some((row) => (row.summary.retainedBy?.mainView ?? 0) > 0)}
+        current={rows.some((row) => mainViewHolds(row.summary))}
         {...(workspace && resolveWorkspaceMenu
           ? {
               // The synthetic bucket has no registry Workspace, so it receives no official
@@ -2234,7 +2277,7 @@ function OrganizationList({
                                         setRenameTarget({ sessionId, title: currentTitle }),
                                     }
                                   : {})}
-                                selected={(row.summary.retainedBy?.mainView ?? 0) > 0}
+                                selected={mainViewHolds(row.summary)}
                                 onArchivedBlocked={() => setAnnouncement(t('archivedNotOpenable'))}
                                 {...(onArchiveSession ? { onToggleArchive: () => toggleArchive(row) } : {})}
                                 {...(onPinSession ? { onTogglePin: () => togglePin(row) } : {})}

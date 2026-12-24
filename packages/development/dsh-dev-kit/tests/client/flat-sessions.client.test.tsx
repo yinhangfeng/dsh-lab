@@ -24,6 +24,10 @@ if (!('ResizeObserver' in globalThis)) {
   }
   Object.defineProperty(globalThis, 'ResizeObserver', { value: ResizeObserverStub, configurable: true })
 }
+// jsdom implements no scrolling at all: the reveal path must be observable rather than throw.
+if (!('scrollIntoView' in Element.prototype)) {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: () => {}, configurable: true, writable: true })
+}
 
 type FlatProps = React.ComponentProps<typeof FlatSessions>
 const translate = (key: OrganizationLocaleKey, params?: Record<string, unknown>) => {
@@ -796,6 +800,142 @@ describe('flat attention rows and shared row mechanics', () => {
     view.rerender(<FlatSessions {...h.props} attentionFirst query="SEARCH" />)
     expect(listedIds()).toHaveLength(20)
     expect(screen.getByRole('button', { name: translate('showMore', { n: 25 }) })).toBeTruthy()
+  })
+
+  it('keeps the Session the main view holds in the list and reveals it once', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    // Idle rows sort by newest update first, so "00" is the last row of a list that previews
+    // the first twenty — exactly the row a reload used to hide.
+    const rows = Array.from({ length: 45 }, (_, index) =>
+      row(String(index).padStart(2, '0'), { updatedAt: index, selected: index === 0 }),
+    )
+    const assignments = rows.map((item) => [item.summary.id, 'cat'] as const)
+    const h = harness(rows, undefined, { ws: ready(snapshot('ws', [['cat', 'Category']], assignments)) })
+    const view = render(<FlatSessions {...h.props} attentionFirst />)
+    // The row the main view is on is present without a "Show more" press, and nothing moved:
+    // the Session keeps its own place in the order.
+    expect(listedIds()).toHaveLength(45)
+    expect(listedIds()[44]).toBe('00')
+    expect(scroll).toHaveBeenCalledTimes(1)
+    view.rerender(<FlatSessions {...h.props} attentionFirst />)
+    // A repaint is not a new reveal: the reader owns the list's position from here on.
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('expands past the Session the main view holds instead of stalling on the floor', () => {
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    // Idle rows read newest first, so the row with `updatedAt` 14 is the thirty-first of 45:
+    // the floor opens the list to 31 rows and the overflow action names the other 14. A press
+    // that counted from the stored 20 would add ten rows nobody sees and leave the count at 14.
+    const rows = Array.from({ length: 45 }, (_, index) =>
+      row(String(index).padStart(2, '0'), { updatedAt: index, selected: index === 14 }),
+    )
+    const assignments = rows.map((item) => [item.summary.id, 'cat'] as const)
+    const h = harness(rows, undefined, { ws: ready(snapshot('ws', [['cat', 'Category']], assignments)) })
+    render(<FlatSessions {...h.props} attentionFirst />)
+    expect(listedIds()).toHaveLength(31)
+    fireEvent.click(screen.getByRole('button', { name: translate('showMore', { n: 14 }) }))
+    expect(listedIds()).toHaveLength(41)
+    fireEvent.click(screen.getByRole('button', { name: translate('showMore', { n: 4 }) }))
+    expect(listedIds()).toHaveLength(45)
+    expect(screen.queryByRole('button', { name: /Show .* more sessions/ })).toBeNull()
+  })
+
+  it('keeps the Session the main view holds whichever scope lists it', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    // Two Workspaces in one flat list: the Session in front belongs to the second one and
+    // still sorts last overall, because every scope contributes to the same ordering.
+    const mine = Array.from({ length: 30 }, (_, index) =>
+      row(`m${String(index).padStart(2, '0')}`, { updatedAt: index + 1 }),
+    )
+    // Idle rows read newest first, so the oldest update is the last row of the union.
+    const other = [row('o1', { updatedAt: 3 }), row('o2', { updatedAt: 0, selected: true })]
+    const h = harness(
+      [...mine, ...other],
+      [
+        { id: 'ws', sessionIds: mine.map((item) => item.summary.id) },
+        { id: 'foreign', sessionIds: other.map((item) => item.summary.id) },
+      ],
+      { ws: ready(snapshot('ws')), foreign: ready(snapshot('foreign')) },
+    )
+    render(<FlatSessions {...h.props} attentionFirst />)
+    expect(listedIds()).toHaveLength(32)
+    expect(listedIds()[31]).toBe('o2')
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not move a list the connection cannot act on', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const rows = Array.from({ length: 45 }, (_, index) => row(String(index).padStart(2, '0'), { updatedAt: index }))
+    const h = harness(rows)
+    render(<FlatSessions {...h.props} attentionFirst enabled={false} />)
+    // A read-only or hidden seat has no reader to keep in place; moving it would also move a
+    // list nothing can act on.
+    expect(scroll).not.toHaveBeenCalled()
+    expect((screen.getByRole('button', { name: translate('showMore', { n: 25 }) }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  it('reveals again when the main view moves to another Session', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const rows = Array.from({ length: 45 }, (_, index) =>
+      row(String(index).padStart(2, '0'), { updatedAt: index, selected: index === 0 }),
+    )
+    const h = harness(rows)
+    const view = render(<FlatSessions {...h.props} attentionFirst />)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    // A reveal is a minimal scroll, never a jump that hides the rows around it.
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest' })
+    // "20" sits inside the plain preview, so the floor is not what shows it: the reveal is.
+    const moved = rows.map((item) => ({
+      ...item,
+      summary: { ...item.summary, retainedBy: item.summary.id === '20' ? { mainView: 1 } : {} },
+    }))
+    view.rerender(
+      <FlatSessions {...h.props} rows={new Map(moved.map((item) => [item.summary.id, item]))} attentionFirst />,
+    )
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves the list where the reader searched it', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const rows = Array.from({ length: 45 }, (_, index) =>
+      row(String(index).padStart(2, '0'), { updatedAt: index, selected: index === 0 }),
+    )
+    const h = harness(rows)
+    const view = render(<FlatSessions {...h.props} attentionFirst query="nothing-matches" />)
+    // The Session in front is not in the reader's results, so there is nothing to reveal: a
+    // search is the list they asked for, not one this view should correct.
+    expect(listedIds()).toEqual([])
+    expect(scroll).not.toHaveBeenCalled()
+    view.rerender(<FlatSessions {...h.props} attentionFirst />)
+    // Leaving the search does not yank a list the reader had already been shown.
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
+  it('recomputes the floor when the order changes', () => {
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const rows = Array.from({ length: 45 }, (_, index) =>
+      row(String(index).padStart(2, '0'), { updatedAt: index, selected: index === 0 }),
+    )
+    const h = harness(rows)
+    const view = render(<FlatSessions {...h.props} attentionFirst />)
+    // Newest first puts "00" last, so the floor opens the whole list.
+    expect(listedIds()).toHaveLength(45)
+    // Membership order puts it first: the floor shrinks back to the plain preview instead of
+    // keeping the position the other order needed.
+    view.rerender(<FlatSessions {...h.props} attentionFirst sort="manual" />)
+    expect(listedIds()).toHaveLength(20)
+    expect(listedIds()[0]).toBe('00')
+  })
+
+  it('says nothing about a seat that already has rows', () => {
+    const h = harness([row('a')])
+    render(<FlatSessions {...h.props} attentionFirst emptyState="loading" />)
+    // The loading copy is for an empty list still waiting; rows already delivered are the answer.
+    expect(screen.queryByText(translate('loadingSessions'))).toBeNull()
+    expect(listedIds()).toEqual(['a'])
   })
 
   it('deduplicates membership and hides missing, addressed-child and ordinary blank rows', () => {

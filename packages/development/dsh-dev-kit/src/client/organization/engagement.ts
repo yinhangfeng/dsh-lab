@@ -90,6 +90,16 @@ export function watchEngagement(options: EngagementWatchOptions): EngagementWatc
   }
 }
 
+/**
+ * Whether one Session is the one the main view holds. The row-level twin of `watchedSessionOf`,
+ * so a row's selected mark and a list's reveal cannot disagree about what "in front" means.
+ */
+export function mainViewHolds(summary: {
+  readonly retainedBy?: Readonly<Partial<Record<string, number>>> | undefined
+}): boolean {
+  return (summary.retainedBy?.mainView ?? 0) > 0
+}
+
 /** The Session the main view is showing, as one list sees it. */
 export function watchedSessionOf(
   rows: Iterable<{
@@ -99,7 +109,7 @@ export function watchedSessionOf(
     }
   }>,
 ): string | undefined {
-  for (const row of rows) if ((row.summary.retainedBy?.mainView ?? 0) > 0) return row.summary.id
+  for (const row of rows) if (mainViewHolds(row.summary)) return row.summary.id
   return undefined
 }
 

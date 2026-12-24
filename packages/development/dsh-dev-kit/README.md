@@ -553,6 +553,23 @@ whole remaining count but reveals only **10 more per click**, clamped to the act
 changes never automatically expand it. State/category updates preserve the current expanded
 limit; changing the search query, ordering mode or archive filter resets that limit to 20.
 This is one global preview, not a preview per Workspace/category, and it adds no category folds.
+The Session the main view is showing keeps its place here as well: this list sorts by state, so a
+Session reached from outside it usually sits past the preview, and the limit is raised through that
+row without reordering anything — the row keeps the place its tier gives it. A search is the
+reader's own narrower list and gets no such floor. Arriving on such a Session scrolls its row into
+view once, under the band this presentation actually draws — the toolbar and its gap, because no
+Workspace row and no category header is pinned over a flat list; a repaint never does, and a drag
+in flight keeps the scroll position it is holding.
+
+Neither list calls an arriving roster empty. A page load answers the workspace list and the
+Session list on separate round trips, so the first frames hold no rows at all; the `待处理` list says
+it is reading sessions and the `分类` tree is withheld entirely, because otherwise a refresh flashes
+“no sessions to show” and one empty line per category. Both placeholders are named for what they
+are waiting on (**Loading categories**, **Loading sessions**), and an empty line appears only once
+the Session list has answered and really has nothing after the archive filter and search — a query
+typed into the first frames waits for the roster too, since it cannot have matched a list that was
+never delivered. A reconnect that still holds rows is not a cold start: the rows stay, and no
+placeholder replaces them.
 
 The toolbar's left side shows **read-only global counts**, not a repeated Needs attention title:
 **to handle / running / total** (`待处理 / 运行中 / 总数`), for example `12/2/60`. They cover all
@@ -809,6 +826,20 @@ attention is never folded away; the automatic raise stops at fifty rows, past wh
 explicitly. An already-opened, unhandled completion does not raise it, because it stays until done
 and would unfold nearly every category. Search and an active drag bypass the preview entirely, and
 an Alt+arrow move reveals the row it lands on. A pinned Session also counts as must-see.
+
+The Session the main view is showing is the one row that is neither attention nor capped: it
+raises the preview to itself wherever it sorts, because the reader arrives on one without touching
+this list — a reload restores it, a fork swaps it in, a menu elsewhere opens it — and has no way to
+unfold the category that would hide it. Arriving on a Session the list was not already showing
+(mount, or the main view moving to another one) scrolls that row into view once, nearest edge,
+and the scroller reserves the pinned band — toolbar, Workspace row, one category header — as its
+scroll padding, so the row comes to rest under that stack instead of beneath it; one declaration on
+the scroller owns both edges, because a margin on the row would add to it rather than share it.
+Within one mount, a repaint, a poll or a return to this tab never moves the list again — a remount
+(the sidebar was collapsed and reopened) owes exactly one — and neither does a drag: the pointer owns
+this seat's scroll while a row is in flight, so the reveal stays owed and lands on the commit after
+the drop. A fold the reader set on purpose still wins: the row stays behind it, the
+header keeps counting it, and the reveal waits for the section to open.
 
 A category with nothing to show starts **folded**: an empty category is a name the reader keeps, so
 it costs one header line and no empty line. The header still shows its counters, one click opens it

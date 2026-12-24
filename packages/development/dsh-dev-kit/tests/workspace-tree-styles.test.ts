@@ -234,6 +234,38 @@ describe('workspace hierarchy stylesheet contracts', () => {
     expect(rule(organizationStyles, 'scroller')).toMatch(/max-height:\s*100cqh/)
   })
 
+  it('reserves the pinned band where a reveal is allowed to stop', () => {
+    // A row revealed while scrolled elsewhere has to clear the band above it. `scroll-margin`
+    // on the row cannot see a sibling pinned over it, so the container reserves the offsets it
+    // publishes; Chromium parks the row at the scrollport edge (36) without this and under the
+    // header (144 vs a header bottom at 136) with it.
+    expect(rule(organizationStyles, 'scroller')).toMatch(/--dev-kit-reveal-start:\s*calc\(/)
+    expect(rule(organizationStyles, 'scroller')).toMatch(
+      /calc\(var\(--dev-kit-pinned-toolbar, 36px\) \+ var\(--dev-kit-pinned-workspace, 32px\) \+ 40px\)/,
+    )
+    expect(rule(organizationStyles, 'scroller')).toMatch(
+      /scroll-padding-block-start:\s*min\(var\(--dev-kit-reveal-start\), 45%\)/,
+    )
+    expect(rule(organizationStyles, 'scroller')).toMatch(/scroll-padding-block-end:\s*16px/)
+  })
+
+  it('reserves the toolbar alone where the attention list reveals a row', () => {
+    // The flat list draws no Workspace row and no category header, so the tree's band would
+    // hold a reveal 64px short of the row for a stack that is not over it.
+    const attention = rule(organizationStyles, "scroller\\[data-organization-presentation='attention'\\]")
+    expect(attention).toMatch(/--dev-kit-reveal-start:\s*calc\(var\(--dev-kit-pinned-toolbar, 36px\) \+ 8px\)/)
+    // Exactly two bands: the tree's full stack and the flat list's toolbar. A third would mean
+    // a presentation the attribute does not pick.
+    expect(organizationStyles.match(/--dev-kit-reveal-start:/g) ?? []).toHaveLength(2)
+  })
+
+  it('leaves both reveal edges to the scroller instead of stacking a row margin on top', () => {
+    // `scroll-margin` and the container's `scroll-padding` add up, so a row that also carried
+    // 8px/16px came to rest 24px from the bottom edge while the stylesheet above said 8px.
+    expect(organizationStyles).not.toMatch(/scroll-margin[a-z-]*\s*:/)
+    expect(rule(organizationStyles, 'rowItem')).not.toMatch(/scroll-margin[a-z-]*\s*:/)
+  })
+
   it('draws the insert marker on the category section without unseating the sticky header', () => {
     // The whole category is the reorder target: a 32px header inside a category hundreds of
     // pixels tall made the drop depend on hitting the band exactly. The line therefore hangs

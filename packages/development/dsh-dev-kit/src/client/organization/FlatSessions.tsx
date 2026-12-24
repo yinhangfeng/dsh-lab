@@ -4,11 +4,13 @@ import type { SessionTaskState } from '../../session-organization/task-state-typ
 import type { OrganizationClientController, OrganizationClientState } from '../../session-organization/types.ts'
 import type { OrganizationBodyProps } from './contracts.ts'
 import type { WorkspaceHeaderCounts } from './WorkspaceHeader.tsx'
+import type { OrganizationLocaleKey } from './locale.ts'
 import type { OrganizationSort } from './sort-preference.ts'
 import { isOrdinaryOrganizationSession, organizationAssignments, sessionTitleOf } from './model.ts'
 import { rememberedSessionTitle } from './title-memory.ts'
 import { attentionOrder, STATE_PRIORITY, taskStateOf, type OrganizationRow } from './row-state.ts'
-import { useSessionEngagement, watchedSessionOf } from './engagement.ts'
+import { mainViewHolds, useSessionEngagement, watchedSessionOf } from './engagement.ts'
+import { useRevealRow } from './reveal.ts'
 import { SessionRow } from './SessionRow.tsx'
 import css from './organization.module.css'
 
@@ -80,6 +82,7 @@ export function FlatSessions(props: FlatSessionsProps) {
     return () => leases.forEach((lease) => lease.dispose())
   }, [controller, enabled, idsKey])
   const [visibleCount, setVisibleCount] = React.useState(FLAT_SESSION_PREVIEW_ROWS)
+  const listElement = React.useRef<HTMLUListElement>(null)
   React.useEffect(() => {
     setVisibleCount(FLAT_SESSION_PREVIEW_ROWS)
   }, [query, sort, archivedFilter])
@@ -188,6 +191,27 @@ export function FlatSessions(props: FlatSessionsProps) {
     for (const id of reported.current.keys()) if (!rows.has(id)) reported.current.delete(id)
   }, [rows, taskStates, enabled, props.onReportWaiting])
   const watched = watchedSessionOf([...rows.values()].filter((row) => isOrdinaryOrganizationSession(row.summary)))
+  // A search is the reader's own narrower list, so it gets no floor and no reveal: `useRevealRow`
+  // treats it as already placed.
+  const previewBypass = query.trim() !== ''
+  /**
+   * The Session the main view holds keeps its place here too. This list sorts by state, so a
+   * Session the reader reached from outside it — a reload, a fork, a menu — usually sits past
+   * the preview; the floor makes the list show it instead of hiding the very row the main view
+   * is on. Nothing is reordered: the row keeps the place its own tier gave it.
+   */
+  const focusIndex = watched === undefined || previewBypass ? -1 : listed.findIndex((row) => row.summary.id === watched)
+  const shown = Math.max(visibleCount, focusIndex + 1)
+  useRevealRow({
+    enabled,
+    current: watched,
+    bypassed: previewBypass,
+    // The floor above is what put the row in the list, so `focusIndex` doubles as "it is rendered".
+    armed: focusIndex !== -1,
+    // A flat list reorders by state and drags nothing; the reader is never mid-gesture here.
+    dragging: false,
+    container: listElement,
+  })
   // Leaving settles the reminder; acting in the Session while it is in front is what claims
   // the engagement the Host reads when a turn ends.
   const { engage } = useSessionEngagement({
@@ -198,6 +222,17 @@ export function FlatSessions(props: FlatSessionsProps) {
     onEngageSession: props.onEngageSession,
   })
 
+  /**
+   * An empty list says why it is empty, and a roster that never arrived outranks a search: a
+   * query typed into the first frames cannot have matched anything the list has not received,
+   * so "no sessions match this search" would send the reader to clear a query that is fine.
+   */
+  const emptyCopy: OrganizationLocaleKey =
+    props.emptyState === 'loading'
+      ? 'loadingSessions'
+      : query.trim()
+        ? 'noMatch'
+        : (props.emptyState ?? 'emptySessions')
   const respond = (action: Promise<unknown> | undefined, failed: 'archiveFailed' | 'pinFailed') => {
     const generation = epoch.current
     void action?.catch(() => {
@@ -226,18 +261,19 @@ export function FlatSessions(props: FlatSessionsProps) {
   return (
     <>
       <ul
+        ref={listElement}
         className={css.flatList}
         role="tree"
         aria-label={t(props.attentionFirst ? 'attentionSection' : 'sessionsSection')}
         data-flat-sessions=""
       >
-        {listed.slice(0, visibleCount).map((row) => {
+        {listed.slice(0, shown).map((row) => {
           const id = row.summary.id
           const title = sessionTitleOf(row.summary) || rememberedSessionTitle(id)
           const marker = taskStateOf(row, taskStates)
           const name = title || t(row.summary.blank ? 'newSession' : 'untitled')
           return (
-            <li key={id} className={css.rowItem}>
+            <li key={id} className={css.rowItem} data-row-key={`session:${id}`}>
               <SessionRow
                 summary={row.summary}
                 status={row.status}
@@ -246,7 +282,7 @@ export function FlatSessions(props: FlatSessionsProps) {
                 runningSubagents={row.runningSubagents}
                 pinned={row.pinned}
                 archived={row.archived}
-                selected={(row.summary.retainedBy?.mainView ?? 0) > 0}
+                selected={mainViewHolds(row.summary)}
                 disabled={!enabled}
                 orderable={false}
                 category={row.category}
@@ -289,22 +325,24 @@ export function FlatSessions(props: FlatSessionsProps) {
             </li>
           )
         })}
-        {listed.length > visibleCount && (
+        {listed.length > shown && (
           <li className={css.overflowItem}>
             <button
               type="button"
               className={css.overflow}
               disabled={!enabled}
               data-flat-expand=""
-              onClick={() => setVisibleCount((count) => Math.min(listed.length, count + FLAT_SESSION_EXPAND_ROWS))}
+              onClick={() => setVisibleCount(Math.min(listed.length, shown + FLAT_SESSION_EXPAND_ROWS))}
             >
-              {t('showMore', { n: listed.length - visibleCount })}
+              {t('showMore', { n: listed.length - shown })}
             </button>
           </li>
         )}
       </ul>
       {listed.length === 0 && (
-        <p className={css.notice}>{t(query.trim() ? 'noMatch' : (props.emptyState ?? 'emptySessions'))}</p>
+        <p className={css.notice} role={props.emptyState === 'loading' ? 'status' : undefined}>
+          {t(emptyCopy)}
+        </p>
       )}
       {notice && (
         <p className={css.notice} role="status">
