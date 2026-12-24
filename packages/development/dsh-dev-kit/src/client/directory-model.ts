@@ -14,7 +14,11 @@ export function canBrowse(directory: Pick<ClientDirectory, 'presence' | 'path'> 
 
 export function pathKey(path: unknown): string | undefined {
   if (!validPath(path)) return undefined
-  // Host paths are already canonical. Ignore only trailing separators, never case or symlink identity.
+  // Identity is the Host's job. It publishes the realpath of the workspace root and every
+  // checkout when it could resolve one, so an alias and its target normally arrive as one
+  // string here — ignore only trailing separators, never case or symlink identity. A frame
+  // built before the Host resolved a path still carries the spelling, which is why nothing
+  // below may treat this key as proof that two spellings name different directories.
   if (/^[A-Za-z]:[\\/]$/.test(path) || /^\/+$/u.test(path)) return path
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
     ? path.replace(/[\\/]+$/, '')

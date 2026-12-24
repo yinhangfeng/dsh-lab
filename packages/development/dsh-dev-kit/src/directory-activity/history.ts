@@ -66,6 +66,19 @@ function unresolvedPath(use: { path: string; inputPath: string }): PathResolutio
 }
 
 /**
+ * The spellings a view publishes for paths that are also identities.
+ *
+ * `workspaceRoot` and `currentCwd` arrive here already canonical when the Host knows the
+ * realpath, because containment against checkout paths is an identity test: a workspace
+ * spelled through a symlink and a checkout spelled by its target are the same directory,
+ * and comparing their text hides the repository the Session is working in.
+ */
+export interface ViewRoots {
+  workspaceRoot: string | null
+  currentCwd: string | null
+}
+
+/**
  * Build the directory view.
  *
  * Synchronous and read-only: it never resolves a path, never writes `state.resolutions`
@@ -80,20 +93,21 @@ function buildView(
   previous: AgentDirectories | undefined,
   status: Coverage,
   pathsOf: (fact: ActivityFact) => PathResolution[],
+  roots: ViewRoots,
 ): AgentDirectories {
   const view: AgentDirectories = {
     sessionId: state.sessionId,
     label: previous?.label ?? state.sessionId.slice(0, 12),
     relation: previous?.relation ?? 'seat',
-    currentCwd: state.currentCwd,
+    currentCwd: roots.currentCwd,
     coverage: { ...status, notes: [...status.notes] },
     directories: [],
     history: [],
     unresolvedPaths: [],
     latestDirectoryIds: [],
-    ...(previous?.writtenWorkspace === state.workspaceRoot && state.workspaceRoot
+    ...(previous?.writtenWorkspace === roots.workspaceRoot && roots.workspaceRoot
       ? {
-          writtenWorkspace: state.workspaceRoot,
+          writtenWorkspace: roots.workspaceRoot,
           ...(previous.writtenWorkspaceAt !== undefined ? { writtenWorkspaceAt: previous.writtenWorkspaceAt } : {}),
         }
       : {}),
@@ -120,13 +134,13 @@ function buildView(
     for (const [index, path] of resolved.entries()) {
       const written = fact.paths[index]?.written === true
       // The fixed workspace row owns only root files, never a nested checkout.
-      if (written && state.workspaceRoot && path.resolved) {
-        const api = pathApi(state.workspaceRoot),
-          relative = api.relative(state.workspaceRoot, path.path)
+      if (written && roots.workspaceRoot && path.resolved) {
+        const api = pathApi(roots.workspaceRoot),
+          relative = api.relative(roots.workspaceRoot, path.path)
         const inside =
           relative === '' || (relative !== '..' && !relative.startsWith('..' + api.sep) && !api.isAbsolute(relative))
-        if (inside && (!path.checkout || api.normalize(path.checkout.path) === api.normalize(state.workspaceRoot))) {
-          view.writtenWorkspace = state.workspaceRoot
+        if (inside && (!path.checkout || api.normalize(path.checkout.path) === api.normalize(roots.workspaceRoot))) {
+          view.writtenWorkspace = roots.workspaceRoot
           const at = fact.paths[index]?.writtenAt
           if (validWriteTime(at)) view.writtenWorkspaceAt = Math.max(view.writtenWorkspaceAt ?? 0, at)
         }
@@ -233,14 +247,24 @@ export function buildDirectoriesFromCache(
   state: ActivityState,
   maxIntervals = 10_000,
   previous?: AgentDirectories,
+  roots: Partial<ViewRoots> = {},
 ): AgentDirectories {
   const cache = (state.resolutions ??= {})
-  return buildView(state, maxIntervals, previous, coverage(state), (fact) =>
-    fact.paths.map((use) => {
-      // A path with no cached identity stays unknown; a build must not start a probe.
-      const saved = use.identityOmitted ? undefined : cache[resolutionKey(fact, use.path)]
-      return saved ? { ...saved, inputPath: use.inputPath } : unresolvedPath(use)
-    }),
+  return buildView(
+    state,
+    maxIntervals,
+    previous,
+    coverage(state),
+    (fact) =>
+      fact.paths.map((use) => {
+        // A path with no cached identity stays unknown; a build must not start a probe.
+        const saved = use.identityOmitted ? undefined : cache[resolutionKey(fact, use.path)]
+        return saved ? { ...saved, inputPath: use.inputPath } : unresolvedPath(use)
+      }),
+    {
+      workspaceRoot: roots.workspaceRoot === undefined ? state.workspaceRoot : roots.workspaceRoot,
+      currentCwd: roots.currentCwd === undefined ? state.currentCwd : roots.currentCwd,
+    },
   )
 }
 
@@ -295,9 +319,9 @@ export async function materializeHistory(
   resolver: PathResolver,
   maxIntervals = 10_000,
   previous?: AgentDirectories,
-  options: { cachedOnly?: boolean } = {},
+  options: { cachedOnly?: boolean; roots?: Partial<ViewRoots> } = {},
 ): Promise<AgentDirectories> {
-  if (options.cachedOnly) return buildDirectoriesFromCache(state, maxIntervals, previous)
+  if (options.cachedOnly) return buildDirectoriesFromCache(state, maxIntervals, previous, options.roots)
   await enrichFacts(state, resolver)
   // Capture coverage before per-path resolution: a build reports the truncation it
   // started with, exactly as it did when resolution happened inside the loop.
@@ -309,5 +333,9 @@ export async function materializeHistory(
     previous,
     status,
     (fact) => decided.get(fact.key) ?? fact.paths.map(unresolvedPath),
+    {
+      workspaceRoot: options.roots?.workspaceRoot === undefined ? state.workspaceRoot : options.roots.workspaceRoot,
+      currentCwd: options.roots?.currentCwd === undefined ? state.currentCwd : options.roots.currentCwd,
+    },
   )
 }

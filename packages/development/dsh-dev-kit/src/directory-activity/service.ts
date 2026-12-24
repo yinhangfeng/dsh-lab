@@ -127,6 +127,16 @@ interface Bucket {
   /** A rebuild is scheduled but has not run yet; coalesces a burst of changes. */
   materializeAt?: ReturnType<typeof setTimeout> | undefined
   pending: Map<string, { key: string; path: string; fence?: Promise<GitIdentityFence> }>
+  /**
+   * The workspace root as published, once its canonical spelling is known.
+   *
+   * `GitResolver` realpaths every checkout path, so containment against a root left in
+   * the operator's spelling is a comparison between a symlink and its target: it fails in
+   * both directions, `workspaceOnly` hides the repository the Session is working in, and
+   * the workspace row stops matching its own checkout. The typed spelling stays in the
+   * collector's state, which is what the source-identity checks compare.
+   */
+  root: string | null
 }
 interface Published {
   snapshot: DirectorySnapshot
@@ -193,6 +203,8 @@ export class DirectoryActivityService extends Service {
   private readonly summaries = new Map<string, { version: number; value: DirectorySummary }>()
   private readonly liveCalls = new Map<string, Map<string, CallInput>>()
   private readonly liveCwds = new Map<string, string | null>()
+  /** Learned realpaths, keyed by the spelling a Session or the operator used. */
+  private readonly canonicals = new Map<string, string>()
   private pendingCount = 0
   private readonly earlyReceipts: Array<{
     source: SessionSource
@@ -230,7 +242,20 @@ export class DirectoryActivityService extends Service {
       const data = record(event.data)
       if (!this.liveCwds.has(session.id))
         this.liveCwds.set(session.id, ctx.get('workingDirectory')?.get(session) ?? session.header.cwd ?? null)
+      const knownCwd = this.liveCwds.get(session.id)
       if (isCwdChangeEvent(event.type) && string(data.cwd)) this.liveCwds.set(session.id, data.cwd as string)
+      const liveCwd = this.liveCwds.get(session.id)
+      // A shell speaks its own spelling of the directory it stands in. Learn the physical
+      // one before a reader compares it against a checkout path.
+      if (liveCwd && liveCwd !== knownCwd)
+        this.background(session.id, async () => {
+          if (!(await this.learn([liveCwd]))) return
+          const bucket = this.buckets.get(session.id)
+          if (!bucket) return
+          // A cwd spelling only changes read models; directory attribution stays put.
+          bucket.dirty = true
+          this.invalidate(session.id)
+        })
       if ((event.type as string) === 'tool/call' || (event.type as string) === 'tool/ptc-dispatch-start') {
         const id = string(data.subCallId) ?? string(data.callId),
           name = string(data.name)
@@ -440,6 +465,7 @@ export class DirectoryActivityService extends Service {
     }
     const bucket: Bucket = {
       collector,
+      root: this.canonicalSync(state.workspaceRoot),
       ...(saved?.view ? { view: structuredClone(saved.view) } : {}),
       dirty:
         !saved?.view || state.throughSeq > (saved?.materializedThroughSeq ?? saved?.view?.coverage.throughSeq ?? -1),
@@ -480,6 +506,53 @@ export class DirectoryActivityService extends Service {
     inherited: number,
   ): string {
     return digest([header.id, header.cwd ?? null, header.createdAt ?? null, header.parentSession ?? null, inherited])
+  }
+  /**
+   * The canonical spelling of a path already learned, or the path itself.
+   *
+   * Read models are built synchronously, so they can only consult what a background pass
+   * has already learned. A miss reads as the typed spelling, which is what every consumer
+   * did before: the value converges on the next build instead of blocking the build.
+   */
+  private canonicalSync(path: string | null | undefined): string | null {
+    if (path === null || path === undefined) return null
+    return this.canonicals.get(path) ?? path
+  }
+  /**
+   * Learn the realpath of paths this service treats as identities.
+   *
+   * Learned through the same execution world `GitResolver` uses, so a sandboxed or remote
+   * host maps the root exactly like the checkout paths it is compared against. A path the
+   * backend refuses to resolve (a denial, an I/O fault) keeps its spelling for this pass
+   * and is *not* remembered — identity stays unproven rather than collapsing to a parent,
+   * a sibling, or no root at all, and a later pass can still prove it.
+   * @returns whether any path turned out to name a different directory.
+   */
+  private async learn(paths: Array<string | null>): Promise<boolean> {
+    let changed = false
+    for (const path of paths) {
+      if (path === null || this.canonicals.has(path)) continue
+      let value: string
+      try {
+        value = await this.world.canonical(path)
+      } catch {
+        // Never cached: a failed resolve is not evidence of another directory, and caching
+        // the spelling would outlive the fault (a restored permission, a mounted volume).
+        continue
+      }
+      this.canonicals.set(path, value)
+      if (value !== path) changed = true
+      if (this.canonicals.size > 4096) this.canonicals.delete(this.canonicals.keys().next().value!)
+    }
+    return changed
+  }
+  /** Adopt a newly learned root for this bucket; a change costs one view rebuild. */
+  private adoptRoot(bucket: Bucket): void {
+    const value = this.canonicalSync(bucket.collector.state.workspaceRoot)
+    if (bucket.root === value) return
+    bucket.root = value
+    bucket.dirty = true
+    this.invalidate(bucket.collector.state.sessionId)
   }
   private acceptLive(
     bucket: Bucket,
@@ -699,6 +772,10 @@ export class DirectoryActivityService extends Service {
       for (const event of bucket.pendingEvents.sort((a, b) => a.seq - b.seq)) bucket.collector.accept(event)
       bucket.collector.settle(new Set([...bucket.pending.values()].map((work) => work.key)))
       bucket.pendingEvents = []
+      // Identity joins use the physical path; the log's own spelling stays in the state,
+      // which is what the source-identity checks above compare.
+      await this.learn([state.workspaceRoot, this.liveCwds.get(id) ?? state.currentCwd])
+      this.adoptRoot(bucket)
       bucket.loading = false
       bucket.observed = true
       bucket.sourceCheckedAt = this.now()
@@ -871,6 +948,9 @@ export class DirectoryActivityService extends Service {
     const cwd = this.liveCwds.get(bucket.collector.state.sessionId) ?? bucket.collector.state.currentCwd
     if (cwd) {
       await this.resolver.resolveFresh({ path: cwd, inputPath: cwd, evidence: 'execution-directory' })
+      // Seed the canonical spelling through `learn` rather than copying the resolver's
+      // answer: an unresolved probe reports the typed spelling, which must not be cached.
+      if (await this.learn([cwd])) bucket.dirty = true
       this.summaries.delete(bucket.collector.state.sessionId)
     }
   }
@@ -971,7 +1051,10 @@ export class DirectoryActivityService extends Service {
     const state = bucket.collector.state
     // A restored index can carry a higher cut than the one rebuilt here; never move back.
     if (state.throughSeq < bucket.materializedThroughSeq) return
-    bucket.view = buildDirectoriesFromCache(state, this.config.maxIntervals, bucket.view)
+    bucket.view = buildDirectoriesFromCache(state, this.config.maxIntervals, bucket.view, {
+      workspaceRoot: bucket.root,
+      currentCwd: this.canonicalSync(state.currentCwd),
+    })
     bucket.viewVersion++
     bucket.dirty = false
     if (!bucket.pending.size && !bucket.deferredIndex)
@@ -1167,7 +1250,8 @@ export class DirectoryActivityService extends Service {
       ...base,
       label: label ?? base.label,
       relation,
-      currentCwd: state.currentCwd,
+      // Published, not stored: the state keeps the log's spelling for identity checks.
+      currentCwd: this.canonicalSync(state.currentCwd),
       lastActivityTime: state.lastActivityTime ?? 0,
       coverage: cov,
     }
@@ -1223,16 +1307,16 @@ export class DirectoryActivityService extends Service {
       if (value.state !== 'unknown' && !value.stale)
         expiresAt = Math.min(expiresAt, value.checkedAt + (value.state === 'non-git' ? 2000 : CHECKOUT_STATUS_TTL_MS))
     }
-    if (root.collector.state.workspaceRoot && !checkouts.has(root.collector.state.workspaceRoot)) {
-      const value = this.checkoutStatus.peek(root.collector.state.workspaceRoot)
-      gitStatus[root.collector.state.workspaceRoot] = value
+    if (root.root && !checkouts.has(root.root)) {
+      const value = this.checkoutStatus.peek(root.root)
+      gitStatus[root.root] = value
       if (value.state !== 'unknown' && !value.stale)
         expiresAt = Math.min(expiresAt, value.checkedAt + (value.state === 'non-git' ? 2000 : CHECKOUT_STATUS_TTL_MS))
     }
     const snapshot: DirectorySnapshot = {
       schemaVersion: 1,
       sessionId: id,
-      workspaceRoot: root.collector.state.workspaceRoot,
+      workspaceRoot: root.root,
       agents,
       gitStatus,
       revision: '',
@@ -1427,7 +1511,9 @@ export class DirectoryActivityService extends Service {
       previous = this.summaries.get(id)
     if (previous?.version === version) return previous.value
     const state = bucket.collector.state,
-      cwd = this.liveCwds.get(id) ?? state.currentCwd
+      // The shell's own spelling names the same directory as the checkout's realpath;
+      // compare identities, not text, or the cwd marker lands on no row at all.
+      cwd = this.canonicalSync(this.liveCwds.get(id) ?? state.currentCwd)
     const candidates = (bucket.view?.directories ?? [])
       .filter(
         (directory) =>
@@ -1447,10 +1533,10 @@ export class DirectoryActivityService extends Service {
         : bucket.observed || this.ctx.sessions.get(SessionId(id))
           ? 'ready'
           : 'loading',
-      workspaceRoot: state.workspaceRoot,
+      workspaceRoot: bucket.root,
       currentCwd: cwd,
       checkoutRoot,
-      recent: recentDirectories(bucket.view?.directories ?? [], state.workspaceRoot),
+      recent: recentDirectories(bucket.view?.directories ?? [], bucket.root),
       revision: '',
     }
     value.revision = digest(value)

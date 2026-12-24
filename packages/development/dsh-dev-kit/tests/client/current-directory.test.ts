@@ -87,6 +87,65 @@ describe('latest task activity and current-cwd markers', () => {
     expect(client.__pure.containsCwd('C:\\Work\\Repo', 'c:/work/repo/src')).toBe(true)
     expect(client.__pure.containsCwd('\\\\Server\\Share\\Repo', '\\\\server\\share\\repo\\src')).toBe(true)
   })
+  it('keeps containment in both directions once the Host publishes one physical spelling', async () => {
+    const { client } = await loadClient(),
+      data = snapshot(),
+      p = client.__pure
+    const row = (id: string, path: string) => ({ ...data.agents[0]!.directories[0]!, id, path })
+    // The Host publishes the realpath of the root, so the root and its checkouts are one
+    // spelling: a checkout inside it stays a row, one outside it is filtered out.
+    data.workspaceRoot = '/real'
+    data.agents[0]!.directories = [row('inner', '/real/inner'), row('outside', '/elsewhere/repo')]
+    data.agents[1]!.directories = []
+    expect(p.aggregateRecentDirectories(data).map((item: any) => item.path)).toEqual(['/real/inner'])
+    // An ancestor repository of the root is the checkout this Session worked in.
+    data.workspaceRoot = '/real/pkg'
+    data.agents[0]!.directories = [row('ancestor', '/real')]
+    expect(p.aggregateRecentDirectories(data).map((item: any) => item.path)).toEqual(['/real'])
+    // The operator's spelling is not an identity: under the pre-fix root the repository in
+    // use was filtered out of the workspace-only list entirely.
+    data.workspaceRoot = '/alias'
+    data.agents[0]!.directories = [row('inner', '/real/inner')]
+    expect(p.aggregateRecentDirectories(data)).toEqual([])
+  })
+  it('carries the current-cwd marker onto the workspace row its checkout is', async () => {
+    const driver = hookDriver(),
+      { client } = await loadClient(driver.react),
+      data = snapshot(),
+      p = client.__pure
+    // A Session that only ever worked in the workspace root: the root is the checkout, so
+    // the reader gets that one row instead of a duplicate of it or nothing at all.
+    data.workspaceRoot = '/real'
+    data.agents[0]!.directories = [{ ...data.agents[0]!.directories[0]!, id: 'root', path: '/real' }]
+    data.agents[0]!.currentCwd = '/real'
+    data.agents[1]!.directories = []
+    data.agents[1]!.currentCwd = null
+    expect(p.currentCwdTargets(data).get('seat')).toBe('workspace')
+    expect(p.aggregateRecentDirectories(data)).toEqual([])
+    expect(p.primaryDirectory(data)).toMatchObject({ row: { path: '/real' }, reason: 'workspace' })
+    const store = {
+      getSnapshot: () => ({ status: 'ready', snapshot: data }),
+      subscribe: () => () => {},
+      retain: () => ({ dispose() {} }),
+      refresh: vi.fn(),
+    }
+    const props = {
+      ctx: { get: () => undefined },
+      store,
+      launcherState: client.__pure.createLauncherState(),
+      sessionId: 'seat',
+      visible: true,
+    }
+    let tree = driver.render(client.HeaderDirectoryMenu, props)
+    elements(tree)
+      .find((item) => item.type === 'Button')!
+      .props.onClick()
+    tree = driver.render(client.HeaderDirectoryMenu, props)
+    const workspaceRows = elements(tree).filter((item) => item.props['data-directory-key'] === 'workspace')
+    expect(workspaceRows).toHaveLength(1)
+    expect(elements(workspaceRows[0]).filter((item) => item.props['data-current-cwd'])).toHaveLength(1)
+    driver.dispose()
+  })
   it('does not assign cwd to ambiguous repository epochs or a removed checkout', async () => {
     const { client } = await loadClient(),
       data = snapshot(),

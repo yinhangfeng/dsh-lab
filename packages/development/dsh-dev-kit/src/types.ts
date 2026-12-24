@@ -63,7 +63,7 @@ export interface AgentDirectories {
   unresolvedPaths: UnresolvedPath[]
   latestDirectoryId?: string
   latestDirectoryIds: string[]
-  /** Only committed Session cwd. Null for an opaque external provider. */
+  /** Only committed Session cwd, canonical when the Host has resolved it. */
   currentCwd: string | null
   startCwd?: string
   /** Latest committed event time from this Agent's own Session, excluding inherited history. */
@@ -94,6 +94,11 @@ export interface DirectorySnapshot {
   gitStatus?: Record<string, CheckoutState>
   schemaVersion: 1
   sessionId: string
+  /**
+   * The workspace root as the reader must compare it: the physical path when the Host
+   * could resolve one, never the operator's spelling of a symlink. Checkout paths are
+   * realpaths, so containment and "same directory" are identity tests, not text tests.
+   */
   workspaceRoot: string | null
   agents: AgentDirectories[]
   /** Opaque content revision, never a cross-Agent execution order. */
@@ -105,7 +110,9 @@ export interface DirectorySummary {
   schemaVersion: 1
   sessionId: string
   state: 'loading' | 'ready' | 'unavailable'
+  /** Same canonical spelling as `DirectorySnapshot.workspaceRoot`. */
   workspaceRoot: string | null
+  /** The committed cwd, canonical when the Host has resolved it. */
   currentCwd: string | null
   /** Only an unambiguous root from the cached index, otherwise null. */
   checkoutRoot: string | null

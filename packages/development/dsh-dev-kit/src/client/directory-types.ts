@@ -38,6 +38,7 @@ export interface ClientAgent {
   history: ClientHistory[]
   latestDirectoryIds: string[]
   unresolvedPaths: Array<{ path: string }>
+  /** The committed cwd, canonical when the Host has resolved it. */
   currentCwd: string | null
   lastActivityTime?: number
   writtenWorkspace?: string
@@ -47,6 +48,7 @@ export interface ClientSnapshot {
   schemaVersion: 1
   sessionId: string
   revision: string
+  /** Canonical spelling from the Host; checkout paths are realpaths too, so this is an identity. */
   workspaceRoot: string | null
   coverage: Coverage
   agents: ClientAgent[]

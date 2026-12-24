@@ -36,12 +36,13 @@ async function setup(
   savedUnit = unit(),
   inheritedEventCount = 0,
   runtime: { gitEnabled?: () => boolean; observing?: boolean } = {},
+  spellings: { cwd?: string; canonical?: Record<string, string>; roots?: Array<[string, string]> } = {},
 ) {
   const ctx = new Context()
   contexts.push(ctx)
   const session = {
     id: 's',
-    header: { id: 's', cwd: '/workspace' },
+    header: { id: 's', cwd: spellings.cwd ?? '/workspace' },
     get seq() {
       return events.length
     },
@@ -53,6 +54,8 @@ async function setup(
     trackingAhead = 0
   const statusCalls = vi.fn()
   const pathStates = new Map<string, 'removed' | 'inaccessible'>()
+  // Paths the provider refuses to resolve, standing in for a denial or a transient I/O fault.
+  const resolveFaults = new Set<string>()
   const observe = vi.fn(async () => ({
     header: session.header,
     inheritedEventCount,
@@ -75,7 +78,12 @@ async function setup(
   ctx.set('tools', {})
   ctx.set('workingDirectory', { get: () => '/repo/restored' })
   ctx.set('fs', {
-    resolve: async (path: string) => ({ targetKey: path, displayPath: path }),
+    // A realpath-mapping provider: `spellings.canonical` stands in for a symlinked root.
+    resolve: async (path: string) => {
+      if (resolveFaults.has(path)) throw new Error('EACCES')
+      const canonical = spellings.canonical?.[path] ?? path
+      return { targetKey: canonical, displayPath: canonical }
+    },
     processPath: (target: { targetKey: string }) => target.targetKey,
     stat: async (target: { targetKey: string }) => {
       const path = target.targetKey
@@ -92,7 +100,9 @@ async function setup(
     resolveExecutable: async () => '/git',
     spawn: ({ argv, cwd }: { argv: string[]; cwd: string }) => {
       const flag = argv.at(-1)
-      const root = cwd.startsWith('/repo/') ? cwd.split('/').slice(0, 3).join('/') : cwd
+      const root =
+        spellings.roots?.find(([prefix]) => cwd === prefix || cwd.startsWith(prefix + '/'))?.[1] ??
+        (cwd.startsWith('/repo/') ? cwd.split('/').slice(0, 3).join('/') : cwd)
       if (argv.includes('status')) statusCalls(cwd)
       const text = argv.includes('status')
         ? `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +${trackingAhead} -0\0${gitDirty ? '? PRIVATE_FILENAME\0' : ''}`
@@ -180,6 +190,11 @@ async function setup(
       if (state) pathStates.set(path, state)
       else pathStates.delete(path)
     },
+    /** Deny (or restore) the provider's resolve for one spelling. */
+    resolveFault: (path: string, denied: boolean) => {
+      if (denied) resolveFaults.add(path)
+      else resolveFaults.delete(path)
+    },
     savedPut: () => (savedUnit.putRecord as unknown as { mock: { calls: unknown[] } }).mock.calls.length,
     dirty: () => {
       gitDirty = true
@@ -201,6 +216,89 @@ describe('public Host service integration', () => {
     expect(name).toBe('dev-kit')
     expect(Config({})).toMatchObject({ enabled: true, storageBackend: 'json', maxIntervals: 10000, maxSessions: 256 })
     expect(() => Config({ maxSessions: 999 })).toThrow()
+  })
+  // A Session started through a symlink records the operator's spelling, while every
+  // checkout path is a realpath. Publishing the typed spelling made containment fail in
+  // both directions: the workspace row matched no checkout, and `workspaceOnly` hid the
+  // repository the Session was actually working in.
+  it('publishes a symlinked workspace root in its physical spelling', async () => {
+    const f = await setup([], unit(), 0, {}, { cwd: '/alias', canonical: { '/alias': '/real' } })
+    const snapshot = await f.read()
+    expect(snapshot.workspaceRoot).toBe('/real')
+    expect(snapshot.agents[0]?.currentCwd).toBe('/real')
+    // The source-identity checks still compare the log's own spelling: a live event must
+    // not look like a changed source just because the published root was resolved.
+    f.emit({ type: 'assistant/message', data: {} })
+    expect((await f.read()).workspaceRoot).toBe('/real')
+  })
+  it('keeps the workspace root as an identity a checkout reached through it can equal', async () => {
+    const f = await setup(
+      [],
+      unit(),
+      0,
+      {},
+      {
+        cwd: '/alias',
+        canonical: { '/alias': '/real' },
+        roots: [['/real', '/real']],
+      },
+    )
+    f.emit({
+      type: 'tool/call',
+      data: { callId: 'ls', name: 'bash', arguments: JSON.stringify({ command: 'cd /real && ls | head' }) },
+    })
+    f.ctx.emit(
+      'tools/result',
+      {
+        agent: { session: { id: 's', header: { id: 's', cwd: '/alias' }, seq: 1, inheritedEventCount: 0 } },
+        callId: 'ls',
+        rootCallId: 'ls',
+        name: 'bash',
+        arguments: { command: 'cd /real && ls | head' },
+      } as unknown as ToolExecution,
+      Object.freeze({
+        isError: false as const,
+        value: Object.freeze({ kind: 'foreground', cwd: '/real', exitCode: 0 }),
+        content: [],
+      }),
+    )
+    const snapshot = await f.read()
+    expect(snapshot.workspaceRoot).toBe('/real')
+    expect(snapshot.agents[0]?.directories.map((directory) => directory.path)).toEqual(['/real'])
+  })
+  // A denied resolve is not evidence that the typed spelling is the identity: remembering
+  // it would outlive the fault, so the Session would keep the operator's spelling for the
+  // rest of the process even after the permission came back.
+  it('retries a spelling the provider refused to resolve instead of pinning it', async () => {
+    const f = await setup([], unit(), 0, {}, { cwd: '/alias', canonical: { '/alias': '/real' } })
+    f.resolveFault('/alias', true)
+    expect((await f.read()).workspaceRoot).toBe('/alias')
+    f.resolveFault('/alias', false)
+    // A skipped event sequence forces a full source re-read, which is the retry window the
+    // denial left open; a cached spelling would survive it.
+    f.events.push({ seq: 0, time: 0, type: 'assistant/message', data: {} } as SourceEvent)
+    f.emit({ type: 'assistant/message', data: {} })
+    expect((await f.read()).workspaceRoot).toBe('/real')
+  })
+  // A shell speaks its own spelling of wherever it stands; only the root ever came in
+  // through the source record, so a directory change has to teach the service the new cwd.
+  it('publishes a cwd the shell moved to later in its physical spelling', async () => {
+    const f = await setup(
+      [],
+      unit(),
+      0,
+      {},
+      {
+        cwd: '/alias',
+        canonical: { '/alias': '/real', '/alias/work': '/real/work' },
+        roots: [['/real', '/real']],
+      },
+    )
+    expect((await f.read()).agents[0]?.currentCwd).toBe('/real')
+    f.emit({ type: 'working-directory/change', data: { cwd: '/alias/work' } })
+    // The live event is accepted incrementally, so the background pass is the only teacher.
+    await vi.waitFor(async () => expect((await f.service.snapshot('s')).agents[0]?.currentCwd).toBe('/real/work'))
+    expect((await f.read()).workspaceRoot).toBe('/real')
   })
   it('reports latest own Session event time, including non-directory activity, after live events and reload', async () => {
     const events: SourceEvent[] = [
