@@ -248,13 +248,22 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 被拒 prompt 的三级兜底：本次原话 → 历史 Agent 错误 → 空串；
 - 入口生命周期：成功投递归档、投递失败不归档、关闭/停止/重新生成/卸载各自归档旧生成器。
 
-真实 CLI 端到端（显式 opt-in，隔离工作区）：
+浏览器 E2E（`scripts/e2e-preview.mjs`，只读、不花额度，D21–D25）：
+
+- D21 入口与说明位置：composer 图标能开对话框、三个出口齐全，转交要求下**没有**常驻 hint（说明只在 placeholder 里）；
+- D22 目标下拉：原生 `<select>`、按工作区分组、占位项「选择会话」，选中后回显行只补工作区（不重复分类）；
+- D23 Fork 出口：生成区收起（只剩一个 textarea）、无常驻生成按钮、提示「fork 已经带着全部历史」；
+- D24 手机：390 宽下对话框不横向溢出、footer 两个按钮同一行；
+- D25 第二入口：composer 有草稿时从会话「更多」菜单发起，要求框为空（证明走的是菜单入口）、草稿不被清掉。
+
+真实 CLI 端到端（显式 opt-in，隔离工作区；E2E 不点「生成」，因为那会花真实额度）：
 
 1. 生成 → 源会话 `seq` 不变、生成器 `origin:'side'`、投递后生成器已归档；
 2. 新会话草稿 / 已有会话草稿 / 已有会话直发（不切换视图）三条路径；
 3. Fork 出口：新会话继承历史，那句话成为第一条用户消息；
 4. 生成器工具被拒绝：让它尝试写文件，断言 `deny` 且文档仍产出；
-5. 取消与失败：生成中取消、目标被归档后投递失败，文档不丢。
+5. 取消与失败：生成中取消、目标被归档后投递失败，文档不丢；
+6. 退出路径归档：停止、关闭、重新生成、卸载四条路各自归档生成器（review B1 的回归证据）。
 
 ## 8. 落地顺序
 
@@ -283,6 +292,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 第五轮的反面验证（同样是真机）：要求写成「交给新会话，列出要改的清单」时，生成器第一步就去 `bash` 查 3080 端口与 nginx 配置。护栏在 `tool/call` 到达时取消，`tool/result` 是 `Error: tool call aborted`——**工具调用被拦在执行之前**，仓库与系统都没有被碰。这一轮也是「每个 step 都有 assistant/message」这个坑的现场：旧逻辑把它当终稿，于是 0 字失败。
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
 - 第五轮（review 修复，`0a0d6ab` 之后）：侧边源改用普通 fork 带来的「生成器可见」问题收口（`reap()` 五路归档、失败保留）；`promptRefusal` 先本次 RPC 原话再历史错误并判空串；`blockedReason` 只认 `origin === 'subagent'`，普通 fork 子会话不再被误拒；fork 前源行缺失改抛错、不再猜非 side；list 订阅的取消函数收进 effect cleanup；目标回显行只补工作区、空态去掉悬空 `label`、`.select` 补 disabled 样式、分类空串不再留尾部「·」。`tests/handoff/` 45 例（新增 `generatorFork` 2、`promptRefusal` 3、`HandoffEntry` 生命周期 6）。
+- 第六轮（E2E）：`scripts/e2e-preview.mjs` 增加 D21–D25 五条只读用例（入口/说明位置、目标下拉与回显、Fork 收起、390 宽不溢出、菜单第二入口），`pnpm e2e:preview` 32 passed / 0 failed / 0 not run（预览实例装 `0.4.4-next.0` 候选包）。生成相关路径仍按 §7 的真实 CLI opt-in 清单人工验证。
 
 ## 9. 风险与未决
 

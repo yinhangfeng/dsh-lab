@@ -224,6 +224,40 @@ async function expandGroup(page, key) {
 }
 
 /** Open a persisted Session so the session header and its utilities mount. */
+/** The first copy of a locator that is actually on screen (views repeat text). */
+async function firstVisible(locator) {
+  for (let index = 0; index < (await locator.count()); index += 1) {
+    const item = locator.nth(index)
+    if (await item.isVisible()) return item
+  }
+  return undefined
+}
+
+/** Open the handoff dialog from the composer entry this Dev Kit adds. */
+async function openHandoff(page) {
+  const entry = page.locator('[data-dev-kit="handoff"]').first()
+  const button = (await entry.count()) > 0 ? entry : page.getByRole('button', { name: /^(转交|Hand off)$/u }).first()
+  if ((await button.count()) === 0) skip('this build exposes no handoff entry in the composer')
+  await button.scrollIntoViewIfNeeded()
+  await button.click({ timeout: 10_000 })
+  // The shell can carry other dialogs (the first-run notice among them); pick ours
+  // by its text instead of by mount order.
+  const dialog = page
+    .locator('[role=dialog]')
+    .filter({ hasText: /(转交要求|Handoff request)/u })
+    .last()
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+  return dialog
+}
+
+/** The handoff dialog's material lives in the placeholder, never as body prose. */
+function assertPlaceholderOnlyGuidance(body, placeholder) {
+  const sentence = /(原样交给生成器|sent to the generator as-is)/u
+  if (!sentence.test(placeholder ?? '')) throw new Error('the requirement field carries no guidance in its placeholder')
+  if (sentence.test(body))
+    throw new Error('the requirement guidance is repeated below the field instead of only in the placeholder')
+}
+
 async function openSession(page) {
   // Sessions are whatever this shared preview happens to hold, so read a title
   // from the sidebar instead of depending on a fixture name.
@@ -235,8 +269,10 @@ async function openSession(page) {
       .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''))
     const title = labels.map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1]).find((value) => value !== undefined)
     if (title !== undefined) {
-      const row = page.getByText(title, { exact: true }).first()
-      if ((await row.count()) > 0) {
+      // Text repeats across views: a folded category keeps a hidden copy of a row
+      // the session list shows, so click the copy that is on screen.
+      const row = await firstVisible(page.getByText(title, { exact: true }))
+      if (row !== undefined) {
         await row.click({ timeout: 10_000 })
         await page.waitForTimeout(2500)
         return title
@@ -792,6 +828,176 @@ function cases() {
         const counts = (body.match(/\d+\/\d+\/\d+/gu) ?? []).length
         if (counts === 0) throw new Error('no category shows its session counts')
         return `${counts} category count badges plus the unfiled bucket`
+      },
+    },
+    {
+      id: 'D21',
+      section: 'dev-kit',
+      title: 'handoff opens from the composer with its guidance only in the placeholder',
+      async run({ page }) {
+        await openSession(page)
+        const dialog = await openHandoff(page)
+        // The delivery switch is a pair of tabs too, so count by the exit labels.
+        const tabs = await dialog.getByRole('tab').allInnerTexts()
+        const exits = [
+          ['新会话', '已有会话', 'Fork 当前会话'],
+          ['New Session', 'Existing Session', 'Fork this Session'],
+        ]
+        if (!exits.some((names) => names.every((name) => tabs.includes(name))))
+          throw new Error(`the handoff dialog offers ${tabs.join(' / ')}; expected three exits`)
+        const requirement = dialog.locator('textarea').first()
+        const placeholder = await requirement.getAttribute('placeholder')
+        assertPlaceholderOnlyGuidance((await dialog.innerText()).replace(/\s+/gu, ' '), placeholder)
+        return `${tabs.join(' / ')}; guidance in the placeholder only`
+      },
+    },
+    {
+      id: 'D22',
+      section: 'dev-kit',
+      title: 'handoff existing exit picks its target from a grouped native select',
+      async run({ page }) {
+        await openSession(page)
+        const dialog = await openHandoff(page)
+        await dialog.getByRole('tab', { name: /^(已有会话|Existing Session)$/u }).click()
+        await page.waitForTimeout(400)
+        const select = dialog.locator('select').first()
+        if ((await select.count()) === 0) {
+          if ((await dialog.locator('[role=status]').count()) === 0)
+            throw new Error('the existing exit offers neither a target select nor an empty-state notice')
+          return 'no other Session to pick; the empty state is announced'
+        }
+        const placeholder = (await select.locator('option').first().innerText()).trim()
+        if (!/^(选择会话|Choose a Session)$/u.test(placeholder))
+          throw new Error(`the select leads with "${placeholder}" instead of a placeholder option`)
+        const groups = await select.locator('optgroup').evaluateAll((nodes) =>
+          nodes.map((node) => ({
+            label: node.getAttribute('label') ?? '',
+            options: [...node.querySelectorAll('option')].map((option) => ({
+              value: option.value,
+              text: (option.textContent ?? '').trim(),
+            })),
+          })),
+        )
+        // A row with no Workspace lands in the unfiled group and echoes nothing, so
+        // pick from a real Workspace group to prove the echo.
+        const filed = groups.find(
+          (group) => group.label !== '' && group.label !== '其他会话' && group.label !== 'Other Sessions',
+        )
+        if (filed === undefined || filed.options.length === 0)
+          return `${String(groups.length)} groups, but no Session is filed under a Workspace`
+        // A row whose title is the Workspace name echoes nothing (the line would
+        // repeat the group label), so pick a row that carries its own title.
+        const chosen = filed.options.find((option) => option.text !== filed.label) ?? filed.options[0]
+        await select.selectOption(chosen.value)
+        await page.waitForTimeout(300)
+        const echo = ((await dialog.locator('select ~ p').first().innerText()) ?? '').trim()
+        if (echo === '') throw new Error('choosing a target echoed no Workspace')
+        if (echo.includes(' · ')) throw new Error(`the echo repeats the category: "${echo}"`)
+        if (echo !== filed.label) throw new Error(`the echo "${echo}" does not name the group "${filed.label}"`)
+        return `${String(groups.length)} groups; chose "${chosen.text}" and echoed "${echo}"`
+      },
+    },
+    {
+      id: 'D23',
+      section: 'dev-kit',
+      title: 'handoff fork exit collapses the generator and says why',
+      async run({ page }) {
+        await openSession(page)
+        const dialog = await openHandoff(page)
+        await dialog.getByRole('tab', { name: /^(Fork 当前会话|Fork this Session)$/u }).click()
+        await page.waitForTimeout(400)
+        const body = (await dialog.innerText()).replace(/\s+/gu, ' ')
+        if (!/(全部历史|whole conversation|carries the whole)/u.test(body))
+          throw new Error('the fork exit does not say the fork already carries the history')
+        if ((await dialog.locator('textarea').count()) !== 1)
+          throw new Error('the fork exit still renders the generator fields')
+        const generate = await dialog.getByRole('button', { name: /^(生成|Generate|重新生成|Regenerate)$/u }).count()
+        if (generate !== 0) throw new Error('the fork exit still offers the generate action')
+        return 'fork hint shown, generator collapsed, one textarea left'
+      },
+    },
+    {
+      id: 'D24',
+      section: 'dev-kit',
+      title: 'handoff dialog fits a phone and keeps its footer on one row',
+      async run({ browser, url }) {
+        const context = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        })
+        try {
+          const page = await context.newPage()
+          await gotoShell(page, url)
+          await page.waitForTimeout(1500)
+          const dialog = await openHandoff(page)
+          const overflow = await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)
+          if (overflow > 1) throw new Error(`the handoff dialog overflows by ${String(overflow)}px at 390px`)
+          const footer = await dialog.locator('button').evaluateAll((buttons) => {
+            const words = /^(取消|转交|Cancel|Hand off)$/u
+            return buttons
+              .filter((button) => words.test((button.innerText || '').trim()))
+              .map((button) => button.getBoundingClientRect())
+              .filter((rect) => rect.width > 0)
+          })
+          if (footer.length < 2) throw new Error('the dialog footer lost a button at 390px')
+          const spread = Math.max(...footer.map((rect) => rect.top)) - Math.min(...footer.map((rect) => rect.top))
+          if (spread > 2) throw new Error(`the footer wrapped onto ${String(spread)}px of rows at 390px`)
+          return `no overflow at 390px (delta ${String(overflow)}px), footer on one row`
+        } finally {
+          await context.close()
+        }
+      },
+    },
+    {
+      id: 'D25',
+      section: 'dev-kit',
+      title: 'the Session menu opens handoff without the composer draft',
+      async run({ page }) {
+        await openSession(page)
+        const draft = '把部署这件事交给运维会话'
+        const composer = page.locator('[contenteditable="true"]').first()
+        if ((await composer.count()) === 0) skip('this shell exposes no composer to type into')
+        await composer.click({ timeout: 10_000 })
+        await page.keyboard.type(draft, { delay: 20 })
+        // Row actions stay hidden until hover, which the accessibility tree excludes,
+        // so address the row button through its label attribute.
+        // A previous case may leave the sidebar on another tab, where rows sit inside
+        // folded groups; bring the Session list back before hovering a row.
+        const sessionsTab = page.getByRole('tab', { name: /^(会话|Sessions|Chats)$/u }).first()
+        if ((await sessionsTab.count()) > 0 && (await sessionsTab.getAttribute('aria-selected')) !== 'true') {
+          await sessionsTab.click({ timeout: 10_000 })
+          await page.waitForTimeout(800)
+        }
+        const labels = await page
+          .locator('button[aria-label^="会话“"]')
+          .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''))
+        const title = labels
+          .map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1])
+          .find((value) => value !== undefined)
+        if (title === undefined) skip('this shell exposes no Session row menu')
+        const row = await firstVisible(page.getByText(title, { exact: true }))
+        if (row === undefined) skip('no Session row is on screen to hover')
+        // Row actions stay hidden until the row is hovered; the visible trigger then
+        // belongs to that row alone.
+        await row.hover()
+        const more = await firstVisible(page.locator('button[aria-label^="会话“"]'))
+        if (more === undefined) skip('hovering the row revealed no Session menu')
+        await more.click({ timeout: 10_000 })
+        await page.waitForTimeout(400)
+        const item = page.getByRole('menuitem', { name: /^(转交|Hand off)$/u }).first()
+        if ((await item.count()) === 0) skip('the Session menu carries no handoff entry')
+        await item.click({ timeout: 10_000 })
+        const dialog = page.locator('[role=dialog]').last()
+        await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+        const requirement = await dialog.locator('textarea').first().inputValue()
+        if (requirement !== '')
+          throw new Error(`the menu entry carried the composer draft: "${requirement.slice(0, 40)}"`)
+        const kept = await composer.innerText()
+        if (!kept.includes(draft.slice(0, 6)))
+          throw new Error('the composer draft was cleared by opening the menu entry')
+        return 'menu entry opened the dialog with an empty requirement; draft untouched'
       },
     },
     {
