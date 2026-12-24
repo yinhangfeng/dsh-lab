@@ -175,15 +175,17 @@ describe('handoff targets', () => {
     expect(rows[0]?.category).toBeUndefined()
   })
 
-  it('refuses a side source, an unlisted source and a blank source', () => {
-    const sessions = sessionsOf(['a', 'b', 'c'], {
-      a: { displayTitle: '侧边', origin: 'side' },
+  it('lets a side conversation hand off, like the ordinary Session it forked from', () => {
+    const sessions = sessionsOf(['a', 'b', 'c', 'd'], {
+      a: { displayTitle: '侧边', origin: 'side', parentId: 'src' },
       b: { displayTitle: '空白', blank: true },
       c: { displayTitle: '普通' },
+      d: { displayTitle: '子代理', parentId: 'c' },
     })
-    expect(blockedReason(sessions, 'a' as SessionId)).toBe('handoffSourceIsSide')
+    expect(blockedReason(sessions, 'a' as SessionId)).toBeUndefined()
+    expect(blockedReason(sessions, 'c' as SessionId)).toBeUndefined()
+    expect(blockedReason(sessions, 'd' as SessionId)).toBe('handoffSourceIsSubagent')
     expect(blockedReason(sessions, 'b' as SessionId)).toBe('handoffNoTurn')
     expect(blockedReason(sessions, 'zzz' as SessionId)).toBe('handoffNoTurn')
-    expect(blockedReason(sessions, 'c' as SessionId)).toBeUndefined()
   })
 })

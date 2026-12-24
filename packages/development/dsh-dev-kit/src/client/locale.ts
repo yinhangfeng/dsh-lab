@@ -912,7 +912,7 @@ export const text = {
     handoffDeliverFailed: 'The handoff could not be delivered. Nothing was changed in the target.',
     handoffNoTurn: 'Finish one exchange in this Session before handing it off.',
     handoffTooLong: 'The handoff text is over the {limit} KB limit. Shorten it or split the work.',
-    handoffSourceIsSide: 'A side conversation cannot start another handoff.',
+    handoffSourceIsSubagent: 'A subagent conversation cannot start a handoff.',
     handoffClose: 'Close',
   },
   zh: {
@@ -1786,7 +1786,7 @@ export const text = {
     handoffDeliverFailed: '投递失败，目标会话没有被改动。',
     handoffNoTurn: '这个会话还没有完成一轮对话，先聊一轮再转交。',
     handoffTooLong: '转交文案超过 {limit} KB 上限。删短一些，或拆成两次。',
-    handoffSourceIsSide: '侧边会话不能再发起转交。',
+    handoffSourceIsSubagent: '子代理的会话不能发起转交。',
     handoffClose: '关闭',
   },
 }

@@ -137,14 +137,22 @@ export function generatorSignal(entries: readonly WindowEntryLike[], afterSeq: n
   return { text: foldAssistantText(entries, afterSeq), usedTool, finished }
 }
 
-/** Why a Session cannot hand off at all, as a locale key; undefined when it can. */
+/**
+ * Why a Session cannot hand off at all, as a locale key; undefined when it can.
+ *
+ * A side conversation is a legitimate place to stand: it carries its parent's
+ * history plus its own turn, and the Host forks it like any other Session. Only
+ * a subagent's conversation is off limits — nobody is reading it.
+ */
 export function blockedReason(
   sessions: Pick<ISessions, 'list'>,
   sessionId: SessionId,
-): 'handoffNoTurn' | 'handoffSourceIsSide' | undefined {
+): 'handoffNoTurn' | 'handoffSourceIsSubagent' | undefined {
   const row = sessions.list.getSnapshot().byId[sessionId]
   if (row === undefined) return 'handoffNoTurn'
-  if (row.origin === 'side' || row.origin === 'subagent' || row.parentId !== undefined) return 'handoffSourceIsSide'
+  if (row.origin === 'subagent' || (row.origin !== 'side' && row.parentId !== undefined)) {
+    return 'handoffSourceIsSubagent'
+  }
   if (row.blank) return 'handoffNoTurn'
   return undefined
 }
