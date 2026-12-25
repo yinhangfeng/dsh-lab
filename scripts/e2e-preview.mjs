@@ -1642,6 +1642,13 @@ export function cases() {
           // dialog surface and sit at the same height as the destination tabs.
           await dialog.getByRole('tab', { name: /^(已有|Existing)$/u }).click()
           await page.waitForTimeout(400)
+          const groupHeights = await dialog
+            .locator('[role=tablist]')
+            .evaluateAll((groups) => groups.map((group) => group.getBoundingClientRect().height))
+          if (groupHeights.length < 2) throw new Error('the dialog does not show both choice groups')
+          const groupSpread = Math.max(...groupHeights) - Math.min(...groupHeights)
+          if (groupSpread > 1)
+            throw new Error(`the destination and delivery groups are ${groupHeights.map(String).join('px / ')}px tall`)
           const trigger = dialog.locator('[data-dev-kit="handoff-target-picker"] button').first()
           if ((await trigger.count()) > 0) {
             const look = await dialog.evaluate((root) => {
@@ -1663,7 +1670,7 @@ export function cases() {
                 `the target trigger is ${String(look.pickerHeight)}px tall; the destination tabs are ${String(look.tabHeight)}px`,
               )
           }
-          return `no overflow at 390px (delta ${String(overflow)}px), footer on one row, target field matches the tabs`
+          return `no overflow at 390px (delta ${String(overflow)}px), footer on one row, both choice groups at ${String(groupHeights[0])}px, target field matches the tabs`
         } finally {
           await context.close()
         }

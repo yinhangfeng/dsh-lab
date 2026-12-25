@@ -187,6 +187,14 @@ describe('handoff dialog', () => {
     expect(screen.getByRole('tab', { name: '直接发送' })).toBeTruthy()
   })
 
+  it('draws both choice groups at one control size', () => {
+    harness({ exit: 'existing', targetId: 's1' })
+    const groups = screen.getAllByRole('tablist')
+    expect(groups).toHaveLength(2)
+    const sizes = new Set(groups.map((group) => group.getAttribute('data-size')))
+    expect(sizes.size).toBe(1)
+  })
+
   it('opens a searchable roster instead of a one-row native select', () => {
     harness({ exit: 'existing' })
     const trigger = screen.getByRole('button', { name: '选择会话' })

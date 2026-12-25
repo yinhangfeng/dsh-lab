@@ -211,7 +211,6 @@ export function HandoffDialog({
           <div className={css.field}>
             <span className={css.label}>{t('handoffDelivery')}</span>
             <SegmentedTabs
-              size="sm"
               label={t('handoffDelivery')}
               value={delivery}
               onChange={onDelivery}
