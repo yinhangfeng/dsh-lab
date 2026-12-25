@@ -120,6 +120,8 @@ export interface GeneratorSignal {
   readonly text: string
   readonly usedTool: boolean
   readonly finished: boolean
+  /** Tool names the generator reached for, in the order it called them. */
+  readonly tools: readonly string[]
 }
 
 export function generatorSignal(entries: readonly WindowEntryLike[], afterSeq: number): GeneratorSignal {
@@ -134,7 +136,11 @@ export function generatorSignal(entries: readonly WindowEntryLike[], afterSeq: n
   // carries a tool call is an intermediate step of a turn that is still working.
   const prose = blocks.some((block) => block.type === 'text' && (block.text ?? '') !== '') && !calls
   const finished = prose || durableEvents.some((entry) => entry.event.type === 'turn/end')
-  return { text: foldAssistantText(entries, afterSeq), usedTool, finished }
+  const tools = durableEvents
+    .filter((entry) => entry.event.type === 'tool/call')
+    .map((entry) => (entry.event.data as { name?: string } | undefined)?.name ?? '')
+    .filter((name) => name !== '')
+  return { text: foldAssistantText(entries, afterSeq), usedTool, finished, tools }
 }
 
 /**
@@ -220,6 +226,12 @@ export function generatorFork(
   return row?.origin === 'side' ? { sessionId } : { sessionId, origin: 'side' }
 }
 
+/**
+ * Appended to a retried attempt: the first turn reached for a tool, and this one has
+ * to produce prose instead.
+ */
+export const NO_TOOLS_DIRECTIVE = '不要调用任何工具，也不要执行命令；直接用上面的上下文写出交接文案。'
+
 /** Why a prompt was refused, preferring this turn's Host message over an older Agent error. */
 export function promptRefusal(agentError: string | null | undefined, message: string | undefined): string {
   return message !== undefined && message !== '' ? message : (agentError ?? '')
@@ -228,6 +240,8 @@ export function promptRefusal(agentError: string | null | undefined, message: st
 export interface GenerationSettle {
   /** The generator's text so far, on every publish. */
   onText(text: string): void
+  /** Tool names the attempt reached for, whenever that list changes. */
+  onTrace?(tools: readonly string[]): void
   /** The turn ended with text. */
   onDone(text: string): void
   /** Nothing usable came back; `detail` is the Host's own error when it reported one. */
@@ -273,6 +287,12 @@ export function startGeneration(
   let binding: SessionBinding | undefined
   /** Durable seq this attempt started from; anything at or below it is history, not output. */
   let attemptStart = 0
+  /** One corrective turn is allowed when the generator reaches for a tool first. */
+  let retried = false
+  /** The rejected turn is closing; the correction goes out once it ends. */
+  let recovering = false
+  /** Last published tool list, so the dialog only hears about changes. */
+  let publishedTrace = ''
 
   const release = () => {
     unsubscribe?.()
@@ -435,12 +455,35 @@ export function startGeneration(
         // conversation, so it may stay true forever; the window's own end events
         // are the trustworthy signal.
         const signal = generatorSignal(entries, attemptStart)
+        const traceKey = signal.tools.join('\u0000')
+        if (traceKey !== publishedTrace) {
+          publishedTrace = traceKey
+          settle.onTrace?.(signal.tools)
+        }
         sawTurnEnd = sawTurnEnd || signal.finished
         if (!sawTurnEnd && signal.usedTool) {
+          // Reaching for a tool is doing work instead of writing the brief, but a
+          // silent attempt wastes the whole fork: stop this turn, then ask once more
+          // forbidding tools. Only a second reach is a failure worth reporting.
+          if (!retried && text === '') {
+            retried = true
+            recovering = true
+            void binding.session.cancel()
+            return
+          }
           settled = true
           void binding.session.cancel()
+          const names = signal.tools.join(' · ')
           if (text !== '') settle.onDone(text)
-          else settle.onFailed('tool-approval')
+          else settle.onFailed(names === '' ? 'tool-approval' : `tool-approval:${names}`)
+          return
+        }
+        if (recovering) {
+          // The cancelled turn has to close before the correction can be queued;
+          // otherwise it would join the very turn it is meant to replace.
+          if (snapshot.running) return
+          recovering = false
+          prompt(NO_TOOLS_DIRECTIVE)
           return
         }
         const finished = sawTurnEnd || (!signal.usedTool && !snapshot.running && (sawRunning || text !== ''))
@@ -451,7 +494,9 @@ export function startGeneration(
       }
       inspect = inspectWindow
       unsubscribe = binding.eventSource.subscribe(inspectWindow)
-      prompt(input.requirement)
+      // The fork already carries the whole source conversation, so no tool is needed
+      // to write the brief; saying so up front keeps the first turn from stalling.
+      prompt(`${input.requirement}\n\n${NO_TOOLS_DIRECTIVE}`)
     } catch {
       if (!stopped) settle.onFailed('')
       release()

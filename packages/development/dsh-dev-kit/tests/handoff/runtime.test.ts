@@ -62,6 +62,15 @@ describe('handoff generator signal', () => {
     expect(signal.text).toBe('')
   })
 
+  it('names the tool calls the attempt reached for', () => {
+    const call = (seq: number, name: string): Entry => ({
+      type: 'event',
+      event: { type: 'tool/call', seq, data: { turn: 1, step: 1, callId: 'c', name, arguments: '{}' } },
+    })
+    const signal = generatorSignal([call(5, 'bash'), call(6, 'read_file')], 3)
+    expect(signal.tools).toEqual(['bash', 'read_file'])
+  })
+
   it('keeps the prose a tool-happy generator already wrote', () => {
     const signal = generatorSignal([step(5, '先看看知识库。'), event(6, 'tool/call')], 3)
     expect(signal.usedTool).toBe(true)

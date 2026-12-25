@@ -44,6 +44,8 @@ export interface HandoffDialogProps {
   /** Selectable Sessions, already filtered and ranked by the entry. */
   readonly targets?: readonly HandoffTarget[] | undefined
   readonly targetId: string | null
+  /** Tool calls the generator reached for, in order; shown as the run trace. */
+  readonly trace?: readonly string[] | undefined
   /** Composer text captured when the dialog opened. */
   readonly initialRequirement: string
   /** Localized reason the source cannot hand off at all, when it cannot. */
@@ -95,6 +97,7 @@ function useNarrow(): boolean {
 export function HandoffDialog({
   t,
   phase,
+  trace,
   exit,
   delivery,
   targets = NO_TARGETS,
@@ -263,6 +266,11 @@ export function HandoffDialog({
               )}
             </div>
             {generating && <p className={css.hint}>{t('handoffGeneratingHint')}</p>}
+            {trace !== undefined && trace.length > 0 && (
+              <p className={css.hint} data-dev-kit="handoff-trace">
+                {t('handoffTrace', { names: trace.join(' · ') })}
+              </p>
+            )}
             {phase.kind === 'failed' && (
               <>
                 <p className={css.error} role="alert">

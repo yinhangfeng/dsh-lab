@@ -894,6 +894,9 @@ export const text = {
     handoffFailed: 'The generator stopped without a result. Regenerate, or close and retry later.',
     handoffFailedApproval:
       'The generator reached for a tool instead of writing the brief, so it was stopped. Ask for the text again.',
+    handoffFailedApprovalNamed:
+      'It reached for {names} twice instead of writing the brief, so it was stopped. Make the requirement more specific, or regenerate.',
+    handoffTrace: 'Run: blocked tool calls {names}',
     handoffFailedTimeout: 'The generator ran past its time limit and was cancelled.',
     handoffExit: 'Destination',
     handoffExitNew: 'New Session',
@@ -1778,6 +1781,8 @@ export const text = {
     handoffResultEmpty: '生成器什么也没返回。重新生成，或关掉重来。',
     handoffFailed: '生成中断，没有得到结果。重新生成，或稍后再试。',
     handoffFailedApproval: '生成器想调用工具办事而不是写文案，已中止。换一种说法再试一次。',
+    handoffFailedApprovalNamed: '它连续两次想调用 {names}，而不是写文案，已中止。可以把要求写得更具体，或重新生成。',
+    handoffTrace: '执行过程：已拦下工具调用 {names}',
     handoffFailedTimeout: '生成本次超时，已终止。可以重试，或把要求写得更具体一点。',
     handoffExit: '转交到哪里',
     handoffExitNew: '新会话',

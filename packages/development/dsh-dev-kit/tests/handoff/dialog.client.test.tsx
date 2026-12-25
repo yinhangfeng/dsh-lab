@@ -34,6 +34,7 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffFailed: '生成中断了。',
   handoffGenerating: '正在写… {seconds}s',
   handoffGeneratingHint: '长会话第一次要一两分钟。',
+  handoffTrace: '执行过程：已拦下工具调用 {names}',
   handoffStop: '停止',
   handoffGenerate: '生成',
   handoffRegenerate: '重新生成',
@@ -72,6 +73,7 @@ interface HarnessProps {
   blocked?: string
   error?: string
   delivering?: boolean
+  trace?: readonly string[]
 }
 
 function harness(props: HarnessProps = {}) {
@@ -84,6 +86,7 @@ function harness(props: HarnessProps = {}) {
     <HandoffDialog
       t={t}
       phase={props.phase ?? { kind: 'editing' }}
+      trace={props.trace}
       exit={props.exit ?? 'new'}
       delivery={props.delivery ?? 'draft'}
       targets={TARGETS}
@@ -105,6 +108,16 @@ function harness(props: HarnessProps = {}) {
 }
 
 describe('handoff dialog', () => {
+  it('shows the tool calls the generator reached for', () => {
+    harness({ phase: { kind: 'generating', text: '' }, trace: ['bash'] })
+    expect(screen.getByText('执行过程：已拦下工具调用 bash')).toBeTruthy()
+  })
+
+  it('stays quiet about the run when nothing was blocked', () => {
+    const view = harness({ phase: { kind: 'generating', text: '写正文' } })
+    expect(view.container.querySelector('[data-dev-kit="handoff-trace"]')).toBeNull()
+  })
+
   it('fills the requirement from the composer and generates with those words', () => {
     const view = harness()
     const requirement = screen.getByLabelText('转交要求') as HTMLTextAreaElement

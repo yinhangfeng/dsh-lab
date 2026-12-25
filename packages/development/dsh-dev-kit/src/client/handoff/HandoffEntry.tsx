@@ -45,6 +45,8 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   const [sessionId, setSessionId] = React.useState<string>()
   const [requirement, setRequirement] = React.useState('')
   const [phase, setPhase] = React.useState<HandoffPhase>({ kind: 'editing' })
+  /** Tool calls the generator reached for, so the dialog can show its run. */
+  const [trace, setTrace] = React.useState<readonly string[]>([])
   const [exit, setExit] = React.useState<HandoffExit>('new')
   const [delivery, setDelivery] = React.useState<HandoffDelivery>('draft')
   const [targetId, setTargetId] = React.useState<string | null>(null)
@@ -127,6 +129,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
       // Regenerate forks a fresh generator, so the previous one is spent.
       reap()
       setError(undefined)
+      setTrace([])
       setPhase({ kind: 'generating', text: '' })
       generation.current = startGeneration(
         services,
@@ -135,18 +138,24 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
           onText: (value) => {
             if (live.current) setPhase({ kind: 'generating', text: value })
           },
+          onTrace: (tools) => {
+            if (live.current) setTrace(tools)
+          },
           onDone: (value) => {
             if (live.current) setPhase({ kind: 'generated', text: value })
           },
           onFailed: (detail) => {
             if (!live.current) return
             // Runtime reasons are codes; the Host's own error text passes through.
+            const named = detail.startsWith('tool-approval:') ? detail.slice('tool-approval:'.length) : ''
             const mapped =
-              detail === 'tool-approval'
-                ? t('handoffFailedApproval')
-                : detail === 'timeout'
-                  ? t('handoffFailedTimeout')
-                  : detail
+              named !== ''
+                ? t('handoffFailedApprovalNamed', { names: named })
+                : detail === 'tool-approval'
+                  ? t('handoffFailedApproval')
+                  : detail === 'timeout'
+                    ? t('handoffFailedTimeout')
+                    : detail
             setPhase({ kind: 'failed', text: '', detail: mapped })
           },
         },
@@ -200,6 +209,7 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     <HandoffDialog
       t={t}
       phase={phase}
+      trace={trace}
       exit={exit}
       delivery={delivery}
       targets={targets}
