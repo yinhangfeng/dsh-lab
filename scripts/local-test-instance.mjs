@@ -129,6 +129,48 @@ export function hostStartArgs(config) {
   ]
 }
 
+/** The user unit a service-managed preview instance runs under. */
+export function unitName(port) {
+  return `dsh-test-${port}.service`
+}
+
+/** Whether this session has a user manager that can own the instance. */
+function userManagerAvailable() {
+  const probe = spawnSync('systemctl', ['--user', 'show-environment'], { encoding: 'utf8' })
+  return probe.status === 0
+}
+
+/**
+ * What the user manager knows about this instance's unit.
+ *
+ * A persistent unit file may already manage the port; a transient unit this helper
+ * created earlier stays loaded after it stops, so both cases restart in place.
+ */
+function inspectUnit(port) {
+  const unit = unitName(port)
+  const shown = spawnSync('systemctl', ['--user', 'show', unit, '--property=LoadState', '--property=ActiveState'], {
+    encoding: 'utf8',
+  })
+  if (shown.status !== 0) return { unit, known: false, active: false }
+  const load = /LoadState=(\S+)/u.exec(shown.stdout)?.[1]
+  const active = /ActiveState=(\S+)/u.exec(shown.stdout)?.[1]
+  return { unit, known: load !== undefined && load !== 'not-found', active: active === 'active' }
+}
+
+/**
+ * How a start should own the Host.
+ *
+ * A plain detached child inherits the caller's cgroup, so starting the instance from an
+ * Agent session lands it inside that Agent's service; Dev Kit then reads that service as
+ * the instance's own and restarts the wrong unit. Its own user unit keeps the instance
+ * restartable by the user who owns it, and only a session without a user manager falls
+ * back to a child process.
+ */
+export function launchPlan(unit, userManager) {
+  if (unit.known) return unit.active ? 'already-running' : 'unit'
+  return userManager ? 'unit' : 'child'
+}
+
 /** Validate paths only. Certificate and private-key contents are never read here. */
 export function assertTlsFiles(config) {
   if (Boolean(config.tlsCert) !== Boolean(config.tlsKey)) throw new Error('TLS certificate/key paths must be paired')
@@ -529,6 +571,52 @@ function awaitLaunch(config, child) {
   })
 }
 
+/** Launch the Host under its own user unit and wait for it to own the port. */
+async function startUnderUnit(config, unit) {
+  const name = unit.known ? unit.unit : unitName(config.port)
+  if (unit.known) {
+    const cleared = spawnSync('systemctl', ['--user', 'reset-failed', name], { encoding: 'utf8' })
+    if (cleared.error) throw cleared.error
+  }
+  const launch = unit.known
+    ? spawnSync('systemctl', ['--user', 'start', name], { encoding: 'utf8' })
+    : spawnSync(
+        'systemd-run',
+        [
+          '--user',
+          '--unit',
+          name,
+          '--description',
+          `DSH preview instance on ${config.host}:${config.port}`,
+          '--working-directory',
+          config.runtime.root,
+          `--setenv=DSH_HOME=${config.home}`,
+          `--setenv=PATH=${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
+          process.execPath,
+          ...hostStartArgs(config),
+        ],
+        { encoding: 'utf8' },
+      )
+  if (launch.error) throw launch.error
+  if (launch.status !== 0)
+    throw new Error(`starting ${name} exited ${String(launch.status)}: ${(launch.stderr ?? '').trim().slice(-400)}`)
+  await awaitUnitLaunch(config, name)
+}
+
+/** Wait for a unit-launched Host to own the port and publish its launch URL. */
+async function awaitUnitLaunch(config, name) {
+  const deadline = Date.now() + 90_000
+  while (Date.now() < deadline) {
+    const state = observe(config)
+    if (state.owned && readToken(config, false, state.proc) !== undefined) return
+    const active = spawnSync('systemctl', ['--user', 'is-active', name], { encoding: 'utf8' })
+    if (active.stdout?.trim() === 'failed')
+      throw new Error(`${name} failed to start; inspect journalctl --user -u ${name}`)
+    await delay(500)
+  }
+  throw new Error(`${name} never served ${config.port}; see journalctl --user -u ${name}`)
+}
+
 async function start(config) {
   assertIsolatedHome(config)
   if (!existsSync(config.runtime.bin) || !valid(versionAt(config.runtime.manifest)))
@@ -543,9 +631,19 @@ async function start(config) {
     console.log(`already running (pid ${existing.proc.pid})`)
     return printStatus(config)
   }
+  const unit = inspectUnit(config.port)
+  const plan = launchPlan(unit, userManagerAvailable())
+  if (plan === 'already-running') {
+    console.log(`already running under ${unit.unit}`)
+    return printStatus(config)
+  }
   ensureProfile(config)
   // Recheck after potentially slow profile initialization; never adopt a new occupant.
   if (observe(config).listeners.length) throw new Error(`port ${config.port} became occupied before launch`)
+  if (plan === 'unit') {
+    await startUnderUnit(config, unit)
+    return printStatus(config)
+  }
   const fd = openSync(
     config.log,
     constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
@@ -579,7 +677,14 @@ async function stop(config) {
   const current = observe(config)
   if (!current.owned || current.proc?.pid !== existing.proc.pid || current.proc.started !== existing.proc.started)
     throw new Error('listener ownership changed before stop; refusing signal')
-  process.kill(current.proc.pid, 'SIGTERM')
+  const unit = inspectUnit(config.port)
+  if (unit.active) {
+    const stopped = spawnSync('systemctl', ['--user', 'stop', unit.unit], { stdio: 'inherit' })
+    if (stopped.error || stopped.status !== 0)
+      throw new Error(`systemctl --user stop ${unit.unit} failed; inspect the unit before retrying`)
+  } else {
+    process.kill(current.proc.pid, 'SIGTERM')
+  }
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     const state = observe(config)
@@ -797,12 +902,12 @@ function restoreProfilePlugins(config, snapshot) {
 
 /** Restart the service-managed unit, or the helper-owned instance when no unit owns the port. */
 async function restartHost(config) {
-  const unit = `dsh-test-${config.port}.service`
-  const active = spawnSync('systemctl', ['--user', 'is-active', unit], { encoding: 'utf8' })
-  if (active.status === 0 && active.stdout.trim() === 'active') {
-    const restarted = spawnSync('systemctl', ['--user', 'restart', unit], { stdio: 'inherit' })
+  const unit = inspectUnit(config.port)
+  const verb = unit.active ? 'restart' : 'start'
+  if (unit.active || unit.known) {
+    const restarted = spawnSync('systemctl', ['--user', verb, unit.unit], { stdio: 'inherit' })
     if (restarted.error || restarted.status !== 0)
-      throw new Error(`systemctl --user restart ${unit} failed; inspect the unit before retrying`)
+      throw new Error(`systemctl --user ${verb} ${unit.unit} failed; inspect the unit before retrying`)
     return
   }
   const state = observe(config)

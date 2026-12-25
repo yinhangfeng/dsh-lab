@@ -25,6 +25,15 @@ HTTPS 需要同时给出证书与私钥，公开仓不内置任何证书路径�
 `start` 与 `upgrade-host` 发现前缀里没有运行时，会先按 `DSH_TEST_VERSION`（缺省 `latest`）
 装一份再继续；`provision` 可以把这一步单独跑，幂等。
 
+## 进程归属
+
+实例由 `start` 交给**它自己的用户级 unit**（`dsh-test-<端口>.service`）托管，而不是作为调用方
+的直接子进程：普通子进程会继承调用方的 cgroup，从 Agent 会话里启动就会落进那个 Agent 所属的
+服务里，产品侧维护重启随后读到的是别人的 unit（还往往需要 root），重启既不生效也不报错。
+`start` 发现同名 unit 已存在就复用它——`systemctl --user start` 起停掉的、`systemd-run` 起
+新的；只有没有用户级 systemd 会话时才退回 `detached` 子进程。对应地，`stop` 走
+`systemctl --user stop`，`restart` 走 `systemctl --user restart|start`。
+
 ## 命令
 
 ```sh

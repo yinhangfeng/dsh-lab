@@ -185,6 +185,44 @@ async function readRoute(context, url, path, sessionId) {
 }
 
 /**
+ * Read a route with a short deadline, for polling a Host that may be booting.
+ *
+ * The full `readRoute` deadline is 30s; a restart makes several reads inside that window,
+ * so polling uses a probe that gives up quickly and treats every failure as "not yet".
+ */
+async function probeRoute(context, url, path, timeoutMs = 5_000) {
+  const response = await context.request.get(new URL(path, url).href, {
+    headers: { accept: 'application/json' },
+    timeout: timeoutMs,
+  })
+  const text = await response.text()
+  let body
+  try {
+    body = text === '' ? undefined : JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status(), body }
+}
+
+/** Wait until a route answers 200, because a fresh Host serves its URL before its routes. */
+async function readRouteReady(context, url, path, timeoutMs = 120_000) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const answer = await probeRoute(context, url, path)
+      if (answer.status === 200) return answer
+      last = new Error(`status ${String(answer.status)}`)
+    } catch (error) {
+      last = error
+    }
+    await new Promise((done) => setTimeout(done, 1_000))
+  }
+  throw new Error(`${path} never answered 200: ${last instanceof Error ? last.message : String(last)}`)
+}
+
+/**
  * POST from inside the page, not from the browser context's request client.
  *
  * A write has to ride the page's own origin: the same route answers 401 to
@@ -234,7 +272,7 @@ export async function waitForPlanOutcome(
   let last
   while (Date.now() < deadline) {
     try {
-      const plan = (await readRoute(context, url, route)).body?.lastRestart
+      const plan = (await probeRoute(context, url, route)).body?.lastRestart
       last = plan
       const samePlan = plan?.planId === planId
       if (plan?.status === 'completed') return { state: 'completed', plan }
@@ -293,12 +331,14 @@ async function restartThroughProduct(target, beforeRestart) {
       url,
     }
   }
-  const url = await waitForLaunchUrl(beforeRestart, 20_000).catch(() => launchUrl())
+  const url = await waitForLaunchUrl(beforeRestart, 90_000).catch(() => launchUrl())
   const verify = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
     const verifyPage = await verify.newPage()
     await gotoShell(verifyPage, url).catch(() => {})
-    const plan = (await readRoute(verify, url, route)).body?.lastRestart
+    // A fresh Host publishes its launch URL before its routes answer, so verification
+    // waits for the record instead of reading once and calling a booting Host broken.
+    const plan = (await readRouteReady(verify, url, route)).body?.lastRestart
     if (plan === undefined || plan === null) throw new Error('the restarted Host reports no restart record')
     if (plan.planId === previousPlan) throw new Error('the restarted Host reports the plan id from before the restart')
     if (plan.status !== 'completed')

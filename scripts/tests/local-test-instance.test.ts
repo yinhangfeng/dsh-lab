@@ -12,6 +12,8 @@ const {
   resolveConfig,
   resolvePublicUrl,
   hostStartArgs,
+  launchPlan,
+  unitName,
   assertTlsFiles,
   assertSafeHomePaths,
   canonicalPath,
@@ -555,5 +557,25 @@ describe('runtime provisioning contract', () => {
     expect(resolveConfig({ DSH_TEST_VERSION: ' 0.3.0-rc.4 ' }).version).toBe('0.3.0-rc.4')
     expect(resolveConfig({ DSH_TEST_VERSION: ' ' }).version).toBeUndefined()
     expect(config.version).toBeUndefined()
+  })
+})
+
+describe('preview instance ownership', () => {
+  it('names the instance unit after its port', () => {
+    expect(unitName(3090)).toBe('dsh-test-3090.service')
+  })
+
+  it('starts under its own unit instead of the caller cgroup', () => {
+    const unit = { known: false, active: false }
+    expect(launchPlan(unit, true)).toBe('unit')
+  })
+
+  it('reuses a loaded unit, active or not, rather than spawning a second Host', () => {
+    expect(launchPlan({ known: true, active: true }, true)).toBe('already-running')
+    expect(launchPlan({ known: true, active: false }, true)).toBe('unit')
+  })
+
+  it('falls back to a child process only without a user manager', () => {
+    expect(launchPlan({ known: false, active: false }, false)).toBe('child')
   })
 })
