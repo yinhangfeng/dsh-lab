@@ -52,3 +52,55 @@ describe('preview E2E better-sidebar phase contract', () => {
     expect(list.some((item) => item.requiresAdapter === true)).toBe(false)
   })
 })
+
+describe('preview E2E phase restart outcome', () => {
+  const route = '/dev-kit/api/maintenance'
+
+  /** A context whose route answers the queued payloads in order, failing when queued an Error. */
+  function scriptedContext(answers: Array<unknown | Error>) {
+    let index = 0
+    return {
+      request: {
+        get: async () => {
+          const answer = answers[Math.min(index++, answers.length - 1)]
+          if (answer instanceof Error) throw answer
+          return { status: () => 200, text: async () => JSON.stringify(answer) }
+        },
+      },
+    }
+  }
+
+  it('reads a withdrawn plan as an answer instead of waiting it out', async () => {
+    const { waitForPlanOutcome } = helpers
+    const context = scriptedContext([{ lastRestart: { planId: 'p1', status: 'abandoned' } }])
+    const outcome = await waitForPlanOutcome(context, 'http://127.0.0.1:3090/', route, 'p1', {
+      timeoutMs: 5_000,
+      intervalMs: 1,
+    })
+    expect(outcome.state).toBe('abandoned')
+  })
+
+  it('keeps polling while the Host is down and accepts the reconciled plan', async () => {
+    const { waitForPlanOutcome } = helpers
+    const context = scriptedContext([
+      new Error('connect ECONNREFUSED'),
+      { lastRestart: { planId: 'p1', status: 'planned' } },
+      { lastRestart: { planId: 'p1', status: 'completed' } },
+    ])
+    const outcome = await waitForPlanOutcome(context, 'http://127.0.0.1:3090/', route, 'p1', {
+      timeoutMs: 5_000,
+      intervalMs: 1,
+    })
+    expect(outcome.state).toBe('completed')
+  })
+
+  it('never treats a fresh plan id as the plan this request committed', async () => {
+    const { waitForPlanOutcome } = helpers
+    const context = scriptedContext([{ lastRestart: { planId: 'older', status: 'abandoned' } }])
+    const outcome = await waitForPlanOutcome(context, 'http://127.0.0.1:3090/', route, 'p1', {
+      timeoutMs: 50,
+      intervalMs: 10,
+    })
+    expect(outcome.state).toBe('timeout')
+  })
+})

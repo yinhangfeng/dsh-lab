@@ -75,8 +75,9 @@ tarball 与工作区是同一份代码。两者都不匹配时该用例记为 NO
 
 - 阶段重启走产品自身的 `POST /dev-kit/api/maintenance/restart`（先 `{force:false}`，忙时
   `{force:true}`），并断言新进程把写前计划对账成 `completed`；
-- 产品重启路径拒绝该宿主时回退到 preview helper，并在结果里报 `NOT RUN` 说明原因，
-  不冒充产品路径通过；
+- 产品重启路径拒绝该宿主、或 202 之后计划被宿主自己撤成 `abandoned`/`failed`（例如拓扑判成
+  需要 root 的 systemd 单元、`systemctl restart` 静默失败）时，回退到 preview helper，并在
+  结果里报 `NOT RUN` 说明原因，不冒充产品路径通过；
 - 阶段结束后恢复 manifest 并用 helper 重启，清理不依赖被测对象。
 
 降级阶段会跑同一份用例列表：需要 better-sidebar tab registry 且没有降级实现的用例标为

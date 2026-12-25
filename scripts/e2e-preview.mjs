@@ -217,6 +217,38 @@ async function postRoute(page, origin, path, body) {
 }
 
 /**
+ * Wait for the plan a 202 just committed to reach a terminal state.
+ *
+ * A working restart ends this process before the plan can be reconciled, so a failed
+ * read proves nothing; only a plan that comes back completed proves the Host returned.
+ * A plan the watchdog withdrew is an answer too, and the phase must not wait it out.
+ */
+export async function waitForPlanOutcome(
+  context,
+  url,
+  route,
+  planId,
+  { timeoutMs = 240_000, intervalMs = 2_000 } = {},
+) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const plan = (await readRoute(context, url, route)).body?.lastRestart
+      last = plan
+      const samePlan = plan?.planId === planId
+      if (plan?.status === 'completed') return { state: 'completed', plan }
+      if (samePlan && (plan.status === 'abandoned' || plan.status === 'failed' || plan.status === 'refused'))
+        return { state: plan.status, plan }
+    } catch (error) {
+      last = error
+    }
+    await new Promise((done) => setTimeout(done, intervalMs))
+  }
+  return { state: 'timeout', plan: last }
+}
+
+/**
  * Restart the Host through Dev Kit's own restart route, the way a user would.
  *
  * A Host the maintenance ladder refuses still has to come back for the phase to
@@ -248,7 +280,20 @@ async function restartThroughProduct(target, beforeRestart) {
   }
   if (result.body?.kind !== 'restart')
     throw new Error(`the accepted restart reported kind ${String(result.body?.kind)} instead of restart`)
-  const url = await waitForLaunchUrl(beforeRestart)
+  const planId = typeof result.body?.planId === 'string' ? result.body.planId : previousPlan
+  const outcome = await waitForPlanOutcome(target.context, beforeRestart, route, planId)
+  if (outcome.state !== 'completed') {
+    const detail =
+      outcome.state === 'timeout' ? 'never reconciled its plan as completed' : `reconciled its plan as ${outcome.state}`
+    previewCommand(['restart'])
+    const url = await waitForLaunchUrl(beforeRestart)
+    return {
+      status: 'NOT RUN',
+      detail: `the ladder accepted the restart but ${detail}${busy === null ? '' : ` (409 first, busy: ${busy})`}; the phase restarted through the preview helper instead`,
+      url,
+    }
+  }
+  const url = await waitForLaunchUrl(beforeRestart, 20_000).catch(() => launchUrl())
   const verify = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
     const verifyPage = await verify.newPage()
