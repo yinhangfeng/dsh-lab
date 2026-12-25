@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  HARNESS_REPOSITORY: deepseek-harness/deepseek-harness
+  HARNESS_REPOSITORY: deepseek-ai/deepseek-harness
   # The webworker preview ships with the harness; pin the tag we validated the
   # packing against instead of tracking a moving branch.
   HARNESS_REF: dsh-v0.2.2-alpha.2
