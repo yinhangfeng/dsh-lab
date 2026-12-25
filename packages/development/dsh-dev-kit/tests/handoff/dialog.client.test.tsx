@@ -107,6 +107,13 @@ describe('handoff dialog', () => {
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('labels the destination tabs with the question they answer', () => {
+    harness()
+    expect(screen.getByText('转交到哪里')).toBeTruthy()
+    expect(screen.queryByText('目标会话')).toBeNull()
+    expect(screen.getByRole('tablist', { name: '转交到哪里' })).toBeTruthy()
+  })
+
   it('has no generator left: no generate, stop, or run trace', () => {
     harness()
     expect(screen.queryByRole('button', { name: '生成' })).toBeNull()
