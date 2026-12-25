@@ -908,6 +908,9 @@ async function restartHost(config) {
     const restarted = spawnSync('systemctl', ['--user', verb, unit.unit], { stdio: 'inherit' })
     if (restarted.error || restarted.status !== 0)
       throw new Error(`systemctl --user ${verb} ${unit.unit} failed; inspect the unit before retrying`)
+    // `systemctl restart` returns once the job finishes, which for Type=simple is before
+    // the Host listens; report the instance ready instead of racing the next command.
+    await awaitUnitLaunch(config, unit.unit)
     return
   }
   const state = observe(config)
