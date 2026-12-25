@@ -43,14 +43,16 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 11
+          version: 11.28.5
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: harness/pnpm-lock.yaml
+          cache-dependency-path: |
+            harness/pnpm-lock.yaml
+            dsh-lab/pnpm-lock.yaml
 
       - name: Install harness
         working-directory: harness
@@ -59,6 +61,18 @@ jobs:
       - name: Build harness
         working-directory: harness
         run: pnpm build
+
+      # dsh-lab pins pnpm 12 while the harness pins 11; same lockfile version,
+      # so run the plugin's toolchain through its own pnpm instead of swapping
+      # the one the harness was installed with.
+      - name: Install Dev Kit
+        working-directory: dsh-lab
+        run: npx --yes pnpm@12.22.0 install --frozen-lockfile --ignore-scripts
+
+      # The packing step reads the built lib/index.js, which is not committed.
+      - name: Build Dev Kit
+        working-directory: dsh-lab
+        run: npx --yes pnpm@12.22.0 --filter @vuact/dsh-dev-kit run bundle
 
       - name: Swap preview entry
         run: cp dsh-lab/preview/web-entry.ts harness/apps/web/src/preview.ts
