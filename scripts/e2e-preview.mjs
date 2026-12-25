@@ -346,6 +346,46 @@ async function openTaskDirectory(page) {
 }
 
 /**
+ * Open the shared directory view through the composer strip.
+ *
+ * The strip is the deterministic seat: the header and Session-menu seats are opt-in
+ * switches, and the desktop seats dock a tab whose visibility depends on which pane
+ * is active. The strip button opens the same view and reports it as visible.
+ */
+async function openTreeSurface(page) {
+  const strip = page.locator('[data-dev-kit="directory-strip"]').first()
+  for (let attempt = 0; attempt < 20 && (await strip.count()) === 0; attempt += 1) await page.waitForTimeout(500)
+  if ((await strip.count()) === 0) skip('the composer strip renders nothing here, so the tree has no seat to open')
+  const button = page.locator('[data-dev-kit="directory-strip-button"]').first()
+  const clicked = await button.click({ timeout: 10_000 }).then(
+    () => true,
+    () => false,
+  )
+  if (!clicked)
+    await page.evaluate(() => {
+      document
+        .querySelector('[data-dev-kit="directory-strip-button"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  await page.waitForTimeout(2500)
+  const view = page.locator('[data-dev-kit="agent-tree-view"]').first()
+  const attached = await view.waitFor({ state: 'attached', timeout: 15_000 }).then(
+    () => true,
+    () => false,
+  )
+  if (attached) return view
+  const placeholder = page.locator('[data-dev-kit="directory-tree-loading"]').first()
+  if ((await placeholder.count()) === 0)
+    throw new Error('the shared directory view rendered neither a tree nor its placeholder')
+  return placeholder
+}
+
+/** Whether the shared view drew the tree itself rather than the missing-service placeholder. */
+async function treeIsDrawn(page) {
+  return (await page.locator('[data-dev-kit="agent-tree-view"]').count()) > 0
+}
+
+/**
  * Open one of the right sidebar's tab types through its guide. Tab accessible
  * names do not always equal the guide title (a terminal tab is named after the
  * shell), so the caller passes the pattern the opened tab must match.
@@ -647,7 +687,6 @@ export function cases() {
     {
       id: 'D1',
       section: 'dev-kit',
-      requiresAdapter: true,
       title: 'task-directory integration renders dev-kit metadata in the explorer',
       async run({ page }) {
         await openTaskDirectory(page)
@@ -660,11 +699,21 @@ export function cases() {
         const branch = await page.locator('[data-dev-kit="agent-tree-meta"]').first().innerText()
         return `${items} directory rows, ${meta} metadata rows (${branch.replace(/\s+/gu, ' ').slice(0, 40)})`
       },
+      // Without better-sidebar the tree module cannot register; the same seat must
+      // still render and name the missing service instead of pretending to load.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no tree without the adapter; the seat names the missing service'
+      },
     },
     {
       id: 'D2',
       section: 'dev-kit',
-      requiresAdapter: true,
       title: 'RPX badge in the task-directory tree opens its tab',
       async run({ page }) {
         await openTaskDirectory(page)
@@ -679,6 +728,17 @@ export function cases() {
         if (panel === 0 && !tabs.some((title) => /RPX|rpx/u.test(title)))
           throw new Error(`RPX badge did not open a panel (tabs: ${tabs.join(', ')})`)
         return panel > 0 ? 'rpx panel rendered' : `tab opened (${tabs.join(', ')})`
+      },
+      // Without the adapter the tree opens as a Modal; the badge and its panel are the
+      // same component, so the same claim holds there.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no badge without a tree; the seat names the missing service'
       },
     },
     {
@@ -851,7 +911,6 @@ export function cases() {
     {
       id: 'D11',
       section: 'dev-kit',
-      requiresAdapter: true,
       title: 'agent file tree renders workspace rows',
       async run({ page }) {
         await openTaskDirectory(page)
@@ -861,6 +920,17 @@ export function cases() {
         if (items === 0) throw new Error('tree rendered no rows')
         const rpx = await page.locator('[data-dev-kit="agent-tree-rpx"]').count()
         return `${items} tree rows, ${rpx} RPX entries`
+      },
+      // Without the adapter there are no tree rows; assert the explicit missing-service
+      // placeholder instead of silently passing or dropping the case.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no tree rows without the adapter; the seat names the missing service'
       },
     },
     {

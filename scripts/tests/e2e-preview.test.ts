@@ -44,13 +44,11 @@ describe('preview E2E better-sidebar phase contract', () => {
       requiresAdapter?: boolean
     }>
     expect(new Set(list.map((item) => item.id)).size).toBe(list.length)
-    for (const id of ['D1', 'D2', 'D11']) {
+    for (const id of ['D1', 'D2', 'D11', 'D16']) {
       const item = list.find((entry) => entry.id === id)
-      expect(item?.requiresAdapter).toBe(true)
-      expect(item?.fallback).toBeUndefined()
+      expect(typeof item?.fallback).toBe('function')
+      expect(item?.requiresAdapter).toBeUndefined()
     }
-    const d16 = list.find((entry) => entry.id === 'D16')
-    expect(typeof d16?.fallback).toBe('function')
-    expect(list.some((item) => item.fallback !== undefined)).toBe(true)
+    expect(list.some((item) => item.requiresAdapter === true)).toBe(false)
   })
 })
