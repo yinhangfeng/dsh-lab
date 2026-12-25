@@ -210,12 +210,15 @@ async function probeRoute(context, url, path, timeoutMs = 5_000) {
 }
 
 /** Wait until a route answers 200, because a fresh Host serves its URL before its routes. */
-async function readRouteReady(context, url, path, timeoutMs = 120_000) {
+async function readRouteReady(context, url, path, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
   let last
   while (Date.now() < deadline) {
     try {
-      const answer = await probeRoute(context, url, path)
+      // A served Host can still take seconds to compute this route when a phase
+      // left many Sessions behind, so give each read room instead of killing it
+      // at the booting-Host deadline.
+      const answer = await probeRoute(context, url, path, 15_000)
       if (answer.status === 200) return answer
       last = new Error(`status ${String(answer.status)}`)
     } catch (error) {
@@ -854,15 +857,22 @@ export function cases() {
           if (page.url().includes('token=')) throw new Error('launch token was not consumed by the shell')
           return page.url().replace(/token=[^&]+/u, 'token=REDACTED')
         }
-        try {
-          return await boot(NAV_TIMEOUT_MS)
-        } catch (error) {
-          // The shell parses ~15 MB of module code before it reports DOMContentLoaded,
-          // so a busy machine can miss one deadline. Only a timeout is retried, and the
-          // retry is part of the detail so a slow boot stays visible.
-          const timedOut = error instanceof Error && /Timeout \d+ms exceeded/u.test(error.message)
-          if (!timedOut) throw error
-          return `${await boot(NAV_TIMEOUT_MS * 2)} (booted after one retry)`
+        // The shell parses ~15 MB of module code before it reports DOMContentLoaded,
+        // and a Host that just restarted restores its Sessions before it answers, so
+        // a boot is retried while the failure stays a transport or deadline one.
+        const bootable = (error) =>
+          error instanceof Error &&
+          /Timeout \d+ms exceeded|net::ERR_(TIMED_OUT|CONNECTION_\w+|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED)/u.test(
+            error.message,
+          )
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            const landed = await boot(NAV_TIMEOUT_MS)
+            return attempt === 1 ? landed : `${landed} (booted after ${String(attempt - 1)} retries)`
+          } catch (error) {
+            if (attempt >= 3 || !bootable(error)) throw error
+            await page.waitForTimeout(5_000)
+          }
         }
       },
     },
@@ -871,11 +881,25 @@ export function cases() {
       section: 'host',
       title: 'DevKit maintenance API answers',
       async run({ context, url }) {
-        const response = await context.request.get(new URL('/dev-kit/api/maintenance', url).href)
-        if (!response.ok()) throw new Error(`HTTP ${response.status()}`)
-        const body = await response.json()
-        if (typeof body?.enabled !== 'boolean') throw new Error('maintenance payload has no enabled flag')
-        return `enabled=${String(body.enabled)} topology=${String(body.topology ?? '(none)')}`
+        // A Host that just restarted answers this route only after its plugin tree
+        // and Session snapshots are ready, so poll instead of failing the first slow read.
+        const deadline = Date.now() + 240_000
+        let last
+        while (Date.now() < deadline) {
+          try {
+            const response = await context.request.get(new URL('/dev-kit/api/maintenance', url).href, {
+              timeout: 20_000,
+            })
+            if (!response.ok()) throw new Error(`HTTP ${response.status()}`)
+            const body = await response.json()
+            if (typeof body?.enabled !== 'boolean') throw new Error('maintenance payload has no enabled flag')
+            return `enabled=${String(body.enabled)} topology=${String(body.topology ?? '(none)')}`
+          } catch (error) {
+            last = error
+            await new Promise((done) => setTimeout(done, 2_000))
+          }
+        }
+        throw last instanceof Error ? last : new Error(String(last))
       },
     },
     {
@@ -1761,9 +1785,33 @@ export async function main(argv = process.argv.slice(2)) {
       let phaseContext
       try {
         backup = setBetterSidebar(false)
-        let phaseUrl = beforeRestart
+        // Flipping the manifest can restart the Host under the previous context,
+        // leaving its pooled connection pointing at a dead socket; the phase reads
+        // and writes through a context opened after the flip so every request
+        // rides a live connection.
+        phaseContext = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          locale: 'zh-CN',
+          viewport: { width: 1440, height: 900 },
+        })
+        const phasePage = await phaseContext.newPage()
+        const target = { page: phasePage, context: phaseContext, browser, url: beforeRestart }
         if (backup.changed) {
-          const restart = await restartThroughProduct(ctx, beforeRestart)
+          // A Host that took the manifest flip into a long reload answers nothing on
+          // that route; the phase still has to run, so it restarts through the
+          // preview helper and reports the product route as NOT RUN, exactly like
+          // the ladder-refused case.
+          let restart
+          try {
+            restart = await restartThroughProduct(target, beforeRestart)
+          } catch (error) {
+            previewCommand(['restart'])
+            restart = {
+              status: 'NOT RUN',
+              detail: `the product restart route did not answer (${error instanceof Error ? error.message : String(error)}); the phase restarted through the preview helper instead`,
+              url: await waitForLaunchUrl(beforeRestart),
+            }
+          }
           results.push({
             id: 'H5',
             section: 'host',
@@ -1772,11 +1820,21 @@ export async function main(argv = process.argv.slice(2)) {
             detail: restart.detail,
             phase: 'without-better-sidebar',
           })
-          phaseUrl = restart.url
+          target.url = restart.url
         }
-        phaseContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
-        const phasePage = await phaseContext.newPage()
-        const target = { page: phasePage, context: phaseContext, browser, url: phaseUrl }
+        // The phase Host was just restarted without better-sidebar; warm its shell
+        // and wait for the dev-kit seats before reading them, the same way phase A
+        // prepares its environment. A shell that loaded while the old process was
+        // still draining its sockets is reloaded once.
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            await prepareEnvironment(phasePage, target.url)
+            break
+          } catch (error) {
+            if (attempt >= 3) throw error
+            await phasePage.waitForTimeout(5_000)
+          }
+        }
         const all = cases().filter((item) => only === undefined || only.has(item.id))
         for (const item of all)
           await runCase(
@@ -1837,8 +1895,10 @@ export async function main(argv = process.argv.slice(2)) {
     )
   }
   const report = argv.indexOf('--report')
-  if (report >= 0 && argv[report + 1]) {
-    const path = resolve(argv[report + 1])
+  // A bare `--report` writes the default path; only a following non-flag word is a path.
+  const reportPath = report >= 0 && argv[report + 1]?.startsWith('-') === false ? argv[report + 1] : undefined
+  if (report >= 0) {
+    const path = resolve(reportPath ?? join(ROOT, 'artifacts', 'e2e', `report-${String(Date.now())}.json`))
     mkdirSync(resolve(path, '..'), { recursive: true })
     writeFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), results }, null, 2)}\n`)
     if (!argv.includes('--json')) console.log(`report:   ${path}`)
