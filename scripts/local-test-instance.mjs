@@ -1118,6 +1118,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       requirePreviewLock(config, env, worktreeRoot())
       await stop(config)
       break
+    case 'restart':
+      // Restarting ends live Sessions, so it takes the same lease as stop/start.
+      requirePreviewLock(config, env, worktreeRoot())
+      await restartHost(config)
+      printStatus(config)
+      break
     case 'status':
       printStatus(config)
       printPreviewLock(config)
@@ -1204,7 +1210,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       break
     default:
       throw new Error(
-        'usage: local-test-instance <lock|unlock|busy|start|stop|status|token|verify <tarball>|install <tarball>|upgrade-host <version>|reset> [--redacted]',
+        'usage: local-test-instance <lock|unlock|busy|start|stop|restart|status|token|verify <tarball>|install <tarball>|upgrade-host <version>|reset> [--redacted]',
       )
   }
 }
