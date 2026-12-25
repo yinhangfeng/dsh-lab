@@ -1,6 +1,6 @@
 # DevKit 会话转交（Handoff）：主会话里聊好文案，从消息条投递
 
-> 状态：**已实现（0.4.4-next.0）**，在隔离预览实例上通过 D21–D25、D30/D31 与单测 51 例。
+> 状态：**已实现（0.4.4-alpha）**，在隔离预览实例上通过 D21–D25、D30/D31 与单测 52 例。
 > 代码位置：`packages/development/dsh-dev-kit/src/client/handoff/`（纯客户端）；宿主侧不新增路由。
 > 约束：只使用 DSH 公开扩展 API，DSH 源码保持只读；不改 better-sidebar；跨节点投递不在本稿范围。
 
@@ -147,7 +147,7 @@
 
 ## 7. 测试
 
-单元 / 组件（`tests/handoff/`，51 例）：
+单元 / 组件（`tests/handoff/`，52 例）：
 
 - `model.test.ts`：request store、字节上限、过滤/分组；
 - `runtime.test.ts`：`messageText`（嵌套/顶层两种事件形状、无文本块返回空串、窗口外/超时返回 `undefined`、release-on-throw）、`messageReadNotice`、`blockedReason`、`handoffTargets`、`deliver`（new / existing draft / existing send，以及目标缺失、草稿被拒、发送被拒、无 binding、传输异常五条失败分支）；
@@ -160,7 +160,7 @@ E2E（`scripts/e2e-preview.mjs`，只读）：
 - D21：从消息条打开，对话框带该消息正文、两个 destination tab、无生成器字样；
 - D22：`已有` 出口的名单可搜索、按工作区分组；
 - D23：没有生成 / 停止 / trace / fork 出口；
-- D24：390 宽不横向溢出、footer 两个按钮同一行（手机需先展开侧边栏再开会话）；
+- D24：390 宽不横向溢出、footer 两个按钮同一行、目标选择器与输入框同一套外观（手机需先展开侧边栏再开会话）；
 - D25：composer 与会话菜单都不再有转交入口；
 - D30：`已有会话 → 填入草稿` 后，目标输入框真的带着编辑后的文案；
 - D31：`已有会话 → 直接发送` 后，目标会话里真的出现这条消息（首条 prompt 会改写会话标题，按 marker 时间戳重新定位）；
@@ -171,7 +171,7 @@ E2E（`scripts/e2e-preview.mjs`，只读）：
 - 桌面 1440：消息条「转交」→ 对话框预填 115 字、两个出口、投递按钮正确；D21–D23、D25 通过。
 - 手机 390：先展开侧边栏进入会话，消息条按钮 28×28 可见；对话框 `scrollWidth == clientWidth`，footer 两个按钮同一行；D24 通过。
 - 源会话零写入：读消息只 retain 后 release。
-- 单测 51 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿；`DSH_E2E_URL` 指向隔离 3091 实例时 D21–D25、D30/D31 全 PASS。
+- 单测 52 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿；`DSH_E2E_URL` 指向隔离 3091 实例时 D21–D25、D30/D31 全 PASS。
 
 ## 9. 风险与未决
 

@@ -1638,7 +1638,32 @@ export function cases() {
           if (footer.length < 2) throw new Error('the dialog footer lost a button at 390px')
           const spread = Math.max(...footer.map((rect) => rect.top)) - Math.min(...footer.map((rect) => rect.top))
           if (spread > 2) throw new Error(`the footer wrapped onto ${String(spread)}px of rows at 390px`)
-          return `no overflow at 390px (delta ${String(overflow)}px), footer on one row`
+          // The target trigger is a field, not a filled select: it must inherit the
+          // dialog surface and sit at the same height as the destination tabs.
+          await dialog.getByRole('tab', { name: /^(已有|Existing)$/u }).click()
+          await page.waitForTimeout(400)
+          const trigger = dialog.locator('[data-dev-kit="handoff-target-picker"] button').first()
+          if ((await trigger.count()) > 0) {
+            const look = await dialog.evaluate((root) => {
+              const picker = root.querySelector('[data-dev-kit="handoff-target-picker"] button')
+              const tab = root.querySelector('[role=tab]')
+              if (picker === null || tab === null) return undefined
+              const pickerStyle = getComputedStyle(picker)
+              return {
+                background: pickerStyle.backgroundColor,
+                pickerHeight: picker.getBoundingClientRect().height,
+                tabHeight: tab.getBoundingClientRect().height,
+              }
+            })
+            if (look === undefined) throw new Error('the target trigger or destination tab disappeared')
+            if (look.background !== 'rgba(0, 0, 0, 0)')
+              throw new Error(`the target trigger is filled with ${look.background} instead of the dialog surface`)
+            if (Math.abs(look.pickerHeight - look.tabHeight) > 2)
+              throw new Error(
+                `the target trigger is ${String(look.pickerHeight)}px tall; the destination tabs are ${String(look.tabHeight)}px`,
+              )
+          }
+          return `no overflow at 390px (delta ${String(overflow)}px), footer on one row, target field matches the tabs`
         } finally {
           await context.close()
         }
