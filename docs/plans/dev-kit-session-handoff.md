@@ -1,6 +1,6 @@
 # DevKit 会话转交（Handoff）：主会话里聊好文案，从消息条投递
 
-> 状态：**已实现（0.4.4-alpha）**，在隔离预览实例上通过 D21–D25、D30/D31 与单测 53 例。
+> 状态：**已实现（0.4.4-alpha）**，在隔离预览实例上通过 D21–D25、D30/D31 与单测 51 例。
 > 代码位置：`packages/development/dsh-dev-kit/src/client/handoff/`（纯客户端）；宿主侧不新增路由。
 > 约束：只使用 DSH 公开扩展 API，DSH 源码保持只读；不改 better-sidebar；跨节点投递不在本稿范围。
 
@@ -9,9 +9,8 @@
 转交不再自己「生成」任何东西。**文案先在主会话里由 agent 正常聊出来**，读者在任意一条消息底部的操作条（复制 / 👍 / 👎 / 引用 / 用量那一排）点「转交」，弹出一个只负责投递的对话框：
 
 - 文案：预填那条消息的正文（可编辑，上限 16 KB）；
-- 目标：新会话 / 已有会话（可搜索、按工作区分组）；
-- 投递：填入草稿（默认）/ 直接发送；
-- 确认按钮的文案随投递方式变化：`填入草稿` / `直接发送`。
+- 目标：一个选择器，首行是「新建会话」，下面是可以搜索、按工作区分组的已有会话；
+- 投递：底部两个动作 `填入草稿` / `直接发送`，点哪个就是哪种方式，不再先选一遍投递方式。
 
 没有生成器、没有 fork 出口、没有 composer 入口、没有会话菜单入口。生成过程的「黑箱」问题因此从设计上消失：读者看到的就是主会话里那次正常对话。
 
@@ -36,7 +35,7 @@
 
 1. 在主会话里对 agent 说「总结一下，我要转给另一个 agent」之类，让 agent 把交接文案聊出来；
 2. 在那条回复（或任意一条消息）底下点「转交」；
-3. 对话框里改文案、选目标、选投递方式，确认；
+3. 对话框里改文案、选目标，点「填入草稿」或「直接发送」；
 4. 目标会话出现草稿（或直接收到这条消息）。
 
 文本角色只有一种：**它就是要在目标会话里出现的那段话**。插件不解释、不加工、不判断用户用了哪个技能。若消息里有工具调用、图片等非文本块，只取文本块拼接。
@@ -64,20 +63,19 @@
 │ [预填该消息正文，可编辑            ]  │
 │ 投递前可以修改；没点确认之前，什么都不会发出去。│
 ├──────────────────────────────────────┤
-│ 转交到哪里 [新建] [已有]              │
-│ （已有）  [标题 · 分类            ▾]  │
+│ 转交到哪里                          │
+│ [新建会话                         ▾]  │
+│ 新建会话只能填入草稿。                │
 ├──────────────────────────────────────┤
-│ 投递方式   [填入草稿] [直接发送]       │
-│ 填进目标会话的输入框并切过去，由你发送。│
-├──────────────────────────────────────┤
-│                     [取消] [填入草稿] │
+│          [取消] [直接发送] [填入草稿] │
 └──────────────────────────────────────┘
 ```
 
-- 两个 destination tab（新会话 / 已有会话）；窄屏用短标签「新建 / 已有」。两组分段控件都取默认尺寸（外框 42px），不因主次而缩小。
-- 「已有会话」用 `TargetPicker`：触发器 + 过滤框 + 按工作区分组的 `listbox`，只显示标题、分类、工作区名，不显示 path；↑↓ / Enter / Esc 可用。
-- 文案为空、超字节、选了「已有」但没选目标、`blocked`、投递中，确认按钮都禁用。
-- 说明文字只在输入框下方的 hint 里，不另设常驻说明区。
+- 只有一个 destination picker：首行固定是「新建会话」，下面按工作区分组已有会话；不再有「新建 / 已有」tab，也没有独立的「投递方式」区块。
+- `TargetPicker`：触发器 + 过滤框 + 分组 `listbox`，只显示标题、分类、工作区名，不显示 path；↑↓ / Enter / Esc 可用。过滤时「新建会话」始终留在第一行。
+- 底部两个动作固定在右下：`填入草稿`（primary）与 `直接发送`（outline）。点击动作就直接携带对应 `delivery` 投递，不存在“先选方式再点一个同名按钮”。
+- 新建会话不存在可发送的 binding，因此只允许 `填入草稿`；`直接发送` 禁用，下方用一行 hint 说明。
+- 文案为空、超字节、目标 id 已失效、`blocked`、投递中，两个动作都禁用。
 
 ### 4.3 状态
 
@@ -95,7 +93,7 @@
   - `model.ts`：`HandoffExit`、`HandoffDelivery`、`HandoffRequest`、`HANDOFF_LIMITS.textBytes`、request store（`requestHandoff` / `handoffRequest` / `subscribeHandoff` / `clearHandoff`）、`filterTargets` / `groupTargets`；
   - `runtime.ts`：导出 `messageText`、`messageReadNotice`、`blockedReason`、`handoffTargets`、`deliver`；`fillDraft` / `openedBinding` 是模块内部实现，不对外导出；
   - `HandoffDialog.tsx`：纯展示组件；
-  - `TargetPicker.tsx`：目标会话选择器（触发器 + 过滤框 + 分组 listbox）；
+  - `TargetPicker.tsx`：目标会话选择器（首行 New Session + 触发器 + 过滤框 + 分组 listbox）；
   - `HandoffEntry.tsx`：`shell.overlay` 里的 seat，订阅 request、算 targets、投递、notice、关闭；
   - `HandoffMessageAction.tsx`：消息条按钮；
   - `handoff.module.css`。
@@ -147,20 +145,20 @@
 
 ## 7. 测试
 
-单元 / 组件（`tests/handoff/`，53 例）：
+单元 / 组件（`tests/handoff/`，51 例）：
 
 - `model.test.ts`：request store、字节上限、过滤/分组；
 - `runtime.test.ts`：`messageText`（嵌套/顶层两种事件形状、无文本块返回空串、窗口外/超时返回 `undefined`、release-on-throw）、`messageReadNotice`、`blockedReason`、`handoffTargets`、`deliver`（new / existing draft / existing send，以及目标缺失、草稿被拒、发送被拒、无 binding、传输异常五条失败分支）；
-- `dialog.client.test.tsx`：预填、字节计数与超限、确认按钮随投递方式、编辑后投递、空文本禁用、已有必选目标、只有两个 destination tab、新会话不显示投递方式、可搜索名单、blocked + error、投递中锁定、destination/delivery/target 三个回调、tab 组可访问名、两组控件同一尺寸；
-- `entry.client.test.tsx`：request 预填、未知会话忽略、new 投递 + notice + 关闭、带 target 投递、失败保留文案并区分原因、切回新会话重置投递方式、关闭清 request；
+- `dialog.client.test.tsx`：预填、字节计数与超限、两个 footer 动作、新建会话仅草稿、已有会话两种投递、编辑后投递、空文本禁用、新建会话在名单第一行、可搜索名单、失效目标禁用、blocked + error、投递中锁定；
+- `entry.client.test.tsx`：request 预填、未知会话忽略、new 投递 + notice + 关闭、带 target 草稿、带 target 直接发送、失败保留文案并区分原因、关闭清 request；
 - `message-action.client.test.tsx`：图标按钮渲染、无文字、点击回传 messageId。
 
 E2E（`scripts/e2e-preview.mjs`，只读）：
 
-- D21：从消息条打开，对话框带该消息正文、两个 destination tab、无生成器字样；
-- D22：`已有` 出口的名单可搜索、按工作区分组；
-- D23：没有生成 / 停止 / trace / fork 出口；
-- D24：390 宽不横向溢出、footer 两个按钮同一行、两组分段控件等高、目标选择器与输入框同一套外观（手机需先展开侧边栏再开会话）；
+- D21：从消息条打开，对话框带该消息正文、新建会话是 picker 第一项、无生成器字样；
+- D22：目标名单可搜索、按工作区分组，过滤时新建会话仍留在第一行；
+- D23：没有生成 / 停止 / trace / fork 出口，也没有独立投递方式 tab；
+- D24：390 宽不横向溢出、footer 三个按钮同一行、目标选择器与输入框同一套外观（手机需先展开侧边栏再开会话）；
 - D25：composer 与会话菜单都不再有转交入口；
 - D30：`已有会话 → 填入草稿` 后，目标输入框真的带着编辑后的文案；
 - D31：`已有会话 → 直接发送` 后，目标会话里真的出现这条消息（首条 prompt 会改写会话标题，按 marker 时间戳重新定位）；
@@ -168,14 +166,15 @@ E2E（`scripts/e2e-preview.mjs`，只读）：
 
 ## 8. 已验证
 
-- 桌面 1440：消息条「转交」→ 对话框预填 115 字、两个出口、投递按钮正确；D21–D23、D25 通过。
-- 手机 390：先展开侧边栏进入会话，消息条按钮 28×28 可见；对话框 `scrollWidth == clientWidth`，footer 两个按钮同一行；D24 通过。
+- 桌面 1440：消息条「转交」→ 对话框预填 115 字、新建会话在 picker 第一项、两个 footer 动作正确；D21–D23、D25 通过。
+- 手机 390：先展开侧边栏进入会话，消息条按钮 28×28 可见；对话框 `scrollWidth == clientWidth`，footer 三个按钮同一行；D24 通过。
 - 源会话零写入：读消息只 retain 后 release。
-- 单测 53 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿；`DSH_E2E_URL` 指向隔离 3091 实例时 D21–D25、D30/D31 全 PASS。
+- 单测 51 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿；`DSH_E2E_URL` 指向隔离 3091 实例时 D21–D25、D30/D31 全 PASS。
 
 ## 9. 风险与未决
 
 - **只有消息条入口**：不再有 composer / 会话菜单入口；如果有人习惯从输入框发起，需要先在主会话里把话聊出来。
+- **新建会话不能直接发送**：新会话在草稿落地前没有 binding，`直接发送` 对它禁用；若以后要支持，需要先创建会话再排队一轮，属于新的投递路径。
 - **手机上的可达性依赖宿主的消息操作条**：390 宽下按钮存在且可见，但宿主若将来在触屏上默认隐藏操作条，需要再评估。
 - **读消息依赖事件窗口**：窗口是「近期」的，极老的消息在窗口外会明确提示「不在已加载的窗口里」，不会再误报成没有文字；要读全历史得让 Host 暴露按 id 取消息的接口。
 - **直接发送无幂等**：重复点击会排两轮。

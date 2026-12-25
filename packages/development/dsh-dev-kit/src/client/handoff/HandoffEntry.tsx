@@ -9,14 +9,7 @@
 import * as React from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { HandoffDialog, type HandoffConfirmInput, type HandoffTranslate } from './HandoffDialog.tsx'
-import {
-  NO_TARGETS,
-  clearHandoff,
-  handoffRequest,
-  subscribeHandoff,
-  type HandoffDelivery,
-  type HandoffExit,
-} from './model.ts'
+import { NO_TARGETS, clearHandoff, handoffRequest, subscribeHandoff } from './model.ts'
 import { blockedReason, deliver, handoffTargets, type HandoffServices } from './runtime.ts'
 
 export interface HandoffEntryProps {
@@ -34,8 +27,6 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   const request = React.useSyncExternalStore(subscribeHandoff, handoffRequest, () => undefined)
   const [sessionId, setSessionId] = React.useState<string>()
   const [text, setText] = React.useState('')
-  const [exit, setExit] = React.useState<HandoffExit>('new')
-  const [delivery, setDelivery] = React.useState<HandoffDelivery>('draft')
   const [targetId, setTargetId] = React.useState<string | null>(null)
   /** Bumped whenever the Workspace registry or a category snapshot changes. */
   const [namesVersion, bumpNames] = React.useReducer((count: number) => count + 1, 0)
@@ -57,8 +48,6 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     if (row === undefined) return
     setSessionId(request.sessionId)
     setText(request.text)
-    setExit('new')
-    setDelivery('draft')
     setError(undefined)
     setTargetId(null)
   }, [request, services.sessions])
@@ -131,18 +120,11 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
     <HandoffDialog
       t={t}
       text={text}
-      exit={exit}
-      delivery={delivery}
       targets={targets}
       targetId={targetId}
       {...(blocked === undefined ? {} : { blocked: t(blocked) })}
       {...(error === undefined ? {} : { error })}
       delivering={delivering}
-      onExit={(next) => {
-        setExit(next)
-        if (next === 'new') setDelivery('draft')
-      }}
-      onDelivery={setDelivery}
       onTarget={setTargetId}
       onConfirm={(input) => void confirm(input)}
       onClose={close}

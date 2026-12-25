@@ -33,25 +33,19 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffTitle: '转交',
   handoffClose: '关闭',
   cancel: '取消',
-  handoffDelivering: '正在投递…',
   handoffText: '转交文案',
   handoffTextHint: '投递前可以修改。',
   handoffTextCounter: '{used} / {limit} B',
   handoffExit: '转交到哪里',
-  handoffExitNew: '新会话',
-  handoffExitExisting: '已有会话',
   handoffTarget: '目标会话',
+  handoffTargetNew: '新建会话',
   handoffTargetPlaceholder: '选择会话',
   handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可以接手的会话。',
   handoffTargetRunning: '运行中',
   handoffTargetSearch: '搜索会话',
   handoffTargetNoMatch: '没有匹配的会话。',
-  handoffDelivery: '投递方式',
-  handoffDeliveryDraft: '填入草稿',
-  handoffDeliverySend: '直接发送',
-  handoffDeliveryDraftHint: '填进目标输入框。',
-  handoffDeliverySendHint: '在后台排队一轮。',
+  handoffNewDraftOnly: '新建会话只能先填入草稿；直接发送只对已有会话可用。',
   handoffFillDraft: '填入草稿',
   handoffSendNow: '直接发送',
   handoffDelivered: '已转交给「{name}」。',
@@ -128,14 +122,25 @@ describe('handoff entry', () => {
   it('carries the chosen target through to the delivery', async () => {
     deliver.mockResolvedValue({ ok: true, kind: 'existing', name: '目标会话' })
     await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
-    fireEvent.click(screen.getByRole('tab', { name: '已有会话' }))
-    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
     fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
     })
     await waitFor(() => expect(deliver).toHaveBeenCalledOnce())
-    expect(deliver.mock.calls[0]?.[1]).toMatchObject({ exit: 'existing', targetId: 'b' })
+    expect(deliver.mock.calls[0]?.[1]).toMatchObject({ exit: 'existing', delivery: 'draft', targetId: 'b' })
+  })
+
+  it('sends directly to the chosen target from the footer', async () => {
+    deliver.mockResolvedValue({ ok: true, kind: 'existing', name: '目标会话' })
+    await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
+    fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '直接发送' }))
+    })
+    await waitFor(() => expect(deliver).toHaveBeenCalledOnce())
+    expect(deliver.mock.calls[0]?.[1]).toMatchObject({ exit: 'existing', delivery: 'send', targetId: 'b' })
   })
 
   it('keeps the dialog and its text when delivery fails', async () => {
@@ -155,21 +160,6 @@ describe('handoff entry', () => {
       fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
     })
     await waitFor(() => expect(screen.getByText('目标输入框拒绝了这次草稿。')).toBeTruthy())
-  })
-
-  it('resets a previously chosen send mode when switching back to a new Session', async () => {
-    deliver.mockResolvedValue({ ok: true, kind: 'new' })
-    await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
-    fireEvent.click(screen.getByRole('tab', { name: '已有会话' }))
-    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
-    fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
-    fireEvent.click(screen.getByRole('tab', { name: '直接发送' }))
-    fireEvent.click(screen.getByRole('tab', { name: '新会话' }))
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
-    })
-    await waitFor(() => expect(deliver).toHaveBeenCalledOnce())
-    expect(deliver.mock.calls[0]?.[1]).toMatchObject({ exit: 'new', delivery: 'draft', targetId: null })
   })
 
   it('closing retires the request, so a remount does not reopen it', async () => {

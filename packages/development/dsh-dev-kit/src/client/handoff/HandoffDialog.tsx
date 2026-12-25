@@ -1,14 +1,16 @@
 /**
- * The frame-wide handoff dialog: the picked text, one destination, one delivery.
+ * The frame-wide handoff dialog: the picked text, one destination, two actions.
  *
  * It is a pure component on purpose. The entry owns the target roster, the
  * delivery and the notice; this file only reads props and reports intent. The
  * text arrives already written — it is the message the reader picked — so there
  * is nothing to generate: the reader may still edit it, then choose where it
- * goes. A failed delivery keeps the dialog open with its text intact.
+ * goes. The two footer actions name the delivery, so there is no separate
+ * "delivery mode" to set first. A failed delivery keeps the dialog open with its
+ * text intact.
  */
 import * as React from 'react'
-import { Button, Modal, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   HANDOFF_LIMITS,
   NO_TARGETS,
@@ -36,76 +38,33 @@ export interface HandoffDialogProps {
   readonly t: HandoffTranslate
   /** The picked message's text; the reader can edit it before delivery. */
   readonly text: string
-  readonly exit: HandoffExit
-  readonly delivery: HandoffDelivery
   /** Selectable Sessions, already filtered and ranked by the entry. */
   readonly targets?: readonly HandoffTarget[] | undefined
+  /** The chosen Session; `null` is the new-Session destination. */
   readonly targetId: string | null
   /** Localized reason the source cannot hand off at all, when it cannot. */
   readonly blocked?: string | undefined
   /** Localized outcome of the last failed delivery. */
   readonly error?: string | undefined
   readonly delivering: boolean
-  readonly onExit: (exit: HandoffExit) => void
-  readonly onDelivery: (delivery: HandoffDelivery) => void
-  readonly onTarget: (id: string) => void
+  readonly onTarget: (id: string | null) => void
   readonly onConfirm: (input: HandoffConfirmInput) => void
   readonly onClose: () => void
-}
-
-const EXIT_LABELS = {
-  new: 'handoffExitNew',
-  existing: 'handoffExitExisting',
-} as const satisfies Record<HandoffExit, LocaleKey>
-
-/** The same two exits when the dialog is a phone width: the long labels wrap. */
-const EXIT_LABELS_NARROW = {
-  new: 'handoffExitNewShort',
-  existing: 'handoffExitExistingShort',
-} as const satisfies Record<HandoffExit, LocaleKey>
-
-/** The confirm button names what it will do, not the feature it belongs to. */
-const DELIVERY_CONFIRM = {
-  draft: 'handoffFillDraft',
-  send: 'handoffSendNow',
-} as const satisfies Record<HandoffDelivery, LocaleKey>
-
-const NARROW_QUERY = '(max-width: 520px)'
-
-/** Tracks a phone-width viewport; jsdom has no matchMedia, so it degrades to wide. */
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = React.useState(
-    () => typeof window !== 'undefined' && (window.matchMedia?.(NARROW_QUERY).matches ?? false),
-  )
-  React.useEffect(() => {
-    const query = window.matchMedia?.(NARROW_QUERY)
-    if (!query) return
-    const sync = () => setNarrow(query.matches)
-    sync()
-    query.addEventListener('change', sync)
-    return () => query.removeEventListener('change', sync)
-  }, [])
-  return narrow
 }
 
 export function HandoffDialog({
   t,
   text,
-  exit,
-  delivery,
   targets = NO_TARGETS,
   targetId,
   blocked,
   error,
   delivering,
-  onExit,
-  onDelivery,
   onTarget,
   onConfirm,
   onClose,
 }: HandoffDialogProps) {
   const id = React.useId()
-  const narrow = useNarrow()
   // The prop is the message's own text. Keying the reset on it means a new pick
   // replaces the editor, while a keystroke survives the entry's re-renders.
   const [draft, setDraft] = React.useState(text)
@@ -117,16 +76,24 @@ export function HandoffDialog({
   const tooLong = !withinBytes(draft)
   const trimmed = draft.trim()
   const chosen = targets.find((row) => row.id === targetId)
-  const canConfirm =
-    !delivering && blocked === undefined && trimmed !== '' && !tooLong && (exit !== 'existing' || chosen !== undefined)
-  const labels = narrow ? EXIT_LABELS_NARROW : EXIT_LABELS
-  const exitItems: readonly [SegmentedTab<HandoffExit>, ...SegmentedTab<HandoffExit>[]] = [
-    { value: 'new', id: `${id}-exit-new`, panelId: `${id}-panel-new`, label: t(labels.new) },
-    { value: 'existing', id: `${id}-exit-existing`, panelId: `${id}-panel-existing`, label: t(labels.existing) },
-  ]
+  const isNew = targetId === null
+  const exit: HandoffExit = isNew ? 'new' : 'existing'
+  const ready = !delivering && blocked === undefined && trimmed !== '' && !tooLong
+  // A new Session only takes a draft: it does not exist until the draft opens it.
+  const canDraft = ready && (isNew || chosen !== undefined)
+  const canSend = canDraft && !isNew
   const close = () => {
     if (delivering) return
     onClose()
+  }
+  const submit = (delivery: HandoffDelivery) => {
+    if (delivery === 'draft' ? !canDraft : !canSend) return
+    onConfirm({
+      text: trimmed,
+      exit,
+      delivery,
+      targetId: isNew ? null : targetId,
+    })
   }
 
   return (
@@ -143,18 +110,15 @@ export function HandoffDialog({
             {t('cancel')}
           </Button>
           <Button
-            variant="primary"
-            disabled={!canConfirm}
-            onClick={() =>
-              onConfirm({
-                text: trimmed,
-                exit,
-                delivery,
-                targetId: exit === 'existing' ? targetId : null,
-              })
-            }
+            variant="outline"
+            disabled={!canSend}
+            title={isNew ? t('handoffNewDraftOnly') : undefined}
+            onClick={() => submit('send')}
           >
-            {t(delivering ? 'handoffDelivering' : DELIVERY_CONFIRM[delivery])}
+            {t('handoffSendNow')}
+          </Button>
+          <Button variant="primary" disabled={!canDraft} onClick={() => submit('draft')}>
+            {t('handoffFillDraft')}
           </Button>
         </>
       }
@@ -186,57 +150,18 @@ export function HandoffDialog({
 
         <div className={css.field}>
           <span className={css.label}>{t('handoffExit')}</span>
-          <SegmentedTabs label={t('handoffExit')} value={exit} onChange={onExit} items={exitItems} />
-          {exit === 'existing' && (
-            <div className={css.target}>
-              {targets.length === 0 ? (
-                <p className={css.hint} role="status">
-                  {t('handoffTargetEmpty')}
-                </p>
-              ) : (
-                <TargetPicker
-                  t={t}
-                  id={id}
-                  targets={targets}
-                  targetId={targetId}
-                  disabled={delivering}
-                  onTarget={onTarget}
-                />
-              )}
-            </div>
-          )}
-        </div>
-
-        {exit === 'existing' ? (
-          <div className={css.field}>
-            <span className={css.label}>{t('handoffDelivery')}</span>
-            <SegmentedTabs
-              label={t('handoffDelivery')}
-              value={delivery}
-              onChange={onDelivery}
-              items={[
-                {
-                  value: 'draft',
-                  id: `${id}-delivery-draft`,
-                  panelId: `${id}-panel-draft`,
-                  label: t('handoffDeliveryDraft'),
-                },
-                {
-                  value: 'send',
-                  id: `${id}-delivery-send`,
-                  panelId: `${id}-panel-send`,
-                  label: t('handoffDeliverySend'),
-                },
-              ]}
+          <div className={css.target}>
+            <TargetPicker
+              t={t}
+              id={id}
+              targets={targets}
+              targetId={targetId}
+              disabled={delivering}
+              onTarget={onTarget}
             />
-            <p className={css.hint}>
-              {t(delivery === 'draft' ? 'handoffDeliveryDraftHint' : 'handoffDeliverySendHint')}
-            </p>
           </div>
-        ) : (
-          // A new Session has no one to send to yet: it always starts as a draft.
-          <p className={css.hint}>{t('handoffNewDraftOnly')}</p>
-        )}
+          {isNew && <p className={css.hint}>{t('handoffNewDraftOnly')}</p>}
+        </div>
 
         {blocked !== undefined && (
           <p className={css.error} role="alert">

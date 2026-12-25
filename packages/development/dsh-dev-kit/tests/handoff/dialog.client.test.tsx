@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 /**
  * The dialog is the last place a handoff's text is visible before it leaves: the
- * reader must see the picked message, be able to edit it, switch the destination
- * and the delivery, and be stopped from confirming something empty, over the
- * limit, or without a target. There is nothing to generate here.
+ * reader must see the picked message, be able to edit it, choose where it goes,
+ * and be stopped from confirming something empty, over the limit, or without a
+ * usable target. The two footer actions name the delivery, so there is no
+ * separate mode to set. There is nothing to generate here.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -20,26 +21,20 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffTitle: '转交',
   handoffClose: '关闭',
   cancel: '取消',
-  handoffDelivering: '正在投递…',
   handoffText: '转交文案',
   handoffTextHint: '投递前可以修改；没点确认之前，什么都不会发出去。',
   handoffTextCounter: '{used} / {limit} B',
   handoffTooLong: '文案超过 {limit} B 上限。',
   handoffExit: '转交到哪里',
-  handoffExitNew: '新会话',
-  handoffExitExisting: '已有会话',
   handoffTarget: '目标会话',
+  handoffTargetNew: '新建会话',
   handoffTargetPlaceholder: '选择会话',
   handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可以接手的会话。',
   handoffTargetRunning: '运行中',
   handoffTargetSearch: '搜索会话',
   handoffTargetNoMatch: '没有匹配的会话。',
-  handoffDelivery: '投递方式',
-  handoffDeliveryDraft: '填入草稿',
-  handoffDeliverySend: '直接发送',
-  handoffDeliveryDraftHint: '填进目标会话的输入框并切过去，由你发送。',
-  handoffDeliverySendHint: '在目标会话里排队一轮，不切视图。',
+  handoffNewDraftOnly: '新建会话只能填入草稿。',
   handoffFillDraft: '填入草稿',
   handoffSendNow: '直接发送',
 }
@@ -57,8 +52,6 @@ const TARGETS: readonly HandoffTarget[] = [
 
 interface HarnessProps {
   text?: string
-  exit?: 'new' | 'existing'
-  delivery?: 'draft' | 'send'
   targetId?: string | null
   blocked?: string
   error?: string
@@ -68,29 +61,23 @@ interface HarnessProps {
 
 function harness(props: HarnessProps = {}) {
   const onConfirm = vi.fn<(input: HandoffConfirmInput) => void>()
-  const onExit = vi.fn()
-  const onDelivery = vi.fn()
   const onTarget = vi.fn()
   const onClose = vi.fn()
   const view = render(
     <HandoffDialog
       t={t}
       text={props.text ?? '这条消息的正文'}
-      exit={props.exit ?? 'new'}
-      delivery={props.delivery ?? 'draft'}
       targets={props.targets ?? TARGETS}
       targetId={props.targetId ?? null}
       blocked={props.blocked}
       error={props.error}
       delivering={props.delivering ?? false}
-      onExit={onExit}
-      onDelivery={onDelivery}
       onTarget={onTarget}
       onConfirm={onConfirm}
       onClose={onClose}
     />,
   )
-  return { ...view, onConfirm, onExit, onDelivery, onTarget, onClose }
+  return { ...view, onConfirm, onTarget, onClose }
 }
 
 describe('handoff dialog', () => {
@@ -105,13 +92,14 @@ describe('handoff dialog', () => {
     fireEvent.change(screen.getByLabelText('转交文案'), { target: { value: 'x'.repeat(16 * 1024 + 1) } })
     expect(screen.getByText('文案超过 16384 B 上限。')).toBeTruthy()
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('labels the destination tabs with the question they answer', () => {
+  it('labels the destination with the question it answers', () => {
     harness()
     expect(screen.getByText('转交到哪里')).toBeTruthy()
     expect(screen.queryByText('目标会话')).toBeNull()
-    expect(screen.getByRole('tablist', { name: '转交到哪里' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新建会话' })).toBeTruthy()
   })
 
   it('has no generator left: no generate, stop, or run trace', () => {
@@ -119,9 +107,38 @@ describe('handoff dialog', () => {
     expect(screen.queryByRole('button', { name: '生成' })).toBeNull()
     expect(screen.queryByRole('button', { name: '停止' })).toBeNull()
     expect(screen.queryByText(/执行过程/)).toBeNull()
+    expect(screen.queryByRole('tab')).toBeNull()
   })
 
-  it('names the confirm button after the delivery it will perform', () => {
+  it('offers draft and send as footer actions; a new Session only accepts the draft', () => {
+    harness()
+    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('新建会话只能填入草稿。')).toBeTruthy()
+  })
+
+  it('enables both actions once an existing Session is chosen', () => {
+    const view = harness({ targetId: 's1' })
+    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '直接发送' }))
+    expect(view.onConfirm).toHaveBeenCalledWith({
+      text: '这条消息的正文',
+      exit: 'existing',
+      delivery: 'send',
+      targetId: 's1',
+    })
+    cleanup()
+    const draft = harness({ targetId: 's1' })
+    fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
+    expect(draft.onConfirm).toHaveBeenCalledWith({
+      text: '这条消息的正文',
+      exit: 'existing',
+      delivery: 'draft',
+      targetId: 's1',
+    })
+  })
+
+  it('confirms a new Session as a draft with no target id', () => {
     const view = harness()
     fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
     expect(view.onConfirm).toHaveBeenCalledWith({
@@ -130,9 +147,6 @@ describe('handoff dialog', () => {
       delivery: 'draft',
       targetId: null,
     })
-    cleanup()
-    harness({ delivery: 'send' })
-    expect(screen.getByRole('button', { name: '直接发送' })).toBeTruthy()
   })
 
   it('delivers the edited text, not the original one', () => {
@@ -145,66 +159,35 @@ describe('handoff dialog', () => {
   it('cannot confirm an empty text', () => {
     harness({ text: '   ' })
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('requires a chosen Session on the existing-destination path', () => {
-    harness({ exit: 'existing' })
-    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
-    cleanup()
-    harness({ exit: 'existing', targetId: 's1' })
-    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(false)
+  it('puts New Session first in the picker and reports the choice', () => {
+    const view = harness({ targetId: 's1' })
+    fireEvent.click(screen.getByRole('button', { name: '部署会话 · 后端' }))
+    const options = screen.getAllByRole('option')
+    expect(options[0]?.textContent).toBe('新建会话')
+    fireEvent.click(options[0] as HTMLElement)
+    expect(view.onTarget).toHaveBeenCalledWith(null)
   })
 
-  it('reports the destination, the delivery and the target the reader picked', () => {
-    const view = harness({ exit: 'existing' })
-    fireEvent.click(screen.getByRole('tab', { name: '直接发送' }))
-    expect(view.onDelivery).toHaveBeenCalledWith('send')
-    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
-    fireEvent.click(screen.getByRole('option', { name: '部署会话 · 后端' }))
-    expect(view.onTarget).toHaveBeenCalledWith('s1')
-    fireEvent.click(screen.getByRole('tab', { name: '新会话' }))
-    expect(view.onExit).toHaveBeenCalledWith('new')
-  })
-
-  it('labels the destination tab group with the exit label', () => {
+  it('opens a searchable roster while keeping New Session at the top', () => {
     harness()
-    expect(screen.getByRole('tablist', { name: '转交到哪里' })).toBeTruthy()
-  })
-
-  it('offers exactly two destinations, with no fork exit', () => {
-    harness()
-    expect(screen.queryByRole('tab', { name: /Fork/ })).toBeNull()
-    expect(screen.getByRole('tab', { name: '新会话' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: '已有会话' })).toBeTruthy()
-  })
-
-  it('keeps a new Session on the draft path without offering a delivery choice', () => {
-    harness()
-    expect(screen.queryByRole('tab', { name: '直接发送' })).toBeNull()
-    expect(screen.queryByRole('tab', { name: '填入草稿' })).toBeNull()
-    cleanup()
-    harness({ exit: 'existing', targetId: 's1' })
-    expect(screen.getByRole('tab', { name: '直接发送' })).toBeTruthy()
-  })
-
-  it('draws both choice groups at one control size', () => {
-    harness({ exit: 'existing', targetId: 's1' })
-    const groups = screen.getAllByRole('tablist')
-    expect(groups).toHaveLength(2)
-    const sizes = new Set(groups.map((group) => group.getAttribute('data-size')))
-    expect(sizes.size).toBe(1)
-  })
-
-  it('opens a searchable roster instead of a one-row native select', () => {
-    harness({ exit: 'existing' })
-    const trigger = screen.getByRole('button', { name: '选择会话' })
-    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
-    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
     expect(screen.getByRole('group', { name: 'dsh-lab' })).toBeTruthy()
     expect(screen.getByRole('group', { name: '其他会话' })).toBeTruthy()
+    expect(screen.getAllByRole('option')[0]?.textContent).toBe('新建会话')
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '前端' } })
     expect(screen.queryByRole('option', { name: '部署会话 · 后端' })).toBeNull()
     expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
+    expect(screen.getAllByRole('option')[0]?.textContent).toBe('新建会话')
+  })
+
+  it('disables both actions when the chosen id is no longer in the roster', () => {
+    harness({ targetId: 'gone' })
+    expect(screen.getByRole('button', { name: '选择会话' })).toBeTruthy()
+    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('shows the blocked reason and the last delivery failure', () => {
@@ -214,9 +197,10 @@ describe('handoff dialog', () => {
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('locks the editor and the confirm button while delivering', () => {
+  it('locks the editor and both actions while delivering', () => {
     harness({ delivering: true })
     expect((screen.getByLabelText('转交文案') as HTMLTextAreaElement).disabled).toBe(true)
-    expect(screen.getByRole('button', { name: '正在投递…' })).toBeTruthy()
+    expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
