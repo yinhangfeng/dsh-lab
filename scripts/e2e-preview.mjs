@@ -708,6 +708,8 @@ async function openHandoff(page) {
   }
   if (button === undefined) skip('this build exposes no handoff action on messages')
   await button.scrollIntoViewIfNeeded()
+  // The host reveals a message's action row on hover; touch builds keep it visible.
+  await button.hover().catch(() => {})
   await button.click({ timeout: 10_000 })
   // The shell can carry other dialogs (the first-run notice among them); pick ours
   // by its text instead of by mount order.
@@ -755,6 +757,73 @@ async function openSession(page) {
   await create.click({ timeout: 15_000 })
   await page.waitForTimeout(2500)
   return 'new Session'
+}
+
+/** Open one named Session from the sidebar, after the phone drawer is revealed. */
+async function revealSidebar(page) {
+  const reveal = await firstVisible(page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)$/u }))
+  if (reveal !== undefined) {
+    await reveal.click({ timeout: 10_000 })
+    await page.waitForTimeout(1200)
+  }
+}
+
+async function openSessionNamed(page, title) {
+  await revealSidebar(page)
+  const row = await firstVisible(page.getByText(title, { exact: true }))
+  if (row === undefined) skip(`the preview has no Session row named "${title}"`)
+  await row.click({ timeout: 10_000 })
+  await page.waitForTimeout(2000)
+}
+
+/**
+ * Open the Session that a send-now handoff just retitled: the first prompt of a
+ * turn becomes the title, so the chosen title is gone by the time it lands. The
+ * marker's timestamp stays in the generated title.
+ */
+async function openSessionByStamp(page, stamp, fallbackTitle) {
+  await revealSidebar(page)
+  let title
+  for (let attempt = 0; attempt < 20 && title === undefined; attempt += 1) {
+    const labels = await page
+      .locator('button[aria-label^="会话"]')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
+    title = labels
+      .map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1])
+      .find((value) => value !== undefined && value.includes(stamp))
+    if (title === undefined) await page.waitForTimeout(500)
+  }
+  if (title !== undefined) {
+    // The row's action button stays hidden until hover; the title text is the
+    // clickable part, and the same title repeats in folded categories.
+    const row = await firstVisible(page.getByText(title, { exact: true }))
+    if (row !== undefined) {
+      await row.click({ timeout: 10_000 })
+      await page.waitForTimeout(2000)
+      return
+    }
+  }
+  await openSessionNamed(page, fallbackTitle)
+}
+
+/** Read the title half of a target option ("title · category"). */
+function targetTitle(label) {
+  return label.split(' · ')[0].trim()
+}
+
+/** Pick one target on the existing-destination path; returns its title. */
+async function chooseExistingTarget(page, dialog, index = 0) {
+  await dialog.getByRole('tab', { name: /^(已有会话|Existing Session)$/u }).click()
+  await page.waitForTimeout(400)
+  const picker = dialog.locator('[data-dev-kit="handoff-target-picker"]').first()
+  if ((await picker.count()) === 0) skip('no other Session can take a handoff in this preview')
+  await picker.locator('button').first().click({ timeout: 10_000 })
+  const options = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+  if (options.length <= index) skip('the target roster is too short in this preview')
+  const chosen = options[index]
+  await picker.getByRole('option', { name: chosen }).first().click({ timeout: 10_000 })
+  await page.waitForTimeout(300)
+  return targetTitle(chosen)
 }
 
 /** Run one existing package test and surface its tail when it fails. */
@@ -1485,7 +1554,7 @@ export function cases() {
         if ((await picker.count()) === 0) {
           if ((await dialog.locator('[role=status]').count()) === 0)
             throw new Error('the existing exit offers neither a target picker nor an empty-state notice')
-          return 'no other Session to pick; the empty state is announced'
+          skip('no other Session to pick; the empty state is announced')
         }
         const trigger = picker.locator('button').first()
         if ((await trigger.getAttribute('aria-haspopup')) !== 'listbox')
@@ -1495,7 +1564,7 @@ export function cases() {
         const filter = picker.getByRole('combobox').first()
         await filter.waitFor({ state: 'visible', timeout: 10_000 })
         const options = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
-        if (options.length === 0) return 'its roster renders no option in this Host build'
+        if (options.length === 0) skip('its roster renders no option in this Host build')
         const groups = await picker
           .getByRole('group')
           .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
@@ -1607,6 +1676,49 @@ export function cases() {
           throw new Error('the Session menu still carries a handoff entry')
         await page.keyboard.press('Escape')
         return 'neither the composer nor the Session menu offers handoff'
+      },
+    },
+    {
+      id: 'D30',
+      section: 'dev-kit',
+      title: 'handoff fills the chosen Session composer with the edited draft',
+      async run({ page }) {
+        await openSession(page)
+        const dialog = await openHandoff(page)
+        const target = await chooseExistingTarget(page, dialog)
+        const marker = `E2E handoff draft ${String(Date.now())}`
+        await dialog.locator('textarea').first().fill(marker)
+        await dialog.locator('div[class*="_footer"] button').last().click({ timeout: 10_000 })
+        await page.waitForTimeout(2000)
+        const body = (await page.locator('body').innerText()).replace(/\s+/gu, ' ')
+        if (!body.includes(marker))
+          throw new Error(`the target composer does not carry "${marker}" after the draft handoff`)
+        return `target "${target}" composer carries the edited draft`
+      },
+    },
+    {
+      id: 'D31',
+      section: 'dev-kit',
+      title: 'handoff send-now queues the text into the chosen Session',
+      async run({ page }) {
+        await openSession(page)
+        const dialog = await openHandoff(page)
+        // A second target keeps this independent from D30, which leaves a draft
+        // in the first one and would make the send compete with it.
+        const target = await chooseExistingTarget(page, dialog, 1)
+        await dialog.getByRole('tab', { name: /^(直接发送|Send now)$/u }).click()
+        const marker = `E2E handoff send ${String(Date.now())}`
+        await dialog.locator('textarea').first().fill(marker)
+        await dialog.locator('div[class*="_footer"] button').last().click({ timeout: 10_000 })
+        await page.waitForTimeout(1500)
+        await openSessionByStamp(page, marker.slice(marker.lastIndexOf(' ') + 1), target)
+        let body = ''
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          body = (await page.locator('body').innerText()).replace(/\s+/gu, ' ')
+          if (body.includes(marker)) return `target "${target}" received the queued message`
+          await page.waitForTimeout(500)
+        }
+        throw new Error(`the target Session never showed "${marker}"`)
       },
     },
     {

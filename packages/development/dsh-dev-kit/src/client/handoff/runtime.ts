@@ -37,7 +37,7 @@ export interface HandoffClassifier {
 /** The services one handoff needs, narrowed to the verbs it actually calls. */
 export interface HandoffServices {
   readonly sessions: Pick<ISessions, 'list' | 'retain' | 'using' | 'binding'>
-  readonly workspace: Pick<UiWorkspace, 'startSession' | 'openSession' | 'archiveSession'>
+  readonly workspace: Pick<UiWorkspace, 'startSession' | 'openSession'>
   readonly conversation: Pick<IConversation, 'input'>
   /** Absent when the Workspace registry or classification is unavailable. */
   readonly classify?: HandoffClassifier | undefined
@@ -82,12 +82,16 @@ function messageBlocksText(entry: WindowEntryLike, messageId: string): string | 
  * no message bodies, so the window is the source: retain the Session briefly,
  * match `data.message.id`, fold its text blocks. Reading the DOM instead would
  * lose the parts a collapsed turn hides.
+ *
+ * `undefined` means the message is not in the window (it was paged out, or the
+ * window never became ready) — distinct from `''`, a message that is present but
+ * carries no text (a tool-only turn). The caller shows a different notice.
  */
 export async function messageText(
   sessions: Pick<ISessions, 'retain'>,
   sessionId: SessionId,
   messageId: string,
-): Promise<string> {
+): Promise<string | undefined> {
   // The event window only follows the Session while a reference retains the
   // Conversation facet; without it the window is empty and every message reads
   // as "no text".
@@ -98,21 +102,33 @@ export async function messageText(
     connection: true,
     facets: { conversation: true },
   })
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const binding = await Promise.race([
-      reference.ready,
-      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
-    ])
-    if (binding === undefined) return ''
+    const timedOut = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), 5000)
+    })
+    const binding = await Promise.race([reference.ready, timedOut])
+    if (binding === undefined) return undefined
     const entries = binding.eventSource.getSnapshot().entries as readonly WindowEntryLike[]
     for (const entry of entries) {
       const text = messageBlocksText(entry, messageId)
       if (text !== undefined) return text
     }
-    return ''
+    return undefined
   } finally {
+    if (timer !== undefined) clearTimeout(timer)
     reference.release()
   }
+}
+
+/** The notice to show when a message read produced no usable text. */
+export type MessageReadNotice = 'handoffMessageUnavailable' | 'handoffMessageEmpty'
+
+/** Map a `messageText` result to the notice the row should show, if any. */
+export function messageReadNotice(text: string | undefined): MessageReadNotice | undefined {
+  if (text === undefined) return 'handoffMessageUnavailable'
+  if (text.trim() === '') return 'handoffMessageEmpty'
+  return undefined
 }
 
 /**
@@ -176,11 +192,14 @@ export function handoffTargets(
   return rows
 }
 
+/** Why a delivery failed, so the dialog can say more than "it did not work". */
+export type DeliveryFailure = 'missing' | 'blocked' | 'rejected' | 'failed'
+
 /** What a delivery did, for the notice and for the dialog's failure state. */
 export type DeliveryOutcome =
   | { readonly ok: true; readonly kind: 'new' }
   | { readonly ok: true; readonly kind: 'existing'; readonly name: string }
-  | { readonly ok: false }
+  | { readonly ok: false; readonly reason: DeliveryFailure }
 
 export interface DeliveryInput {
   readonly exit: HandoffExit
@@ -219,15 +238,19 @@ async function openedBinding(services: HandoffServices, target: SessionId): Prom
  * The target keeps whatever its reader had typed, so the handoff appends instead
  * of replacing.
  */
-async function fillDraft(services: HandoffServices, target: SessionId, text: string): Promise<boolean> {
+async function fillDraft(
+  services: HandoffServices,
+  target: SessionId,
+  text: string,
+): Promise<'ok' | 'missing' | 'blocked'> {
   services.workspace.openSession(target)
   const binding = await openedBinding(services, target)
-  if (binding === undefined) return false
+  if (binding === undefined) return 'missing'
   const result = services.conversation.input.requestDraftInitialization(binding, {
     prompt: text,
     whenDraftExists: 'append',
   })
-  return result !== 'blocked'
+  return result === 'blocked' ? 'blocked' : 'ok'
 }
 
 /** Deliver one message's text to the chosen destination. */
@@ -238,20 +261,21 @@ export async function deliver(services: HandoffServices, input: DeliveryInput): 
       return { ok: true, kind: 'new' }
     }
     const target = input.targetId
-    if (target === null) return { ok: false }
+    if (target === null) return { ok: false, reason: 'missing' }
     const row = services.sessions.list.getSnapshot().byId[target as SessionId]
-    if (row === undefined) return { ok: false }
+    if (row === undefined) return { ok: false, reason: 'missing' }
     if (input.delivery === 'send') {
       const accepted = await services.sessions.using(
         target as SessionId,
         { source: 'devKitHandoff', connection: false },
         (reference) => reference.binding.session.prompt([{ type: 'text', text: input.text }], 'queue'),
       )
-      return accepted.ok ? { ok: true, kind: 'existing', name: row.displayTitle } : { ok: false }
+      return accepted.ok ? { ok: true, kind: 'existing', name: row.displayTitle } : { ok: false, reason: 'rejected' }
     }
     const filled = await fillDraft(services, target as SessionId, input.text)
-    return filled ? { ok: true, kind: 'existing', name: row.displayTitle } : { ok: false }
+    if (filled === 'ok') return { ok: true, kind: 'existing', name: row.displayTitle }
+    return { ok: false, reason: filled }
   } catch {
-    return { ok: false }
+    return { ok: false, reason: 'failed' }
   }
 }

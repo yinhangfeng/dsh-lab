@@ -186,7 +186,7 @@ export function HandoffDialog({
 
         <div className={css.field}>
           <span className={css.label}>{t('handoffTarget')}</span>
-          <SegmentedTabs label={t('handoffTarget')} value={exit} onChange={onExit} items={exitItems} />
+          <SegmentedTabs label={t('handoffExit')} value={exit} onChange={onExit} items={exitItems} />
           {exit === 'existing' && (
             <div className={css.target}>
               {targets.length === 0 ? (

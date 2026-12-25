@@ -81,22 +81,11 @@
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-bg-secondary);
 }
-.resultHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
 .meta {
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 /* The destination picker: a trigger that reads like a field, and a popover whose
    first row is the filter. Both take the dialog's own text metrics so the field
@@ -205,25 +194,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The composer trigger is a 28px square icon, the same box as the other composer
-   icon buttons: a phone row has no room for a word, and mixed sizes read as noise. */
-.trigger.trigger {
-  flex: none;
-  padding: 0;
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
-  justify-content: center;
-}
-
-@media (max-width: 767px) {
-  .trigger.trigger {
-    width: 24px;
-    min-width: 24px;
-    height: 24px;
-  }
-}
-
 /* The message row's other controls are 28px icon buttons; this action is one too,
    so it sits in the same rhythm instead of widening the row with a label. */
 .stripAction {

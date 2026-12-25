@@ -148,6 +148,22 @@ describe('handoff dialog', () => {
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('reports the destination, the delivery and the target the reader picked', () => {
+    const view = harness({ exit: 'existing' })
+    fireEvent.click(screen.getByRole('tab', { name: '直接发送' }))
+    expect(view.onDelivery).toHaveBeenCalledWith('send')
+    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
+    fireEvent.click(screen.getByRole('option', { name: '部署会话 · 后端' }))
+    expect(view.onTarget).toHaveBeenCalledWith('s1')
+    fireEvent.click(screen.getByRole('tab', { name: '新会话' }))
+    expect(view.onExit).toHaveBeenCalledWith('new')
+  })
+
+  it('labels the destination tab group with the exit label', () => {
+    harness()
+    expect(screen.getByRole('tablist', { name: '转交到哪里' })).toBeTruthy()
+  })
+
   it('offers exactly two destinations, with no fork exit', () => {
     harness()
     expect(screen.queryByRole('tab', { name: /Fork/ })).toBeNull()

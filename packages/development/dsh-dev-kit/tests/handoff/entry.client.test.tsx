@@ -55,8 +55,11 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffFillDraft: '填入草稿',
   handoffSendNow: '直接发送',
   handoffDelivered: '已转交给「{name}」。',
-  handoffDeliveredNew: '已转交到一个新会话。',
+  handoffDeliveredNew: '已把这段文案填入新会话的输入框，作为草稿。',
   handoffDeliverFailed: '投递失败，目标会话没有被改动。',
+  handoffDeliverTargetMissing: '目标会话已不存在。',
+  handoffDeliverDraftBlocked: '目标输入框拒绝了这次草稿。',
+  handoffDeliverRejected: '目标会话没有接受这条消息。',
   handoffNoTurn: '先聊一轮再转交。',
   handoffSourceIsSubagent: '子代理的会话不能发起转交。',
 }
@@ -75,7 +78,7 @@ function services(rows: Record<string, { displayTitle: string }> = { a: { displa
   }
   return {
     sessions: { list, retain: vi.fn(), using: vi.fn(), binding: vi.fn() },
-    workspace: { startSession: vi.fn(), openSession: vi.fn(), archiveSession: vi.fn() },
+    workspace: { startSession: vi.fn(), openSession: vi.fn() },
     conversation: { input: { requestDraftInitialization: vi.fn() } },
   } as unknown as HandoffServices
 }
@@ -118,7 +121,7 @@ describe('handoff entry', () => {
       targetId: null,
       text: '这条消息的正文',
     })
-    expect(notify).toHaveBeenCalledWith('已转交到一个新会话。')
+    expect(notify).toHaveBeenCalledWith('已把这段文案填入新会话的输入框，作为草稿。')
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
@@ -136,13 +139,37 @@ describe('handoff entry', () => {
   })
 
   it('keeps the dialog and its text when delivery fails', async () => {
-    deliver.mockResolvedValue({ ok: false })
+    deliver.mockResolvedValue({ ok: false, reason: 'failed' })
     await open(services(), '不要丢的文案')
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
     })
     await waitFor(() => expect(screen.getByText('投递失败，目标会话没有被改动。')).toBeTruthy())
     expect((screen.getByLabelText('转交文案') as HTMLTextAreaElement).value).toBe('不要丢的文案')
+  })
+
+  it('names the reason a draft was refused', async () => {
+    deliver.mockResolvedValue({ ok: false, reason: 'blocked' })
+    await open(services(), '不要丢的文案')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
+    })
+    await waitFor(() => expect(screen.getByText('目标输入框拒绝了这次草稿。')).toBeTruthy())
+  })
+
+  it('resets a previously chosen send mode when switching back to a new Session', async () => {
+    deliver.mockResolvedValue({ ok: true, kind: 'new' })
+    await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
+    fireEvent.click(screen.getByRole('tab', { name: '已有会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
+    fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
+    fireEvent.click(screen.getByRole('tab', { name: '直接发送' }))
+    fireEvent.click(screen.getByRole('tab', { name: '新会话' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
+    })
+    await waitFor(() => expect(deliver).toHaveBeenCalledOnce())
+    expect(deliver.mock.calls[0]?.[1]).toMatchObject({ exit: 'new', delivery: 'draft', targetId: null })
   })
 
   it('closing retires the request, so a remount does not reopen it', async () => {

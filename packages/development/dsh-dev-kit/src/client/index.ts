@@ -107,7 +107,7 @@ import { createSidebarWidthMemory } from './sidebar-width.ts'
 import { HandoffEntry } from './handoff/HandoffEntry.tsx'
 import { HandoffMessageAction } from './handoff/HandoffMessageAction.tsx'
 import { requestHandoff } from './handoff/model.ts'
-import { messageText, type HandoffClassifier, type HandoffServices } from './handoff/runtime.ts'
+import { messageReadNotice, messageText, type HandoffClassifier, type HandoffServices } from './handoff/runtime.ts'
 import { createOrganizationController, organizationUrl } from './organization/controller.ts'
 import { DevKitSettingsWithCatalog } from './organization/SettingsWithCatalog.tsx'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
@@ -675,17 +675,21 @@ export function createClientPlugin() {
       if (services === undefined) return
       void messageText(services.sessions, sessionId as SessionId, messageId)
         .then((text) => {
-          if (text.trim() === '') {
-            ctx.contextMenus?.notify(t('handoffMessageEmpty'))
+          const notice = messageReadNotice(text)
+          if (notice !== undefined) {
+            ctx.contextMenus?.notify(t(notice))
             return
           }
-          requestHandoff(sessionId, text)
+          requestHandoff(sessionId, text as string)
         })
-        .catch(() => ctx.contextMenus?.notify(t('handoffMessageEmpty')))
+        .catch(() => ctx.contextMenus?.notify(t('handoffMessageReadFailed')))
     }
     // The message action rows live in the host's chat UI package, which is not a dev
     // dependency here; the slot names and their `inject(sessionId)` face are still the
     // documented contract, so the two registrations are typed against it locally.
+    // Both slots and the `messageId` owner prop were confirmed on a real preview host
+    // (D21–D25 open the dialog and carry the clicked message), so the cast is the
+    // type gap, not an unverified runtime assumption.
     const messageRows = ctx.slots as unknown as {
       inject(key: string, effect: () => () => void): () => void
       register(
@@ -714,7 +718,9 @@ export function createClientPlugin() {
           },
           (props) => {
             const config = useMenuConfig(form)
-            if (config.value?.handoff === false) return null
+            // Without the services the row would be a button that does nothing;
+            // hide it the same way the overlay does.
+            if (config.value?.handoff === false || handoffServices() === undefined) return null
             return h(HandoffMessageAction, { t: props.t, messageId: props.messageId, open: props.open })
           },
         ),

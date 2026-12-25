@@ -29,7 +29,12 @@ export function HandoffMessageAction({ t, messageId, open }: HandoffMessageActio
         className={css.stripAction}
         data-dev-kit="handoff-message-action"
         aria-label={label}
-        onClick={() => open(messageId)}
+        onClick={(event) => {
+          // The host may wrap a row in its own click target; picking the action
+          // must not also open or select the message.
+          event.stopPropagation()
+          open(messageId)
+        }}
       >
         <IconShareOutlineRegular size={16} />
       </button>

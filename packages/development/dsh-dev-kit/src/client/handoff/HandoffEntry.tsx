@@ -82,9 +82,11 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
   }, [services])
   React.useEffect(() => {
     if (sessionId === undefined || services.classify === undefined) return
+    // Re-watch when the roster changes: a new Session may carry a category whose
+    // name is not watched yet, and the dialog should not lag one change behind.
     const ids = services.sessions.list.getSnapshot().ids
     return services.classify.watch(ids, bumpNames)
-  }, [services, sessionId])
+  }, [services, sessionId, namesVersion])
 
   const close = React.useCallback(() => {
     setSessionId(undefined)
@@ -104,7 +106,17 @@ export function HandoffEntry({ t, services, notify }: HandoffEntryProps) {
       if (!live.current) return
       setDelivering(false)
       if (!outcome.ok) {
-        setError(t('handoffDeliverFailed'))
+        setError(
+          t(
+            outcome.reason === 'missing'
+              ? 'handoffDeliverTargetMissing'
+              : outcome.reason === 'blocked'
+                ? 'handoffDeliverDraftBlocked'
+                : outcome.reason === 'rejected'
+                  ? 'handoffDeliverRejected'
+                  : 'handoffDeliverFailed',
+          ),
+        )
         return
       }
       notify(outcome.kind === 'existing' ? t('handoffDelivered', { name: outcome.name }) : t('handoffDeliveredNew'))

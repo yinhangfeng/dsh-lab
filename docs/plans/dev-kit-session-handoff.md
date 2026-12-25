@@ -1,6 +1,6 @@
 # DevKit 会话转交（Handoff）：主会话里聊好文案，从消息条投递
 
-> 状态：**已实现（0.4.4-next.0）**，在隔离预览实例上通过 D21–D25 与单测 39 例。
+> 状态：**已实现（0.4.4-next.0）**，在隔离预览实例上通过 D21–D25、D30/D31 与单测 51 例。
 > 代码位置：`packages/development/dsh-dev-kit/src/client/handoff/`（纯客户端）；宿主侧不新增路由。
 > 约束：只使用 DSH 公开扩展 API，DSH 源码保持只读；不改 better-sidebar；跨节点投递不在本稿范围。
 
@@ -47,11 +47,11 @@
 
 | 位置 | 插槽 | 说明 |
 | --- | --- | --- |
-| 助手消息操作条 | `conversation.chat.assistant-actions`（`list` / `session`） | `id: dev-kit:handoff-assistant`，`order: 20`，28px 图标按钮（分享图标），tooltip 与可访问名称为「转交」 |
+| 助手消息操作条 | `conversation.chat.assistant-actions` | `id: dev-kit:handoff-assistant`，`order: 20`，28×28 图标按钮（16px 分享图标），tooltip 与可访问名称为「转交」 |
 | 用户消息操作条 | `conversation.chat.user-actions` | `id: dev-kit:handoff-user`，同一组件与同一图标 |
 
 - 两处都注册，是因为「某条消息」不限于助手回复；用户消息也可能正是要转交的那段。
-- 组件只从 `inject(sessionId)` 拿 `open(messageId)`，不自己读会话；样式是 28px 高、12px 字的文字按钮（`data-dev-kit="handoff-message-action"`），hover 才有底色。
+- 组件只从 `inject(sessionId)` 拿 `open(messageId)`，不自己读会话；样式是 28×28 的图标按钮（`data-dev-kit="handoff-message-action"`），文字只在 tooltip 与 `aria-label` 里，hover 才有底色。
 - 设置里 `handoff === false` 时组件返回 `null`，两个入口一起消失。
 
 ### 4.2 对话框
@@ -93,8 +93,9 @@
 
 - 目录：`src/client/handoff/`
   - `model.ts`：`HandoffExit`、`HandoffDelivery`、`HandoffRequest`、`HANDOFF_LIMITS.textBytes`、request store（`requestHandoff` / `handoffRequest` / `subscribeHandoff` / `clearHandoff`）、`filterTargets` / `groupTargets`；
-  - `runtime.ts`：`messageText`、`blockedReason`、`handoffTargets`、`deliver`、`fillDraft`、`openedBinding`；
+  - `runtime.ts`：导出 `messageText`、`messageReadNotice`、`blockedReason`、`handoffTargets`、`deliver`；`fillDraft` / `openedBinding` 是模块内部实现，不对外导出；
   - `HandoffDialog.tsx`：纯展示组件；
+  - `TargetPicker.tsx`：目标会话选择器（触发器 + 过滤框 + 分组 listbox）；
   - `HandoffEntry.tsx`：`shell.overlay` 里的 seat，订阅 request、算 targets、投递、notice、关闭；
   - `HandoffMessageAction.tsx`：消息条按钮；
   - `handoff.module.css`。
@@ -109,7 +110,7 @@
 2. 等 `reference.ready`，**最多 5 秒**（不连接的引用在会话未打开时永远不会 ready，会让按钮静默失效）；
 3. 遍历 `binding.eventSource.getSnapshot().entries`，挑 `user/message` / `assistant/message`；
 4. 事件数据就是消息本身（`id` / `content` 在顶层；少数宿主把它包在 `message` 里，两种都认）；
-5. 拼 `type === 'text'` 的块，其他块丢弃；找不到就返回空串，入口提示「这条消息没有可以转交的文字」；
+5. 拼 `type === 'text'` 的块，其他块丢弃；消息存在但没有文本块返回空串（提示「这条消息没有可以转交的文字」），窗口里找不到这条消息返回 `undefined`（提示「不在已加载的窗口里」），读取异常则单独提示读取失败；
 6. `finally` 里 `reference.release()`。读操作不写事件，源会话 `seq` 不变。
 
 ### 5.3 投递
@@ -124,7 +125,7 @@
 - 草稿投递会切换当前会话（`requestDraftInitialization` 只对当前 retained binding 生效），对话框 hint 已写明；
 - 直接发送不需要打开目标；
 - 正文原样投递，不加前缀；
-- 目标过滤排除源会话自身、`subagent`、`side`；归档会话仍可选（client 拿不到可靠归档集），投递时二次校验；
+- 目标过滤排除源会话自身、`subagent`、`side`，以及任何 `parentId !== undefined` 的 fork 子会话（fork 的入口是 fork 按钮，不是转交）；归档会话仍可选（client 拿不到可靠归档集），投递时二次校验；
 - 幂等暂未实现：直接发送连点会排两轮。
 
 ### 5.4 文本与上限
@@ -146,13 +147,13 @@
 
 ## 7. 测试
 
-单元 / 组件（`tests/handoff/`，39 例）：
+单元 / 组件（`tests/handoff/`，51 例）：
 
 - `model.test.ts`：request store、字节上限、过滤/分组；
-- `runtime.test.ts`：`messageText`（含 release-on-throw、超时返回空）、`blockedReason`、`handoffTargets`、`deliver`（new / existing draft / existing send）；
-- `dialog.client.test.tsx`：预填、字节计数与超限、确认按钮随投递方式、编辑后投递、空文本禁用、已有必选目标、只有两个 destination tab、新会话不显示投递方式、可搜索名单、blocked + error、投递中锁定；
-- `entry.client.test.tsx`：request 预填、未知会话忽略、new 投递 + notice + 关闭、带 target 投递、失败保留文案、关闭清 request；
-- `message-action.client.test.tsx`：按钮渲染与点击。
+- `runtime.test.ts`：`messageText`（嵌套/顶层两种事件形状、无文本块返回空串、窗口外/超时返回 `undefined`、release-on-throw）、`messageReadNotice`、`blockedReason`、`handoffTargets`、`deliver`（new / existing draft / existing send，以及目标缺失、草稿被拒、发送被拒、无 binding、传输异常五条失败分支）；
+- `dialog.client.test.tsx`：预填、字节计数与超限、确认按钮随投递方式、编辑后投递、空文本禁用、已有必选目标、只有两个 destination tab、新会话不显示投递方式、可搜索名单、blocked + error、投递中锁定、destination/delivery/target 三个回调与 tab 组可访问名；
+- `entry.client.test.tsx`：request 预填、未知会话忽略、new 投递 + notice + 关闭、带 target 投递、失败保留文案并区分原因、切回新会话重置投递方式、关闭清 request；
+- `message-action.client.test.tsx`：图标按钮渲染、无文字、点击回传 messageId。
 
 E2E（`scripts/e2e-preview.mjs`，只读）：
 
@@ -161,20 +162,22 @@ E2E（`scripts/e2e-preview.mjs`，只读）：
 - D23：没有生成 / 停止 / trace / fork 出口；
 - D24：390 宽不横向溢出、footer 两个按钮同一行（手机需先展开侧边栏再开会话）；
 - D25：composer 与会话菜单都不再有转交入口；
+- D30：`已有会话 → 填入草稿` 后，目标输入框真的带着编辑后的文案；
+- D31：`已有会话 → 直接发送` 后，目标会话里真的出现这条消息（首条 prompt 会改写会话标题，按 marker 时间戳重新定位）；
 - D27 / D28：composer 工具组按需滚动（既有）。
 
 ## 8. 已验证
 
 - 桌面 1440：消息条「转交」→ 对话框预填 115 字、两个出口、投递按钮正确；D21–D23、D25 通过。
-- 手机 390：先展开侧边栏进入会话，消息条按钮 36×28 可见；对话框 `scrollWidth == clientWidth`，footer 两个按钮同一行；D24 通过。
+- 手机 390：先展开侧边栏进入会话，消息条按钮 28×28 可见；对话框 `scrollWidth == clientWidth`，footer 两个按钮同一行；D24 通过。
 - 源会话零写入：读消息只 retain 后 release。
-- 单测 39 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿。
+- 单测 51 例、`tsc -p tsconfig.client.json`、`build:fast`、`pack:fast` 全绿；`DSH_E2E_URL` 指向隔离 3091 实例时 D21–D25、D30/D31 全 PASS。
 
 ## 9. 风险与未决
 
 - **只有消息条入口**：不再有 composer / 会话菜单入口；如果有人习惯从输入框发起，需要先在主会话里把话聊出来。
 - **手机上的可达性依赖宿主的消息操作条**：390 宽下按钮存在且可见，但宿主若将来在触屏上默认隐藏操作条，需要再评估。
-- **读消息依赖事件窗口**：窗口是「近期」的，极老的消息在窗口外会读成空，入口会提示没有可转交的文字；要读全历史得让 Host 暴露按 id 取消息的接口。
+- **读消息依赖事件窗口**：窗口是「近期」的，极老的消息在窗口外会明确提示「不在已加载的窗口里」，不会再误报成没有文字；要读全历史得让 Host 暴露按 id 取消息的接口。
 - **直接发送无幂等**：重复点击会排两轮。
 - **新会话只有草稿**：没有「新会话直发」。
 - **草稿投递必然切换会话**：Host 契约限制。

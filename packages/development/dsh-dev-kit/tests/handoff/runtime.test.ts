@@ -11,6 +11,7 @@ import {
   blockedReason,
   deliver,
   handoffTargets,
+  messageReadNotice,
   messageText,
   type HandoffServices,
 } from '../../src/client/handoff/runtime.ts'
@@ -29,6 +30,11 @@ function message(seq: number, type: string, id: string, text: string, extra: unk
       data: { message: { id, content: [...(text === '' ? [] : [{ type: 'text', text }]), ...extra] } },
     },
   }
+}
+
+/** The shape the real host sends: message fields at the top level of `data`. */
+function flatMessage(seq: number, type: string, id: string, text: string): Entry {
+  return { type: 'event', event: { type, seq, data: { id, content: [{ type: 'text', text }] } } }
 }
 
 function sessionsWith(entries: readonly Entry[]) {
@@ -62,9 +68,36 @@ describe('message text', () => {
     return expect(messageText(sessions, 'a' as SessionId, 'm1')).resolves.toBe('看完了')
   })
 
-  it('returns empty for an unknown message', () => {
+  it('reads a message whose fields sit at the top level of the event data', () => {
+    const sessions = sessionsWith([flatMessage(1, 'assistant/message', 'm1', '顶层消息')])
+    return expect(messageText(sessions, 'a' as SessionId, 'm1')).resolves.toBe('顶层消息')
+  })
+
+  it('returns empty for a present message with no text blocks', () => {
+    const sessions = sessionsWith([message(1, 'assistant/message', 'm1', '')])
+    return expect(messageText(sessions, 'a' as SessionId, 'm1')).resolves.toBe('')
+  })
+
+  it('returns undefined when the message is outside the window', () => {
     const sessions = sessionsWith([message(1, 'assistant/message', 'm1', '有内容')])
-    return expect(messageText(sessions, 'a' as SessionId, 'nope')).resolves.toBe('')
+    return expect(messageText(sessions, 'a' as SessionId, 'nope')).resolves.toBeUndefined()
+  })
+
+  it('returns undefined when the window never becomes ready', async () => {
+    vi.useFakeTimers()
+    try {
+      const release = vi.fn()
+      const sessions = { retain: () => ({ ready: new Promise(() => {}), release }) } as unknown as Pick<
+        ISessions,
+        'retain'
+      >
+      const pending = messageText(sessions, 'a' as SessionId, 'm1')
+      await vi.advanceTimersByTimeAsync(5000)
+      await expect(pending).resolves.toBeUndefined()
+      expect(release).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('releases the reference even when the read throws', async () => {
@@ -93,6 +126,14 @@ function sessionsOf(ids: string[], byId: Record<string, Row>) {
     },
   } as unknown as Parameters<typeof handoffTargets>[0]
 }
+
+describe('message read notice', () => {
+  it('distinguishes a paged-out message from a present message without text', () => {
+    expect(messageReadNotice(undefined)).toBe('handoffMessageUnavailable')
+    expect(messageReadNotice('   ')).toBe('handoffMessageEmpty')
+    expect(messageReadNotice('正文')).toBeUndefined()
+  })
+})
 
 describe('handoff targets', () => {
   it('lists ordinary Sessions only, never the source itself', () => {
@@ -150,14 +191,23 @@ describe('handoff targets', () => {
   })
 })
 
-function deliveryServices(options: { targetExists?: boolean; promptOk?: boolean } = {}) {
+function deliveryServices(
+  options: {
+    targetExists?: boolean
+    promptOk?: boolean
+    draftResult?: 'applied' | 'preserved' | 'blocked'
+    binding?: boolean
+    usingThrows?: boolean
+  } = {},
+) {
   const startSession = vi.fn()
   const openSession = vi.fn()
-  const requestDraftInitialization = vi.fn(() => 'replaced' as const)
-  const prompt = vi.fn(async () => ({ ok: options.promptOk ?? true }))
-  const using = vi.fn(async (_id: SessionId, _options: unknown, run: (ref: unknown) => unknown) =>
-    run({ binding: { session: { prompt } } }),
-  )
+  const requestDraftInitialization = vi.fn(() => options.draftResult ?? ('applied' as const))
+  const prompt = vi.fn(async () => ({ ok: options.promptOk ?? true, value: { accepted: true } }))
+  const using = vi.fn(async (_id: SessionId, _options: unknown, run: (ref: unknown) => unknown) => {
+    if (options.usingThrows === true) throw new Error('transport down')
+    return run({ binding: { session: { prompt } } })
+  })
   const services = {
     sessions: {
       list: {
@@ -168,9 +218,9 @@ function deliveryServices(options: { targetExists?: boolean; promptOk?: boolean 
       },
       retain: vi.fn(),
       using,
-      binding: () => ({ session: { prompt } }),
+      binding: () => (options.binding === false ? undefined : { session: { prompt } }),
     },
-    workspace: { startSession, openSession, archiveSession: vi.fn() },
+    workspace: { startSession, openSession },
     conversation: { input: { requestDraftInitialization } },
   } as unknown as HandoffServices
   return { services, startSession, openSession, requestDraftInitialization, prompt }
@@ -210,13 +260,41 @@ describe('deliver', () => {
     const { services } = deliveryServices({ targetExists: false })
     await expect(
       deliver(services, { exit: 'existing', delivery: 'draft', targetId: 't1', text: '文案' }),
-    ).resolves.toEqual({ ok: false })
+    ).resolves.toEqual({ ok: false, reason: 'missing' })
   })
 
   it('fails when no target was chosen', async () => {
     const { services } = deliveryServices()
     await expect(
       deliver(services, { exit: 'existing', delivery: 'draft', targetId: null, text: '文案' }),
-    ).resolves.toEqual({ ok: false })
+    ).resolves.toEqual({ ok: false, reason: 'missing' })
+  })
+
+  it('reports a rejected send instead of a generic failure', async () => {
+    const { services } = deliveryServices({ promptOk: false })
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'send', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: false, reason: 'rejected' })
+  })
+
+  it('reports a draft the target composer refused', async () => {
+    const { services } = deliveryServices({ draftResult: 'blocked' })
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'draft', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: false, reason: 'blocked' })
+  })
+
+  it('reports a target that never publishes its binding', async () => {
+    const { services } = deliveryServices({ binding: false })
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'draft', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: false, reason: 'missing' })
+  })
+
+  it('catches transport errors as a generic failure', async () => {
+    const { services } = deliveryServices({ usingThrows: true })
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'send', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: false, reason: 'failed' })
   })
 })
