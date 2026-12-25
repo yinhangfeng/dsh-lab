@@ -1,0 +1,104 @@
+name: Preview Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'preview/**'
+      - 'packages/development/dsh-dev-kit/**'
+      - '.github/workflows/preview-pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: preview-pages
+  cancel-in-progress: true
+
+env:
+  HARNESS_REPOSITORY: deepseek-harness/deepseek-harness
+  # The webworker preview ships with the harness; pin the tag we validated the
+  # packing against instead of tracking a moving branch.
+  HARNESS_REF: dsh-v0.2.2-alpha.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dsh-lab
+        uses: actions/checkout@v4
+        with:
+          path: dsh-lab
+
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HARNESS_REPOSITORY }}
+          ref: ${{ env.HARNESS_REF }}
+          path: harness
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: harness/pnpm-lock.yaml
+
+      - name: Install harness
+        working-directory: harness
+        run: pnpm install --frozen-lockfile
+
+      - name: Build harness
+        working-directory: harness
+        run: pnpm build
+
+      - name: Swap preview entry
+        run: cp dsh-lab/preview/web-entry.ts harness/apps/web/src/preview.ts
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Resolve base path
+        id: base
+        run: |
+          base="${{ steps.pages.outputs.base_path }}"
+          if [ -z "$base" ] || [ "$base" = "/" ]; then base=""; fi
+          echo "path=${base}/" >> "$GITHUB_OUTPUT"
+
+      - name: Build page
+        working-directory: harness/apps/web
+        run: pnpm exec vite build --base=${{ steps.base.outputs.path }}
+
+      - name: Pack image with Dev Kit
+        run: node dsh-lab/preview/pack-image.mjs --harness harness
+
+      - name: Assemble site
+        working-directory: harness/apps/web/dist
+        run: |
+          cp preview.html index.html
+          touch .nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: harness/apps/web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
