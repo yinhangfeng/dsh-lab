@@ -78,10 +78,10 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 
 - **尺寸**：共享 `composer-trigger.module.css` 的 `.trigger` —— 桌面 28×28，`≤767px` 24×24；四个入口（含 network selector 的方形化）全部改用它，不再写内联尺寸。
 - **单插槽聚合**：四个入口合并成一个插槽 `dev-kit:composer-tools`（`composer-tools.tsx`），每个入口外包 `span.entry[data-entry=...]`，便于统一排布与定位；不再各注册一个 `conversation.input.left`。
-- **窄屏横向滚动**：容器 `.strip` 为 `display:flex` + `overflow-x:auto`（隐藏滚动条、`overscroll-behavior-x:contain`），宽度上限不是固定断点，而是从 Host 行宽反推：`max-width: min(108px, max(48px, calc(100vw - 259px)))`（行内宽 = 100vw−55，减 trailing 94、gap 12、Host 自己的 32+50 与两个 8px 间隙 98）。这样任意宽度下条带都只占「刚好放得下」的宽度、内部滚动，绝不会把 trailing 组逼到第二行；`≤374px`（四个图标已放不下）才加右侧渐隐 mask。
+- **按需滚动**：容器 `.strip` 为 `display:flex` + `overflow-x:auto`（隐藏滚动条、`overscroll-behavior-x:contain`），**宽度取内容**：行里有地方就四个入口全显、完全不滚动。上限只用于窄窗收窄：`max-width: max(48px, calc(100vw - 259px))`（行内宽 = 100vw−55，减 trailing 94、gap 12、Host 自己的 32+50 与两个 8px 间隙 98），因此它既能在窄窗收缩、也不会把 trailing 组逼到第二行。是否「溢出了」由组件实测决定：`ResizeObserver` 量 `scrollWidth - clientWidth`，只有 > 1px 才挂 `data-scrollable`（右侧 12px 渐隐），滚到尾部挂 `data-scroll-end` 撤掉渐隐；同一处把纵向滚轮映射成横向滚动，桌面用普通鼠标也能滑。0.4.4 之前上限写的是 `min(108px, …)`，于是桌面无论多宽都只给 108px——四个入口被压进一个看不出可滚动的窄条带里。
 - **窄屏顺序**：`≤374px` 时视觉顺序为 转交 → 节点状态点 → 快捷指令，仓库引用排最后（需要滑动才出现）。转交排最前是刻意的：它是本插件主动作，且不能因为裁切而不可达。
 
-实测（线上 3080，320 / 336 / 344 / 360 / 375 / 390 / 393 / 412 / 428 九档）：全部单行（发送键与工具行同一 y）。strip 可用宽随视口变化：320 → 61、336 → 77、344 → 85、360 → 101、375 及以上 → 108（四个全显、无需滑动），内容 108 不变，溢出即横向滑动。
+实测（预览实例，`0.4.4-next.0`）：桌面 1440 下内容 221px（快捷指令 + 仓库引用 + 节点选择 + 转交）一次排开、`scrollWidth == clientWidth`、无渐隐；420 / 380 下 24px 档正好占满 108px，同样不滚动；340 → 盒 81 / 内容 108、320 → 盒 61 / 内容 108，此时才挂 `data-scrollable` 并靠滑动（或鼠标滚轮）取到后面的入口。
 
 对话框挂在 `shell.overlay`，与现有 MoveToCategory / 目录菜单同构：菜单或按钮只发布一个 request，overlay 里的 seat 持有租约并渲染对话框，关闭即释放，不留轮询。
 
@@ -248,13 +248,15 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 被拒 prompt 的三级兜底：本次原话 → 历史 Agent 错误 → 空串；
 - 入口生命周期：成功投递归档、投递失败不归档、关闭/停止/重新生成/卸载各自归档旧生成器。
 
-浏览器 E2E（`scripts/e2e-preview.mjs`，只读、不花额度，D21–D25）：
+浏览器 E2E（`scripts/e2e-preview.mjs`，只读、不花额度，D21–D25 与 D27–D28）：
 
 - D21 入口与说明位置：composer 图标能开对话框、三个出口齐全，转交要求下**没有**常驻 hint（说明只在 placeholder 里）；
 - D22 目标下拉：原生 `<select>`、按工作区分组、占位项「选择会话」，选中后回显行只补工作区（不重复分类）；
 - D23 Fork 出口：生成区收起（只剩一个 textarea）、无常驻生成按钮、提示「fork 已经带着全部历史」；
 - D24 手机：390 宽下对话框不横向溢出、footer 两个按钮同一行；
 - D25 第二入口：composer 有草稿时从会话「更多」菜单发起，要求框为空（证明走的是菜单入口）、草稿不被清掉。
+- D27 桌面工具组：1440 宽下 `scrollWidth - clientWidth ≤ 1`、没有 `data-scrollable` / 渐隐，且每个入口的左右边界都落在条带盒内（不裁切、不滚动）；
+- D28 窄窗工具组：340 宽下溢出 > 1px、`data-scrollable` 与渐隐都在，滚一格鼠标滚轮后 `scrollLeft > 0`（纵向滚轮能滑到后面的入口）。
 
 真实 CLI 端到端（显式 opt-in，隔离工作区；E2E 不点「生成」，因为那会花真实额度）：
 
@@ -285,7 +287,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
   - 源会话零写入：一次完整转交前后源会话文件 25 事件 / 0 字节增长；
   - 成功后生成器出现在 `workspace.json` 的 `archivedSessionIds` 里。
 - 手机（390×844，线上 3080）：图标入口 24×24、右侧留白充足；空草稿点开对话框正常；三个出口在窄屏改用短标签（New / Existing / Fork、新建 / 已有 / Fork），不再折行。
-- composer 入口统一（见 §4.1.1，线上 3080 实测 360 / 390）：四个入口合并为 `dev-kit:composer-tools` 单插槽、统一 28/24 两档尺寸，窄屏改为横向滚动条带（宽度上限按视口反推，`≤374px` 才加渐隐），工具行在 320–428 全部单行，`barH` 由 160 降到 116。
+- composer 入口统一（见 §4.1.1，线上 3080 实测 360 / 390）：四个入口合并为 `dev-kit:composer-tools` 单插槽、统一 28/24 两档尺寸，窄屏改为横向滚动条带（宽度上限按视口反推，溢出时才渐隐；第七轮改为按内容宽度 + 实测溢出），工具行在 320–428 全部单行，`barH` 由 160 降到 116。
 - 第四轮（3080 实测，`a3e0648` 之后五个提交）：目标行带出分类与工作区（工作区名来自注册表、分类来自 organization 快照，名变化时列表自动重算）；生成按钮合并为一个（空文档=「生成」、有文档=「重新生成」，每次都重新 fork）；要求框下方 hint 收进 placeholder；修掉「一直卡在正在写」（看门狗前移 + `assistant/message` 结算 + 结算后不再重放流式 + `tool/call` 即结算 + 30s 静默停滞判定 + 180s 到点交付已有正文）。实测：小会话 2s 结算、按钮翻成「重新生成」；5.4MB 大会话首字 60s、结算 70–100s。
 - 收尾复验（同一提交打进 tgz 后重装、重启实例再跑一遍）：新会话出口生成 1369 B、用时 32 s，投递后新会话草稿 1392 B（首尾各多一个空行边界），对话框关闭、侧栏与源会话均无残留事件。
 - 第五轮（3080 真机、work 工作区，`f66c75d` + `3a7d00c`）：三个出口全部走通。新会话出口 2 s / 89 字 → 新会话 `session-4fd19f69`（`cwd=/home/yinhf/work`，只有 3 条事件，即纯草稿）；已有会话出口 3 s / 71 字 → 直接切到目标 `session-8db802a3` 并填入草稿；Fork 出口 → 新 fork `session-4e93bb6b` 自带源会话两条 caddy 消息（35 事件）、草稿即对话框里那段原文。三次投递后 `~/.yhf-knowledge` 均无改动。
@@ -293,6 +295,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 本轮踩到并修掉的实现问题：事件窗口需要 `conversation` facet；`running` 不能作为 side 会话的结算信号；fork 的 workspace attach 失败仍可用 `onCreated` 继续；fork 出口要 `replace` 而不是 `append`。
 - 第五轮（review 修复，`0a0d6ab` 之后）：侧边源改用普通 fork 带来的「生成器可见」问题收口（`reap()` 五路归档、失败保留）；`promptRefusal` 先本次 RPC 原话再历史错误并判空串；`blockedReason` 只认 `origin === 'subagent'`，普通 fork 子会话不再被误拒；fork 前源行缺失改抛错、不再猜非 side；list 订阅的取消函数收进 effect cleanup；目标回显行只补工作区、空态去掉悬空 `label`、`.select` 补 disabled 样式、分类空串不再留尾部「·」。`tests/handoff/` 45 例（新增 `generatorFork` 2、`promptRefusal` 3、`HandoffEntry` 生命周期 6）。
 - 第六轮（E2E）：`scripts/e2e-preview.mjs` 增加 D21–D25 五条只读用例（入口/说明位置、目标下拉与回显、Fork 收起、390 宽不溢出、菜单第二入口），`pnpm e2e:preview` 32 passed / 0 failed / 0 not run（预览实例装 `0.4.4-next.0` 候选包）。生成相关路径仍按 §7 的真实 CLI opt-in 清单人工验证。
+- 第七轮（工具组按需滚动）：composer 工具组去掉 `min(108px, …)` 这层上限，改为取内容宽度 + 实测溢出（`ResizeObserver` + `MutationObserver` 复核标签变化），只有真溢出才挂 `data-scrollable`/渐隐，并把纵向滚轮映射成横向滚动；`warmOnce` 改为跟随预览 URL 的协议（实例无 TLS 时不再报 `Protocol "http:" not supported`）。新增 D27/D28 两条 E2E：1440 宽四个入口一次排开不滚动、340 宽溢出后滚轮能滑；`pnpm e2e:preview` 全量复跑通过。
 
 ## 9. 风险与未决
 

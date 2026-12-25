@@ -18,13 +18,15 @@
 }
 
 /* The Dev Kit group itself: one flex child of the Host's tool row, so its internal
-   gaps are ours and its width can shrink instead of forcing the row to wrap. */
+   gaps are ours and its width can shrink instead of forcing the row to wrap. It takes
+   its content width — a row that has room shows every entry, unscrolled — and the cap
+   below only exists so a narrow window can still shrink it. */
 .strip {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: min(108px, max(48px, calc(100vw - 259px)));
+  max-width: max(48px, calc(100vw - 259px));
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -44,13 +46,19 @@
   align-items: center;
 }
 
-/* Only when four icons no longer fit: the strip scrolls, so lead with handoff and the
-   node status dot; quick commands and the repository picker are a swipe away. The fade
-   on the right edge is the affordance that says so. */
+/* The fade marks a strip that really does overflow, and drops away once the reader has
+   scrolled to the end. It follows the measured overflow, not the viewport: a wide row
+   that fits shows no trace of scrolling. */
+.strip[data-scrollable] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+}
+.strip[data-scrollable][data-scroll-end] {
+  mask-image: none;
+}
+
+/* When four icons no longer fit at all, lead with handoff and the node status dot;
+   quick commands and the repository picker are a swipe away. */
 @media (max-width: 374px) {
-  .strip {
-    mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent);
-  }
   .entry[data-entry='handoff'] {
     order: -2;
   }

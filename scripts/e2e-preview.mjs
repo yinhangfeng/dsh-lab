@@ -12,6 +12,7 @@
  * real CLI quota.
  */
 import { spawnSync } from 'node:child_process'
+import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -454,8 +455,10 @@ async function warmUp(url) {
 
 function warmOnce(url) {
   return new Promise((settle, fail) => {
-    // The preview instance serves a self-signed certificate on purpose.
-    const request = httpsRequest(url, { method: 'GET', rejectUnauthorized: false, timeout: 240_000 }, (response) => {
+    // A preview started with TLS serves a self-signed certificate on purpose; one
+    // started without it answers plain HTTP, so follow the URL's own protocol.
+    const send = new URL(url).protocol === 'http:' ? httpRequest : httpsRequest
+    const request = send(url, { method: 'GET', rejectUnauthorized: false, timeout: 240_000 }, (response) => {
       response.resume()
       response.on('end', () => {
         settle()
@@ -1540,6 +1543,79 @@ export function cases() {
         if (!kept.includes(draft.slice(0, 6)))
           throw new Error('the composer draft was cleared by opening the menu entry')
         return 'menu entry opened the dialog with an empty requirement; draft untouched'
+      },
+    },
+    {
+      id: 'D27',
+      section: 'dev-kit',
+      title: 'a composer row with room shows the whole Dev Kit group unscrolled',
+      async run({ page }) {
+        await openSession(page)
+        const strip = page.locator('[data-dev-kit="composer-tools"]').first()
+        if ((await strip.count()) === 0) skip('this shell renders no Dev Kit group in the composer')
+        await page.waitForTimeout(600)
+        const state = await strip.evaluate((node) => {
+          const box = node.getBoundingClientRect()
+          return {
+            width: innerWidth,
+            overflow: node.scrollWidth - node.clientWidth,
+            scrollLeft: node.scrollLeft,
+            scrollable: node.hasAttribute('data-scrollable'),
+            faded: getComputedStyle(node).maskImage !== 'none',
+            box: { left: box.left, right: box.right },
+            entries: [...node.children].map((child) => {
+              const rect = child.getBoundingClientRect()
+              return { entry: child.getAttribute('data-entry') ?? '', left: rect.left, right: rect.right }
+            }),
+          }
+        })
+        if (state.width < 768) skip('this shell is narrow enough that the group may legitimately scroll')
+        if (state.overflow > 1)
+          throw new Error(
+            `the group still scrolls ${String(state.overflow)}px of itself inside a ${String(state.width)}px window`,
+          )
+        if (state.scrollable || state.faded)
+          throw new Error('a group that fits still announces scrolling with a marker or an edge fade')
+        const clipped = state.entries.filter(
+          (entry) => entry.left < state.box.left - 1 || entry.right > state.box.right + 1,
+        )
+        if (clipped.length > 0)
+          throw new Error(`the group clips ${clipped.map((entry) => entry.entry).join(', ')} out of its own box`)
+        return `${String(state.entries.length)} entries (${state.entries.map((entry) => entry.entry).join(' · ')}) inside a ${String(Math.round(state.box.right - state.box.left))}px box`
+      },
+    },
+    {
+      id: 'D28',
+      section: 'dev-kit',
+      title: 'a narrow row scrolls the Dev Kit group and a plain mouse wheel reaches the rest',
+      async run({ browser, url }) {
+        const context = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width: 340, height: 760 },
+        })
+        try {
+          const page = await context.newPage()
+          await gotoShell(page, url)
+          await page.waitForTimeout(2000)
+          const strip = page.locator('[data-dev-kit="composer-tools"]').first()
+          if ((await strip.count()) === 0) skip('this shell renders no Dev Kit group in the composer')
+          const before = await strip.evaluate((node) => ({
+            overflow: node.scrollWidth - node.clientWidth,
+            scrollable: node.hasAttribute('data-scrollable'),
+            faded: getComputedStyle(node).maskImage !== 'none',
+          }))
+          if (before.overflow <= 1) skip('the group fits this window, so there is nothing to scroll')
+          if (!before.scrollable || !before.faded)
+            throw new Error('an overflowing group neither marks itself nor fades its edge')
+          await strip.hover()
+          await page.mouse.wheel(0, 160)
+          await page.waitForTimeout(400)
+          const after = await strip.evaluate((node) => ({ scrollLeft: node.scrollLeft }))
+          if (after.scrollLeft <= 1) throw new Error('a vertical wheel over the strip did not move it sideways')
+          return `overflow ${String(before.overflow)}px; the wheel moved the strip to ${String(Math.round(after.scrollLeft))}px`
+        } finally {
+          await context.close()
+        }
       },
     },
     {
