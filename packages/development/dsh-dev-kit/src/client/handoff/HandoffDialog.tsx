@@ -20,6 +20,7 @@ import {
   type HandoffPhase,
   type HandoffTarget,
 } from './model.ts'
+import { TargetPicker } from './TargetPicker.tsx'
 import type { LocaleKey } from '../locale.ts'
 import css from './handoff.module.css'
 
@@ -146,18 +147,6 @@ export function HandoffDialog({
   const needsBrief = exit !== 'fork'
   const brief = needsBrief ? result.trim() : requirement.trim()
   const tooLong = needsBrief && !withinBytes(brief)
-  // One native select: a long roster stays one row in the dialog, grouped by the
-  // Workspace that accounts for each Session, with the picker's own type-ahead.
-  const groups = React.useMemo(() => {
-    const byWorkspace = new Map<string, HandoffTarget[]>()
-    for (const row of targets) {
-      const key = row.workspace ?? ''
-      const rows = byWorkspace.get(key)
-      if (rows === undefined) byWorkspace.set(key, [row])
-      else rows.push(row)
-    }
-    return [...byWorkspace]
-  }, [targets])
   const chosen = targets.find((row) => row.id === targetId)
   const canConfirm =
     !busy &&
@@ -306,35 +295,17 @@ export function HandoffDialog({
               </>
             ) : (
               <>
-                <label className={css.label} htmlFor={`${id}-target`}>
+                <span className={css.label} id={`${id}-target-label`}>
                   {t('handoffTarget')}
-                </label>
-                <select
-                  id={`${id}-target`}
-                  className={css.select}
-                  value={targetId ?? ''}
+                </span>
+                <TargetPicker
+                  t={t}
+                  id={id}
+                  targets={targets}
+                  targetId={targetId}
                   disabled={delivering}
-                  onChange={(event) => onTarget(event.currentTarget.value)}
-                >
-                  <option value="">{t('handoffTargetPlaceholder')}</option>
-                  {groups.map(([workspace, rows]) => (
-                    <optgroup key={workspace} label={workspace === '' ? t('handoffTargetNoWorkspace') : workspace}>
-                      {rows.map((row) => (
-                        <option key={row.id} value={row.id}>
-                          {row.category === undefined || row.category === ''
-                            ? row.title
-                            : `${row.title} · ${row.category}`}
-                          {row.running === true ? ` · ${t('handoffTargetRunning')}` : ''}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                {/* The option already carries the category; this line adds only what
-                    the picker cannot show at length — the Workspace. */}
-                {chosen !== undefined && chosen.workspace !== undefined && chosen.workspace !== chosen.title && (
-                  <p className={css.hint}>{chosen.workspace}</p>
-                )}
+                  onTarget={onTarget}
+                />
               </>
             )}
           </div>

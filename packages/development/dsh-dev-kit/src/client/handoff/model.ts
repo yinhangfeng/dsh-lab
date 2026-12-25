@@ -109,5 +109,31 @@ export function clearHandoff(requestSerial: number): void {
   for (const listener of listeners) listener()
 }
 
+/** Sessions a filter keeps: title, category or Workspace contains the query. */
+export function filterTargets(targets: readonly HandoffTarget[], query: string): readonly HandoffTarget[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') return targets
+  return targets.filter((row) =>
+    [row.title, row.category ?? '', row.workspace ?? ''].some((field) => field.toLowerCase().includes(needle)),
+  )
+}
+
+/**
+ * Targets in Workspace groups, keeping the roster's own order.
+ *
+ * A row with no Workspace still has to land somewhere, so it becomes the `''`
+ * group the caller renders under its own label.
+ */
+export function groupTargets(targets: readonly HandoffTarget[]): (readonly [string, readonly HandoffTarget[]])[] {
+  const groups = new Map<string, HandoffTarget[]>()
+  for (const row of targets) {
+    const key = row.workspace ?? ''
+    const rows = groups.get(key)
+    if (rows === undefined) groups.set(key, [row])
+    else rows.push(row)
+  }
+  return [...groups.entries()]
+}
+
 /** Stable empty list, so the dialog's memo comparisons do not churn. */
 export const NO_TARGETS: readonly HandoffTarget[] = Object.freeze([])

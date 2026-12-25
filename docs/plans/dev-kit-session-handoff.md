@@ -109,7 +109,7 @@ dev-kit 在 composer 尾部原有四个入口（快捷指令、仓库引用、�
 - 只有一个生成动作：文档为空时叫「生成」，已有一版时叫「重新生成」，两者都是**从最新上下文重新 fork** 一遍再写（原先「在同一 side 会话里追加一轮」的 extend 路径已删除）。代价是大会话重试要重新 fork 全量历史，换来的是不会越改越偏。
 - 说明文字只放在 placeholder 里（「要转交什么、转给谁——原样交给生成器」），输入框下方不再有常驻 hint，对话框更短。
 - 生成中显示 `正在写… {seconds}s` 与一行解释（长会话第一次要一两分钟，可继续等或停止）；停止后保留已写出的正文。
-- 目标会话是**一个原生下拉**（`<select>`，按工作区分 `<optgroup>`，选项文字是「标题 · 分类」，运行中的追加「· 运行中」），选中后在下方用一行小字补出 **工作区**——分类已经写在选项里，回显行不再重复它。之所以不用搜索框 + 单选列表：会话多了以后列表要吃掉对话框一半高度，而下拉只占一行，键盘首字母跳转、手机原生选择器都是白送的。只给显示名，不给 path。
+- 目标会话是**一个可搜索的选择器**（`TargetPicker.tsx`）：触发器占一行，显示「标题 · 分类」或「选择会话」；展开后第一行是过滤框，下面是按工作区分组的名单（组名即工作区，行文字「标题 · 分类」，运行中的追加「· 运行中」）。过滤同时匹配标题、分类与工作区名，↑↓ 走行、Enter 选中、Esc 只关弹层不关对话框，选中后弹层收起、触发器换成该会话。只给显示名，不给 path。
 
 ### 4.3 状态机
 
@@ -202,7 +202,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 ### 5.4 目标会话列表
 
 - 数据：`ctx.sessions.list`（catalog 快照）；分类名取自现有 organization 快照，**只读**，不持有 organization controller 租约。
-- 形态：原生 `<select>` + `<optgroup>` 按工作区分组；没有工作区名的会话进「其他会话」组，不会被吞掉。搜索框已删除——原生下拉自带首字母跳转。
+- 形态：`TargetPicker` —— 触发器 + 弹层（`Input` 过滤框 + `role=listbox` 名单），按工作区分组；没有工作区名的会话进「其他会话」组，不会被吞掉。宿主 UI 套件（`dsh-client-ui-primitives`）没有 `Select`/`Combobox` 原子件，所以这里用它的 `Input` 加自绘 listbox；之前的原生 `<select>` 只能首字母跳转、不能过滤，会话一多就不可用。
 - 过滤：排除源会话自身、`origin` 为 `subagent`/`side`、远端节点（本稿不做）。**不排除已归档**：`sessions.list` 保留归档会话，而归档集合只在 ui-workspace 内部（`navigation.ts` 读 `workspaces.list` 快照），`UiWorkspace` 门面不暴露它，客户端拿不到可靠信号。归档会话仍可选、可投递；要置灰得先让 Host 暴露归档集。
 - 排序：最近活跃优先；运行中的行标出「运行中」。
 - 不复刻侧栏分类树：只做「最近 + 按工作区分组」的下拉。真要做分类交互，第二版改成「对话框收成投放条、直接在侧栏投放」，复用现成树，而不是在对话框里再养一棵。
@@ -251,7 +251,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 浏览器 E2E（`scripts/e2e-preview.mjs`，只读、不花额度，D21–D25 与 D27–D28）：
 
 - D21 入口与说明位置：composer 图标能开对话框、三个出口齐全，转交要求下**没有**常驻 hint（说明只在 placeholder 里）；
-- D22 目标下拉：原生 `<select>`、按工作区分组、占位项「选择会话」，选中后回显行只补工作区（不重复分类）；
+- D22 目标选择：不是原生 `<select>`，触发器带 `aria-haspopup=listbox`；展开后过滤框能把名单收窄、组名不是 path；选中后触发器显示「标题 · 分类」且弹层收起；
 - D23 Fork 出口：生成区收起（只剩一个 textarea）、无常驻生成按钮、提示「fork 已经带着全部历史」；
 - D24 手机：390 宽下对话框不横向溢出、footer 两个按钮同一行；
 - D25 第二入口：composer 有草稿时从会话「更多」菜单发起，要求框为空（证明走的是菜单入口）、草稿不被清掉。
@@ -296,6 +296,7 @@ archive: ctx.workspace.archiveSession(childId, { stopActivity: true })   // 投�
 - 第五轮（review 修复，`0a0d6ab` 之后）：侧边源改用普通 fork 带来的「生成器可见」问题收口（`reap()` 五路归档、失败保留）；`promptRefusal` 先本次 RPC 原话再历史错误并判空串；`blockedReason` 只认 `origin === 'subagent'`，普通 fork 子会话不再被误拒；fork 前源行缺失改抛错、不再猜非 side；list 订阅的取消函数收进 effect cleanup；目标回显行只补工作区、空态去掉悬空 `label`、`.select` 补 disabled 样式、分类空串不再留尾部「·」。`tests/handoff/` 45 例（新增 `generatorFork` 2、`promptRefusal` 3、`HandoffEntry` 生命周期 6）。
 - 第六轮（E2E）：`scripts/e2e-preview.mjs` 增加 D21–D25 五条只读用例（入口/说明位置、目标下拉与回显、Fork 收起、390 宽不溢出、菜单第二入口），`pnpm e2e:preview` 32 passed / 0 failed / 0 not run（预览实例装 `0.4.4-next.0` 候选包）。生成相关路径仍按 §7 的真实 CLI opt-in 清单人工验证。
 - 第七轮（工具组按需滚动）：composer 工具组去掉 `min(108px, …)` 这层上限，改为取内容宽度 + 实测溢出（`ResizeObserver` + `MutationObserver` 复核标签变化），只有真溢出才挂 `data-scrollable`/渐隐，并把纵向滚轮映射成横向滚动；`warmOnce` 改为跟随预览 URL 的协议（实例无 TLS 时不再报 `Protocol "http:" not supported`）。新增 D27/D28 两条 E2E：1440 宽四个入口一次排开不滚动、340 宽溢出后滚轮能滑；`pnpm e2e:preview` 全量复跑通过。
+- 第八轮（目标选择器）：把原生 `<select>` 换成 `TargetPicker`（触发器 + `Input` 过滤 + 分组 `listbox`），过滤同时匹配标题/分类/工作区，↑↓/Enter/Esc 可用；`filterTargets`/`groupTargets` 抽成纯函数并补单测，`handoff` 用例 45 → 49；D22 改成「不是原生 select + 过滤能收窄 + 选中回写触发器」。
 
 ## 9. 风险与未决
 

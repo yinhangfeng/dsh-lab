@@ -42,6 +42,8 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可转交的会话。',
   handoffTargetRunning: '运行中',
+  handoffTargetSearch: '搜索会话',
+  handoffTargetNoMatch: '没有匹配的会话。',
   handoffDelivery: '投递方式',
   handoffDeliveryDraft: '填入草稿',
   handoffDeliverySend: '直接发送',
@@ -125,6 +127,7 @@ describe('handoff dialog', () => {
 
   it('names each target by its category and Workspace, never a path', () => {
     harness({ exit: 'existing' })
+    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
     const option = screen.getByRole('option', { name: '部署会话 · 后端' })
     expect(option).toBeTruthy()
     expect(screen.getByRole('group', { name: 'dsh-lab' })).toBeTruthy()
@@ -159,27 +162,45 @@ describe('handoff dialog', () => {
   it('requires a chosen Session on the existing-destination path', () => {
     const view = harness({ exit: 'existing', phase: { kind: 'generated', text: '文案' } })
     expect((screen.getByRole('button', { name: '转交' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.change(screen.getByLabelText('目标会话'), { target: { value: 's1' } })
+    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
+    fireEvent.click(screen.getByRole('option', { name: '部署会话 · 后端' }))
     expect(view.onTarget).toHaveBeenCalledWith('s1')
   })
 
-  it('keeps the roster one row tall and marks a running target', () => {
+  it('opens a searchable roster instead of a one-row native select', () => {
     harness({ exit: 'existing' })
-    const picker = screen.getByLabelText('目标会话') as HTMLSelectElement
-    expect(picker.tagName).toBe('SELECT')
-    expect(picker.value).toBe('')
-    expect(picker.options[0]?.textContent).toBe('选择会话')
+    const trigger = screen.getByRole('button', { name: '选择会话' })
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
+    fireEvent.click(trigger)
+    // The filter is the first thing the popover offers.
+    expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('')
     // A Session with no Workspace still has to land somewhere, not vanish.
     expect(screen.getByRole('group', { name: '其他会话' })).toBeTruthy()
     expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
   })
 
-  it('repeats only the Workspace under the picker, never the category twice', () => {
+  it('filters the roster by title and by Workspace', () => {
+    harness({ exit: 'existing' })
+    fireEvent.click(screen.getByRole('button', { name: '选择会话' }))
+    const filter = screen.getByRole('combobox')
+    fireEvent.change(filter, { target: { value: '前端' } })
+    expect(screen.queryByRole('option', { name: '部署会话 · 后端' })).toBeNull()
+    expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
+    // A Workspace name is part of what a reader remembers about a Session.
+    fireEvent.change(filter, { target: { value: 'dsh-lab' } })
+    expect(screen.getByRole('option', { name: '部署会话 · 后端' })).toBeTruthy()
+    fireEvent.change(filter, { target: { value: '没有这个' } })
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    expect(screen.getByRole('status').textContent).toBe('没有匹配的会话。')
+  })
+
+  it('names the chosen Session in the trigger, category included', () => {
     harness({ exit: 'existing', targetId: 's1' })
-    expect((screen.getByLabelText('目标会话') as HTMLSelectElement).value).toBe('s1')
-    // The option already says "部署会话 · 后端"; the line below adds the Workspace.
-    expect(screen.getByText('dsh-lab')).toBeTruthy()
-    expect(screen.queryByText('后端 · dsh-lab')).toBeNull()
+    expect(screen.getByRole('button', { name: '部署会话 · 后端' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '部署会话 · 后端' }))
+    // The Workspace is the group header, so it is never repeated inside the row.
+    expect(screen.getByRole('group', { name: 'dsh-lab' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '部署会话 · 后端' }).getAttribute('aria-selected')).toBe('true')
   })
 
   it('drops the generator on the fork path and sends the requirement itself', () => {

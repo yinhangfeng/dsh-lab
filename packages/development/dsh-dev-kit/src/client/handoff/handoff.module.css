@@ -86,8 +86,18 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.select {
+/* The destination picker: a trigger that reads like a field, and a popover whose
+   first row is the filter. Both take the dialog's own text metrics so the field
+   column stays one rhythm. */
+.pickerRoot {
+  position: relative;
+  min-width: 0;
+}
+.picker {
   box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   min-width: 0;
   min-height: 32px;
@@ -97,14 +107,91 @@
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-.select:disabled {
+.picker:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.select:focus-visible {
+.picker:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
+}
+.pickerValue,
+.pickerPlaceholder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pickerPlaceholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+.popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+.search {
+  min-width: 0;
+}
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.group {
+  margin: 0;
+  padding: 0;
+}
+.groupList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.groupLabel {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 4px 6px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.optionActive {
+  background: var(--dsw-alias-bg-secondary);
+}
+.optionSelected {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}
+.optionTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The composer trigger is a 28px square icon, the same box as the other composer
    icon buttons: a phone row has no room for a word, and mixed sizes read as noise. */

@@ -1399,47 +1399,50 @@ export function cases() {
     {
       id: 'D22',
       section: 'dev-kit',
-      title: 'handoff existing exit picks its target from a grouped native select',
+      title: 'handoff existing exit picks its target from a searchable roster',
       async run({ page }) {
         await openSession(page)
         const dialog = await openHandoff(page)
         await dialog.getByRole('tab', { name: /^(已有会话|Existing Session)$/u }).click()
         await page.waitForTimeout(400)
-        const select = dialog.locator('select').first()
-        if ((await select.count()) === 0) {
+        if ((await dialog.locator('select').count()) > 0)
+          throw new Error('the target picker is still a native select, which cannot filter')
+        const picker = dialog.locator('[data-dev-kit="handoff-target-picker"]').first()
+        if ((await picker.count()) === 0) {
           if ((await dialog.locator('[role=status]').count()) === 0)
-            throw new Error('the existing exit offers neither a target select nor an empty-state notice')
+            throw new Error('the existing exit offers neither a target picker nor an empty-state notice')
           return 'no other Session to pick; the empty state is announced'
         }
-        const placeholder = (await select.locator('option').first().innerText()).trim()
-        if (!/^(选择会话|Choose a Session)$/u.test(placeholder))
-          throw new Error(`the select leads with "${placeholder}" instead of a placeholder option`)
-        const groups = await select.locator('optgroup').evaluateAll((nodes) =>
-          nodes.map((node) => ({
-            label: node.getAttribute('label') ?? '',
-            options: [...node.querySelectorAll('option')].map((option) => ({
-              value: option.value,
-              text: (option.textContent ?? '').trim(),
-            })),
-          })),
-        )
-        // A row with no Workspace lands in the unfiled group and echoes nothing, so
-        // pick from a real Workspace group to prove the echo.
-        const filed = groups.find(
-          (group) => group.label !== '' && group.label !== '其他会话' && group.label !== 'Other Sessions',
-        )
-        if (filed === undefined || filed.options.length === 0)
-          return `${String(groups.length)} groups, but no Session is filed under a Workspace`
-        // A row whose title is the Workspace name echoes nothing (the line would
-        // repeat the group label), so pick a row that carries its own title.
-        const chosen = filed.options.find((option) => option.text !== filed.label) ?? filed.options[0]
-        await select.selectOption(chosen.value)
+        const trigger = picker.locator('button').first()
+        if ((await trigger.getAttribute('aria-haspopup')) !== 'listbox')
+          throw new Error('the picker trigger does not advertise a listbox')
+        if ((await trigger.innerText()).trim() === '') throw new Error('the trigger names no placeholder')
+        await trigger.click({ timeout: 10_000 })
+        const filter = picker.getByRole('combobox').first()
+        await filter.waitFor({ state: 'visible', timeout: 10_000 })
+        const options = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+        if (options.length === 0) return 'its roster renders no option in this Host build'
+        const groups = await picker
+          .getByRole('group')
+          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
+        if (groups.some((label) => label.startsWith('/')))
+          throw new Error(`a Workspace group is labelled with a path: ${groups.join(' / ')}`)
+        const chosen = options[0]
+        const fragment = chosen.split(' · ')[0].slice(0, 3)
+        await filter.fill(fragment)
         await page.waitForTimeout(300)
-        const echo = ((await dialog.locator('select ~ p').first().innerText()) ?? '').trim()
-        if (echo === '') throw new Error('choosing a target echoed no Workspace')
-        if (echo.includes(' · ')) throw new Error(`the echo repeats the category: "${echo}"`)
-        if (echo !== filed.label) throw new Error(`the echo "${echo}" does not name the group "${filed.label}"`)
-        return `${String(groups.length)} groups; chose "${chosen.text}" and echoed "${echo}"`
+        const filtered = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+        if (!filtered.includes(chosen))
+          throw new Error(`typing "${fragment}" dropped the Session it names: ${filtered.join(' / ')}`)
+        if (filtered.length === options.length && options.length > 1)
+          throw new Error(`the filter did not narrow ${String(options.length)} targets for "${fragment}"`)
+        await picker.getByRole('option', { name: chosen }).first().click({ timeout: 10_000 })
+        await page.waitForTimeout(300)
+        if ((await trigger.innerText()).trim() !== chosen)
+          throw new Error(`the trigger shows "${(await trigger.innerText()).trim()}" instead of "${chosen}"`)
+        if ((await picker.getByRole('combobox').count()) > 0)
+          throw new Error('the picker stayed open after a target was chosen')
+        return `${String(options.length)} targets in ${String(groups.length)} Workspace groups; filtered with "${fragment}"`
       },
     },
     {

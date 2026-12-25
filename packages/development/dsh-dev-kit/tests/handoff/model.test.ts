@@ -8,7 +8,9 @@ import {
   HANDOFF_LIMITS,
   byteLength,
   clearHandoff,
+  filterTargets,
   generatorMessage,
+  groupTargets,
   handoffRequest,
   requestHandoff,
   requirementReady,
@@ -60,5 +62,31 @@ describe('handoff model', () => {
     expect(handoffRequest()).toBeUndefined()
     expect(listener).toHaveBeenCalled()
     unsubscribe()
+  })
+})
+
+describe('handoff targets', () => {
+  const ROWS = [
+    { id: 'a', title: '部署会话', workspace: 'dsh-lab', category: '后端' },
+    { id: 'b', title: '前端会话', running: true },
+    { id: 'c', title: '运维值班', workspace: 'dsh-lab' },
+  ]
+
+  it('keeps the roster untouched when the filter is empty', () => {
+    expect(filterTargets(ROWS, '')).toBe(ROWS)
+    expect(filterTargets(ROWS, '   ')).toBe(ROWS)
+  })
+
+  it('matches title, category and Workspace alike', () => {
+    expect(filterTargets(ROWS, '部署').map((row) => row.id)).toEqual(['a'])
+    expect(filterTargets(ROWS, '后端').map((row) => row.id)).toEqual(['a'])
+    expect(filterTargets(ROWS, 'DSH-LAB').map((row) => row.id)).toEqual(['a', 'c'])
+    expect(filterTargets(ROWS, '没有这个')).toEqual([])
+  })
+
+  it('groups by Workspace and keeps the unfiled rows in their own group', () => {
+    const groups = groupTargets(ROWS)
+    expect(groups.map(([key]) => key)).toEqual(['dsh-lab', ''])
+    expect(groups[1]?.[1].map((row) => row.id)).toEqual(['b'])
   })
 })
