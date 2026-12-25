@@ -72,7 +72,6 @@ describe('one DevKit settings home', () => {
         .map((e) => e.props['data-dev-kit-settings-group']),
     ).toEqual([
       'directory-menu',
-      'code-server',
       'network',
       'session-organization',
       'quick-commands',
@@ -88,6 +87,8 @@ describe('one DevKit settings home', () => {
       'gwm',
       'rpx',
       'idle-restart',
+      // code-server is configured once and rarely revisited, so it closes the page.
+      'code-server',
     ])
     // Every module group opens with its own switch.
     for (const group of [

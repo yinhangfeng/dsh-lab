@@ -885,7 +885,6 @@ describe('typed DevKit unified settings source DOM', () => {
     expect(screen.getAllByRole('region').map((section) => section.getAttribute('data-dev-kit-settings-group'))).toEqual(
       [
         'directory-menu',
-        'code-server',
         'network',
         'session-organization',
         'quick-commands',
@@ -901,6 +900,7 @@ describe('typed DevKit unified settings source DOM', () => {
         'gwm',
         'rpx',
         'idle-restart',
+        'code-server',
       ],
     )
     for (const [group, title] of MODULES) {
@@ -921,20 +921,77 @@ describe('typed DevKit unified settings source DOM', () => {
     }
     expect(save().disabled).toBe(true)
   })
-  it('keeps the official save row as the page frame last row, where the docked-save stylesheet finds it', () => {
+  it('keeps the one save control in the page header, not in a docked footer', () => {
     const f = fixture()
     const { container } = render(<DevKitSettings form={f.form} t={t} />)
-    // The stylesheet reaches the official footer by structure alone; a primitives upgrade that
-    // moves the save row breaks the dock silently, so the shape itself is a contract here.
     const page = container.firstElementChild as HTMLElement
     expect(page.tagName).toBe('SECTION')
-    const frame = page.lastElementChild as HTMLElement
-    expect(frame.tagName).toBe('DIV')
-    const row = frame.lastElementChild as HTMLElement
-    expect(row.tagName).toBe('DIV')
-    expect(row.contains(save())).toBe(true)
-    // Docking reuses the official control: the page keeps exactly one save button.
+    expect(page.getAttribute('data-dev-kit')).toBe('settings-page')
+    // The sticky frame is the page's first child, so the surface header cannot hide it.
+    const frame = page.firstElementChild as HTMLElement
+    expect(frame.getAttribute('data-dev-kit')).toBe('settings-header')
+    const saveButton = save()
+    expect(frame.contains(saveButton)).toBe(true)
+    // Replacing the official footer still leaves exactly one save control.
     expect(screen.getAllByRole('button', { name: en.save })).toHaveLength(1)
+    // Nothing staged: no pending marker, and the save is off.
+    expect(screen.queryByText(en.settingsUnsaved)).toBeNull()
+    expect(saveButton.disabled).toBe(true)
+  })
+  it('marks the header save as unsaved from the first staged edit and clears it after saving', async () => {
+    const f = fixture()
+    render(<DevKitSettings form={f.form} t={t} />)
+    expect(screen.queryByText(en.settingsUnsaved)).toBeNull()
+    fireEvent.click(within(region(en.moduleOutline)).getByRole('checkbox', { name: en.moduleEnabled }))
+    await screen.findByText(en.settingsUnsaved)
+    expect(save().disabled).toBe(false)
+    fireEvent.click(save())
+    await screen.findByText(en.saved)
+    expect(screen.queryByText(en.settingsUnsaved)).toBeNull()
+    expect(save().disabled).toBe(true)
+  })
+  it('indexes every group in page order and opens the group it jumps to', () => {
+    const f = fixture()
+    render(<DevKitSettings form={f.form} t={t} />)
+    const index = screen.getByRole('navigation', { name: en.settingsIndexLabel })
+    const chips = within(index).getAllByRole('button')
+    expect(chips).toHaveLength(screen.getAllByRole('region').length)
+    // Code-server now closes the page, so its chip closes the index.
+    expect(chips.at(-1)?.textContent).toBe(en.moduleCodeServer)
+    const target = within(index).getByRole('button', { name: en.moduleCodeServer })
+    fireEvent.click(target)
+    expect(target.getAttribute('aria-current')).toBe('true')
+    // It is a table of contents, not a filter: the group opens in place.
+    const section = screen.getByRole('region', { name: en.moduleCodeServer })
+    expect(within(section).getByRole('button', { name: en.moduleCodeServer }).getAttribute('aria-expanded')).toBe(
+      'true',
+    )
+  })
+  it('scrolls the index so the current chip stays inside the strip', () => {
+    const f = fixture()
+    render(<DevKitSettings form={f.form} t={t} />)
+    const index = screen.getByRole('navigation', { name: en.settingsIndexLabel }) as HTMLElement
+    const chip = within(index).getByRole('button', { name: en.moduleCodeServer }) as HTMLElement
+    // jsdom has no layout: give the strip a viewport and put the chip past its right edge.
+    const box = (left: number, right: number): DOMRect =>
+      ({
+        left,
+        right,
+        top: 0,
+        bottom: 24,
+        width: right - left,
+        height: 24,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+    index.getBoundingClientRect = () => box(0, 200)
+    chip.getBoundingClientRect = () => box(300, 340)
+    const scrollTo = vi.fn()
+    index.scrollTo = scrollTo as unknown as typeof index.scrollTo
+    fireEvent.click(chip)
+    // The chip clears the right edge by the 8px breathing room, and the page never moves.
+    expect(scrollTo).toHaveBeenCalledWith({ left: 148, behavior: 'smooth' })
   })
   it('greys the phone options out with the module and saves them on their own', async () => {
     const f = fixture()

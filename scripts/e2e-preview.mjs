@@ -1041,6 +1041,69 @@ export function cases() {
       },
     },
     {
+      id: 'D6',
+      section: 'dev-kit',
+      title: 'settings header owns the only save and the index opens its group',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const header = page.locator('[data-dev-kit="settings-header"]').first()
+        await header.waitFor({ state: 'visible', timeout: 15_000 })
+        // One save, and it sits in the sticky header a long page cannot scroll away from.
+        const saves = page.locator('[data-dev-kit="settings-save"]')
+        if ((await saves.count()) !== 1) throw new Error(`expected one save control, found ${await saves.count()}`)
+        const save = saves.first()
+        if (!(await header.locator('[data-dev-kit="settings-save"]').count()))
+          throw new Error('the save control is outside the settings header')
+        // The index is derived from the page, so it must list exactly the rendered groups.
+        const groups = page.locator('[data-dev-kit-settings-group]')
+        const groupCount = await groups.count()
+        if (groupCount === 0) throw new Error('settings rendered no groups')
+        const chips = header.locator('[data-dev-kit="settings-index"] button')
+        const chipCount = await chips.count()
+        if (chipCount !== groupCount) throw new Error(`index lists ${chipCount} chips for ${groupCount} groups`)
+        // code-server closed the page, so its chip closes the index and opens that last group.
+        const lastKey = await groups.last().getAttribute('data-dev-kit-settings-group')
+        if (lastKey !== 'code-server') throw new Error(`last settings group is ${lastKey}, not code-server`)
+        const lastChip = chips.last()
+        const lastLabel = (await lastChip.innerText()).trim()
+        await lastChip.click({ timeout: 10_000 })
+        await page.waitForTimeout(400)
+        const toggle = groups.last().locator('button[aria-expanded]').first()
+        if ((await toggle.getAttribute('aria-expanded')) !== 'true')
+          throw new Error('the index chip did not open its group')
+        if ((await lastChip.getAttribute('aria-current')) !== 'true')
+          throw new Error('the index chip did not mark itself as the current group')
+        // A staged edit is named before the save: the header says so and the save wakes up.
+        const outline = await expandGroup(page, 'outline')
+        await outline.getByRole('checkbox').first().click({ timeout: 10_000 })
+        await header.locator('[data-dev-kit="settings-unsaved"]').first().waitFor({ state: 'visible', timeout: 5000 })
+        if (await save.isDisabled()) throw new Error('the save stayed disabled with a staged edit')
+        // Reading the page moves the highlight; the chip that becomes current has to come back
+        // into the strip, otherwise the reader cannot tell where they are. The click above left
+        // the strip scrolled to its end, so jumping back to the first group is the real test.
+        const strip = header.locator('[data-dev-kit="settings-index"]')
+        const overflowed = await strip.evaluate((nav) => nav.scrollWidth > nav.clientWidth + 2)
+        const viewport = page.viewportSize()
+        if (!overflowed) await page.setViewportSize({ width: 720, height: 900 })
+        await groups.first().scrollIntoViewIfNeeded()
+        await page.waitForTimeout(700)
+        const reveal = await strip.evaluate((nav) => {
+          const chip = nav.querySelector('[data-active="true"]')
+          if (!chip) return { ok: false, detail: 'no current chip' }
+          const frame = nav.getBoundingClientRect()
+          const item = chip.getBoundingClientRect()
+          return {
+            ok: item.left >= frame.left - 1 && item.right <= frame.right + 1,
+            detail: `current=${(chip.textContent ?? '').trim()} scrollLeft=${Math.round(nav.scrollLeft)} overflowing=${nav.scrollWidth > nav.clientWidth + 2}`,
+          }
+        })
+        if (!reveal.ok) throw new Error(`the current chip sits outside the index strip: ${reveal.detail}`)
+        if (!overflowed) await page.setViewportSize(viewport)
+        // Leaving the page discards the staged edit; nothing is saved by this check.
+        return `one header save, ${chipCount} index chips, ${lastLabel} opened, pending marker shown, chip revealed (${reveal.detail})`
+      },
+    },
+    {
       id: 'D7',
       section: 'dev-kit',
       title: 'documents tab lists a document the agent wrote',

@@ -17,7 +17,6 @@ import {
   Input,
   Modal,
   SegmentedControl,
-  SettingsForm,
   SettingsValueField,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -375,6 +374,19 @@ const RESTART_RECOVERY_INTERVAL_MS = 1_000
 const RESTART_RECOVERY_ATTEMPTS = 60
 /** While a deferred restart is armed the page mirrors the Host's wait state instead of guessing. */
 const WAIT_WATCH_INTERVAL_MS = 2_000
+/** Element id of one settings group; the index scrolls and the observer reads it. */
+const groupElementId = (key: string): string => `dev-kit-settings-group-${key}`
+
+/** The nearest ancestor that actually scrolls, for observers that must follow its viewport. */
+const scrollParent = (element: HTMLElement | null): HTMLElement | null => {
+  let node = element?.parentElement ?? null
+  while (node !== null) {
+    const overflow = getComputedStyle(node).overflowY
+    if ((overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight) return node
+    node = node.parentElement
+  }
+  return null
+}
 // The dropdowns and the validators read one vocabulary, so they cannot drift apart.
 export const METHOD_OPTIONS = RESTART_METHODS.map((method) => ({ value: method, label: method }))
 export const KIND_OPTIONS = TIMING_KINDS.map((kind) => ({ value: kind, label: kind }))
@@ -933,7 +945,13 @@ export function DevKitSettings({
     [saving, setSaving] = React.useState(false),
     [result, setResult] = React.useState<'' | 'saved' | 'saveFailed'>(''),
     // Groups start collapsed: one group per module makes the page long before anything is open.
-    [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => readExpandedGroups())
+    [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => readExpandedGroups()),
+    /** The index entry that matches the group being read; neither state nor a saved value. */
+    [activeGroup, setActiveGroup] = React.useState<string>(),
+    [indexEdges, setIndexEdges] = React.useState({ start: false, end: false })
+  const pageRef = React.useRef<HTMLElement | null>(null),
+    frameRef = React.useRef<HTMLDivElement | null>(null),
+    indexRef = React.useRef<HTMLElement | null>(null)
   const toggleGroup = (key: string): void => {
     // The updater form keeps two toggles in one tick from overwriting each other.
     setExpanded((previous) => {
@@ -948,6 +966,33 @@ export function DevKitSettings({
   React.useEffect(() => {
     writeExpandedGroups(expanded)
   }, [expanded])
+  /**
+   * The index is a table of contents, not a filter: it opens the chosen group and brings its
+   * header to the top of the scroll column. The scroll waits one tick because the group's body
+   * mounts with this state update, and the heading must clear the sticky frame.
+   */
+  const goToGroup = (key: string): void => {
+    setActiveGroup(key)
+    setExpanded((previous) => (previous.has(key) ? previous : new Set(previous).add(key)))
+    window.setTimeout(() => {
+      document.getElementById(groupElementId(key))?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }, 0)
+  }
+  // Where the groups scroll (the settings options column, or the plugin page) is the observer's
+  // root, and the frame publishes its height so a jumped-to heading lands under it rather than
+  // behind it. The height changes with wrapping, so it is measured instead of guessed in CSS.
+  React.useEffect(() => {
+    const frame = frameRef.current
+    if (!frame) return
+    const publish = (): void => {
+      pageRef.current?.style.setProperty('--devkit-settings-sticky', `${frame.offsetHeight}px`)
+    }
+    publish()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(publish)
+    observer.observe(frame)
+    return () => observer.disconnect()
+  }, [snapshot.status])
   const live = React.useRef(true),
     revision = React.useRef<number>()
   React.useEffect(() => {
@@ -969,6 +1014,8 @@ export function DevKitSettings({
   const edited = new Set([...Object.keys(draft), ...cleared])
   const errors = settingsErrors(value, edited, additionalModelChoices),
     disabled = saving || snapshot.status !== 'ready' || !snapshot.writable
+  /** The header save: off until an edit is stageable, and off again while one is refused. */
+  const saveBlocked = disabled || !changed || Object.keys(errors).length > 0
   const networkStore = React.useMemo(() => sharedNetworkStore(), [])
   const networkDiagnosticsSnapshot = useNetworkDiagnostics(networkStore, value.networkEnabled)
   const [networkActionError, setNetworkActionError] = React.useState<LocaleKey>()
@@ -1395,14 +1442,19 @@ export function DevKitSettings({
    * holding an invalid draft opens itself — a hidden field that blocks the save would
    * otherwise leave a disabled button with no visible reason.
    */
+  // The index reads the groups as they are declared: one descriptor per group, pushed by the
+  // same helper that builds the section, so the two orders cannot drift apart.
+  const indexItems: { key: string; label: string }[] = []
   const group = (key: string, title: LocaleKey, help: LocaleKey, children: React.ReactNode[]) => {
     const [moduleSwitch, ...options] = children
     const open = expanded.has(key) || optionsHoldError(options)
+    indexItems.push({ key, label: t(title) })
     const bodyId = `dev-kit-group-${key}`
     return h(
       'section',
       {
         key,
+        id: groupElementId(key),
         className: css.settingsGroup,
         'data-dev-kit-settings-group': key,
         'data-dev-kit-group-open': open ? 'true' : 'false',
@@ -2596,354 +2648,474 @@ export function DevKitSettings({
             : null,
         )
 
+  // One group per feature module: the switch comes first, its own options follow.
+  const moduleGroups: React.ReactNode[] = [
+    // One group for everything that shows this task's directories: the three menu
+    // seats and the sidebar's file tree tab. They read the same record, and the tab is
+    // titled with the same name as the menu, so splitting them across two groups made
+    // the settings page disagree with the product.
+    group('directory-menu', 'moduleTaskDirectories', 'moduleTaskDirectoriesHelp', [
+      check('directoryMenu', 'moduleEnabled'),
+      check('menuInHeader', 'menuHeader', !value.directoryMenu),
+      check('menuInSessionMenu', 'menuSession', !value.directoryMenu),
+      check('menuInComposer', 'menuComposer', !value.directoryMenu),
+      check('workspaceOnly', 'workspaceOnlyLabel', !value.directoryMenu),
+      // Row actions and badges belong to the menu they appear in.
+      check('showTerminalAction', 'showTerminal', !value.directoryMenu),
+      check('gitStatus', 'gitStatusLabel', !value.directoryMenu),
+      check('agentMarkers', 'agentMarkersLabel', !value.directoryMenu),
+      // The tab registers through better-sidebar, so without it the module has
+      // nothing to mount: the switch stays off-limits and says why instead of
+      // letting someone turn on a module that cannot appear.
+      check('agentFileTree', 'agentTreeSwitchLabel', !value.directoryMenu || !hasBetterSidebar),
+      ...(hasBetterSidebar ? [] : [missingSidebarWarning('agent-tree-missing-sidebar')]),
+    ]),
+    group('network', 'moduleNetwork', 'networkSettingsHelp', [
+      check('networkEnabled', 'moduleEnabled'),
+      networkRoleSection(),
+      networkAdvancedSection(),
+    ]),
+    group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
+      check('sessionOrganization', 'moduleEnabled'),
+      check('sessionOrganizationDetails', 'sessionOrganizationDetails', !value.sessionOrganization),
+      check('sessionOrganizationAutomatic', 'sessionOrganizationAutomatic', !value.sessionOrganization),
+      h('small', { key: 'organization-automatic-help' }, t('sessionOrganizationAutomaticHelp')),
+      // Only while the switch is on: an idle mode has to explain itself.
+      value.sessionOrganizationAutomatic ? h(OrganizationStatusLine, { key: 'organization-status', t }) : null,
+      check(
+        'sessionOrganizationAllowCreate',
+        'sessionOrganizationAllowCreate',
+        !value.sessionOrganization || !value.sessionOrganizationAutomatic,
+      ),
+      h('small', { key: 'organization-create-help' }, t('sessionOrganizationAllowCreateHelp')),
+      h(
+        'div',
+        {
+          key: 'organization-model-policy',
+          className: css.settingsSubgroup,
+          'data-dev-kit-organization-model-policy': true,
+          // The policy fields are not direct children of the group, so the group names the
+          // keys this sub-block owns to keep an invalid draft from being collapsed away.
+          'data-dev-kit-error-fields': [
+            'sessionOrganizationRoute',
+            'sessionOrganizationProvider',
+            'sessionOrganizationModel',
+            ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
+              (key) => `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}`,
+            ),
+          ].join(' '),
+        },
+        h('h4', null, t('organizationModelSettings')),
+        h('p', null, t('organizationModelHelp')),
+        selectField(
+          'sessionOrganizationRoute',
+          'organizationModelRoute',
+          'organizationModelRouteHelp',
+          SESSION_ORGANIZATION_MODEL_ROUTES.map((route) => ({
+            value: route,
+            label: t(route === 'session' ? 'organizationRouteSession' : 'organizationRouteExplicit'),
+          })),
+          !value.sessionOrganization,
+        ),
+        ...(value.sessionOrganizationRoute === 'explicit' ? [organizationModelField()] : []),
+        ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
+          (key) => {
+            const settingsKey = `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}` as FieldKey
+            const limit = SESSION_ORGANIZATION_MODEL_LIMITS[key]
+            const label = `organization${key[0]!.toUpperCase()}${key.slice(1)}` as LocaleKey
+            return field(
+              settingsKey,
+              label,
+              `${label}Help` as LocaleKey,
+              String(limit.default),
+              { type: 'number', min: limit.min, max: limit.max, step: 1 },
+              !value.sessionOrganization || (key === 'titleMaxLength' && !value.sessionOrganizationAutomatic),
+            )
+          },
+        ),
+      ),
+    ]),
+    group('quick-commands', 'moduleQuickCommands', 'quickCommandsHelp', [check('quickCommands', 'moduleEnabled')]),
+    group('session-docs', 'moduleSessionDocs', 'sessionDocsHelp', [
+      check('sessionDocs', 'moduleEnabled'),
+      check('docsSkill', 'docsSkillEnabled', !value.sessionDocs),
+    ]),
+    group('outline', 'moduleOutline', 'moduleOutlineHelp', [check('outline', 'moduleEnabled')]),
+    group('repositories', 'moduleRepositories', 'repositoriesHelp', [check('repositories', 'moduleEnabled')]),
+    group('handoff', 'moduleHandoff', 'handoffHelp', [check('handoff', 'moduleEnabled')]),
+    group('sidebar-default', 'sidebarDefaultSettings', 'sidebarDefaultHelp', [
+      check('sidebarDefaultEnabled', 'moduleEnabled'),
+      check('sidebarDefaultAutoOpen', 'sidebarDefaultAutoOpenLabel', !value.sidebarDefaultEnabled),
+      selectField(
+        'sidebarDefaultTab',
+        'sidebarDefaultTab',
+        'sidebarDefaultTabHelp',
+        sidebarTabOptions,
+        !value.sidebarDefaultEnabled,
+      ),
+    ]),
+    group('sidebar-width', 'sidebarWidthSettings', 'sidebarWidthHelp', [
+      check('sidebarWidthMemory', 'moduleEnabled'),
+      check('officialSidebar', 'officialSidebarLabel'),
+      // The minimal shell has no strip at all, so this option only applies to DevKit's.
+      check('hideSessionTab', 'hideSessionTabLabel', value.officialSidebar),
+    ]),
+    group('model-favorites', 'moduleModelFavorites', 'modelFavoritesHelp', [
+      check('modelFavorites', 'moduleEnabled'),
+      selectField(
+        'modelFavoritesCount',
+        'modelFavoritesCount',
+        'modelFavoritesCountHelp',
+        FAVORITE_COUNT_OPTIONS,
+        !value.modelFavorites,
+      ),
+    ]),
+    group('mobile-nav', 'moduleMobileNav', 'moduleMobileNavHelp', [
+      check('mobileNav', 'moduleEnabled'),
+      // The two touches below are options of this module: they grey out with it.
+      check('mobileDrawerWidth', 'mobileDrawerWidthLabel', !value.mobileNav),
+      check('mobileSideCardClose', 'mobileSideCardCloseLabel', !value.mobileNav),
+    ]),
+    // One group for both ways back to the turn being read: the phone's button is the
+    // module itself, and holding the desktop rail open is its option, so the rail greys
+    // out with the module exactly as the phone gestures' options do.
+    group('question-jump', 'moduleTurnNavigation', 'moduleTurnNavigationHelp', [
+      check('questionJump', 'moduleEnabled'),
+      check('turnRail', 'turnRailSwitchLabel', !value.questionJump),
+    ]),
+    group('gwm', 'gwmSettings', 'gwmSettingsHelp', [
+      toggle('gwmEnabled', 'moduleEnabled'),
+      h(
+        'label',
+        { key: 'gwm-source', className: css.settingsField },
+        h('span', null, t('gwmSource')),
+        h(SegmentedControl, {
+          id: 'dev-kit-gwm-source',
+          value: value.gwmSource,
+          options: [
+            { value: 'builtin', label: t('gwmBuiltin') },
+            { value: 'global', label: t('gwmGlobal') },
+          ],
+          label: t('gwmSource'),
+          disabled: disabled || !value.gwmEnabled,
+          onChange: (next: string) => change('gwmSource', next),
+        }),
+        errors.gwmSource ? h('small', { role: 'alert', className: css.settingsError }, t(errors.gwmSource)) : null,
+      ),
+      field(
+        'gwmGlobalExecutable',
+        'gwmGlobalExecutable',
+        'gwmGlobalExecutableHelp',
+        '/usr/local/bin/gwm',
+        {},
+        !value.gwmEnabled,
+      ),
+      gwmStatusLine(t),
+    ]),
+    group('rpx', 'moduleRpx', 'moduleRpxHint', [
+      toggle('rpxEnabled', 'moduleEnabled'),
+      field('rpxStateDirectory', 'rpxStateDirectory', 'rpxStateDirectoryHint', '~/.stacks/rpx', {}, !value.rpxEnabled),
+    ]),
+    group('idle-restart', 'idleSettings', 'idleSettingsHelp', [
+      toggle('idleEnabled', 'moduleEnabled'),
+      toggle('idleDryRun', 'idleDryRun', !value.idleEnabled),
+      // Finite vocabularies are dropdowns; only the fields the chosen kind reads are shown.
+      selectField('idleMethod', 'idleMethod', 'idleMethodHelp', METHOD_OPTIONS, !value.idleEnabled),
+      selectField('idleKind', 'idleKind', 'idleKindHelp', KIND_OPTIONS, !value.idleEnabled),
+      ...(kind === 'daily' || kind === 'weekly'
+        ? [field('idleTime', 'idleTime', 'idleTimeHelp', '02:00', { type: 'time' }, !value.idleEnabled)]
+        : []),
+      ...(kind === 'weekly' ? [weekdayField()] : []),
+      ...(kind === 'cron' || kind === 'rrule'
+        ? [field('idleExpression', 'idleExpression', 'idleExpressionHelp', '0 2 * * *', {}, !value.idleEnabled)]
+        : []),
+      ...(kind === 'every'
+        ? [
+            field(
+              'idleEverySeconds',
+              'idleEverySeconds',
+              'idleEveryHelp',
+              '86400',
+              { type: 'number', min: 60, step: 1 },
+              !value.idleEnabled,
+            ),
+          ]
+        : []),
+      ...(kind === 'at'
+        ? [field('idleAt', 'idleAt', 'idleAtHelp', '2026-11-22T02:00:00+08:00', {}, !value.idleEnabled)]
+        : []),
+      ...(kind === 'after'
+        ? [
+            field(
+              'idleAfterSeconds',
+              'idleAfterSeconds',
+              'idleAfterHelp',
+              '3600',
+              { type: 'number', min: 0, step: 1 },
+              !value.idleEnabled,
+            ),
+          ]
+        : []),
+      ...(kind === 'daily' || kind === 'weekly' || kind === 'cron'
+        ? [selectField('idleTimingZone', 'idleTimingZone', 'idleTimingZoneHelp', timeZoneOptions, !value.idleEnabled)]
+        : []),
+      field(
+        'idleWindowMinutes',
+        'idleWindowMinutes',
+        'idleWindowMinutesHelp',
+        '120',
+        { type: 'number', min: 0, step: 1 },
+        !value.idleEnabled,
+      ),
+      restartNow(),
+      // Limits belong to the same module: nested, so the page keeps one group per feature.
+      h(
+        'div',
+        {
+          key: 'idle-restart-limits',
+          className: css.settingsSubgroup,
+          'data-dev-kit-settings-limits': true,
+          // Same reason as the policy sub-block: these bounded numbers are not direct children.
+          'data-dev-kit-error-fields': 'idleGrace idleInterval idleCooldown idleScheduleLead idleDelay',
+        },
+        h('h4', null, t('idleLimitsSettings')),
+        h('p', null, t('idleLimitsHelp')),
+        field('idleGrace', 'idleGrace', 'idleGraceHelp', '10', { type: 'number', min: 0, step: 1 }, !value.idleEnabled),
+        field(
+          'idleInterval',
+          'idleInterval',
+          'idleIntervalHelp',
+          '5',
+          { type: 'number', min: 0, step: 1 },
+          !value.idleEnabled,
+        ),
+        field(
+          'idleCooldown',
+          'idleCooldown',
+          'idleCooldownHelp',
+          '30',
+          { type: 'number', min: 0, step: 1 },
+          !value.idleEnabled,
+        ),
+        field(
+          'idleScheduleLead',
+          'idleScheduleLead',
+          'idleScheduleLeadHelp',
+          '15',
+          { type: 'number', min: 0, step: 1 },
+          !value.idleEnabled,
+        ),
+        field('idleDelay', 'idleDelay', 'idleDelayHelp', '0', { type: 'number', min: 0, step: 1 }, !value.idleEnabled),
+        toggle('idleOncePerDay', 'idleOncePerDay', !value.idleEnabled),
+        toggle('idleCountJobs', 'idleCountJobs', !value.idleEnabled),
+        toggle('idleCountTerminals', 'idleCountTerminals', !value.idleEnabled),
+        toggle('idleAllowUnknown', 'idleAllowUnknown', !value.idleEnabled),
+        toggle('idleHold', 'idleHold', !value.idleEnabled),
+      ),
+    ]),
+    // Last: code-server is configured once and then rarely revisited, so it should not
+    // stand between the page's opening and the modules people tune.
+    group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
+      check('showCodeServerAction', 'moduleEnabled'),
+      check('codeServerSidebarTab', 'codeServerSidebarTab', !value.showCodeServerAction),
+      check('codeServerView', 'codeServerView', !value.showCodeServerAction),
+      field('codeOrigin', 'codeOrigin', 'codeOriginHelp', 'https://host:8080', {}, !value.showCodeServerAction),
+      field(
+        'codePort',
+        'codePort',
+        'codePortHelp',
+        '8080',
+        { type: 'number', min: 1, max: 65535, step: 1 },
+        !value.showCodeServerAction,
+      ),
+      field('codeBasePath', 'codeBasePath', 'codeBasePathHelp', '/', {}, !value.showCodeServerAction),
+    ]),
+  ]
+  const indexSignature = indexItems.map((item) => item.key).join('\n')
+  // A wall of chips that runs off the edge reads as a cut-off row, so the faded ends say the
+  // strip scrolls; they only show on the side that actually hides something.
+  React.useEffect(() => {
+    const nav = indexRef.current
+    if (!nav) return
+    const update = (): void => {
+      setIndexEdges({
+        start: nav.scrollLeft > 2,
+        end: nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2,
+      })
+    }
+    update()
+    nav.addEventListener('scroll', update, { passive: true })
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update)
+      observer.observe(nav)
+    }
+    return () => {
+      nav.removeEventListener('scroll', update)
+      observer?.disconnect()
+    }
+  }, [indexSignature])
+  // Seventeen chips do not fit one row, and scrolling the page leaves the strip where it was:
+  // without this the highlighted chip can sit outside the strip, so the index stops saying
+  // which group the reader is in. Keep the current chip inside the strip's own viewport.
+  React.useEffect(() => {
+    const nav = indexRef.current
+    if (!nav || !activeGroup) return
+    const reveal = (): void => {
+      const chip = nav.querySelector<HTMLElement>('[data-active="true"]')
+      if (!chip) return
+      // A little air keeps the chip off the faded edge.
+      const edge = 8
+      const view = nav.getBoundingClientRect()
+      const item = chip.getBoundingClientRect()
+      const delta =
+        item.left < view.left + edge
+          ? item.left - view.left - edge
+          : item.right > view.right - edge
+            ? item.right - view.right + edge
+            : 0
+      if (delta === 0) return
+      const left = Math.max(0, nav.scrollLeft + delta)
+      const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (typeof nav.scrollTo === 'function') nav.scrollTo({ left, behavior: reduce ? 'auto' : 'smooth' })
+      else nav.scrollLeft = left
+    }
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [activeGroup, indexSignature])
+  // Highlight the group under the reading position as the page scrolls. Browsers without the
+  // observer (and tests) keep the click selection, which is still a truthful position.
+  React.useEffect(() => {
+    if (!indexSignature || typeof IntersectionObserver === 'undefined') return
+    const sections = indexSignature
+      .split('\n')
+      .map((key) => document.getElementById(groupElementId(key)))
+      .filter((element): element is HTMLElement => element !== null)
+    if (sections.length === 0) return
+    // The band that counts as "being read": just under the sticky frame, down to the middle.
+    const sticky = (frameRef.current?.offsetHeight ?? 0) + 16
+    const observer = new IntersectionObserver(
+      (records) => {
+        const nearest = records
+          .filter((record) => record.isIntersecting)
+          .sort((left, right) => left.boundingClientRect.top - right.boundingClientRect.top)[0]
+        const key = nearest?.target.getAttribute('data-dev-kit-settings-group')
+        if (key) setActiveGroup(key)
+      },
+      { root: scrollParent(pageRef.current), rootMargin: `-${sticky}px 0px -55% 0px` },
+    )
+    for (const section of sections) observer.observe(section)
+    return () => observer.disconnect()
+  }, [indexSignature, snapshot.status])
+  // An unreadable namespace keeps its notice and shows no fields: defaults would be values
+  // the profile never stored, and a save here would have nothing to write to.
+  if (snapshot.status !== 'ready')
+    return h(
+      'section',
+      { className: css.settings, 'data-dev-kit': 'settings-page' },
+      h('h2', null, t('settingsTitle')),
+      h('p', null, t('settingsHelp')),
+      h('p', { key: 'unavailable', className: css.settingsNotice, role: 'status' }, t('settingsUnavailable')),
+    )
   return h(
     'section',
-    { className: css.settings },
-    h('h2', null, t('settingsTitle')),
-    h('p', null, t('settingsHelp')),
-    // The official frame owns the unavailable/read-only notices, the save failure and
-    // the save control; the module groups below are this plugin's own content.
+    { className: css.settings, 'data-dev-kit': 'settings-page', ref: pageRef },
+    // The frame keeps the one save control, its state and the page index together at the top,
+    // so a long page never hides the action that writes it (the old docked footer did not say
+    // whether anything was staged). It sticks under the surface header, not over it.
     h(
-      SettingsForm,
-      {
-        labels: {
-          unavailable: t('settingsUnavailable'),
-          readOnly: t('settingsReadOnly'),
-          saveFailed: t('saveFailed'),
-          save: t('save'),
-          saving: t('saving'),
-        },
-        state: {
-          available: snapshot.status === 'ready',
-          writable: snapshot.writable,
-          dirty: changed,
-          invalid: Object.keys(errors).length > 0,
-          saving,
-          failed: result === 'saveFailed',
-        },
-        onSave: () => void save(),
-        onDiscard: discard,
-      },
-      [
-        // One group per feature module: the switch comes first, its own options follow.
-        // One group for everything that shows this task's directories: the three menu
-        // seats and the sidebar's file tree tab. They read the same record, and the tab is
-        // titled with the same name as the menu, so splitting them across two groups made
-        // the settings page disagree with the product.
-        group('directory-menu', 'moduleTaskDirectories', 'moduleTaskDirectoriesHelp', [
-          check('directoryMenu', 'moduleEnabled'),
-          check('menuInHeader', 'menuHeader', !value.directoryMenu),
-          check('menuInSessionMenu', 'menuSession', !value.directoryMenu),
-          check('menuInComposer', 'menuComposer', !value.directoryMenu),
-          check('workspaceOnly', 'workspaceOnlyLabel', !value.directoryMenu),
-          // Row actions and badges belong to the menu they appear in.
-          check('showTerminalAction', 'showTerminal', !value.directoryMenu),
-          check('gitStatus', 'gitStatusLabel', !value.directoryMenu),
-          check('agentMarkers', 'agentMarkersLabel', !value.directoryMenu),
-          // The tab registers through better-sidebar, so without it the module has
-          // nothing to mount: the switch stays off-limits and says why instead of
-          // letting someone turn on a module that cannot appear.
-          check('agentFileTree', 'agentTreeSwitchLabel', !value.directoryMenu || !hasBetterSidebar),
-          ...(hasBetterSidebar ? [] : [missingSidebarWarning('agent-tree-missing-sidebar')]),
-        ]),
-        group('code-server', 'moduleCodeServer', 'codeSettingsHelp', [
-          check('showCodeServerAction', 'moduleEnabled'),
-          check('codeServerSidebarTab', 'codeServerSidebarTab', !value.showCodeServerAction),
-          check('codeServerView', 'codeServerView', !value.showCodeServerAction),
-          field('codeOrigin', 'codeOrigin', 'codeOriginHelp', 'https://host:8080', {}, !value.showCodeServerAction),
-          field(
-            'codePort',
-            'codePort',
-            'codePortHelp',
-            '8080',
-            { type: 'number', min: 1, max: 65535, step: 1 },
-            !value.showCodeServerAction,
-          ),
-          field('codeBasePath', 'codeBasePath', 'codeBasePathHelp', '/', {}, !value.showCodeServerAction),
-        ]),
-        group('network', 'moduleNetwork', 'networkSettingsHelp', [
-          check('networkEnabled', 'moduleEnabled'),
-          networkRoleSection(),
-          networkAdvancedSection(),
-        ]),
-        group('session-organization', 'moduleSessionOrganization', 'sessionOrganizationHelp', [
-          check('sessionOrganization', 'moduleEnabled'),
-          check('sessionOrganizationDetails', 'sessionOrganizationDetails', !value.sessionOrganization),
-          check('sessionOrganizationAutomatic', 'sessionOrganizationAutomatic', !value.sessionOrganization),
-          h('small', { key: 'organization-automatic-help' }, t('sessionOrganizationAutomaticHelp')),
-          // Only while the switch is on: an idle mode has to explain itself.
-          value.sessionOrganizationAutomatic ? h(OrganizationStatusLine, { key: 'organization-status', t }) : null,
-          check(
-            'sessionOrganizationAllowCreate',
-            'sessionOrganizationAllowCreate',
-            !value.sessionOrganization || !value.sessionOrganizationAutomatic,
-          ),
-          h('small', { key: 'organization-create-help' }, t('sessionOrganizationAllowCreateHelp')),
-          h(
-            'div',
-            {
-              key: 'organization-model-policy',
-              className: css.settingsSubgroup,
-              'data-dev-kit-organization-model-policy': true,
-              // The policy fields are not direct children of the group, so the group names the
-              // keys this sub-block owns to keep an invalid draft from being collapsed away.
-              'data-dev-kit-error-fields': [
-                'sessionOrganizationRoute',
-                'sessionOrganizationProvider',
-                'sessionOrganizationModel',
-                ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
-                  (key) => `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}`,
-                ),
-              ].join(' '),
-            },
-            h('h4', null, t('organizationModelSettings')),
-            h('p', null, t('organizationModelHelp')),
-            selectField(
-              'sessionOrganizationRoute',
-              'organizationModelRoute',
-              'organizationModelRouteHelp',
-              SESSION_ORGANIZATION_MODEL_ROUTES.map((route) => ({
-                value: route,
-                label: t(route === 'session' ? 'organizationRouteSession' : 'organizationRouteExplicit'),
-              })),
-              !value.sessionOrganization,
-            ),
-            ...(value.sessionOrganizationRoute === 'explicit' ? [organizationModelField()] : []),
-            ...(['maxInputBytes', 'maxOutputBytes', 'maxOutputTokens', 'timeoutMs', 'titleMaxLength'] as const).map(
-              (key) => {
-                const settingsKey = `sessionOrganization${key[0]!.toUpperCase()}${key.slice(1)}` as FieldKey
-                const limit = SESSION_ORGANIZATION_MODEL_LIMITS[key]
-                const label = `organization${key[0]!.toUpperCase()}${key.slice(1)}` as LocaleKey
-                return field(
-                  settingsKey,
-                  label,
-                  `${label}Help` as LocaleKey,
-                  String(limit.default),
-                  { type: 'number', min: limit.min, max: limit.max, step: 1 },
-                  !value.sessionOrganization || (key === 'titleMaxLength' && !value.sessionOrganizationAutomatic),
-                )
-              },
-            ),
-          ),
-        ]),
-        group('quick-commands', 'moduleQuickCommands', 'quickCommandsHelp', [check('quickCommands', 'moduleEnabled')]),
-        group('session-docs', 'moduleSessionDocs', 'sessionDocsHelp', [
-          check('sessionDocs', 'moduleEnabled'),
-          check('docsSkill', 'docsSkillEnabled', !value.sessionDocs),
-        ]),
-        group('outline', 'moduleOutline', 'moduleOutlineHelp', [check('outline', 'moduleEnabled')]),
-        group('repositories', 'moduleRepositories', 'repositoriesHelp', [check('repositories', 'moduleEnabled')]),
-        group('handoff', 'moduleHandoff', 'handoffHelp', [check('handoff', 'moduleEnabled')]),
-        group('sidebar-default', 'sidebarDefaultSettings', 'sidebarDefaultHelp', [
-          check('sidebarDefaultEnabled', 'moduleEnabled'),
-          check('sidebarDefaultAutoOpen', 'sidebarDefaultAutoOpenLabel', !value.sidebarDefaultEnabled),
-          selectField(
-            'sidebarDefaultTab',
-            'sidebarDefaultTab',
-            'sidebarDefaultTabHelp',
-            sidebarTabOptions,
-            !value.sidebarDefaultEnabled,
-          ),
-        ]),
-        group('sidebar-width', 'sidebarWidthSettings', 'sidebarWidthHelp', [
-          check('sidebarWidthMemory', 'moduleEnabled'),
-          check('officialSidebar', 'officialSidebarLabel'),
-          // The minimal shell has no strip at all, so this option only applies to DevKit's.
-          check('hideSessionTab', 'hideSessionTabLabel', value.officialSidebar),
-        ]),
-        group('model-favorites', 'moduleModelFavorites', 'modelFavoritesHelp', [
-          check('modelFavorites', 'moduleEnabled'),
-          selectField(
-            'modelFavoritesCount',
-            'modelFavoritesCount',
-            'modelFavoritesCountHelp',
-            FAVORITE_COUNT_OPTIONS,
-            !value.modelFavorites,
-          ),
-        ]),
-        group('mobile-nav', 'moduleMobileNav', 'moduleMobileNavHelp', [
-          check('mobileNav', 'moduleEnabled'),
-          // The two touches below are options of this module: they grey out with it.
-          check('mobileDrawerWidth', 'mobileDrawerWidthLabel', !value.mobileNav),
-          check('mobileSideCardClose', 'mobileSideCardCloseLabel', !value.mobileNav),
-        ]),
-        // One group for both ways back to the turn being read: the phone's button is the
-        // module itself, and holding the desktop rail open is its option, so the rail greys
-        // out with the module exactly as the phone gestures' options do.
-        group('question-jump', 'moduleTurnNavigation', 'moduleTurnNavigationHelp', [
-          check('questionJump', 'moduleEnabled'),
-          check('turnRail', 'turnRailSwitchLabel', !value.questionJump),
-        ]),
-        group('gwm', 'gwmSettings', 'gwmSettingsHelp', [
-          toggle('gwmEnabled', 'moduleEnabled'),
-          h(
-            'label',
-            { key: 'gwm-source', className: css.settingsField },
-            h('span', null, t('gwmSource')),
-            h(SegmentedControl, {
-              id: 'dev-kit-gwm-source',
-              value: value.gwmSource,
-              options: [
-                { value: 'builtin', label: t('gwmBuiltin') },
-                { value: 'global', label: t('gwmGlobal') },
-              ],
-              label: t('gwmSource'),
-              disabled: disabled || !value.gwmEnabled,
-              onChange: (next: string) => change('gwmSource', next),
-            }),
-            errors.gwmSource ? h('small', { role: 'alert', className: css.settingsError }, t(errors.gwmSource)) : null,
-          ),
-          field(
-            'gwmGlobalExecutable',
-            'gwmGlobalExecutable',
-            'gwmGlobalExecutableHelp',
-            '/usr/local/bin/gwm',
-            {},
-            !value.gwmEnabled,
-          ),
-          gwmStatusLine(t),
-        ]),
-        group('rpx', 'moduleRpx', 'moduleRpxHint', [
-          toggle('rpxEnabled', 'moduleEnabled'),
-          field(
-            'rpxStateDirectory',
-            'rpxStateDirectory',
-            'rpxStateDirectoryHint',
-            '~/.stacks/rpx',
-            {},
-            !value.rpxEnabled,
-          ),
-        ]),
-        group('idle-restart', 'idleSettings', 'idleSettingsHelp', [
-          toggle('idleEnabled', 'moduleEnabled'),
-          toggle('idleDryRun', 'idleDryRun', !value.idleEnabled),
-          // Finite vocabularies are dropdowns; only the fields the chosen kind reads are shown.
-          selectField('idleMethod', 'idleMethod', 'idleMethodHelp', METHOD_OPTIONS, !value.idleEnabled),
-          selectField('idleKind', 'idleKind', 'idleKindHelp', KIND_OPTIONS, !value.idleEnabled),
-          ...(kind === 'daily' || kind === 'weekly'
-            ? [field('idleTime', 'idleTime', 'idleTimeHelp', '02:00', { type: 'time' }, !value.idleEnabled)]
-            : []),
-          ...(kind === 'weekly' ? [weekdayField()] : []),
-          ...(kind === 'cron' || kind === 'rrule'
-            ? [field('idleExpression', 'idleExpression', 'idleExpressionHelp', '0 2 * * *', {}, !value.idleEnabled)]
-            : []),
-          ...(kind === 'every'
-            ? [
-                field(
-                  'idleEverySeconds',
-                  'idleEverySeconds',
-                  'idleEveryHelp',
-                  '86400',
-                  { type: 'number', min: 60, step: 1 },
-                  !value.idleEnabled,
-                ),
-              ]
-            : []),
-          ...(kind === 'at'
-            ? [field('idleAt', 'idleAt', 'idleAtHelp', '2026-11-22T02:00:00+08:00', {}, !value.idleEnabled)]
-            : []),
-          ...(kind === 'after'
-            ? [
-                field(
-                  'idleAfterSeconds',
-                  'idleAfterSeconds',
-                  'idleAfterHelp',
-                  '3600',
-                  { type: 'number', min: 0, step: 1 },
-                  !value.idleEnabled,
-                ),
-              ]
-            : []),
-          ...(kind === 'daily' || kind === 'weekly' || kind === 'cron'
-            ? [
-                selectField(
-                  'idleTimingZone',
-                  'idleTimingZone',
-                  'idleTimingZoneHelp',
-                  timeZoneOptions,
-                  !value.idleEnabled,
-                ),
-              ]
-            : []),
-          field(
-            'idleWindowMinutes',
-            'idleWindowMinutes',
-            'idleWindowMinutesHelp',
-            '120',
-            { type: 'number', min: 0, step: 1 },
-            !value.idleEnabled,
-          ),
-          restartNow(),
-          // Limits belong to the same module: nested, so the page keeps one group per feature.
-          h(
-            'div',
-            {
-              key: 'idle-restart-limits',
-              className: css.settingsSubgroup,
-              'data-dev-kit-settings-limits': true,
-              // Same reason as the policy sub-block: these bounded numbers are not direct children.
-              'data-dev-kit-error-fields': 'idleGrace idleInterval idleCooldown idleScheduleLead idleDelay',
-            },
-            h('h4', null, t('idleLimitsSettings')),
-            h('p', null, t('idleLimitsHelp')),
-            field(
-              'idleGrace',
-              'idleGrace',
-              'idleGraceHelp',
-              '10',
-              { type: 'number', min: 0, step: 1 },
-              !value.idleEnabled,
-            ),
-            field(
-              'idleInterval',
-              'idleInterval',
-              'idleIntervalHelp',
-              '5',
-              { type: 'number', min: 0, step: 1 },
-              !value.idleEnabled,
-            ),
-            field(
-              'idleCooldown',
-              'idleCooldown',
-              'idleCooldownHelp',
-              '30',
-              { type: 'number', min: 0, step: 1 },
-              !value.idleEnabled,
-            ),
-            field(
-              'idleScheduleLead',
-              'idleScheduleLead',
-              'idleScheduleLeadHelp',
-              '15',
-              { type: 'number', min: 0, step: 1 },
-              !value.idleEnabled,
-            ),
-            field(
-              'idleDelay',
-              'idleDelay',
-              'idleDelayHelp',
-              '0',
-              { type: 'number', min: 0, step: 1 },
-              !value.idleEnabled,
-            ),
-            toggle('idleOncePerDay', 'idleOncePerDay', !value.idleEnabled),
-            toggle('idleCountJobs', 'idleCountJobs', !value.idleEnabled),
-            toggle('idleCountTerminals', 'idleCountTerminals', !value.idleEnabled),
-            toggle('idleAllowUnknown', 'idleAllowUnknown', !value.idleEnabled),
-            toggle('idleHold', 'idleHold', !value.idleEnabled),
-          ),
-        ]),
-        // The frame has no discard control and no success line; a long form needs both, so
-        // they sit with the content it renders rather than replacing its save row.
+      'div',
+      { key: 'settings-frame', className: css.settingsFrame, 'data-dev-kit': 'settings-header', ref: frameRef },
+      h(
+        'div',
+        { key: 'settings-head', className: css.settingsHead },
         h(
           'div',
-          { key: 'dev-kit-form-actions', className: css.settingsFooter },
-          changed
-            ? h(Button, { variant: 'ghost', size: 'sm', disabled: saving, onClick: discard }, t('cancelSettings'))
-            : null,
-          result === 'saved' ? h('span', { role: 'status' }, t('saved')) : null,
+          { key: 'settings-heading', className: css.settingsHeading },
+          h('h2', null, t('settingsTitle')),
+          h('p', null, t('settingsHelp')),
         ),
-      ],
+        h(
+          'div',
+          { key: 'settings-actions', className: css.settingsActions },
+          // The marker names the pending state before the button does: a disabled "Save" alone
+          // cannot tell "nothing to save" from "cannot save here".
+          changed
+            ? h(
+                'span',
+                { key: 'pending', className: css.settingsPending, role: 'status', 'data-dev-kit': 'settings-unsaved' },
+                h('span', { key: 'pending-dot', className: css.settingsPendingDot, 'aria-hidden': 'true' }),
+                t('settingsUnsaved'),
+              )
+            : result === 'saved'
+              ? h(
+                  'span',
+                  { key: 'saved', className: css.settingsSaved, role: 'status', 'data-dev-kit': 'settings-saved' },
+                  t('saved'),
+                )
+              : null,
+          result === 'saveFailed'
+            ? h('span', { key: 'failed', className: css.settingsError, role: 'alert' }, t('saveFailed'))
+            : null,
+          changed
+            ? h(
+                Button,
+                { key: 'discard', variant: 'ghost', size: 'sm', disabled: saving, onClick: discard },
+                t('cancelSettings'),
+              )
+            : null,
+          h(
+            Button,
+            {
+              key: 'save',
+              variant: 'primary',
+              size: 'sm',
+              disabled: saveBlocked,
+              onClick: () => void save(),
+              'data-dev-kit': 'settings-save',
+              title: Object.keys(errors).length > 0 ? t('settingsFixErrors') : undefined,
+            },
+            saving ? t('saving') : t('save'),
+          ),
+        ),
+      ),
+      indexItems.length > 0
+        ? h(
+            'nav',
+            {
+              key: 'settings-index',
+              className: css.settingsIndex,
+              'aria-label': t('settingsIndexLabel'),
+              'data-dev-kit': 'settings-index',
+              'data-fade-start': indexEdges.start ? 'true' : undefined,
+              'data-fade-end': indexEdges.end ? 'true' : undefined,
+              ref: indexRef,
+            },
+            indexItems.map((item) =>
+              h(
+                'button',
+                {
+                  key: item.key,
+                  type: 'button',
+                  className: css.settingsIndexItem,
+                  'data-active': activeGroup === item.key ? 'true' : 'false',
+                  'aria-current': activeGroup === item.key ? 'true' : undefined,
+                  onClick: () => goToGroup(item.key),
+                },
+                item.label,
+              ),
+            ),
+          )
+        : null,
     ),
+    // A namespace the deployment stores read-only says so instead of showing a save that
+    // would refuse.
+    snapshot.writable
+      ? null
+      : h('p', { key: 'read-only', className: css.settingsNotice, role: 'status' }, t('settingsReadOnly')),
+    ...moduleGroups,
   )
 }

@@ -309,7 +309,7 @@
   border-radius: var(--dsw-radius-md);
 }
 .settings {
-  /* One inset for the page and for the docked save row that bleeds back out to it. */
+  /* One inset for the page and for the sticky frame that bleeds back out to it. */
   --devkit-settings-pad: 20px;
   box-sizing: border-box;
   width: 100%;
@@ -317,26 +317,150 @@
   padding: var(--devkit-settings-pad);
   min-width: 0;
 }
-/* The page carries one group per module, so the official frame's save row lands many screens
-   below the fold. Dock that row to the bottom of the settings scroll column instead of copying
-   the control: one save stays the only save, and it is reachable from anywhere on the page.
-   The frame draws the row as the form's last child, so structure is the only handle available;
-   `tests/client/settings.client.test.tsx` fails if that shape changes. */
-.settings > div:last-child > div:last-child {
+/* The save row used to dock at the bottom of the scroll column: a floating bar with no state
+   of its own, and the page's title and save sat at opposite ends of one scroll. The frame now
+   carries the title, the pending marker, the one save control and the index, and sticks under
+   the surface header. `top` honours the plugin page's collapsed bar where that surface sets
+   one, so the two headers never overlap. */
+.settingsFrame {
+  /* A toolbar, not a floating card: flush to the top of the scroll column, bled out over the
+     page padding, so rows pass under one opaque edge instead of peeking above a rounded box. */
   position: sticky;
-  /* The shell's options column keeps a 24px bottom inset; the row spans it so no strip of
-     scrolling content stays visible under the dock. */
-  bottom: -24px;
-  z-index: 1;
-  margin: 0 calc(-1 * var(--devkit-settings-pad)) calc(-1 * var(--devkit-settings-pad));
-  padding: 12px var(--devkit-settings-pad) 36px;
+  /* The plugin page reserves its collapsed bar plus 8px of scroll breathing room; the toolbar
+     takes the bar's edge instead, so no strip of moving rows shows between the two. */
+  top: max(0px, calc(var(--plugin-header-scroll-padding, 0px) - 8px));
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: calc(-1 * var(--devkit-settings-pad)) calc(-1 * var(--devkit-settings-pad)) 0;
+  padding: 14px var(--devkit-settings-pad) 12px;
   background: var(--dsw-alias-bg-layer-2);
-  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
-/* Keyboard focus stops at the docked row instead of scrolling underneath it. */
-.settings input,
-.settings select {
-  scroll-margin-bottom: 96px;
+.settingsHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+}
+.settingsHeading {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.settingsActions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+/* Unsaved changes: a dot and a word, not a second button in the row. */
+.settingsPending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.settingsPendingDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary, #f5a623);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f5a623) 16%, transparent);
+}
+.settingsSaved {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-success-primary);
+}
+.settingsError {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+}
+.settingsNotice {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* The index is a table of contents: one strip that scrolls sideways instead of pushing the
+   groups down with four rows of chips. */
+.settingsIndex {
+  /* The faded ends say the strip scrolls; each side only fades while it hides chips. */
+  --devkit-index-fade-start: #000;
+  --devkit-index-fade-end: #000;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  mask-image: linear-gradient(
+    90deg,
+    var(--devkit-index-fade-start) 0,
+    #000 16px,
+    #000 calc(100% - 16px),
+    var(--devkit-index-fade-end) 100%
+  );
+}
+.settingsIndex[data-fade-start='true'] {
+  --devkit-index-fade-start: transparent;
+}
+.settingsIndex[data-fade-end='true'] {
+  --devkit-index-fade-end: transparent;
+}
+.settingsIndex::-webkit-scrollbar {
+  display: none;
+}
+.settingsIndexItem {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .settingsIndexItem:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.settingsIndexItem[data-active='true'] {
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-bg-layer-4));
+  border-color: var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+.settingsIndexItem:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+/* A jumped-to group, and keyboard focus inside one, stops below the sticky frame. */
+.settingsGroup {
+  /* Clears the plugin page's collapsed bar and this page's own sticky frame, whose height is
+     measured at runtime because the header wraps. */
+  scroll-margin-top: calc(var(--plugin-header-scroll-padding, 0px) + var(--devkit-settings-sticky, 0px) + 20px);
+}
+.settingsGroup input,
+.settingsGroup select,
+.settingsGroup button {
+  scroll-margin-top: calc(var(--plugin-header-scroll-padding, 0px) + var(--devkit-settings-sticky, 0px) + 20px);
 }
 .settings h2 {
   margin: 0 0 8px;
@@ -932,14 +1056,6 @@
 }
 .settingsField .settingsSaved {
   color: var(--dsw-alias-state-success-primary);
-}
-.settingsFooter {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 24px;
-  font-size: 13px;
 }
 @media (max-width: 767px) {
   .settings {
