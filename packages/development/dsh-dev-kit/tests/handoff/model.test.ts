@@ -1,7 +1,7 @@
 /**
- * The handoff vocabulary is deliberately thin: what counts as "something to hand
- * off", what counts as too long, and the one promise that matters — the
- * generator receives the user's words and nothing else.
+ * The handoff vocabulary is deliberately thin: what counts as too long, which
+ * Sessions the filter keeps, and the one promise that matters — a request carries
+ * one message's text, and a stale dialog never eats a newer click.
  */
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -9,34 +9,14 @@ import {
   byteLength,
   clearHandoff,
   filterTargets,
-  generatorMessage,
   groupTargets,
   handoffRequest,
   requestHandoff,
-  requirementReady,
   subscribeHandoff,
   withinBytes,
 } from '../../src/client/handoff/model.ts'
 
 describe('handoff model', () => {
-  it('passes the requirement through verbatim, trimming only the edges', () => {
-    expect(generatorMessage('  /handoff 给 ops 会话，带上未决问题  ')).toBe('/handoff 给 ops 会话，带上未决问题')
-    expect(generatorMessage('把部署那摊事交给运维会话')).toBe('把部署那摊事交给运维会话')
-  })
-
-  it('never wraps the requirement in a template of its own', () => {
-    const message = generatorMessage('交接部署')
-    expect(message).toBe('交接部署')
-    expect(message).not.toContain('背景')
-    expect(message).not.toContain('请输出')
-  })
-
-  it('treats whitespace as nothing to hand off', () => {
-    expect(requirementReady('')).toBe(false)
-    expect(requirementReady('   \n\t ')).toBe(false)
-    expect(requirementReady('一句要求')).toBe(true)
-  })
-
   it('measures UTF-8 bytes, not code units', () => {
     expect(byteLength('abc')).toBe(3)
     expect(byteLength('交接')).toBe(6)
@@ -52,7 +32,7 @@ describe('handoff model', () => {
     const unsubscribe = subscribeHandoff(listener)
     requestHandoff('session-a', 'first')
     const first = handoffRequest()
-    expect(first).toMatchObject({ sessionId: 'session-a', requirement: 'first' })
+    expect(first).toMatchObject({ sessionId: 'session-a', text: 'first' })
     requestHandoff('session-b', 'second')
     const second = handoffRequest()
     // A stale dialog closing must not eat the newer click.

@@ -31,6 +31,17 @@
   font: inherit;
   font-weight: 500;
 }
+/* The counter rides the label row, so the text area keeps its full height. */
+.labelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.target {
+  min-width: 0;
+}
 .hint {
   margin: 0;
   color: var(--dsw-alias-label-tertiary);
@@ -50,6 +61,7 @@
 .textarea {
   box-sizing: border-box;
   width: 100%;
+  min-height: 132px;
   min-width: 0;
   padding: 8px 10px;
   border: 0.5px solid var(--dsw-alias-border-l4);
@@ -210,4 +222,33 @@
     min-width: 24px;
     height: 24px;
   }
+}
+
+/* The message row's other controls are 28px icon buttons; this action is one too,
+   so it sits in the same rhythm instead of widening the row with a label. */
+.stripAction {
+  box-sizing: border-box;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+@media (hover: hover) {
+  .stripAction:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+.stripAction:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
 }

@@ -363,7 +363,8 @@ describe('header apply registration', () => {
       'shell.overlay',
       'shell.overlay',
       'conversation.input.left',
-      'sidebar.workspaces.session.menu.item',
+      'conversation.chat.assistant-actions',
+      'conversation.chat.user-actions',
       'shell.overlay',
       'conversation.input.overlay',
       'conversation.input.overlay',
@@ -386,12 +387,12 @@ describe('header apply registration', () => {
     // One seat carries the whole composer group: quick commands, repository picker,
     // network selector and handoff all live inside it, so the Host row keeps one child.
     expect(registrations[8].descriptor).toMatchObject({ id: 'dev-kit:composer-tools', order: 10 })
-    // Handoff keeps the Session menu row and one frame-wide seat for its dialog; its
-    // composer trigger rides the shared group above.
-    expect(registrations[9].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 505 })
-    expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 96 })
-    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
-    expect(registrations[12].descriptor.id).toBe('dev-kit:quick-commands')
+    // Handoff rides both message action rows and keeps one frame-wide seat for its dialog.
+    expect(registrations[9].descriptor).toMatchObject({ id: 'dev-kit:handoff-assistant', order: 20 })
+    expect(registrations[10].descriptor).toMatchObject({ id: 'dev-kit:handoff-user', order: 20 })
+    expect(registrations[11].descriptor).toMatchObject({ id: 'dev-kit:handoff', order: 96 })
+    expect(registrations[12].descriptor).toMatchObject({ id: 'dev-kit:repository-picker', order: 20 })
+    expect(registrations[13].descriptor.id).toBe('dev-kit:quick-commands')
     expect(scopes).toEqual([
       ['sidebarRight', 'webTerminals', 'remote.terminal'],
       ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],

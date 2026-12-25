@@ -22,7 +22,7 @@ import { createTreeNavigation, type TreeNavigationCapabilities } from './tree-na
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createSummaryStore } from './summary-store.ts'
 import { CLIENT_LIMITS, validPath, validSnapshot, validSummary, validTracking, record } from './directory-validation.ts'
-import { NS, text } from './locale.ts'
+import { NS, text, type Translate } from './locale.ts'
 import { sessionStatusObservable, sessionStatusSourceOf } from './session-status.ts'
 import * as sidebarShell from './sidebar-shell/index.ts'
 import { gwmStatusView } from './gwm-status.ts'
@@ -105,8 +105,9 @@ import { registerModelFavorites } from './model-favorites.tsx'
 import { registerClassifiedView } from './classified-view.tsx'
 import { createSidebarWidthMemory } from './sidebar-width.ts'
 import { HandoffEntry } from './handoff/HandoffEntry.tsx'
-import { HandoffMenuEntry } from './handoff/HandoffMenuEntry.tsx'
-import type { HandoffClassifier, HandoffServices } from './handoff/runtime.ts'
+import { HandoffMessageAction } from './handoff/HandoffMessageAction.tsx'
+import { requestHandoff } from './handoff/model.ts'
+import { messageText, type HandoffClassifier, type HandoffServices } from './handoff/runtime.ts'
 import { createOrganizationController, organizationUrl } from './organization/controller.ts'
 import { DevKitSettingsWithCatalog } from './organization/SettingsWithCatalog.tsx'
 import { createOrganizationCatalogController, organizationCatalogUrl } from './organization/catalog-controller.ts'
@@ -652,35 +653,73 @@ export function createClientPlugin() {
         { name: 'conversation.input.left', id: 'dev-kit:composer-tools', order: 10, locale: NS },
         (props) => {
           const config = useMenuConfig(form)
-          const draft = props.useInput((state) => state.draft)
           const value = config.value
           return h(ComposerTools, {
             t,
             sessionId: props.sessionId,
-            draft,
             quickPanelState,
             repositoryPanelState,
             showQuickCommands: value?.quickCommands !== false,
             showRepository: value?.repositories !== false,
-            showHandoff: value?.handoff !== false,
           })
         },
       ),
     )
-    ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
-      ctx.slots.register(
-        { name: 'sidebar.workspaces.session.menu.item', id: 'dev-kit:handoff', order: 505, locale: NS },
-        (props) => {
-          const config = useMenuConfig(form)
-          if (config.value?.handoff === false) return null
-          return h(HandoffMenuEntry, {
-            t,
-            sessionId: props.sessionId,
-            useMenuOpenState: props.useMenuOpenState,
-          })
+    /**
+     * Resolve one message's text, then publish the request the frame-wide dialog
+     * answers. A message with no prose (a tool-only turn) has nothing to hand off,
+     * so it says so instead of opening an empty dialog.
+     */
+    const openHandoffMessage = (sessionId: string, messageId: string): void => {
+      const services = handoffServices()
+      if (services === undefined) return
+      void messageText(services.sessions, sessionId as SessionId, messageId)
+        .then((text) => {
+          if (text.trim() === '') {
+            ctx.contextMenus?.notify(t('handoffMessageEmpty'))
+            return
+          }
+          requestHandoff(sessionId, text)
+        })
+        .catch(() => ctx.contextMenus?.notify(t('handoffMessageEmpty')))
+    }
+    // The message action rows live in the host's chat UI package, which is not a dev
+    // dependency here; the slot names and their `inject(sessionId)` face are still the
+    // documented contract, so the two registrations are typed against it locally.
+    const messageRows = ctx.slots as unknown as {
+      inject(key: string, effect: () => () => void): () => void
+      register(
+        options: {
+          name: string
+          id: string
+          order: number
+          locale: string
+          inject: (sessionId: string) => { open: (messageId: string) => void }
         },
-      ),
-    )
+        component: (props: { t: Translate; messageId: string; open: (messageId: string) => void }) => React.ReactNode,
+      ): () => void
+    }
+    for (const [slot, suffix] of [
+      ['conversation.chat.assistant-actions', 'assistant'],
+      ['conversation.chat.user-actions', 'user'],
+    ] as const) {
+      messageRows.inject(slot, () =>
+        messageRows.register(
+          {
+            name: slot,
+            id: `dev-kit:handoff-${suffix}`,
+            order: 20,
+            locale: NS,
+            inject: (sessionId) => ({ open: (messageId) => openHandoffMessage(sessionId, messageId) }),
+          },
+          (props) => {
+            const config = useMenuConfig(form)
+            if (config.value?.handoff === false) return null
+            return h(HandoffMessageAction, { t: props.t, messageId: props.messageId, open: props.open })
+          },
+        ),
+      )
+    }
     ctx.slots.inject('shell.overlay', () =>
       ctx.slots.register({ name: 'shell.overlay', id: 'dev-kit:handoff', order: 96, locale: NS }, () => {
         const config = useMenuConfig(form)

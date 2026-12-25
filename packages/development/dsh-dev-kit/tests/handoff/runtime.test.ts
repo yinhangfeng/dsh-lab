@@ -1,134 +1,79 @@
 /**
- * The runtime reads two things it must not get wrong: which assistant text is the
- * generator's own output (inherited history is not output), and which Sessions may
- * take a handoff. Both are pure folds over the controller's snapshots.
+ * The runtime reads two things it must not get wrong: one message's text has to
+ * come out of the event window exactly once and without its tool blocks, and
+ * which Sessions may take a handoff. Both are pure folds over the controller's
+ * snapshots.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   blockedReason,
-  foldAssistantText,
-  generatorFork,
-  generatorSignal,
+  deliver,
   handoffTargets,
-  highestSeq,
-  promptRefusal,
+  messageText,
+  type HandoffServices,
 } from '../../src/client/handoff/runtime.ts'
 
-type Entry = Parameters<typeof foldAssistantText>[0][number]
-
-function durable(seq: number, text: string, type = 'assistant/message'): Entry {
-  return {
-    type: 'event',
-    event: { type, seq, data: { message: { content: [{ type: 'text', text }] } } },
-  }
+type Entry = {
+  type: 'event' | 'transient'
+  event: { type: string; seq: number; data?: unknown }
 }
 
-/** A step's assistant message that still carries a tool call, i.e. not the brief. */
-function step(seq: number, text: string): Entry {
+function message(seq: number, type: string, id: string, text: string, extra: unknown[] = []): Entry {
   return {
     type: 'event',
     event: {
-      type: 'assistant/message',
+      type,
       seq,
-      data: {
-        message: {
-          content: [
-            ...(text === '' ? [] : [{ type: 'text', text }]),
-            { type: 'tool-call', id: 'call_1', name: 'bash', arguments: '{}' },
-          ],
-        },
-      },
+      data: { message: { id, content: [...(text === '' ? [] : [{ type: 'text', text }]), ...extra] } },
     },
   }
 }
 
-function event(seq: number, type: string): Entry {
-  return { type: 'event', event: { type, seq, data: {} } }
-}
-
-function live(seq: number, text: string): Entry {
+function sessionsWith(entries: readonly Entry[]) {
   return {
-    type: 'transient',
-    event: { type: 'assistant/live-chunk', seq, data: { chunk: { type: 'text-delta', text } } },
-  }
+    retain: () => ({
+      ready: Promise.resolve({ eventSource: { getSnapshot: () => ({ entries }) } }),
+      release: vi.fn(),
+    }),
+  } as unknown as Pick<ISessions, 'retain'>
 }
 
-describe('handoff generator signal', () => {
-  it('treats an intermediate step message as work, not as the brief', () => {
-    const signal = generatorSignal([event(4, 'turn/start'), step(5, '')], 3)
-    expect(signal.usedTool).toBe(true)
-    expect(signal.finished).toBe(false)
-    expect(signal.text).toBe('')
+describe('message text', () => {
+  it('folds the text blocks of the picked assistant message', () => {
+    const sessions = sessionsWith([
+      message(1, 'user/message', 'u1', '请解释一下'),
+      message(2, 'assistant/message', 'm1', '第一段'),
+      message(3, 'assistant/message', 'm2', '第二段'),
+    ])
+    return expect(messageText(sessions, 'a' as SessionId, 'm1')).resolves.toBe('第一段')
   })
 
-  it('names the tool calls the attempt reached for', () => {
-    const call = (seq: number, name: string): Entry => ({
-      type: 'event',
-      event: { type: 'tool/call', seq, data: { turn: 1, step: 1, callId: 'c', name, arguments: '{}' } },
-    })
-    const signal = generatorSignal([call(5, 'bash'), call(6, 'read_file')], 3)
-    expect(signal.tools).toEqual(['bash', 'read_file'])
+  it('reads a user message too', () => {
+    const sessions = sessionsWith([message(1, 'user/message', 'u1', '请解释一下')])
+    return expect(messageText(sessions, 'a' as SessionId, 'u1')).resolves.toBe('请解释一下')
   })
 
-  it('keeps the prose a tool-happy generator already wrote', () => {
-    const signal = generatorSignal([step(5, '先看看知识库。'), event(6, 'tool/call')], 3)
-    expect(signal.usedTool).toBe(true)
-    expect(signal.text).toBe('先看看知识库。')
+  it('drops tool calls and other non-text blocks', () => {
+    const sessions = sessionsWith([
+      message(1, 'assistant/message', 'm1', '看完了', [{ type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' }]),
+    ])
+    return expect(messageText(sessions, 'a' as SessionId, 'm1')).resolves.toBe('看完了')
   })
 
-  it('reads a prose-only message as a finished brief', () => {
-    const signal = generatorSignal([durable(5, '简报正文')], 3)
-    expect(signal.usedTool).toBe(false)
-    expect(signal.finished).toBe(true)
-    expect(signal.text).toBe('简报正文')
+  it('returns empty for an unknown message', () => {
+    const sessions = sessionsWith([message(1, 'assistant/message', 'm1', '有内容')])
+    return expect(messageText(sessions, 'a' as SessionId, 'nope')).resolves.toBe('')
   })
 
-  it('ignores the inherited history when judging the attempt', () => {
-    const signal = generatorSignal([step(2, '旧步骤'), durable(3, '旧简报')], 3)
-    expect(signal.usedTool).toBe(false)
-    expect(signal.finished).toBe(false)
-    expect(signal.text).toBe('')
-  })
-
-  it('settles on a turn end even without a durable message', () => {
-    expect(generatorSignal([event(5, 'turn/end')], 3).finished).toBe(true)
-  })
-})
-
-describe('handoff runtime folding', () => {
-  it('ignores the inherited history the fork started from', () => {
-    const entries = [durable(3, '源会话的旧回答'), durable(9, '新写的简报')]
-    expect(foldAssistantText(entries, 3)).toBe('新写的简报')
-  })
-
-  it('takes the last durable message, not every intermediate step', () => {
-    const entries = [durable(10, '先看一眼'), durable(12, '最终简报')]
-    expect(foldAssistantText(entries, 0)).toBe('最终简报')
-  })
-
-  it('appends live deltas that arrived after the last durable message', () => {
-    const entries = [durable(10, '已定稿'), live(11, '正在'), live(11, '续写')]
-    expect(foldAssistantText(entries, 0)).toBe('已定稿正在续写')
-  })
-
-  it('drops live deltas the durable message already superseded', () => {
-    const entries = [live(11, '草稿'), durable(12, '定稿')]
-    expect(foldAssistantText(entries, 0)).toBe('定稿')
-  })
-
-  it('skips non-assistant events and empty text', () => {
-    const entries: Entry[] = [
-      { type: 'event', event: { type: 'user/message', seq: 4, data: {} } },
-      durable(5, ''),
-      durable(6, '有内容'),
-    ]
-    expect(foldAssistantText(entries, 0)).toBe('有内容')
-  })
-
-  it('reads the highest durable seq, ignoring transient rows', () => {
-    expect(highestSeq([durable(7, 'x'), live(99, 'y')])).toBe(7)
-    expect(highestSeq([])).toBe(0)
+  it('releases the reference even when the read throws', async () => {
+    const release = vi.fn()
+    const sessions = {
+      retain: () => ({ ready: Promise.reject(new Error('gone')), release }),
+    } as unknown as Pick<ISessions, 'retain'>
+    await expect(messageText(sessions, 'a' as SessionId, 'm1')).rejects.toThrow('gone')
+    expect(release).toHaveBeenCalledOnce()
   })
 })
 
@@ -148,35 +93,6 @@ function sessionsOf(ids: string[], byId: Record<string, Row>) {
     },
   } as unknown as Parameters<typeof handoffTargets>[0]
 }
-
-describe('handoff generator fork', () => {
-  it('forks an ordinary child from a side source', () => {
-    const sessions = sessionsOf(['a'], { a: { displayTitle: '侧边', origin: 'side' } })
-    expect(generatorFork(sessions, 'a' as SessionId)).toEqual({ sessionId: 'a' })
-    expect('origin' in generatorFork(sessions, 'a' as SessionId)).toBe(false)
-  })
-
-  it('forks a side child from an ordinary source', () => {
-    const sessions = sessionsOf(['a'], { a: { displayTitle: '普通' } })
-    expect(generatorFork(sessions, 'a' as SessionId)).toEqual({ sessionId: 'a', origin: 'side' })
-  })
-})
-
-describe('handoff prompt refusal', () => {
-  it("reports this turn's Host message", () => {
-    expect(promptRefusal(null, '权限不足')).toBe('权限不足')
-  })
-
-  it('prefers it over an older Agent error', () => {
-    expect(promptRefusal('上一轮的错误', '权限不足')).toBe('权限不足')
-  })
-
-  it('falls back to the Agent error only when the message is empty', () => {
-    expect(promptRefusal('旧错误', '')).toBe('旧错误')
-    expect(promptRefusal('旧错误', undefined)).toBe('旧错误')
-    expect(promptRefusal('', '')).toBe('')
-  })
-})
 
 describe('handoff targets', () => {
   it('lists ordinary Sessions only, never the source itself', () => {
@@ -231,5 +147,76 @@ describe('handoff targets', () => {
     expect(blockedReason(sessions, 'd' as SessionId)).toBe('handoffSourceIsSubagent')
     expect(blockedReason(sessions, 'b' as SessionId)).toBe('handoffNoTurn')
     expect(blockedReason(sessions, 'zzz' as SessionId)).toBe('handoffNoTurn')
+  })
+})
+
+function deliveryServices(options: { targetExists?: boolean; promptOk?: boolean } = {}) {
+  const startSession = vi.fn()
+  const openSession = vi.fn()
+  const requestDraftInitialization = vi.fn(() => 'replaced' as const)
+  const prompt = vi.fn(async () => ({ ok: options.promptOk ?? true }))
+  const using = vi.fn(async (_id: SessionId, _options: unknown, run: (ref: unknown) => unknown) =>
+    run({ binding: { session: { prompt } } }),
+  )
+  const services = {
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          ids: options.targetExists === false ? [] : ['t1'],
+          byId: options.targetExists === false ? {} : { t1: { displayTitle: '目标会话' } },
+        }),
+      },
+      retain: vi.fn(),
+      using,
+      binding: () => ({ session: { prompt } }),
+    },
+    workspace: { startSession, openSession, archiveSession: vi.fn() },
+    conversation: { input: { requestDraftInitialization } },
+  } as unknown as HandoffServices
+  return { services, startSession, openSession, requestDraftInitialization, prompt }
+}
+
+describe('deliver', () => {
+  it('starts a new Session with the text as its prompt', async () => {
+    const { services, startSession } = deliveryServices()
+    await expect(deliver(services, { exit: 'new', delivery: 'draft', targetId: null, text: '文案' })).resolves.toEqual({
+      ok: true,
+      kind: 'new',
+    })
+    expect(startSession).toHaveBeenCalledWith(undefined, { prompt: '文案', whenDraftExists: 'append' })
+  })
+
+  it('fills an existing target draft and switches to it', async () => {
+    const { services, openSession, requestDraftInitialization } = deliveryServices()
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'draft', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: true, kind: 'existing', name: '目标会话' })
+    expect(openSession).toHaveBeenCalledWith('t1')
+    expect(requestDraftInitialization).toHaveBeenCalledWith(expect.anything(), {
+      prompt: '文案',
+      whenDraftExists: 'append',
+    })
+  })
+
+  it('queues one turn when the reader asked to send', async () => {
+    const { services, prompt } = deliveryServices()
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'send', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: true, kind: 'existing', name: '目标会话' })
+    expect(prompt).toHaveBeenCalledWith([{ type: 'text', text: '文案' }], 'queue')
+  })
+
+  it('fails when the target is gone', async () => {
+    const { services } = deliveryServices({ targetExists: false })
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'draft', targetId: 't1', text: '文案' }),
+    ).resolves.toEqual({ ok: false })
+  })
+
+  it('fails when no target was chosen', async () => {
+    const { services } = deliveryServices()
+    await expect(
+      deliver(services, { exit: 'existing', delivery: 'draft', targetId: null, text: '文案' }),
+    ).resolves.toEqual({ ok: false })
   })
 })

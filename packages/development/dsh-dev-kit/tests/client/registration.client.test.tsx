@@ -138,6 +138,8 @@ it('registers the original source faces and gives only owned styles, readers and
       'conversation.composer.dock',
       'conversation.input.dock',
       'conversation.input.left',
+      'conversation.chat.assistant-actions',
+      'conversation.chat.user-actions',
       'conversation.input.overlay',
       'settings.section',
     ])

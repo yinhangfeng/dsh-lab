@@ -14,30 +14,24 @@ import type { Translate } from './locale.ts'
 import { NetworkSelector } from './network-selector.tsx'
 import { QuickCommandButton, type QuickPanelState } from './quick-commands.ts'
 import { RepositoryPickerButton, type RepositoryPanelState } from './repository-picker.tsx'
-import { HandoffButton } from './handoff/HandoffButton.tsx'
 import css from './composer-trigger.module.css'
 
 export interface ComposerToolsProps {
   readonly t: Translate
   readonly sessionId: string
-  /** Composer draft, read by the handoff entry so the dialog can prefill it. */
-  readonly draft: string
   readonly quickPanelState: QuickPanelState
   readonly repositoryPanelState: RepositoryPanelState
   readonly showQuickCommands: boolean
   readonly showRepository: boolean
-  readonly showHandoff: boolean
 }
 
 export function ComposerTools({
   t,
   sessionId,
-  draft,
   quickPanelState,
   repositoryPanelState,
   showQuickCommands,
   showRepository,
-  showHandoff,
 }: ComposerToolsProps) {
   const strip = React.useRef<HTMLDivElement>(null)
   /** True only while the row is too narrow for the group; drives the edge fade. */
@@ -81,7 +75,7 @@ export function ComposerTools({
       node.removeEventListener('scroll', measure)
       node.removeEventListener('wheel', wheel)
     }
-  }, [showQuickCommands, showRepository, showHandoff])
+  }, [showQuickCommands, showRepository])
   return (
     <div
       ref={strip}
@@ -103,11 +97,6 @@ export function ComposerTools({
       <span className={css.entry} data-entry="network">
         <NetworkSelector sessionId={sessionId} t={t} />
       </span>
-      {showHandoff ? (
-        <span className={css.entry} data-entry="handoff">
-          <HandoffButton t={t} sessionId={sessionId} draft={draft} />
-        </span>
-      ) : null}
     </div>
   )
 }

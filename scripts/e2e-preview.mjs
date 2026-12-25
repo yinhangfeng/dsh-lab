@@ -83,6 +83,9 @@ export function chromePath(env = process.env) {
 
 /** The current private launch URL of the verified preview instance. */
 export function launchUrl() {
+  // An explicitly supplied Host (an isolated port, a teammate's instance) wins;
+  // otherwise ask the preview helper for the instance it manages.
+  if (process.env.DSH_E2E_URL) return process.env.DSH_E2E_URL
   const result = spawnSync('pnpm', ['preview:instance', 'token'], { cwd: ROOT, encoding: 'utf8' })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`preview:instance token exited ${String(result.status)}: ${result.stderr}`)
@@ -691,32 +694,39 @@ async function firstVisible(locator) {
   return undefined
 }
 
-/** Open the handoff dialog from the composer entry this Dev Kit adds. */
+/** Open the handoff dialog from the action this Dev Kit adds under a message. */
 async function openHandoff(page) {
-  const entry = page.locator('[data-dev-kit="handoff"]').first()
-  const button = (await entry.count()) > 0 ? entry : page.getByRole('button', { name: /^(转交|Hand off)$/u }).first()
-  if ((await button.count()) === 0) skip('this build exposes no handoff entry in the composer')
+  const actions = page.locator('[data-dev-kit="handoff-message-action"]')
+  await page.waitForTimeout(1200)
+  let button = await firstVisible(actions)
+  if (button === undefined) {
+    // A phone keeps the sidebar over the chat until it is dismissed, so the row
+    // can exist while nothing of it is on screen.
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(800)
+    button = await firstVisible(actions)
+  }
+  if (button === undefined) skip('this build exposes no handoff action on messages')
   await button.scrollIntoViewIfNeeded()
   await button.click({ timeout: 10_000 })
   // The shell can carry other dialogs (the first-run notice among them); pick ours
   // by its text instead of by mount order.
   const dialog = page
     .locator('[role=dialog]')
-    .filter({ hasText: /(转交要求|Handoff request)/u })
+    .filter({ hasText: /(转交文案|Handoff text)/u })
     .last()
   await dialog.waitFor({ state: 'visible', timeout: 10_000 })
   return dialog
 }
 
-/** The handoff dialog's material lives in the placeholder, never as body prose. */
-function assertPlaceholderOnlyGuidance(body, placeholder) {
-  const sentence = /(原样交给生成器|sent to the generator as-is)/u
-  if (!sentence.test(placeholder ?? '')) throw new Error('the requirement field carries no guidance in its placeholder')
-  if (sentence.test(body))
-    throw new Error('the requirement guidance is repeated below the field instead of only in the placeholder')
-}
-
 async function openSession(page) {
+  // On a phone the sidebar starts off canvas, so nothing in it is clickable until
+  // its toggle is pressed; on a desktop the toggle is already hidden.
+  const reveal = await firstVisible(page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)$/u }))
+  if (reveal !== undefined) {
+    await reveal.click({ timeout: 10_000 })
+    await page.waitForTimeout(1400)
+  }
   // Sessions are whatever this shared preview happens to hold, so read a title
   // from the sidebar instead of depending on a fixture name.
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -1441,22 +1451,23 @@ export function cases() {
     {
       id: 'D21',
       section: 'dev-kit',
-      title: 'handoff opens from the composer with its guidance only in the placeholder',
+      title: 'handoff opens from a message action with that message already in the editor',
       async run({ page }) {
         await openSession(page)
         const dialog = await openHandoff(page)
-        // The delivery switch is a pair of tabs too, so count by the exit labels.
         const tabs = await dialog.getByRole('tab').allInnerTexts()
         const exits = [
-          ['新会话', '已有会话', 'Fork 当前会话'],
-          ['New Session', 'Existing Session', 'Fork this Session'],
+          ['新会话', '已有会话'],
+          ['New Session', 'Existing Session'],
         ]
         if (!exits.some((names) => names.every((name) => tabs.includes(name))))
-          throw new Error(`the handoff dialog offers ${tabs.join(' / ')}; expected three exits`)
-        const requirement = dialog.locator('textarea').first()
-        const placeholder = await requirement.getAttribute('placeholder')
-        assertPlaceholderOnlyGuidance((await dialog.innerText()).replace(/\s+/gu, ' '), placeholder)
-        return `${tabs.join(' / ')}; guidance in the placeholder only`
+          throw new Error(`the handoff dialog offers ${tabs.join(' / ')}; expected two exits`)
+        if (tabs.some((label) => /Fork/u.test(label))) throw new Error('the fork exit survived the rewrite')
+        const text = await dialog.locator('textarea').first().inputValue()
+        if (text.trim() === '') throw new Error('the dialog opened without the message text')
+        const body = (await dialog.innerText()).replace(/\s+/gu, ' ')
+        if (/(生成器|generator|生成中断)/u.test(body)) throw new Error('the dialog still talks about a generator')
+        return `${tabs.join(' / ')}; the editor carries ${String(text.length)} characters from the message`
       },
     },
     {
@@ -1511,20 +1522,21 @@ export function cases() {
     {
       id: 'D23',
       section: 'dev-kit',
-      title: 'handoff fork exit collapses the generator and says why',
+      title: 'handoff has no generator: no generate, stop, trace or fork exit',
       async run({ page }) {
         await openSession(page)
         const dialog = await openHandoff(page)
-        await dialog.getByRole('tab', { name: /^(Fork 当前会话|Fork this Session)$/u }).click()
-        await page.waitForTimeout(400)
-        const body = (await dialog.innerText()).replace(/\s+/gu, ' ')
-        if (!/(全部历史|whole conversation|carries the whole)/u.test(body))
-          throw new Error('the fork exit does not say the fork already carries the history')
+        const buttons = (await dialog.locator('button').allInnerTexts()).map((text) => text.trim())
+        const generate = buttons.filter((text) => /^(生成|重新生成|Generate|Regenerate|停止|Stop)$/u.test(text))
+        if (generate.length > 0) throw new Error(`the dialog still offers ${generate.join(' / ')}`)
+        if ((await dialog.locator('[data-dev-kit="handoff-trace"]').count()) > 0)
+          throw new Error('the run trace survived the rewrite')
+        const tabs = await dialog.getByRole('tab').allInnerTexts()
+        if (tabs.some((label) => /Fork/u.test(label))) throw new Error('the fork exit survived the rewrite')
+        // The only textarea is the editable message text.
         if ((await dialog.locator('textarea').count()) !== 1)
-          throw new Error('the fork exit still renders the generator fields')
-        const generate = await dialog.getByRole('button', { name: /^(生成|Generate|重新生成|Regenerate)$/u }).count()
-        if (generate !== 0) throw new Error('the fork exit still offers the generate action')
-        return 'fork hint shown, generator collapsed, one textarea left'
+          throw new Error('the dialog renders more than one text field')
+        return `no generator left; ${String(buttons.length)} buttons and ${String(tabs.length)} destination tabs`
       },
     },
     {
@@ -1542,16 +1554,18 @@ export function cases() {
           const page = await context.newPage()
           await gotoShell(page, url)
           await page.waitForTimeout(1500)
+          await openSession(page)
           const dialog = await openHandoff(page)
           const overflow = await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)
           if (overflow > 1) throw new Error(`the handoff dialog overflows by ${String(overflow)}px at 390px`)
-          const footer = await dialog.locator('button').evaluateAll((buttons) => {
-            const words = /^(取消|转交|Cancel|Hand off)$/u
-            return buttons
-              .filter((button) => words.test((button.innerText || '').trim()))
+          // The delivery tabs carry the same words as the confirm button, so read
+          // the footer container rather than every button in the dialog.
+          const footer = await dialog.locator('button').evaluateAll((buttons) =>
+            buttons
+              .filter((button) => button.closest('div[class*="_footer"]') !== null)
               .map((button) => button.getBoundingClientRect())
-              .filter((rect) => rect.width > 0)
-          })
+              .filter((rect) => rect.width > 0),
+          )
           if (footer.length < 2) throw new Error('the dialog footer lost a button at 390px')
           const spread = Math.max(...footer.map((rect) => rect.top)) - Math.min(...footer.map((rect) => rect.top))
           if (spread > 2) throw new Error(`the footer wrapped onto ${String(spread)}px of rows at 390px`)
@@ -1564,18 +1578,12 @@ export function cases() {
     {
       id: 'D25',
       section: 'dev-kit',
-      title: 'the Session menu opens handoff without the composer draft',
+      title: 'the composer and the Session menu no longer carry a handoff entry',
       async run({ page }) {
         await openSession(page)
-        const draft = '把部署这件事交给运维会话'
-        const composer = page.locator('[contenteditable="true"]').first()
-        if ((await composer.count()) === 0) skip('this shell exposes no composer to type into')
-        await composer.click({ timeout: 10_000 })
-        await page.keyboard.type(draft, { delay: 20 })
-        // Row actions stay hidden until hover, which the accessibility tree excludes,
-        // so address the row button through its label attribute.
-        // A previous case may leave the sidebar on another tab, where rows sit inside
-        // folded groups; bring the Session list back before hovering a row.
+        if ((await page.locator('[data-dev-kit="composer-tools"] [data-entry="handoff"]').count()) > 0)
+          throw new Error('the composer still carries a handoff entry')
+        // Row actions stay hidden until hover, so address the row button through its label.
         const sessionsTab = page.getByRole('tab', { name: /^(会话|Sessions|Chats)$/u }).first()
         if ((await sessionsTab.count()) > 0 && (await sessionsTab.getAttribute('aria-selected')) !== 'true') {
           await sessionsTab.click({ timeout: 10_000 })
@@ -1590,25 +1598,15 @@ export function cases() {
         if (title === undefined) skip('this shell exposes no Session row menu')
         const row = await firstVisible(page.getByText(title, { exact: true }))
         if (row === undefined) skip('no Session row is on screen to hover')
-        // Row actions stay hidden until the row is hovered; the visible trigger then
-        // belongs to that row alone.
         await row.hover()
         const more = await firstVisible(page.locator('button[aria-label^="会话“"]'))
         if (more === undefined) skip('hovering the row revealed no Session menu')
         await more.click({ timeout: 10_000 })
         await page.waitForTimeout(400)
-        const item = page.getByRole('menuitem', { name: /^(转交|Hand off)$/u }).first()
-        if ((await item.count()) === 0) skip('the Session menu carries no handoff entry')
-        await item.click({ timeout: 10_000 })
-        const dialog = page.locator('[role=dialog]').last()
-        await dialog.waitFor({ state: 'visible', timeout: 10_000 })
-        const requirement = await dialog.locator('textarea').first().inputValue()
-        if (requirement !== '')
-          throw new Error(`the menu entry carried the composer draft: "${requirement.slice(0, 40)}"`)
-        const kept = await composer.innerText()
-        if (!kept.includes(draft.slice(0, 6)))
-          throw new Error('the composer draft was cleared by opening the menu entry')
-        return 'menu entry opened the dialog with an empty requirement; draft untouched'
+        if ((await page.getByRole('menuitem', { name: /^(转交|Hand off)$/u }).count()) > 0)
+          throw new Error('the Session menu still carries a handoff entry')
+        await page.keyboard.press('Escape')
+        return 'neither the composer nor the Session menu offers handoff'
       },
     },
     {
@@ -1682,6 +1680,54 @@ export function cases() {
         } finally {
           await context.close()
         }
+      },
+    },
+    {
+      id: 'D98',
+      section: 'dev-kit',
+      title: 'dump message hover actions',
+      async run({ page }) {
+        await openSession(page)
+        await page.waitForTimeout(2500)
+        await page.screenshot({ path: '/tmp/d98.png' })
+        const shape = await page.evaluate(() => {
+          const pick = (sel) => document.querySelectorAll(sel).length
+          return {
+            main: pick('main'),
+            log: pick('[role=log]'),
+            turns: pick('[data-turn]'),
+            messages: pick('[data-message-id]'),
+            articles: pick('article'),
+            convClass: pick('[class*=conversation]'),
+            devkit: pick('[data-dev-kit]'),
+            textareas: pick('textarea'),
+            buttons: pick('button'),
+            bodyHead: (document.body.innerText || '').slice(0, 120),
+            url: location.href.slice(-50),
+          }
+        })
+        return JSON.stringify(shape)
+        const blocks = page.locator('[data-message-id], [data-turn-id], [data-turn]')
+        const count = await blocks.count()
+        const labels = await page
+          .locator('button[aria-label]')
+          .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')).filter(Boolean))
+        const interesting = labels.filter((l) => /复制|Copy|Fork|分支|转交|引用|Quote|删除|重试|Retry/u.test(l))
+        // hover each block to reveal per-message actions
+        const perBlock = []
+        for (let i = 0; i < Math.min(count, 6); i += 1) {
+          const block = blocks.nth(i)
+          if (!(await block.isVisible())) continue
+          await block.hover()
+          await page.waitForTimeout(300)
+          const inner = await block
+            .locator('button')
+            .evaluateAll((els) =>
+              els.map((e) => ({ label: e.getAttribute('aria-label'), text: (e.innerText || '').slice(0, 20) })),
+            )
+          perBlock.push({ i, inner })
+        }
+        return `blocks=${String(count)} labels=${JSON.stringify(interesting)} perBlock=${JSON.stringify(perBlock).slice(0, 800)}`
       },
     },
     {
