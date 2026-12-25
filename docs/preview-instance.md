@@ -33,7 +33,6 @@ pnpm preview:instance busy                # 锁持有者与活动信号（只读
 pnpm preview:instance lock --reason "…"   # 为整个验证流程取锁
 pnpm preview:instance provision           # 安装运行时并初始化 profile（缺省 latest）
 pnpm preview:instance start               # 启动
-```
 pnpm preview:instance stop                # 停止
 pnpm preview:instance restart             # 重启
 pnpm preview:instance unlock              # 释放锁
@@ -70,6 +69,18 @@ E2E 通过 `playwright-core` 驱动真实浏览器，失败时会往工作目录
 跑之前先确认预览实例装的就是工作区这份代码：安装版本可以是工作区 `package.json`
 的版本，也可以是 HEAD 上发布标签的版本——发布提交只改 `version` 字段，该标签的
 tarball 与工作区是同一份代码。两者都不匹配时该用例记为 NOT RUN，不会静默通过。
+
+默认运行只读。显式 opt-in 的 better-sidebar 降级阶段（`--toggle-better-sidebar` 或
+`--only-phase without-better-sidebar`）会翻转 profile manifest 并重启实例，因此先取租约：
+
+- 阶段重启走产品自身的 `POST /dev-kit/api/maintenance/restart`（先 `{force:false}`，忙时
+  `{force:true}`），并断言新进程把写前计划对账成 `completed`；
+- 产品重启路径拒绝该宿主时回退到 preview helper，并在结果里报 `NOT RUN` 说明原因，
+  不冒充产品路径通过；
+- 阶段结束后恢复 manifest 并用 helper 重启，清理不依赖被测对象。
+
+降级阶段会跑同一份用例列表：需要 better-sidebar tab registry 且没有降级实现的用例标为
+`NOT RUN`，有降级实现的用例使用 `fallback` 分支。
 
 ## 安全边界
 

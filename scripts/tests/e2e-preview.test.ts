@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 const helpers = await import(new URL('../e2e-preview.mjs', import.meta.url).href)
-const { buildUnderTestVersions, chromePath, EXIT, onlyVersionBumps, releaseTagsForHead } = helpers
+const { buildUnderTestVersions, cases, chromePath, EXIT, onlyVersionBumps, releaseTagsForHead } = helpers
 
 describe('preview E2E launch contract', () => {
   it('honours an explicit browser override', () => {
@@ -33,5 +33,22 @@ describe('build-under-test qualification', () => {
   it('reports no tags instead of throwing outside a git checkout', () => {
     expect(releaseTagsForHead('/nonexistent-checkout')).toEqual([])
     expect(onlyVersionBumps('/nonexistent-checkout', 'HEAD')).toBe(false)
+  })
+})
+
+describe('preview E2E better-sidebar phase contract', () => {
+  it('marks adapter-only cases and provides a degraded branch for the default sidebar', () => {
+    const list = cases() as Array<{
+      id: string
+      fallback?: unknown
+      requiresAdapter?: boolean
+    }>
+    expect(new Set(list.map((item) => item.id)).size).toBe(list.length)
+    for (const id of ['D1', 'D2', 'D11', 'D16']) {
+      const item = list.find((entry) => entry.id === id)
+      expect(typeof item?.fallback).toBe('function')
+      expect(item?.requiresAdapter).toBeUndefined()
+    }
+    expect(list.some((item) => item.requiresAdapter === true)).toBe(false)
   })
 })

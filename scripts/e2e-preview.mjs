@@ -6,9 +6,10 @@
  * docs/testing.md states that rule and what a case must be able to prove.
  *
  * Each case states what it observes; a case that cannot run in this build
- * reports `NOT RUN` with the reason instead of a silent pass. Nothing here
- * installs, restarts, saves settings or reads credentials; `--providers` is the
- * only path that spends real CLI quota.
+ * reports `NOT RUN` with the reason instead of a silent pass. The default run
+ * is read-only; only the opt-in better-sidebar fallback phase changes the
+ * plugin list and restarts the Host. `--providers` is the only path that spends
+ * real CLI quota.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,8 +20,10 @@ import { chromium } from 'playwright-core'
 import { resolveConfig } from './local-test-instance.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
-/** The preview home, resolved from the same configuration the helper uses. */
-const PREVIEW_HOME = resolveConfig(process.env).home
+/** The preview instance under test, resolved from the same configuration the helper uses. */
+const PREVIEW = resolveConfig(process.env)
+const PREVIEW_HOME = PREVIEW.home
+const PREVIEW_PROFILE = PREVIEW.profile
 /** Workspace the preview's Sessions run in; override with DSH_E2E_WORKSPACE. */
 function previewWorkspace() {
   if (process.env.DSH_E2E_WORKSPACE) return process.env.DSH_E2E_WORKSPACE
@@ -81,6 +84,198 @@ export function launchUrl() {
   const urls = result.stdout.match(/https?:\/\/[^\s]+/gu)
   if (!urls?.length) throw new Error('no preview launch URL in preview:instance token output')
   return urls.at(-1)
+}
+
+/** The preview profile manifest that lists the bundles a Host boots. */
+function profileManifest(env = process.env) {
+  const config = resolveConfig(env)
+  return join(config.home, 'profiles', config.profile, 'package.json')
+}
+
+/** Run one preview helper subcommand; the helper owns ownership and lease checks. */
+function previewCommand(args) {
+  const result = spawnSync(process.execPath, [join(ROOT, 'scripts/local-test-instance.mjs'), ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0)
+    throw new Error(
+      `local-test-instance ${args.join(' ')} exited ${String(result.status)}: ${result.stderr.slice(-400)}`,
+    )
+  return result.stdout
+}
+
+/**
+ * The launch URL after a restart, waiting for the new process to answer.
+ *
+ * The helper may return before the fresh listener serves its token; poll for a
+ * token that differs from the pre-restart URL instead of accepting a stale one.
+ */
+async function waitForLaunchUrl(previous, timeoutMs = 120_000) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const candidate = launchUrl()
+      if (previous === undefined || candidate !== previous) return candidate
+      last = new Error('the launch URL has not changed yet')
+    } catch (error) {
+      last = error
+    }
+    await new Promise((done) => setTimeout(done, 1000))
+  }
+  throw new Error(
+    `the restarted Host never produced a fresh launch URL: ${last instanceof Error ? last.message : last}`,
+  )
+}
+
+/**
+ * Take the preview lease for a run that restarts the Host, or reuse the one this
+ * worktree already holds.
+ *
+ * A restart ends live Sessions, so the phase never runs without the lease; when it
+ * had to take the lease itself it also gives it back.
+ */
+function acquireLease() {
+  const busy = previewCommand(['busy'])
+  const holder = busy.match(/preview lock: held by (\S+)/u)?.[1]
+  const mine = resolve(ROOT)
+  if (holder !== undefined && resolve(holder) === mine) return false
+  if (holder !== undefined)
+    throw new Error(`the preview lease belongs to ${holder}; a restarting phase needs an exclusive instance`)
+  previewCommand(['lock', '--reason', 'e2e: better-sidebar off/on phase'])
+  return true
+}
+
+/**
+ * Flip `dsh-better-sidebar` in the profile manifest.
+ *
+ * The dependency stays installed; only the boot list changes, so the flip needs no
+ * registry access and restoring is the exact original file.
+ */
+function setBetterSidebar(enabled) {
+  const manifest = profileManifest()
+  if (!existsSync(manifest)) throw new Error(`no profile manifest at ${manifest}`)
+  const original = readFileSync(manifest, 'utf8')
+  const document = JSON.parse(original)
+  const bundles = document?.dsh?.profile?.bundles
+  if (!Array.isArray(bundles)) throw new Error('the profile manifest lists no bundles')
+  const name = 'dsh-better-sidebar'
+  const present = bundles.includes(name)
+  if (present === enabled) return { changed: false, original, manifest }
+  document.dsh.profile.bundles = enabled ? [...bundles, name] : bundles.filter((entry) => entry !== name)
+  writeFileSync(manifest, `${JSON.stringify(document, null, 2)}\n`)
+  return { changed: true, original, manifest }
+}
+
+/** Read one owner-only Dev Kit route the way the page reads it. */
+async function readRoute(context, url, path, sessionId) {
+  const target = new URL(path, url)
+  if (sessionId !== undefined) target.searchParams.set('sessionId', sessionId)
+  const response = await context.request.get(target.href, { headers: { accept: 'application/json' } })
+  const text = await response.text()
+  let body
+  try {
+    body = text === '' ? undefined : JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status(), body }
+}
+
+/**
+ * POST from inside the page, not from the browser context's request client.
+ *
+ * A write has to ride the page's own origin: the same route answers 401 to
+ * `context.request.post` and 202 to an in-page `fetch` on the same Host, so the request
+ * client alone cannot prove a product route accepts writes.
+ */
+async function postRoute(page, origin, path, body) {
+  if (!page.url().startsWith(origin.split('?')[0])) {
+    await page.goto(origin, { waitUntil: 'networkidle', timeout: NAV_TIMEOUT_MS }).catch(() => {})
+  }
+  const result = await page.evaluate(
+    async (input) => {
+      const response = await fetch(input.path, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(input.body),
+      })
+      const text = await response.text()
+      let parsed
+      try {
+        parsed = text === '' ? undefined : JSON.parse(text)
+      } catch {
+        parsed = text
+      }
+      return { status: response.status, body: parsed }
+    },
+    { path: new URL(path, origin).href, body },
+  )
+  return result
+}
+
+/**
+ * Restart the Host through Dev Kit's own restart route, the way a user would.
+ *
+ * A Host the maintenance ladder refuses still has to come back for the phase to
+ * run; that case restarts through the preview helper and reports NOT RUN instead
+ * of passing on a restart the product did not perform.
+ */
+async function restartThroughProduct(target, beforeRestart) {
+  const { browser } = target
+  const route = '/dev-kit/api/maintenance'
+  const before = (await readRoute(target.context, beforeRestart, route)).body
+  const previousPlan = typeof before?.lastRestart?.planId === 'string' ? before.lastRestart.planId : null
+  let busy = null
+  let result = await postRoute(target.page, beforeRestart, `${route}/restart`, { force: false })
+  if (result.status === 409) {
+    busy = Array.isArray(result.body?.busy) ? result.body.busy.join(', ') : 'busy'
+    result = await postRoute(target.page, beforeRestart, `${route}/restart`, { force: true })
+    if (result.status !== 202)
+      throw new Error(`a busy Host refused a forced restart as well (${String(result.status)}, busy: ${busy})`)
+  }
+  if (result.status !== 202) {
+    const reason = typeof result.body?.reason === 'string' ? result.body.reason : `status ${String(result.status)}`
+    previewCommand(['restart'])
+    const url = await waitForLaunchUrl(beforeRestart)
+    return {
+      status: 'NOT RUN',
+      detail: `the ladder refused this Host (${reason}); the phase restarted through the preview helper instead`,
+      url,
+    }
+  }
+  if (result.body?.kind !== 'restart')
+    throw new Error(`the accepted restart reported kind ${String(result.body?.kind)} instead of restart`)
+  const url = await waitForLaunchUrl(beforeRestart)
+  const verify = await browser.newContext({ ignoreHTTPSErrors: true })
+  try {
+    const verifyPage = await verify.newPage()
+    await gotoShell(verifyPage, url).catch(() => {})
+    const plan = (await readRoute(verify, url, route)).body?.lastRestart
+    if (plan === undefined || plan === null) throw new Error('the restarted Host reports no restart record')
+    if (plan.planId === previousPlan) throw new Error('the restarted Host reports the plan id from before the restart')
+    if (plan.status !== 'completed')
+      throw new Error(`the restarted Host reconciled its plan as ${String(plan.status)} instead of completed`)
+    return {
+      status: 'PASS',
+      detail: `202 kind=restart; plan ${String(plan.planId).slice(-14)} reconciled as completed${busy === null ? '' : `; 409 first (busy: ${busy})`}`,
+      url,
+    }
+  } finally {
+    await verify.close().catch(() => {})
+  }
+}
+
+/** Put the manifest back and restart, then prove the bundle is listed again. */
+function restoreBetterSidebar(backup) {
+  writeFileSync(backup.manifest, backup.original)
+  previewCommand(['restart'])
+  const document = JSON.parse(readFileSync(backup.manifest, 'utf8'))
+  const restored = document?.dsh?.profile?.bundles?.includes('dsh-better-sidebar') === true
+  if (!restored) throw new Error('restoring the profile manifest did not list dsh-better-sidebar again')
+  return restored
 }
 
 /**
@@ -148,6 +343,46 @@ async function openTaskDirectory(page) {
   if ((await trigger.count()) === 0) throw new Error('no task-directory entry in the session header')
   await trigger.click({ timeout: 10_000 })
   await page.waitForTimeout(2500)
+}
+
+/**
+ * Open the shared directory view through the composer strip.
+ *
+ * The strip is the deterministic seat: the header and Session-menu seats are opt-in
+ * switches, and the desktop seats dock a tab whose visibility depends on which pane
+ * is active. The strip button opens the same view and reports it as visible.
+ */
+async function openTreeSurface(page) {
+  const strip = page.locator('[data-dev-kit="directory-strip"]').first()
+  for (let attempt = 0; attempt < 20 && (await strip.count()) === 0; attempt += 1) await page.waitForTimeout(500)
+  if ((await strip.count()) === 0) skip('the composer strip renders nothing here, so the tree has no seat to open')
+  const button = page.locator('[data-dev-kit="directory-strip-button"]').first()
+  const clicked = await button.click({ timeout: 10_000 }).then(
+    () => true,
+    () => false,
+  )
+  if (!clicked)
+    await page.evaluate(() => {
+      document
+        .querySelector('[data-dev-kit="directory-strip-button"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  await page.waitForTimeout(2500)
+  const view = page.locator('[data-dev-kit="agent-tree-view"]').first()
+  const attached = await view.waitFor({ state: 'attached', timeout: 15_000 }).then(
+    () => true,
+    () => false,
+  )
+  if (attached) return view
+  const placeholder = page.locator('[data-dev-kit="directory-tree-loading"]').first()
+  if ((await placeholder.count()) === 0)
+    throw new Error('the shared directory view rendered neither a tree nor its placeholder')
+  return placeholder
+}
+
+/** Whether the shared view drew the tree itself rather than the missing-service placeholder. */
+async function treeIsDrawn(page) {
+  return (await page.locator('[data-dev-kit="agent-tree-view"]').count()) > 0
 }
 
 /**
@@ -390,7 +625,7 @@ export function releaseTagsForHead(root = ROOT) {
  * Every case states one observable claim about one feature. Ordering follows
  * the plugin, and the id is the label used in the report.
  */
-function cases() {
+export function cases() {
   const list = [
     {
       id: 'H1',
@@ -431,7 +666,12 @@ function cases() {
       section: 'host',
       title: 'preview carries the build under test',
       async run() {
-        const installedManifest = join(PREVIEW_HOME, 'profiles/preview/node_modules/@vuact/dsh-dev-kit/package.json')
+        const installedManifest = join(
+          PREVIEW_HOME,
+          'profiles',
+          PREVIEW_PROFILE,
+          'node_modules/@vuact/dsh-dev-kit/package.json',
+        )
         const repoManifest = join(ROOT, 'packages/development/dsh-dev-kit/package.json')
         if (!existsSync(installedManifest)) skip('dev-kit is not installed in the preview profile')
         const installed = JSON.parse(readFileSync(installedManifest, 'utf8')).version
@@ -459,6 +699,17 @@ function cases() {
         const branch = await page.locator('[data-dev-kit="agent-tree-meta"]').first().innerText()
         return `${items} directory rows, ${meta} metadata rows (${branch.replace(/\s+/gu, ' ').slice(0, 40)})`
       },
+      // Without better-sidebar the tree module cannot register; the same seat must
+      // still render and name the missing service instead of pretending to load.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no tree without the adapter; the seat names the missing service'
+      },
     },
     {
       id: 'D2',
@@ -477,6 +728,17 @@ function cases() {
         if (panel === 0 && !tabs.some((title) => /RPX|rpx/u.test(title)))
           throw new Error(`RPX badge did not open a panel (tabs: ${tabs.join(', ')})`)
         return panel > 0 ? 'rpx panel rendered' : `tab opened (${tabs.join(', ')})`
+      },
+      // Without the adapter the tree opens as a Modal; the badge and its panel are the
+      // same component, so the same claim holds there.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no badge without a tree; the seat names the missing service'
       },
     },
     {
@@ -659,6 +921,17 @@ function cases() {
         const rpx = await page.locator('[data-dev-kit="agent-tree-rpx"]').count()
         return `${items} tree rows, ${rpx} RPX entries`
       },
+      // Without the adapter there are no tree rows; assert the explicit missing-service
+      // placeholder instead of silently passing or dropping the case.
+      async fallback({ page }) {
+        await openSession(page)
+        const body = await openTreeSurface(page)
+        if (await treeIsDrawn(page)) throw new Error('a tree was drawn although its module cannot register here')
+        const detail = (await body.innerText()).replace(/\s+/gu, ' ').trim()
+        if (!/(侧栏页面服务暂不可用|sidebar page service is unavailable)/iu.test(detail))
+          throw new Error(`the tree seat does not name the missing service: ${detail.slice(0, 80)}`)
+        return 'no tree rows without the adapter; the seat names the missing service'
+      },
     },
     {
       id: 'D12',
@@ -744,6 +1017,21 @@ function cases() {
             throw new Error(`the default page select is missing ${wanted}`)
         }
         return `${options.length} page options, auto-open present`
+      },
+      // Without better-sidebar the list shrinks to the core's own pages: the adapter's
+      // tabs (Git among them) are not registered, so the option cannot be offered.
+      async fallback({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'sidebar-default')
+        const text = (await group.innerText()).replace(/\s+/gu, ' ')
+        if (!/自动展开|auto/i.test(text)) throw new Error('no auto-open option in the group')
+        const options = await group.locator('select option').allInnerTexts()
+        if (options.length === 0) throw new Error('the default page select offers nothing')
+        if (!options.some((option) => /文件|Files/u.test(option)))
+          throw new Error(`the default page select lost the core Files page (${options.join('/')})`)
+        if (options.some((option) => /Git/u.test(option)))
+          throw new Error('a Git page is offered although its tab registry is absent')
+        return `${options.length} core pages, no adapter tabs, auto-open present`
       },
     },
     {
@@ -1120,6 +1408,7 @@ function cases() {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const phaseOnly = argv.includes('--only-phase') ? argv[argv.indexOf('--only-phase') + 1] : undefined
   const onlyIndex = argv.indexOf('--only')
   const only = onlyIndex >= 0 && argv[onlyIndex + 1] ? new Set(argv[onlyIndex + 1].split(',')) : undefined
   const url = launchUrl()
@@ -1141,28 +1430,39 @@ export async function main(argv = process.argv.slice(2)) {
   })
   const results = []
   const ctx = { page, context, browser, url }
+  /** One case, from a clean shell, recorded whether it passed, failed or skipped. */
+  const runCase = async (item, target = ctx, phase) => {
+    try {
+      if (phase !== undefined && item.requiresAdapter === true && item.fallback === undefined)
+        skip('this case needs the better-sidebar tab registry, which this phase does not have')
+      // Each case starts from a clean shell: a modal left open by the previous
+      // case would otherwise swallow its clicks.
+      await gotoShell(target.page, target.url).catch(() => {})
+      await target.page.waitForTimeout(400)
+      const detail = await item.run(target)
+      results.push({
+        id: item.id,
+        section: item.section,
+        title: item.title,
+        status: 'PASS',
+        detail: detail ?? '',
+        ...(phase === undefined ? {} : { phase }),
+      })
+    } catch (error) {
+      results.push({
+        id: item.id,
+        section: item.section,
+        title: item.title,
+        status: error instanceof Skip ? 'NOT RUN' : 'FAIL',
+        detail: error instanceof Error ? error.message : String(error),
+        ...(phase === undefined ? {} : { phase }),
+      })
+    }
+  }
   try {
     const selected = cases().filter((item) => only === undefined || only.has(item.id))
     if (selected.length === 0) throw new Error(`--only selected no case (${[...(only ?? [])].join(',')})`)
-    for (const item of selected) {
-      try {
-        // Each case starts from a clean shell: a modal left open by the previous
-        // case would otherwise swallow its clicks.
-        await gotoShell(page, url).catch(() => {})
-        await page.waitForTimeout(400)
-        const detail = await item.run(ctx)
-        results.push({ id: item.id, section: item.section, title: item.title, status: 'PASS', detail: detail ?? '' })
-      } catch (error) {
-        const status = error instanceof Skip ? 'NOT RUN' : 'FAIL'
-        results.push({
-          id: item.id,
-          section: item.section,
-          title: item.title,
-          status,
-          detail: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
+    if (phaseOnly !== 'without-better-sidebar') for (const item of selected) await runCase(item)
     results.push({
       id: 'H3',
       section: 'host',
@@ -1173,6 +1473,65 @@ export async function main(argv = process.argv.slice(2)) {
           ? '0 page errors, 0 console errors'
           : [...pageErrors.slice(0, 3), ...consoleErrors.slice(0, 3)].join(' | '),
     })
+    // Phase B: the same Host with better-sidebar switched off. It is opt-in because
+    // it restarts the shared preview twice and ends live Sessions.
+    if (argv.includes('--toggle-better-sidebar') || phaseOnly === 'without-better-sidebar') {
+      const beforeRestart = url
+      const releasedByUs = acquireLease()
+      let backup
+      let phaseContext
+      try {
+        backup = setBetterSidebar(false)
+        let phaseUrl = beforeRestart
+        if (backup.changed) {
+          const restart = await restartThroughProduct(ctx, beforeRestart)
+          results.push({
+            id: 'H5',
+            section: 'host',
+            title: 'the phase restart goes through the product restart route',
+            status: restart.status,
+            detail: restart.detail,
+            phase: 'without-better-sidebar',
+          })
+          phaseUrl = restart.url
+        }
+        phaseContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+        const phasePage = await phaseContext.newPage()
+        const target = { page: phasePage, context: phaseContext, browser, url: phaseUrl }
+        const all = cases().filter((item) => only === undefined || only.has(item.id))
+        for (const item of all)
+          await runCase(
+            item.fallback === undefined ? item : { ...item, run: item.fallback },
+            target,
+            'without-better-sidebar',
+          )
+      } finally {
+        if (backup !== undefined) {
+          try {
+            restoreBetterSidebar(backup)
+            results.push({
+              id: 'H6',
+              section: 'host',
+              title: 'better-sidebar is restored after the phase',
+              status: 'PASS',
+              detail: 'profile manifest restored and the Host restarted with the bundle listed again',
+              phase: 'without-better-sidebar',
+            })
+          } catch (error) {
+            results.push({
+              id: 'H6',
+              section: 'host',
+              title: 'better-sidebar is restored after the phase',
+              status: 'FAIL',
+              detail: error instanceof Error ? error.message : String(error),
+              phase: 'without-better-sidebar',
+            })
+          }
+        }
+        await phaseContext?.close().catch(() => {})
+        if (releasedByUs) previewCommand(['unlock'])
+      }
+    }
   } finally {
     if (results.some((item) => item.status === 'FAIL')) {
       try {
@@ -1192,7 +1551,7 @@ export async function main(argv = process.argv.slice(2)) {
   else {
     for (const item of results)
       console.log(
-        `${item.id.padEnd(4)} ${item.status.padEnd(7)} ${item.section.padEnd(15)} ${item.title} — ${item.detail}`,
+        `${item.id.padEnd(4)} ${item.status.padEnd(7)} ${item.section.padEnd(15)} ${(item.phase === undefined ? '' : `[${item.phase}] `) + item.title} — ${item.detail}`,
       )
     console.log(
       `summary: ${String(results.length - failed - skipped)} passed, ${String(failed)} failed, ${String(skipped)} not run`,
