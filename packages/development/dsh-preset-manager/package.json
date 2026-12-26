@@ -7,7 +7,17 @@
     "watch": "tsdown --config-loader native --watch"
   },
   "license": "UNLICENSED",
-  "description": "Preset repository preset synchronization and independent custom preset management for DSH",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "preset",
+    "presets",
+    "skills",
+    "prompt"
+  ],
+  "homepage": "https://github.com/yinhangfeng/dsh-lab/tree/main/packages/development/dsh-preset-manager#readme",
+  "description": "Sync DSH presets (prompts + skill sets) from any Git repository, and author local custom presets",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
