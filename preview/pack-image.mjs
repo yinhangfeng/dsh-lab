@@ -21,6 +21,7 @@
  * Usage: node preview/pack-image.mjs --harness <harness-root> [--out <dir>]
  */
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stampDemoFixture } from './fixtures/demo-data.mjs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -203,13 +204,35 @@ for (const archive of result.lazyArchives) {
   writeFileSync(join(outDir, archive.name), archive.image)
 }
 
-const fixtures = packer.previewFixtures(harness).map((fixture) => {
-  const packed = packer.packPreviewFixture(fixture.trees)
-  const file = `fixtures/${fixture.id}.tar.gz`
+// The demo overlay is generated, not harvested: everything the public page
+// shows is synthetic (see preview/fixtures/demo-data.mjs).
+const demoFixture = (() => {
+  const trees = stampDemoFixture(join('/tmp', 'dsh-preview-demo-fixture'))
+  const packed = packer.packPreviewFixture([
+    { mount: 'home', directory: trees.home },
+    { mount: 'workspace', directory: trees.workspace },
+  ])
+  const file = 'fixtures/dsh-lab-demo.tar.gz'
   mkdirSync(dirname(join(outDir, file)), { recursive: true })
   writeFileSync(join(outDir, file), packed.image)
-  return { id: fixture.id, label: fixture.label, description: fixture.description, overlays: [file] }
-})
+  return {
+    id: 'dsh-lab-demo',
+    label: 'Dev Kit 演示',
+    description: '三个演示仓库、六个会话，带分类、任务状态与会话转交；终端与节点网络在预览里不可用。',
+    overlays: [file],
+  }
+})()
+
+const fixtures = [
+  demoFixture,
+  ...packer.previewFixtures(harness).map((fixture) => {
+    const packed = packer.packPreviewFixture(fixture.trees)
+    const file = `fixtures/${fixture.id}.tar.gz`
+    mkdirSync(dirname(join(outDir, file)), { recursive: true })
+    writeFileSync(join(outDir, file), packed.image)
+    return { id: fixture.id, label: fixture.label, description: fixture.description, overlays: [file] }
+  }),
+]
 writeFileSync(
   join(outDir, runtime.PREVIEW_FIXTURE_MANIFEST_FILE),
   `${JSON.stringify(
