@@ -150,6 +150,15 @@ describe('handoff targets', () => {
     expect(rows[1]?.running).toBe(true)
   })
 
+  it('skips the blank New Session placeholder, whose title is only a directory', () => {
+    const sessions = sessionsOf(['a', 'b', 'c'], {
+      a: { displayTitle: '源' },
+      b: { displayTitle: 'acme-infra', blank: true, cwd: '/work/acme-infra' },
+      c: { displayTitle: '目标', cwd: '/work/x' },
+    })
+    expect(handoffTargets(sessions, 'a' as SessionId).map((row) => row.title)).toEqual(['目标'])
+  })
+
   it('names the Workspace and category when the classifier knows them', () => {
     const sessions = sessionsOf(['a', 'b'], {
       a: { displayTitle: '源' },

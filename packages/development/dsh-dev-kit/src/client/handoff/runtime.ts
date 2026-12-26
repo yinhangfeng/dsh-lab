@@ -175,6 +175,9 @@ export function handoffTargets(
     const row = state.byId[id]
     if (row === undefined) continue
     if (row.origin === 'side' || row.origin === 'subagent' || row.parentId !== undefined) continue
+    // A blank Session is the New Session placeholder the Workspace browser reuses;
+    // it carries no conversation to join, and its title is only the directory name.
+    if (row.blank === true) continue
     // The registry owns the real name; a Session in no Workspace still gets the
     // directory's last segment, never the whole path.
     const directory =
