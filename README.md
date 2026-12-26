@@ -11,6 +11,8 @@
 
 主要支持 DSH `0.3.0-rc.1` 到 `0.3.0-rc.5`，MIT。
 
+<p align="center"><sub><a href="README.en.md">English</a></sub></p>
+
 | 包 | 一句话 |
 | --- | --- |
 | [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | 十七个可单独开关的模块：会话目录、归类与任务状态、会话转交、多设备组网、移动端手势 |

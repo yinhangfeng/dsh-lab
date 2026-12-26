@@ -3,8 +3,8 @@
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/header-directories.png" alt="会话头的目录菜单">
-<p align="center"><sub>会话头切换工作目录，最近目录一键直达</sub></p>
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-directories.png" alt="任务目录">
+<p align="center"><sub>会话头的任务目录：换目录、换分支，足迹文件树跟着走</sub></p>
 </td>
 <td width="50%">
 <img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/settings.png" alt="DevKit 设置">
