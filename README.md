@@ -11,6 +11,9 @@
 
 主要支持 DSH `0.3.0-rc.1` 到 `0.3.0-rc.5`，MIT。
 
+不想先装？[在线预览](https://yinhangfeng.github.io/dsh-lab/) 是跑在浏览器里的一份 DSH，已经装好 Dev Kit。
+终端、节点网络这类要吃真机的模块在里面不可用，其余的直接点就行。
+
 <p align="center"><sub><a href="README.en.md">English</a></sub></p>
 
 | 包 | 一句话 |
