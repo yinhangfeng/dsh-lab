@@ -7,7 +7,21 @@
     "watch": "tsdown --config-loader native --watch"
   },
   "license": "MIT",
-  "description": "DSH development extensions: workspaces, session organization, repository tools and the encrypted multi-node capability plane",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "dev-kit",
+    "code-server",
+    "terminal",
+    "session",
+    "session-handoff",
+    "workspace",
+    "node-network",
+    "mobile"
+  ],
+  "homepage": "https://github.com/yinhangfeng/dsh-lab/tree/main/packages/development/dsh-dev-kit#readme",
+  "description": "Dev Kit for DSH: task directories in the session header, session organization with task states, one-click session handoff, and an encrypted multi-node network across your machines",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yinhangfeng/dsh-lab.git",
