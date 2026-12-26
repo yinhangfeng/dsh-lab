@@ -811,17 +811,16 @@ function targetTitle(label) {
   return label.split(' · ')[0].trim()
 }
 
-/** Pick one existing target from the picker (the first row is New Session). */
+/** Pick one existing target from the roster (the first row is New Session). */
 async function chooseExistingTarget(page, dialog, index = 0) {
-  const picker = dialog.locator('[data-dev-kit="handoff-target-picker"]').first()
-  if ((await picker.count()) === 0) skip('no other Session can take a handoff in this preview')
-  await picker.locator('button').first().click({ timeout: 10_000 })
-  const options = (await picker.getByRole('option').allInnerTexts())
+  const list = dialog.locator('[data-dev-kit="handoff-target-list"]').first()
+  if ((await list.count()) === 0) skip('no other Session can take a handoff in this preview')
+  const options = (await list.locator('label').allInnerTexts())
     .map((text) => text.trim())
     .filter((text) => !/^(新建会话|New Session)$/u.test(text))
   if (options.length <= index) skip('the target roster is too short in this preview')
   const chosen = options[index]
-  await picker.getByRole('option', { name: chosen }).first().click({ timeout: 10_000 })
+  await list.getByRole('radio', { name: chosen }).first().click({ timeout: 10_000 })
   await page.waitForTimeout(300)
   return targetTitle(chosen)
 }
@@ -1525,14 +1524,14 @@ export function cases() {
         await openSession(page)
         const dialog = await openHandoff(page)
         if ((await dialog.getByRole('tab').count()) > 0)
-          throw new Error('the destination is still a pair of tabs instead of one picker')
-        const picker = dialog.locator('[data-dev-kit="handoff-target-picker"]').first()
-        const trigger = picker.locator('button').first()
-        const label = (await trigger.innerText()).trim()
-        if (!/^(新建会话|New Session)$/u.test(label))
-          throw new Error(`the picker starts at "${label}" instead of a new Session`)
-        await trigger.click({ timeout: 10_000 })
-        const options = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+          throw new Error('the destination is still a pair of tabs instead of one roster')
+        const list = dialog.locator('[data-dev-kit="handoff-target-list"]').first()
+        if ((await list.count()) === 0) throw new Error('the dialog has no destination roster')
+        if ((await list.getAttribute('role')) !== 'radiogroup')
+          throw new Error('the destination roster is not a radio group')
+        const filter = dialog.getByLabel(/^(搜索会话|Search Sessions)$/u).first()
+        if ((await filter.count()) === 0) throw new Error('the destination roster has no filter field')
+        const options = (await list.locator('label').allInnerTexts()).map((text) => text.trim())
         if (!/^(新建会话|New Session)$/u.test(options[0] ?? ''))
           throw new Error(`the first destination is "${options[0] ?? 'none'}"; expected New Session`)
         if (options.some((label) => /Fork/u.test(label))) throw new Error('the fork exit survived the rewrite')
@@ -1546,32 +1545,25 @@ export function cases() {
     {
       id: 'D22',
       section: 'dev-kit',
-      title: 'handoff destination picker searches the existing Sessions without losing New Session',
+      title: 'handoff destination roster filters the existing Sessions without losing New Session',
       async run({ page }) {
         await openSession(page)
         const dialog = await openHandoff(page)
-        if ((await dialog.locator('select').count()) > 0)
-          throw new Error('the target picker is still a native select, which cannot filter')
-        const picker = dialog.locator('[data-dev-kit="handoff-target-picker"]').first()
-        if ((await picker.count()) === 0) throw new Error('the dialog has no destination picker')
-        const trigger = picker.locator('button').first()
-        if ((await trigger.getAttribute('aria-haspopup')) !== 'listbox')
-          throw new Error('the picker trigger does not advertise a listbox')
-        if ((await trigger.innerText()).trim() === '') throw new Error('the trigger names no destination')
-        await trigger.click({ timeout: 10_000 })
-        const filter = picker.getByRole('combobox').first()
+        const list = dialog.locator('[data-dev-kit="handoff-target-list"]').first()
+        if ((await list.count()) === 0) throw new Error('the dialog has no destination roster')
+        const filter = dialog.getByLabel(/^(搜索会话|Search Sessions)$/u).first()
         await filter.waitFor({ state: 'visible', timeout: 10_000 })
-        const options = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+        const options = (await list.locator('label').allInnerTexts()).map((text) => text.trim())
         const newLabel = options[0] ?? ''
         if (!/^(新建会话|New Session)$/u.test(newLabel))
           throw new Error(`New Session is not the first option: ${options.join(' / ')}`)
         const existing = options.filter((text) => !/^(新建会话|New Session)$/u.test(text))
         if (existing.length === 0) {
-          if ((await picker.locator('[role=status]').count()) === 0)
-            throw new Error('the picker offers neither an existing Session nor an empty-state notice')
+          if ((await list.locator('[role=status]').count()) === 0)
+            throw new Error('the roster offers neither an existing Session nor an empty-state notice')
           skip('no other Session to pick; the empty state is announced')
         }
-        const groups = await picker
+        const groups = await list
           .getByRole('group')
           .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
         if (groups.some((label) => label.startsWith('/')))
@@ -1580,20 +1572,20 @@ export function cases() {
         const fragment = chosen.split(' · ')[0].slice(0, 3)
         await filter.fill(fragment)
         await page.waitForTimeout(300)
-        const filtered = (await picker.getByRole('option').allInnerTexts()).map((text) => text.trim())
+        const filtered = (await list.locator('label').allInnerTexts()).map((text) => text.trim())
         if (!filtered.includes(chosen))
           throw new Error(`typing "${fragment}" dropped the Session it names: ${filtered.join(' / ')}`)
         const filteredExisting = filtered.filter((text) => !/^(新建会话|New Session)$/u.test(text))
         if (filteredExisting.length === existing.length && existing.length > 1)
           throw new Error(`the filter did not narrow ${String(existing.length)} targets for "${fragment}"`)
-        if ((await picker.getByRole('option', { name: newLabel }).count()) === 0)
+        if ((await list.getByRole('radio', { name: newLabel }).count()) === 0)
           throw new Error('filtering removed the New Session row')
-        await picker.getByRole('option', { name: chosen }).first().click({ timeout: 10_000 })
+        const chosenRadio = list.getByRole('radio', { name: chosen }).first()
+        await chosenRadio.click({ timeout: 10_000 })
         await page.waitForTimeout(300)
-        if ((await trigger.innerText()).trim() !== chosen)
-          throw new Error(`the trigger shows "${(await trigger.innerText()).trim()}" instead of "${chosen}"`)
-        if ((await picker.getByRole('combobox').count()) > 0)
-          throw new Error('the picker stayed open after a target was chosen')
+        if (!(await chosenRadio.isChecked())) throw new Error(`the chosen Session "${chosen}" is not marked selected`)
+        if ((await dialog.getByLabel(/^(搜索会话|Search Sessions)$/u).count()) === 0)
+          throw new Error('the filter disappeared after a target was chosen')
         return `${String(existing.length)} existing targets in ${String(groups.length)} Workspace groups; New Session stayed first`
       },
     },
@@ -1648,35 +1640,29 @@ export function cases() {
           if (footer.length < 3) throw new Error('the dialog footer lost one of its three buttons at 390px')
           const spread = Math.max(...footer.map((rect) => rect.top)) - Math.min(...footer.map((rect) => rect.top))
           if (spread > 2) throw new Error(`the footer wrapped onto ${String(spread)}px of rows at 390px`)
-          const picker = dialog.locator('[data-dev-kit="handoff-target-picker"] button').first()
-          if ((await picker.count()) === 0) throw new Error('the destination picker disappeared at 390px')
-          if (!/^(新建会话|New Session)$/u.test((await picker.innerText()).trim()))
-            throw new Error('the picker does not start on New Session')
-          const look = await dialog.evaluate((root) => {
-            const trigger = root.querySelector('[data-dev-kit="handoff-target-picker"] button')
-            const textarea = root.querySelector('textarea')
-            if (trigger === null || textarea === null) return undefined
-            return {
-              background: getComputedStyle(trigger).backgroundColor,
-              border: getComputedStyle(trigger).borderColor,
-              height: trigger.getBoundingClientRect().height,
-              textareaBorder: getComputedStyle(textarea).borderColor,
-            }
-          })
-          if (look === undefined) throw new Error('the target trigger or editor disappeared')
-          if (look.background !== 'rgba(0, 0, 0, 0)')
-            throw new Error(`the target trigger is filled with ${look.background} instead of the dialog surface`)
-          if (look.border !== look.textareaBorder)
-            throw new Error(`the target trigger border ${look.border} does not match the editor ${look.textareaBorder}`)
-          if (look.height < 32 || look.height > 36)
-            throw new Error(`the target trigger is ${String(look.height)}px tall; expected a 34px field`)
-          await picker.click({ timeout: 10_000 })
-          const first = (
-            await dialog.locator('[data-dev-kit="handoff-target-picker"] [role=option]').first().innerText()
-          ).trim()
+          const filter = dialog.getByLabel(/^(搜索会话|Search Sessions)$/u).first()
+          if ((await filter.count()) === 0) throw new Error('the destination filter disappeared at 390px')
+          const list = dialog.locator('[data-dev-kit="handoff-target-list"]').first()
+          if ((await list.count()) === 0) throw new Error('the destination roster disappeared at 390px')
+          const first = (await list.locator('label').first().innerText()).trim()
           if (!/^(新建会话|New Session)$/u.test(first))
             throw new Error(`the first destination is "${first}" instead of New Session`)
-          return `no overflow at 390px (delta ${String(overflow)}px), three footer buttons on one row, 34px field, New Session first`
+          const look = await dialog.evaluate((root) => {
+            const search = root.querySelector('input[type=search]')?.parentElement
+            const roster = root.querySelector('[data-dev-kit="handoff-target-list"]')
+            if (search === null || search === undefined || roster === null) return undefined
+            return {
+              searchHeight: search.getBoundingClientRect().height,
+              rosterHeight: roster.getBoundingClientRect().height,
+              overflow: roster.scrollHeight - roster.clientHeight,
+            }
+          })
+          if (look === undefined) throw new Error('the destination filter or roster disappeared')
+          if (look.searchHeight < 32 || look.searchHeight > 36)
+            throw new Error(`the destination filter is ${String(look.searchHeight)}px tall; expected a 34px field`)
+          if (look.rosterHeight < 200 || look.rosterHeight > 240)
+            throw new Error(`the destination roster is ${String(look.rosterHeight)}px tall; expected about 220px`)
+          return `no overflow at 390px (delta ${String(overflow)}px), three footer buttons on one row, 34px filter, 220px roster, New Session first`
         } finally {
           await context.close()
         }

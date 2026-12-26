@@ -39,7 +39,6 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffExit: '转交到哪里',
   handoffTarget: '目标会话',
   handoffTargetNew: '新建会话',
-  handoffTargetPlaceholder: '选择会话',
   handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可以接手的会话。',
   handoffTargetRunning: '运行中',
@@ -122,8 +121,7 @@ describe('handoff entry', () => {
   it('carries the chosen target through to the delivery', async () => {
     deliver.mockResolvedValue({ ok: true, kind: 'existing', name: '目标会话' })
     await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
-    fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
+    fireEvent.click(screen.getByRole('radio', { name: '目标会话' }))
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '填入草稿' }))
     })
@@ -134,8 +132,7 @@ describe('handoff entry', () => {
   it('sends directly to the chosen target from the footer', async () => {
     deliver.mockResolvedValue({ ok: true, kind: 'existing', name: '目标会话' })
     await open(services({ a: { displayTitle: '源会话' }, b: { displayTitle: '目标会话' } }))
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
-    fireEvent.click(screen.getByRole('option', { name: '目标会话' }))
+    fireEvent.click(screen.getByRole('radio', { name: '目标会话' }))
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '直接发送' }))
     })

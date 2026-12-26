@@ -39,9 +39,6 @@
   gap: 8px;
   min-width: 0;
 }
-.target {
-  min-width: 0;
-}
 .hint {
   margin: 0;
   color: var(--dsw-alias-label-tertiary);
@@ -87,123 +84,93 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The destination picker: a trigger that reads like a field, and a popover whose
-   first row is the filter. Both take the dialog's own text metrics so the field
-   column stays one rhythm. */
-.pickerRoot {
-  position: relative;
-  min-width: 0;
-}
-.picker {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  min-height: 34px;
-  padding: 0 12px;
-  /* The trigger is a field, not a filled button: the same transparent surface
-     and border as the textarea keeps it in the dialog's control family. */
-  border: 1px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.picker svg {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-@media (hover: hover) {
-  .picker:not(:disabled):hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-.picker:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.picker:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-.pickerValue,
-.pickerPlaceholder {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pickerPlaceholder {
-  color: var(--dsw-alias-label-secondary);
-}
-.popover {
+/* The destination roster: an always-visible filter over a fixed-height scroll
+   box. Keeping both in the dialog means opening the list never changes the
+   dialog's height, and the rows stay native radio controls instead of a
+   synthetic select. */
+.roster {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-top: 4px;
-  padding: 8px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
-  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
-}
-.search {
   min-width: 0;
 }
-.list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 220px;
+.roster .rosterSearch {
+  box-sizing: border-box;
+  height: 34px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+}
+.rosterSearch > input {
+  font: inherit;
+}
+.rosterList {
+  box-sizing: border-box;
+  height: 220px;
   overflow-y: auto;
+  padding: 4px 0;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
 }
-.group {
-  margin: 0;
-  padding: 0;
+.rosterGroup {
+  min-width: 0;
 }
-.groupList {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.groupLabel {
+.rosterGroupLabel {
   position: sticky;
   top: 0;
+  z-index: 1;
   margin: 0;
-  padding: 4px 6px;
+  padding: 4px 10px;
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 1.5;
 }
-.option {
+.rosterOption {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 6px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.5;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 10px;
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
-.optionActive {
-  background: var(--dsw-alias-bg-secondary);
+.rosterOption:hover,
+.rosterOption[data-selected] {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
-.optionSelected {
-  color: var(--dsw-alias-state-business-primary);
-  font-weight: 500;
+.rosterOption:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
 }
-.optionTitle {
+.rosterRadio {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: inherit;
+}
+.rosterRadio:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.rosterName {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.rosterHint {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 /* The message row's other controls are 28px icon buttons; this action is one too,
    so it sits in the same rhythm instead of widening the row with a label. */

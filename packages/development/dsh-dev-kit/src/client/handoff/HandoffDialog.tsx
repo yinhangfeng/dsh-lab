@@ -20,7 +20,7 @@ import {
   type HandoffExit,
   type HandoffTarget,
 } from './model.ts'
-import { TargetPicker } from './TargetPicker.tsx'
+import { TargetRoster } from './TargetRoster.tsx'
 import type { LocaleKey } from '../locale.ts'
 import css from './handoff.module.css'
 
@@ -150,16 +150,7 @@ export function HandoffDialog({
 
         <div className={css.field}>
           <span className={css.label}>{t('handoffExit')}</span>
-          <div className={css.target}>
-            <TargetPicker
-              t={t}
-              id={id}
-              targets={targets}
-              targetId={targetId}
-              disabled={delivering}
-              onTarget={onTarget}
-            />
-          </div>
+          <TargetRoster t={t} id={id} targets={targets} targetId={targetId} disabled={delivering} onTarget={onTarget} />
           {isNew && <p className={css.hint}>{t('handoffNewDraftOnly')}</p>}
         </div>
 

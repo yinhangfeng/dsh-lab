@@ -28,7 +28,6 @@ const ZH: Partial<Record<LocaleKey, string>> = {
   handoffExit: '转交到哪里',
   handoffTarget: '目标会话',
   handoffTargetNew: '新建会话',
-  handoffTargetPlaceholder: '选择会话',
   handoffTargetNoWorkspace: '其他会话',
   handoffTargetEmpty: '没有可以接手的会话。',
   handoffTargetRunning: '运行中',
@@ -99,7 +98,8 @@ describe('handoff dialog', () => {
     harness()
     expect(screen.getByText('转交到哪里')).toBeTruthy()
     expect(screen.queryByText('目标会话')).toBeNull()
-    expect(screen.getByRole('button', { name: '新建会话' })).toBeTruthy()
+    expect(screen.getByLabelText('搜索会话')).toBeTruthy()
+    expect((screen.getByRole('radio', { name: '新建会话' }) as HTMLInputElement).checked).toBe(true)
   })
 
   it('has no generator left: no generate, stop, or run trace', () => {
@@ -162,30 +162,33 @@ describe('handoff dialog', () => {
     expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('puts New Session first in the picker and reports the choice', () => {
+  it('puts New Session first in the roster and reports the choice', () => {
     const view = harness({ targetId: 's1' })
-    fireEvent.click(screen.getByRole('button', { name: '部署会话 · 后端' }))
-    const options = screen.getAllByRole('option')
-    expect(options[0]?.textContent).toBe('新建会话')
-    fireEvent.click(options[0] as HTMLElement)
+    const radios = screen.getAllByRole('radio')
+    expect(radios[0]?.closest('label')?.textContent).toContain('新建会话')
+    fireEvent.click(screen.getByRole('radio', { name: '新建会话' }))
     expect(view.onTarget).toHaveBeenCalledWith(null)
+    cleanup()
+    const existing = harness()
+    fireEvent.click(screen.getByRole('radio', { name: '部署会话 · 后端' }))
+    expect(existing.onTarget).toHaveBeenCalledWith('s1')
   })
 
-  it('opens a searchable roster while keeping New Session at the top', () => {
+  it('filters the roster while keeping New Session at the top', () => {
     harness()
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }))
     expect(screen.getByRole('group', { name: 'dsh-lab' })).toBeTruthy()
     expect(screen.getByRole('group', { name: '其他会话' })).toBeTruthy()
-    expect(screen.getAllByRole('option')[0]?.textContent).toBe('新建会话')
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '前端' } })
-    expect(screen.queryByRole('option', { name: '部署会话 · 后端' })).toBeNull()
-    expect(screen.getByRole('option', { name: '前端会话 · 运行中' })).toBeTruthy()
-    expect(screen.getAllByRole('option')[0]?.textContent).toBe('新建会话')
+    expect(screen.getAllByRole('radio')[0]?.closest('label')?.textContent).toContain('新建会话')
+    fireEvent.change(screen.getByLabelText('搜索会话'), { target: { value: '前端' } })
+    expect(screen.queryByRole('radio', { name: '部署会话 · 后端' })).toBeNull()
+    expect(screen.getByRole('radio', { name: '前端会话 · 运行中' })).toBeTruthy()
+    expect(screen.getAllByRole('radio')[0]?.closest('label')?.textContent).toContain('新建会话')
   })
 
   it('disables both actions when the chosen id is no longer in the roster', () => {
     harness({ targetId: 'gone' })
-    expect(screen.getByRole('button', { name: '选择会话' })).toBeTruthy()
+    expect(screen.getByLabelText('搜索会话')).toBeTruthy()
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull()
     expect((screen.getByRole('button', { name: '填入草稿' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '直接发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
