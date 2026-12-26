@@ -113,8 +113,10 @@ cpSync(pluginDir, staging, {
 
 const manifestPath = join(staging, 'package.json')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-// The image has no plugin manager, so an engines mismatch can only refuse boot.
-if (manifest.engines?.dsh !== undefined) manifest.engines.dsh = '>=0.2.2-alpha.0 <0.3.0'
+// The image has no plugin manager, so an engines range can only refuse boot.
+// Pinning a range here also pins the harness: the image is built from whatever
+// `HARNESS_REF` names, and the staged manifest has to stay loadable across that.
+if (manifest.engines?.dsh !== undefined) delete manifest.engines.dsh
 for (const name of WEAK_DEPENDENCIES) delete manifest.dependencies?.[name]
 for (const name of WEAK_PEERS) delete manifest.peerDependencies?.[name]
 for (const name of Object.keys(manifest.peerDependencies ?? {})) {
