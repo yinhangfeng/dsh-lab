@@ -29,7 +29,6 @@ a real Host.
 ```
 preview/
   pack-image.mjs   # builds the image: staging, shims, weak deps, home patch
-  web-entry.ts     # replaces apps/web/src/preview.ts in the harness checkout
   shims/           # node:dgram, node:v8, node:net stand-ins
 ```
 
@@ -45,15 +44,19 @@ directory and adapts the copy:
    gwm skill), `@deepseek-ai/dsh-exec-host` is an optional peer. The packer walks
    `dependencies`/`peerDependencies`, not call sites, so both are dropped from the
    staged manifest.
-3. **Page libraries** — `react`, `react-dom`, `dsh-client-ui-primitives`,
-   `dsh-client-ui-slots` are bundled by the page itself; the manifest must not
-   claim the image provides them.
+3. **Page libraries** — `react`, `react-dom`, `dsh-client-ui-primitives` and
+   `dsh-client-ui-slots` reach the page from the harness shell itself, so the
+   staged plugin manifest must not claim its own copies of them.
 4. **Home patch** — disables `ui-sidebar`, whose `sidebar.panellist` seat Dev
    Kit's shell claims, then inserts `dsh-dev-kit`.
 
-`web-entry.ts` seeds the client module table with the two UI libraries the page
-bundles. A plugin `require`s them through `__ModuleLoader__`, and without the
-seed the boot aborts with `missed the module table`.
+The page uses the harness's own `apps/web/src/preview.ts` unchanged. An earlier
+revision replaced it with an entry that pre-registered `dsh-client-ui-slots` and
+`dsh-client-ui-primitives` in the client module table, from when the image did
+not ship them. The image does ship them now, so the seeded rows and the boot
+graph's own rows both registered the same package and the page died with
+`duplicate factory registration for "@deepseek-ai/dsh-client-ui-slots"`. Keep
+the stock entry: anything the page pre-registers must be absent from the image.
 
 ## Run it locally
 
@@ -61,7 +64,6 @@ seed the boot aborts with `missed the module table`.
 # in the harness checkout (Node 24, pnpm 11)
 pnpm install
 pnpm build
-cp <dsh-lab>/preview/web-entry.ts apps/web/src/preview.ts
 pnpm --dir apps/web exec vite build
 node <dsh-lab>/preview/pack-image.mjs --harness .
 cp apps/web/dist/preview.html apps/web/dist/index.html
@@ -75,8 +77,7 @@ the copy step is explicit here.
 ## Deploy
 
 `.github/workflows/preview-pages.yml` does the same on every push that touches
-this directory: checkout the harness at a pinned tag, swap in `web-entry.ts`,
-build with `--base=${{ pages.base_path }}/`, pack, then publish `dist/` as the
+this directory: checkout the harness at a pinned tag, build with `--base=${{ pages.base_path }}/`, pack, then publish `dist/` as the
 Pages artifact.
 
 Pages serves the site from a subpath (`/<repo>/`), which the build handles; the
