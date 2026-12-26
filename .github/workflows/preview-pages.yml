@@ -74,9 +74,6 @@ jobs:
         working-directory: dsh-lab
         run: npx --yes pnpm@12.22.0 --filter @vuact/dsh-dev-kit run bundle
 
-      - name: Swap preview entry
-        run: cp dsh-lab/preview/web-entry.ts harness/apps/web/src/preview.ts
-
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5

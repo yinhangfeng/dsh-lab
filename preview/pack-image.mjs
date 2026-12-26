@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..')
 
-/** Page-bundled libraries: the worker never requires them, the manifest must not claim they exist. */
+/** Shell-served libraries: the page/harness provides them, so the staged manifest must not claim its own copies. */
 const PAGE_LIBRARY = /^(react$|react-dom$|@deepseek-ai\/dsh-client-ui-primitives$|@deepseek-ai\/dsh-client-ui-slots$)/
 
 /** Weak dependencies: absent at runtime is a documented degraded mode, not a failed boot. */
