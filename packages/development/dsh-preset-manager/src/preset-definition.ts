@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { HostGeneration } from './host-generation.js'
-import { FIXED_ROW_PACKAGES } from './standard-rows.js'
+import { HOST_ROW_ALLOWLIST } from './host-preset-rows.js'
 import {
   COMPONENT_PACKAGES,
   compileTools,
@@ -272,13 +272,21 @@ export function parseCompiledDefinition(value: unknown): CompiledPresetDefinitio
         config: { preset: id, profile: 'ptc', files: true, replaceOfficial: opsConfig.replaceOfficial === true },
       }
     }
-    // Rows the Host preset owns without exposing as a component: nothing to configure, nothing
-    // repo authors can reach, but a stored definition still has to read them back.
-    const fixed = FIXED_ROW_PACKAGES[rowId]
-    if (fixed?.includes(String(row.name))) {
-      exactKeys(config, [], 'compiled fixed row')
+    // Rows the Host preset owns without exposing as a component — `progress-updates`, and the
+    // subagent rows 0.4 lifted to the top level. They are data from the vendored snapshot, so the
+    // allowlist fixes both the package a row may mount and the config keys it may carry.
+    const host = HOST_ROW_ALLOWLIST[rowId]
+    if (host?.packages.includes(String(row.name))) {
+      exactKeys(config, host.keys, 'compiled host row')
+      for (const [key, value] of Object.entries(config))
+        if (typeof value !== 'string' && typeof value !== 'boolean' && typeof value !== 'number')
+          throw new Error(`Unsupported compiled host row field: ${key}`)
       if (row.disabled !== undefined) throw new Error('Invalid compiled disabled flag')
-      return { id: rowId, name: String(row.name) }
+      return {
+        id: rowId,
+        name: String(row.name),
+        ...(Object.keys(config).length ? { config: config as JsonObject } : {}),
+      }
     }
     // A compiled row may name the component by its current package or by a pre-`0.3.0` alias,
     // so presets imported against the older Host stay readable.

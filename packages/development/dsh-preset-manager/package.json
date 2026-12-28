@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "bundle": "tsdown --config-loader native",
+    "gen:host-rows": "node scripts/generate-host-rows.mjs",
     "watch": "tsdown --config-loader native --watch"
   },
   "license": "UNLICENSED",

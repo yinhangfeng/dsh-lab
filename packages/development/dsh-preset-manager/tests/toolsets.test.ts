@@ -13,7 +13,9 @@ describe('controlled toolsets', () => {
   it('mirrors the DSH standard preset and never embeds code', () => {
     const tools = compileTools('standard', [], 'linux')
     expect(TOOLSET_BASELINE).toBe('0.3.0-rc.1')
-    expect(TOOLSET_BASELINE_0_4).toBe('0.4.0-rc.1')
+    // 0.4's baseline carries a fingerprint of the row table, so a changed composition still
+    // rebuilds stored versions while the Host stays on the same release line.
+    expect(TOOLSET_BASELINE_0_4).toMatch(/^0\.4\.0-rc\.1\+[0-9a-f]{8}$/u)
     expect(tools.some((tool) => tool.name === '@deepseek-ai/dsh-tool-bash')).toBe(true)
     // The baseline is the standard preset: plan mode, compaction, delegation, schedule and office.
     const leaves = flattenRows(tools)

@@ -59,18 +59,23 @@ describe('compiled composition', () => {
       plugins: [],
     }
     const compiled = compilePreset(spec, 'preset-probe', undefined, undefined, false, '0.4')
-    // `preset-progress-updates` is not a component: it must still survive the store validator,
-    // which only accepts component rows and the fixed rows the Host preset owns.
+    // `preset-progress-updates` and the subagent rows are not components: they must still survive
+    // the store validator, which only accepts component rows and the Host-owned rows.
     const parsed = parseCompiledDefinition(compiled)
     expect(parsed.plugins[1]?.id).toBe('preset-progress-updates')
     expect(parsed.plugins[1]?.name).toBe('@deepseek-ai/dsh-progress-updates')
-    const delegation = parsed.plugins.find((row) => row.id === 'preset-delegation')
-    if (!delegation || !('group' in delegation)) throw new Error('Missing delegation group')
-    expect(delegation.config.map((row) => row.name)).toContain('@deepseek-ai/dsh-tool-subagent')
-    expect(delegation.config.map((row) => row.name)).not.toContain('@deepseek-ai/dsh-tool-workflow')
+    // 0.4 lifted the delegation children to the top level and dropped the workflow ones, so the
+    // subagent rows must read back where the Host now declares them.
+    const names = parsed.plugins.map((row) => row.name)
+    expect(names).toContain('@deepseek-ai/dsh-tool-subagent')
+    expect(names).not.toContain('@deepseek-ai/dsh-tool-workflow')
+    expect(parsed.plugins.some((row) => 'group' in row && row.id === 'preset-delegation')).toBe(false)
     // The 0.3 composition keeps them, so the same spec still compiles for an older Host.
     const legacy = parseCompiledDefinition(compilePreset(spec, 'preset-probe'))
     expect(legacy.plugins.some((row) => row.id === 'preset-progress-updates')).toBe(false)
+    const delegation = legacy.plugins.find((row) => row.id === 'preset-delegation')
+    if (!delegation || !('group' in delegation)) throw new Error('Missing delegation group')
+    expect(delegation.config.map((row) => row.name)).toContain('@deepseek-ai/dsh-tool-workflow')
   })
 })
 describe('data-only preset definitions', () => {
