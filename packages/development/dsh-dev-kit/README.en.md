@@ -48,8 +48,8 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 
 | dist-tag | Line | Supported DSH |
 | --- | --- | --- |
-| `latest` | `0.4.4` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
-| `next` | main's prerelease (now `0.4.5-next.x`) | Same; one ships with every push to main |
+| `latest` | `0.4.5` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
+| `next` | main's prerelease (now `0.4.6-next.x`) | Same; one ships with every push to main |
 | `alpha` | `0.4.4-alpha.x` | Same, the previous prerelease round |
 
 ## Seventeen modules, one switch each
