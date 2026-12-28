@@ -74,6 +74,7 @@ function fixture(kind: 'picker' | 'context' | 'modal') {
     return (
       <BrowserViewsFrame
         wide
+        collapsed={false}
         expandSidebar={() => {}}
         views={views}
         selectView={model.select}

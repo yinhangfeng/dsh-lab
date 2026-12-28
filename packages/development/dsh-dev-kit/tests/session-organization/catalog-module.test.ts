@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { admissionFor } from '../../src/admission.js'
 import {
   registerOrganizationCatalog,
   type OrganizationCatalogModuleHandle,
@@ -218,7 +219,7 @@ describe('public Cordis catalog readiness epochs', () => {
     const first = f.ctx.get('llm')
     expect(f.ctx.get('llm')).not.toBe(first)
     const getter = vi.fn(() => f.ctx.get('llm'))
-    const direct = sessionOrganizationCatalogRoute(f.ctx.connection, { llm: getter })
+    const direct = sessionOrganizationCatalogRoute(admissionFor(f.ctx), { llm: getter })
     expect((await serve(direct)).payload).toEqual(choices())
     expect(getter).toHaveBeenCalledOnce()
     await direct.dispose()
