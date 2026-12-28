@@ -25,7 +25,7 @@ function fixture(
       {
         id: 'dev',
         runtimeId: 'preset-repo-a-dev',
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
         commit: 'a',
         valid: true,
         selected: false,
@@ -44,7 +44,6 @@ function fixture(
     localPresets: [],
     catalogError: null,
     ptcAvailable: true,
-    opsAvailable: true,
     coldResumeLimitation: 'Running Agents keep their leases.',
     ...overrides,
   }
@@ -118,7 +117,7 @@ function fixture(
           {
             id: 'local-1',
             enabled: true,
-            variants: { standard: true, ptc: false, opsPtc: false },
+            variants: { standard: true, ptc: false },
             status: 'ready',
             spec: {
               id: 'local-1',
@@ -265,39 +264,11 @@ describe('typed Preset settings source DOM', () => {
       expect(f.calls.find((call) => call.method === 'setVariants')?.request).toEqual({
         expectedRevision: 1,
         runtimeId: 'preset-repo-a-dev',
-        variants: { standard: true, ptc: true, opsPtc: false },
+        variants: { standard: true, ptc: true },
         confirmed: true,
       }),
     )
     expect(await screen.findByText(en.variantsSaved)).not.toBeNull()
-  })
-  it('offers the OPS PTC combination and disables it when dsh-ops is absent', async () => {
-    const f = fixture()
-    render(<Settings {...f} />)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Development' }))
-    fireEvent.click(screen.getByRole('button', { name: en.saveSelection }))
-    fireEvent.click(screen.getByRole('button', { name: en.confirm }))
-    await waitFor(() => expect(f.calls.some((call) => call.method === 'setRepositorySelection')).toBe(true))
-    fireEvent.click(await screen.findByRole('checkbox', { name: en.opsVariant }))
-    await waitFor(() =>
-      expect(f.calls.find((call) => call.method === 'setVariants')?.request).toEqual({
-        expectedRevision: 1,
-        runtimeId: 'preset-repo-a-dev',
-        variants: { standard: true, ptc: false, opsPtc: true },
-        confirmed: true,
-      }),
-    )
-  })
-  it('disables the OPS PTC combination when the profile has no dsh-ops', async () => {
-    const f = fixture([], { opsAvailable: false })
-    render(<Settings {...f} />)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Development' }))
-    fireEvent.click(screen.getByRole('button', { name: en.saveSelection }))
-    fireEvent.click(screen.getByRole('button', { name: en.confirm }))
-    await waitFor(() => expect(f.calls.some((call) => call.method === 'setRepositorySelection')).toBe(true))
-    const control = (await screen.findByRole('checkbox', { name: en.opsVariant })) as HTMLInputElement
-    expect(control.disabled).toBe(true)
-    expect(await screen.findByText(en.opsUnavailable)).not.toBeNull()
   })
   it('creates a blank independent preset with literal prompt text', async () => {
     const f = fixture()

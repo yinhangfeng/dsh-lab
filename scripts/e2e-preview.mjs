@@ -1975,11 +1975,12 @@ export function cases() {
             await page.waitForTimeout(1_000)
           }
         }
-        for (const variant of ['标准', 'PTC', 'OPS PTC']) {
+        for (const variant of ['标准', 'PTC']) {
           if (!text.includes(variant)) throw new Error(`variant ${variant} is missing`)
         }
-        const counts = ['标准', 'PTC', 'OPS PTC'].map((variant) => (text.match(new RegExp(variant, 'gu')) ?? []).length)
-        return `variants 标准/PTC/OPS PTC present (${counts.join('/')} mentions)`
+        if (text.includes('OPS PTC')) throw new Error('the removed OPS PTC variant is still offered')
+        const counts = ['标准', 'PTC'].map((variant) => (text.match(new RegExp(variant, 'gu')) ?? []).length)
+        return `variants 标准/PTC present (${counts.join('/')} mentions)`
       },
     },
     {

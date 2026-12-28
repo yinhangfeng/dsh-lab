@@ -5,14 +5,19 @@ import { describe, expect, it } from 'vitest'
 import { PresetManager } from '../src/preset-manager.js'
 import type { PresetRegistry, PresetSource } from '../src/preset-manager.js'
 import { compiledDefinitionHash } from '../src/preset-definition.js'
-import type { PresetCatalogInput } from '../src/preset-definition.js'
+import type { PresetCatalogInput, ToolsetVariants } from '../src/preset-definition.js'
 import { emptyPresetState, FilePresetStore, PresetConflictError, validatePresetState } from '../src/preset-store.js'
 import type { PresetState, PresetStore } from '../src/preset-store.js'
 import type { CompiledPresetDefinition, PluginEntry } from '../src/toolsets.js'
+import { TOOLSET_BASELINE } from '../src/toolsets.js'
+import type { HostGeneration } from '../src/host-generation.js'
 const leaf = (rows: readonly PluginEntry[] | undefined, id: string) => {
   const row = rows?.find((entry) => entry.id === id && !('group' in entry))
   return row && !('group' in row) ? row : undefined
 }
+/** Every package name a compiled tree mounts, group children included. */
+const flatten = (rows: readonly PluginEntry[]): string[] =>
+  rows.flatMap((row) => ('group' in row ? (row.config ?? []).map((child) => child.name) : [row.name]))
 
 class MemoryStore implements PresetStore {
   state = emptyPresetState()
@@ -58,7 +63,7 @@ const dev = {
   skills: ['one'],
   toolset: 'standard',
 }
-function fixture(overrides: { opsAvailable?: boolean; slow?: boolean } = {}) {
+function fixture(overrides: { slow?: boolean; hostGeneration?: HostGeneration } = {}) {
   const store = new MemoryStore()
   const registry = new Registry()
   let counter = 0
@@ -92,7 +97,7 @@ function fixture(overrides: { opsAvailable?: boolean; slow?: boolean } = {}) {
     source,
     clock: () => (overrides.slow ? (clock += 4000) : (clock += 10)),
     warn: (message) => warnings.push(message),
-    opsAvailable: overrides.opsAvailable ?? true,
+    hostGeneration: overrides.hostGeneration,
     uuid: () => `11111111-1111-4111-8111-${String(++counter).padStart(12, '0')}`,
     now: () => '2026-11-20T00:00:00Z',
   })
@@ -383,7 +388,7 @@ describe('manual repository import and independent local presets', () => {
     view = await f.manager.setVariants({
       expectedRevision: view.revision,
       runtimeId: id,
-      variants: { standard: true, ptc: true, opsPtc: false },
+      variants: { standard: true, ptc: true },
       confirmed: true,
     })
     f.catalog([{ ...dev, toolset: 'ptc' }])
@@ -411,18 +416,18 @@ describe('manual repository import and independent local presets', () => {
     const f = fixture()
     let view = await f.manager.setRepositorySelection({ expectedRevision: 0, ids: ['dev'], confirmed: true })
     const base = view.candidates[0]?.runtimeId ?? ''
-    expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: false, opsPtc: false })
+    expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: false })
     expect([...f.registry.definitions.keys()]).toEqual([base])
     expect(persona(f.registry.definitions.get(base))).toBe('original prompt')
 
     view = await f.manager.setVariants({
       expectedRevision: view.revision,
       runtimeId: base,
-      variants: { standard: true, ptc: true, opsPtc: false },
+      variants: { standard: true, ptc: true },
       confirmed: true,
     })
     const twin = `${base}-ptc`
-    expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: true, opsPtc: false })
+    expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: true })
     expect(f.registry.definitions.get(twin)?.name).toBe('Development（PTC）')
     expect(f.registry.definitions.get(twin)?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(
       true,
@@ -441,7 +446,7 @@ describe('manual repository import and independent local presets', () => {
     view = await f.manager.setVariants({
       expectedRevision: view.revision,
       runtimeId: base,
-      variants: { standard: true, ptc: false, opsPtc: false },
+      variants: { standard: true, ptc: false },
       confirmed: true,
     })
     expect(f.registry.definitions.has(twin)).toBe(false)
@@ -450,43 +455,32 @@ describe('manual repository import and independent local presets', () => {
       f.manager.setVariants({
         expectedRevision: view.revision,
         runtimeId: base,
-        variants: { standard: false, ptc: false, opsPtc: false },
+        variants: { standard: false, ptc: false },
         confirmed: true,
       }),
     ).rejects.toThrow('At least one toolset variant')
   })
-  it('mounts the OPS consumer row for the OPS PTC variant and skips it without dsh-ops', async () => {
+  it('loads a record that still names the removed OPS PTC combination and drops it', async () => {
     const f = fixture()
     let view = await f.manager.setRepositorySelection({ expectedRevision: 0, ids: ['dev'], confirmed: true })
     const base = view.candidates[0]?.runtimeId ?? ''
-    view = await f.manager.setVariants({
-      expectedRevision: view.revision,
-      runtimeId: base,
-      variants: { standard: true, ptc: false, opsPtc: true },
-      confirmed: true,
+    // Rewrite the stored record the way the removed combination left it: a third variants key.
+    // Loading must tolerate it, and the record must come back with the two current keys only.
+    const legacy = validatePresetState({
+      ...f.store.state,
+      imports: f.store.state.imports.map((item) => ({
+        ...item,
+        variants: { standard: true, ptc: false, opsPtc: true } as unknown as ToolsetVariants,
+      })),
     })
-    const ops = `${base}-ops-ptc`
-    const definition = f.registry.definitions.get(ops)
-    expect(definition?.name).toBe('Development（OPS PTC）')
-    const row = definition?.plugins.find((plugin) => plugin.name === 'dsh-ops/integration')
-    expect(row?.config).toEqual({ preset: ops, profile: 'ptc', files: true, replaceOfficial: true })
-    expect(definition?.plugins.some((plugin) => plugin.name.endsWith('tool-registry-ptc'))).toBe(true)
-    // The plain PTC twin stays a separate registration without the OPS row.
-    expect(f.registry.definitions.get(`${base}-ptc`)).toBeUndefined()
-
-    // Without dsh-ops the OPS combination is skipped instead of breaking activation.
-    const g = fixture({ opsAvailable: false })
-    let other = await g.manager.setRepositorySelection({ expectedRevision: 0, ids: ['dev'], confirmed: true })
-    const otherBase = other.candidates[0]?.runtimeId ?? ''
-    other = await g.manager.setVariants({
-      expectedRevision: other.revision,
-      runtimeId: otherBase,
-      variants: { standard: true, ptc: false, opsPtc: true },
-      confirmed: true,
-    })
-    expect(g.registry.definitions.has(`${otherBase}-ops-ptc`)).toBe(false)
-    expect(g.registry.definitions.has(otherBase)).toBe(true)
-    expect(other.runtimeErrors[otherBase]).toContain('dsh-ops is not installed')
+    expect(legacy.imports[0]?.variants).toEqual({ standard: true, ptc: false })
+    f.store.state = legacy
+    view = await f.manager.initialize()
+    expect(view.candidates[0]?.variants).toEqual({ standard: true, ptc: false })
+    expect(f.registry.definitions.has(base)).toBe(true)
+    // No OPS PTC runtime is ever registered again, and the record reports no error.
+    expect(f.registry.definitions.has(`${base}-ops-ptc`)).toBe(false)
+    expect(view.runtimeErrors[base]).toBeUndefined()
   })
   it('rejects a second local preset with the same name', async () => {
     const f = fixture()
@@ -508,13 +502,13 @@ describe('manual repository import and independent local presets', () => {
     let view = await f.manager.copyRepository({ expectedRevision: 0, repositoryId: 'dev', name: 'Mine' })
     const local = view.localPresets[0]
     if (!local) throw new Error('Missing local')
-    expect(local.variants).toEqual({ standard: false, ptc: true, opsPtc: false })
+    expect(local.variants).toEqual({ standard: false, ptc: true })
     expect([...f.registry.definitions.keys()]).toEqual([local.id])
 
     view = await f.manager.setVariants({
       expectedRevision: view.revision,
       runtimeId: local.id,
-      variants: { standard: true, ptc: true, opsPtc: false },
+      variants: { standard: true, ptc: true },
       confirmed: true,
     })
     expect(f.registry.definitions.get(`${local.id}-standard`)?.name).toBe('Mine（标准）')
@@ -536,11 +530,11 @@ describe('manual repository import and independent local presets', () => {
       description: 'mine',
       prompt: 'my prompt',
       skills: ['one'],
-      variants: { standard: true, ptc: true, opsPtc: false },
+      variants: { standard: true, ptc: true },
     })
     const blank = view.localPresets[0]
     if (!blank) throw new Error('Missing local')
-    expect(blank.variants).toEqual({ standard: true, ptc: true, opsPtc: false })
+    expect(blank.variants).toEqual({ standard: true, ptc: true })
     // The declared toolset keeps the bare id; the other combination is suffixed.
     expect(persona(f.registry.definitions.get(blank.id))).toBe('my prompt')
     expect(persona(f.registry.definitions.get(`${blank.id}-ptc`))).toBe('my prompt')
@@ -552,25 +546,24 @@ describe('manual repository import and independent local presets', () => {
       name: 'From dev',
       description: 'edited',
       prompt: 'edited prompt',
-      variants: { standard: false, ptc: true, opsPtc: false },
+      variants: { standard: false, ptc: true },
     })
     const copy = view.localPresets.find((item) => item.id !== blank.id)
     if (!copy) throw new Error('Missing copy')
     expect(copy.spec.prompt).toBe('edited prompt')
     expect(copy.spec.description).toBe('edited')
-    expect(copy.variants).toEqual({ standard: false, ptc: true, opsPtc: false })
+    expect(copy.variants).toEqual({ standard: false, ptc: true })
 
     // Editing applies a new combination set to the same record.
     view = await f.manager.updateLocal({
       expectedRevision: view.revision,
       id: copy.id,
       name: copy.spec.name,
-      variants: { standard: true, ptc: false, opsPtc: false },
+      variants: { standard: true, ptc: false },
     })
     expect(view.localPresets.find((item) => item.id === copy.id)?.variants).toEqual({
       standard: true,
       ptc: false,
-      opsPtc: false,
     })
 
     // An empty selection is refused rather than silently registering nothing.
@@ -578,7 +571,7 @@ describe('manual repository import and independent local presets', () => {
       f.manager.createBlank({
         expectedRevision: view.revision,
         name: 'None',
-        variants: { standard: false, ptc: false, opsPtc: false },
+        variants: { standard: false, ptc: false },
       }),
     ).rejects.toThrow('At least one toolset variant must stay enabled')
   })
@@ -680,6 +673,35 @@ describe('manual repository import and independent local presets', () => {
       f.registry.definitions.get(id)?.plugins.find((row) => row.id === 'preset-agent-instructions')?.config,
     ).toEqual({ maxBytes: 65536 })
     await legacy.dispose()
+  })
+  it('rebuilds a stored 0.3 composition when the same profile boots a 0.4 Host', async () => {
+    const f = fixture()
+    const view = await f.manager.createBlank({ expectedRevision: 0, name: 'Carried over' })
+    const id = view.localPresets[0]?.id ?? ''
+    const stored = f.store.state.lastGood[id]
+    expect(stored?.compilerBaseline).toBe(TOOLSET_BASELINE)
+    const legacyRows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
+    expect(legacyRows.some((name) => name === '@deepseek-ai/dsh-tool-workflow')).toBe(true)
+    await f.manager.dispose()
+    // Same store, same spec, newer Host: the retired rows would fail to import with
+    // `never started`, so the manager rebuilds them instead of trusting the stored definition.
+    const upgraded = new PresetManager({
+      store: f.store,
+      registry: f.registry,
+      source: f.source,
+      hostGeneration: '0.4',
+    })
+    await upgraded.initialize()
+    const rows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
+    expect(rows.some((name) => name.includes('workflow'))).toBe(false)
+    expect(rows).toContain('@deepseek-ai/dsh-progress-updates')
+    expect(f.store.state.lastGood[id]?.compilerBaseline).toBe(TOOLSET_BASELINE)
+    await upgraded.dispose()
+    // A downgrade rebuilds the 0.3 rows back instead of keeping the newer shape.
+    const restored = new PresetManager({ store: f.store, registry: f.registry, source: f.source })
+    await restored.initialize()
+    expect(flatten(f.registry.definitions.get(id)?.plugins ?? [])).toContain('@deepseek-ai/dsh-tool-workflow')
+    await restored.dispose()
   })
   it('restores profile-isolated disk state and historical definitions even when source is unavailable', async () => {
     const f = fixture()

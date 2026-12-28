@@ -34,7 +34,7 @@ function fixture() {
         commit: 'a',
         valid: true,
         selected: false,
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
         status: 'available',
         spec: spec('dev', 'Development'),
       },
@@ -44,7 +44,7 @@ function fixture() {
         commit: 'a',
         valid: true,
         selected: false,
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
         status: 'needs-confirmation',
         spec: spec('review', 'Review'),
       },
@@ -52,7 +52,6 @@ function fixture() {
     localPresets: [],
     catalogError: null,
     ptcAvailable: true,
-    opsAvailable: true,
     coldResumeLimitation: 'Running Agents keep their leases.',
   }
   const config = {
@@ -96,7 +95,7 @@ function fixture() {
           {
             id: 'local-copy',
             enabled: true,
-            variants: { standard: true, ptc: false, opsPtc: false },
+            variants: { standard: true, ptc: false },
             status: 'ready',
             spec: { ...source, id: 'local-copy' },
           },
@@ -111,7 +110,7 @@ function fixture() {
           {
             id: 'local-new',
             enabled: true,
-            variants: { standard: true, ptc: false, opsPtc: false },
+            variants: { standard: true, ptc: false },
             status: 'ready',
             spec: {
               ...spec('local-new', String(input.name)),
@@ -211,7 +210,7 @@ describe('Preset preset manager actions', () => {
         repositoryId: 'dev',
         expectedRevision: 0,
         name: 'My Development',
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
       }),
     )
   })
@@ -227,7 +226,7 @@ describe('Preset preset manager actions', () => {
     await waitFor(() =>
       expect(f.calls.find((call) => call.method === 'createBlank')?.request).toMatchObject({
         name: 'Mine',
-        variants: { standard: true, ptc: true, opsPtc: false },
+        variants: { standard: true, ptc: true },
       }),
     )
   })

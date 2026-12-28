@@ -64,8 +64,6 @@ const dicts = {
     ptcVariant: 'PTC',
     variantsSaved: 'Toolset variants saved',
     ptcUnavailable: 'This environment has no PTC runtime, so a PTC preset can be added but cannot run.',
-    opsVariant: 'OPS PTC',
-    opsUnavailable: 'The dsh-ops plugin is not installed, so the OPS PTC preset cannot be added.',
     localHint: 'Local presets are independent copies. Edit their prompt and repository skill selection here.',
     sourceScope:
       'This machine keeps one repository source. Each imported preset chooses its own skills; project and user skills are managed separately.',
@@ -204,8 +202,6 @@ const dicts = {
     ptcVariant: 'PTC',
     variantsSaved: '工具组合变体已保存',
     ptcUnavailable: '当前环境没有 PTC 运行时，PTC 组合可以添加，但无法运行。',
-    opsVariant: 'OPS PTC',
-    opsUnavailable: '未安装 dsh-ops 插件，无法添加 OPS PTC 组合。',
     localHint: '本地预设是独立副本，可编辑提示词和仓库技能选择。',
     sourceScope: '本机维护一个仓库来源。每个导入的预设各自选择技能；项目技能和用户技能单独管理。',
     searchPresets: '搜索仓库预设',
@@ -639,7 +635,7 @@ function Presets({
             description: '',
             prompt: '',
             skills: [],
-            variants: { standard: true, ptc: false, opsPtc: false },
+            variants: { standard: true, ptc: false },
             original: null,
           },
     )
@@ -707,8 +703,8 @@ function Presets({
         },
       )
   }
-  const setVariants = (runtimeId: string, variants: { standard: boolean; ptc: boolean; opsPtc: boolean }) => {
-    if (!variants.standard && !variants.ptc && !variants.opsPtc) return
+  const setVariants = (runtimeId: string, variants: { standard: boolean; ptc: boolean }) => {
+    if (!variants.standard && !variants.ptc) return
     state.run(
       'setVariants',
       { expectedRevision: view.revision, runtimeId, variants, confirmed: true },
@@ -720,30 +716,24 @@ function Presets({
   }
   const variantControl = (
     runtimeId: string,
-    variants: { standard: boolean; ptc: boolean; opsPtc: boolean } | undefined,
+    variants: { standard: boolean; ptc: boolean } | undefined,
     editable: boolean,
   ) => {
     // Older Host views may omit the field; default to the declared standard combination.
-    const current = variants ?? { standard: true, ptc: false, opsPtc: false }
+    const current = variants ?? { standard: true, ptc: false }
     // The last enabled combination stays checked: a preset always registers at least one.
-    const enabledCount = [current.standard, current.ptc, current.opsPtc].filter(Boolean).length
-    const label = (key: 'standard' | 'ptc' | 'opsPtc') =>
-      t(key === 'standard' ? 'standardVariant' : key === 'ptc' ? 'ptcVariant' : 'opsVariant')
+    const enabledCount = [current.standard, current.ptc].filter(Boolean).length
+    const label = (key: 'standard' | 'ptc') => t(key === 'standard' ? 'standardVariant' : 'ptcVariant')
     return h(
       'div',
       { className: css.variants, role: 'group', 'aria-label': t('variants') },
-      (['standard', 'ptc', 'opsPtc'] as const).map((toolset) =>
+      (['standard', 'ptc'] as const).map((toolset) =>
         h(Checkbox, {
           key: toolset,
           checked: current[toolset],
           label: label(toolset),
           // The last enabled variant stays checked: a preset always registers at least one combination.
-          disabled:
-            disabled ||
-            !editable ||
-            !permissions.setVariants ||
-            (toolset === 'opsPtc' && view.opsAvailable === false) ||
-            (current[toolset] && enabledCount === 1),
+          disabled: disabled || !editable || !permissions.setVariants || (current[toolset] && enabledCount === 1),
           onChange: (next: boolean) => setVariants(runtimeId, { ...current, [toolset]: next }),
         }),
       ),
@@ -913,9 +903,7 @@ function Presets({
       ? 'copyPresetTitle'
       : 'createPresetTitle'
   const dialogHint: LocaleKey = editor?.id ? 'editPresetHint' : editor?.copyOf ? 'copyPresetHint' : 'createPresetHint'
-  const enabledVariantCount = editor
-    ? [editor.variants.standard, editor.variants.ptc, editor.variants.opsPtc].filter(Boolean).length
-    : 0
+  const enabledVariantCount = editor ? [editor.variants.standard, editor.variants.ptc].filter(Boolean).length : 0
   const saveEditor = () => {
     if (!editor) return
     if (nameTaken(editor.name, editor.id ?? undefined)) {
@@ -1165,7 +1153,6 @@ function Presets({
       h('h3', null, t('localPresets')),
       h('p', { className: css.note }, t('localHint')),
       view.ptcAvailable === false && h('p', { className: css.error, role: 'status' }, t('ptcUnavailable')),
-      view.opsAvailable === false && h('p', { className: css.note, role: 'status' }, t('opsUnavailable')),
       h(
         'div',
         { className: css.actions },
@@ -1271,16 +1258,13 @@ function Presets({
           h(
             'div',
             { className: css.variants, role: 'group', 'aria-label': t('variants') },
-            (['standard', 'ptc', 'opsPtc'] as const).map((toolset) =>
+            (['standard', 'ptc'] as const).map((toolset) =>
               h(Checkbox, {
                 key: toolset,
                 checked: editor.variants[toolset],
-                label: t(toolset === 'standard' ? 'standardVariant' : toolset === 'ptc' ? 'ptcVariant' : 'opsVariant'),
+                label: t(toolset === 'standard' ? 'standardVariant' : 'ptcVariant'),
                 // The last enabled combination stays checked: a preset always registers at least one.
-                disabled:
-                  disabled ||
-                  (editor.variants[toolset] && enabledVariantCount === 1) ||
-                  (toolset === 'opsPtc' && view.opsAvailable === false),
+                disabled: disabled || (editor.variants[toolset] && enabledVariantCount === 1),
                 onChange: (next: boolean) =>
                   updateEditor((current) => ({ ...current, variants: { ...current.variants, [toolset]: next } })),
               }),

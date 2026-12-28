@@ -1,8 +1,25 @@
+import { createHash } from 'node:crypto'
+import type { HostGeneration } from './host-generation.js'
+import { hostRows } from './host-preset-rows.js'
+import type { HostLeafRow, HostRowSpec } from './host-preset-rows.js'
 import type { JsonObject, JsonValue } from './types.js'
-import { STANDARD_ROWS } from './standard-rows.js'
 
-/** Qualified against the installed DSH 0.2.2-rc.1 standard and ptc patches. */
-export const TOOLSET_BASELINE = '0.3.0-rc.1'
+/** Fingerprint of the vendored rows a generation compiles to. */
+function rowsFingerprint(generation: HostGeneration): string {
+  const rows = JSON.stringify([hostRows(generation, 'standard'), hostRows(generation, 'ptc')])
+  return createHash('sha256').update(rows).digest('hex').slice(0, 8)
+}
+/**
+ * Baselines: the row composition of each Host generation, plus a fingerprint of that table.
+ *
+ * They are the recompile trigger. A stored version keeps the baseline it was compiled against and is
+ * reused only while this string matches, so a Host upgrade — or a corrected row table — makes every
+ * active preset rebuild its rows instead of mounting stale or missing ones. Keying on the table
+ * itself also covers a Host that stays on the same release line but ships a different composition.
+ */
+export const TOOLSET_BASELINE = `0.3.0-rc.1+${rowsFingerprint('0.3')}`
+/** 0.4 retired the workflow engine and added `progress-updates` ahead of the instruction rows. */
+export const TOOLSET_BASELINE_0_4 = `0.4.0-rc.1+${rowsFingerprint('0.4')}`
 export type Toolset = 'standard' | 'ptc'
 export const COMPONENT_PACKAGES = {
   'agent-instructions': '@deepseek-ai/dsh-agent-instructions',
@@ -24,6 +41,7 @@ export const COMPONENT_PACKAGES = {
   'plugin-tools': '@deepseek-ai/dsh-plugin-manager/tools',
   'plugin-market-tools': '@deepseek-ai/dsh-plugin-market/tools',
   'ptc-executor': '@deepseek-ai/dsh-tool-registry-ptc',
+  cordis: '@deepseek-ai/dsh-tool-cordis',
 } as const
 export type Component = keyof typeof COMPONENT_PACKAGES
 /**
@@ -129,77 +147,51 @@ export function parseComponent(value: unknown): SafeComponent {
   return { id, component, config, enabled: object.enabled !== false }
 }
 
-const BASE: readonly Component[] = [
-  'agent-instructions',
-  'time-context',
-  'terminal',
-  'filesystem',
-  'fs-search',
-  'jobs',
-  'schedule',
-  'skill-filesystem',
-  'tool-skill',
-  'goal-command',
-  'goal-tool',
-  'ask-user',
-  'todo',
-  'web',
-  'present',
-  'office',
-  'plugin-tools',
-  'plugin-market-tools',
-]
-function baseConfig(component: Component): JsonObject {
-  if (component === 'agent-instructions') return { maxBytes: 65536 }
-  if (component === 'filesystem') return { applyPatch: false }
-  if (component === 'fs-search') return { sampleOverCapGlobResults: false }
-  if (component === 'todo') return { allowParallelInProgress: true }
-  if (component === 'web') return { fetch: true, searchTimeoutMs: 60000 }
-  return {}
+/** Baseline string that makes a stored version recompile when the Host generation changes. */
+export function toolsetBaseline(generation: HostGeneration): string {
+  return generation === '0.4' ? TOOLSET_BASELINE_0_4 : TOOLSET_BASELINE
 }
-/** The OPS consumer row; it binds dsh-ops to exactly this preset id inside the preset composition. */
-export const OPS_INTEGRATION_PACKAGE = 'dsh-ops/integration'
+/**
+ * Mount the rows the Host preset of this generation and toolset declares.
+ *
+ * The list is data: `hostRows()` returns the vendored Host composition, and the only edits this
+ * function makes are the ones a preset needs — a user component override, the Windows member of
+ * the terminal pair, and an executor a repository asked for on top of the standard toolset.
+ */
 export function compileTools(
   toolset: Toolset,
   components: readonly SafeComponent[],
   platform = process.platform,
-  ops?: { presetId: string },
+  generation: HostGeneration = '0.3',
 ): PluginEntry[] {
-  const override = (id: string) => components.find((entry) => entry.component === id)
-  const rows: PluginEntry[] = STANDARD_ROWS.map((row) => {
-    if ('group' in row) return row
-    const component = row.id.replace(/^preset-/, '') as Component
-    const extra = override(component)
-    const config = { ...(row.config ?? {}), ...extra?.config }
-    const name = component === 'terminal' && platform === 'win32' ? '@deepseek-ai/dsh-tool-pwsh' : row.name
+  const override = (component: Component) => components.find((entry) => entry.component === component)
+  const leaf = (row: HostLeafRow): LeafEntry => {
+    const component = row.component as Component | undefined
+    const extra = component === undefined ? undefined : override(component)
+    const config = { ...(row.config ?? {}), ...(extra?.config ?? {}) }
     return {
-      ...row,
-      name,
+      id: row.id,
+      // The Host declares the terminal as two rows that disable each other; one row that renames
+      // itself on Windows mounts the same single tool the Host ends up with.
+      name: platform === 'win32' && row.win32Name !== undefined ? row.win32Name : row.name,
       ...(Object.keys(config).length ? { config } : {}),
       ...(extra?.enabled === false || row.disabled === true ? { disabled: true } : {}),
     }
-  })
-  // The PTC toolset adds its executor; a preset may also request it explicitly.
-  const ptc = toolset === 'ptc' ? components.find((entry) => entry.component === 'ptc-executor') : undefined
-  if (toolset === 'ptc' || components.some((entry) => entry.component === 'ptc-executor')) {
-    const at = rows.findIndex((row) => row.id === 'preset-ask-user')
+  }
+  const rows: PluginEntry[] = hostRows(generation, toolset).map((row: HostRowSpec) =>
+    'group' in row
+      ? { id: row.id, name: 'cordis:group', group: true, isolate: row.isolate, config: row.children.map(leaf) }
+      : leaf(row),
+  )
+  // The PTC toolset ships its executor as part of the Host rows; a standard preset may still
+  // request it, and then it takes the same slot the Host gives it.
+  const requested = toolset === 'standard' && components.some((entry) => entry.component === 'ptc-executor')
+  if (requested) {
+    const at = rows.findIndex((row) => row.id === 'preset-present')
     rows.splice(at < 0 ? rows.length : at, 0, {
       id: 'preset-ptc-executor',
       name: COMPONENT_PACKAGES['ptc-executor'],
-      ...(ptc?.enabled === false ? { disabled: true } : {}),
-    })
-  }
-  if (ops) {
-    rows.push({
-      id: 'preset-ops',
-      name: OPS_INTEGRATION_PACKAGE,
-      config: {
-        preset: ops.presetId,
-        profile: 'ptc',
-        files: true,
-        // OPS file tools take over the official counterparts only while they are visible.
-        replaceOfficial: true,
-      },
+      ...(override('ptc-executor')?.enabled === false ? { disabled: true } : {}),
     })
   }
   return rows
@@ -228,9 +220,10 @@ export function flattenRows(
 export function capabilityExpanded(
   previous: { toolset: Toolset; plugins: SafeComponent[] },
   next: { toolset: Toolset; plugins: SafeComponent[] },
+  generation: HostGeneration = '0.3',
 ): boolean {
-  const before = flattenRows(compileTools(previous.toolset, previous.plugins))
-  const after = flattenRows(compileTools(next.toolset, next.plugins))
+  const before = flattenRows(compileTools(previous.toolset, previous.plugins, process.platform, generation))
+  const after = flattenRows(compileTools(next.toolset, next.plugins, process.platform, generation))
   return after.some((entry) => {
     if (entry.disabled) return false
     const old = before.find((prior) => prior.name === entry.name && !prior.disabled)

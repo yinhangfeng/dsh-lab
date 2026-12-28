@@ -16,13 +16,14 @@ import {
   text,
 } from './preset-definition.js'
 import type { PresetProvenance, PresetSpec, ToolsetVariants } from './preset-definition.js'
+import type { HostGeneration } from './host-generation.js'
 import {
   COMPONENT_PACKAGES,
   componentPackageNames,
   exactKeys,
   leafConfig,
   plainObject,
-  TOOLSET_BASELINE,
+  toolsetBaseline,
 } from './toolsets.js'
 import type { CompiledPresetDefinition, Component, LeafEntry } from './toolsets.js'
 
@@ -128,6 +129,8 @@ function version(value: unknown): PublishedVersion {
   if (ownedId.startsWith('preset-repo-') && source) {
     const base = repositoryRuntimeId(source.repository, source.repositoryId)
     // A toolset variant keeps the base identity plus its combination suffix.
+    // `-ops-ptc` is the retired OPS PTC combination: no new version carries it, but a record
+    // published while it existed keeps its provenance valid.
     if (ownedId !== base && !['-standard', '-ptc', '-ops-ptc'].some((suffix) => ownedId === `${base}${suffix}`))
       throw new Error('Repository provenance identity mismatch')
   }
@@ -312,8 +315,7 @@ export function validatePresetState(value: unknown): PresetState {
       repository: importRepository,
       ...(importSourceKey === undefined ? {} : { sourceKey: importSourceKey }),
       repositoryId: text(item.repositoryId, 'repository id', 96, false),
-      variants:
-        item.variants === undefined ? { standard: true, ptc: false, opsPtc: false } : parseVariants(item.variants),
+      variants: item.variants === undefined ? { standard: true, ptc: false } : parseVariants(item.variants),
       ...(item.extraSkills === undefined ? {} : { extraSkills: skillNames(item.extraSkills) }),
     }
   })
@@ -482,7 +484,7 @@ export function publishedVersion(
   spec: PresetSpec,
   source?: PresetProvenance,
   now = new Date().toISOString(),
-  ops = false,
+  generation: HostGeneration = '0.3',
 ): PublishedVersion {
   if (runtimeId.startsWith('preset-repo-') && !source)
     throw new Error('Repository version is missing source provenance')
@@ -494,7 +496,7 @@ export function publishedVersion(
       runtimeId.startsWith('preset-repo-') && source
         ? (source.repository ?? (source.sourceKey === undefined ? undefined : repositoryOfSourceKey(source.sourceKey)))
         : undefined,
-      ops,
+      generation,
     ),
   )
   return {
@@ -502,7 +504,7 @@ export function publishedVersion(
     hash: definitionHash(spec),
     spec: parsePresetSpec(spec),
     publishedAt: now,
-    compilerBaseline: TOOLSET_BASELINE,
+    compilerBaseline: toolsetBaseline(generation),
     compiledDefinition,
     compiledHash: compiledDefinitionHash(compiledDefinition),
     ...(source ? { provenance: source } : {}),
