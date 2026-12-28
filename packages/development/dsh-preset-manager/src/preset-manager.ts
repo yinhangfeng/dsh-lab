@@ -57,8 +57,6 @@ export interface ManagerOptions {
   warn?: (message: string) => void
   /** Whether this Host can execute the PTC toolset; the UI warns when false. */
   ptcAvailable?: boolean
-  /** Whether the profile resolves `dsh-ops/integration`; the OPS PTC variant needs it. */
-  opsAvailable?: boolean
   /**
    * Which Host preset composition to compile against. Absent keeps the 0.3 rows, which is what a
    * caller that cannot inspect the Host (tests, embedders) already got.
@@ -98,7 +96,6 @@ export interface PresetManagerView {
   catalogError: string | null
   runtimeErrors: Record<string, string>
   ptcAvailable: boolean
-  opsAvailable: boolean
   coldResumeLimitation: string
 }
 interface Registration {
@@ -222,9 +219,6 @@ export class PresetManager {
           version.runtimeId,
           this.options.providerName,
           isRepository ? version.provenance?.repository : undefined,
-          // The OPS combination adds a consumer row bound to this exact preset id; rebuilding it
-          // without that row would drop the profile's OPS binding.
-          version.runtimeId.endsWith('-ops-ptc'),
           generation,
         )
     // Safe migration for legacy exact rows: the owning source is recovered from durable provenance.
@@ -311,7 +305,7 @@ export class PresetManager {
   }
   /** Runtime ids of every toolset variant a record can expose. */
   private variantIds(runtimeId: string, spec: PresetSpec): string[] {
-    return (['standard', 'ptc', 'opsPtc'] as const).map((key) => variantRuntimeId(runtimeId, key, spec.toolset))
+    return (['standard', 'ptc'] as const).map((key) => variantRuntimeId(runtimeId, key, spec.toolset))
   }
   /** Publish exactly the enabled variants; retire the sibling that was switched off. */
   private async publishVariants(
@@ -323,26 +317,14 @@ export class PresetManager {
   ): Promise<void> {
     const keep = new Set<string>()
     for (const key of enabledVariants(variants)) {
-      // The OPS combination needs the integration package; skip it instead of breaking activation.
-      if (key === 'opsPtc' && this.options.opsAvailable === false) {
-        this.errors.set(runtimeId, 'OPS PTC variant skipped: dsh-ops is not installed in this profile')
-        continue
-      }
       const id = variantRuntimeId(runtimeId, key, spec.toolset)
       keep.add(id)
-      const version = publishedVersion(
-        id,
-        variantSpec(spec, key),
-        provenance,
-        this.now(),
-        key === 'opsPtc',
-        this.generation(),
-      )
+      const version = publishedVersion(id, variantSpec(spec, key), provenance, this.now(), this.generation())
       await this.install(version)
       this.record(state, version)
     }
     // Retire every identity this record could own, including a twin left behind when the
-    // repository changed its declared toolset.
+    // repository changed its declared toolset, and `-ops-ptc`, the retired OPS PTC combination.
     for (const id of [runtimeId, `${runtimeId}-standard`, `${runtimeId}-ptc`, `${runtimeId}-ops-ptc`]) {
       if (!keep.has(id)) await this.retire(id)
     }
@@ -474,7 +456,6 @@ export class PresetManager {
       catalogError: catalog.error ?? null,
       runtimeErrors: Object.fromEntries(this.errors),
       ptcAvailable: this.options.ptcAvailable ?? true,
-      opsAvailable: this.options.opsAvailable ?? true,
       coldResumeLimitation: COLD_RESUME,
     }
   }

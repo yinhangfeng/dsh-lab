@@ -492,7 +492,7 @@ describe('Host services and exact Remote contracts', () => {
         expectedRevision: 1,
         name: 'Blank',
         skills: [],
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
       },
       copyRepository: {
         expectedRevision: 1,
@@ -501,7 +501,7 @@ describe('Host services and exact Remote contracts', () => {
         description: '',
         prompt: '',
         skills: [],
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
       },
       updateLocal: {
         expectedRevision: 1,
@@ -510,7 +510,7 @@ describe('Host services and exact Remote contracts', () => {
         description: '',
         prompt: '',
         skills: ['sample'],
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
       },
       setLocalEnabled: { expectedRevision: 1, id, enabled: false, confirmed: true },
       removeLocal: { expectedRevision: 1, id, confirmed: true },
@@ -529,12 +529,12 @@ describe('Host services and exact Remote contracts', () => {
         name: 'A',
         variants: { standard: true, ptc: false },
       }),
-    ).toEqual({ expectedRevision: 0, name: 'A', variants: { standard: true, ptc: false, opsPtc: false } })
+    ).toEqual({ expectedRevision: 0, name: 'A', variants: { standard: true, ptc: false } })
     expect(() =>
       parseManagerRequest('createBlank', {
         expectedRevision: 0,
         name: 'A',
-        variants: { standard: false, ptc: false, opsPtc: false },
+        variants: { standard: false, ptc: false },
       }),
     ).toThrow()
     expect(() =>

@@ -147,8 +147,6 @@ export function parseComponent(value: unknown): SafeComponent {
   return { id, component, config, enabled: object.enabled !== false }
 }
 
-/** The OPS consumer row; it binds dsh-ops to exactly this preset id inside the preset composition. */
-export const OPS_INTEGRATION_PACKAGE = 'dsh-ops/integration'
 /** Baseline string that makes a stored version recompile when the Host generation changes. */
 export function toolsetBaseline(generation: HostGeneration): string {
   return generation === '0.4' ? TOOLSET_BASELINE_0_4 : TOOLSET_BASELINE
@@ -164,7 +162,6 @@ export function compileTools(
   toolset: Toolset,
   components: readonly SafeComponent[],
   platform = process.platform,
-  ops?: { presetId: string },
   generation: HostGeneration = '0.3',
 ): PluginEntry[] {
   const override = (component: Component) => components.find((entry) => entry.component === component)
@@ -197,19 +194,6 @@ export function compileTools(
       ...(override('ptc-executor')?.enabled === false ? { disabled: true } : {}),
     })
   }
-  if (ops) {
-    rows.push({
-      id: 'preset-ops',
-      name: OPS_INTEGRATION_PACKAGE,
-      config: {
-        preset: ops.presetId,
-        profile: 'ptc',
-        files: true,
-        // OPS file tools take over the official counterparts only while they are visible.
-        replaceOfficial: true,
-      },
-    })
-  }
   return rows
 }
 /** Config of one leaf row; group rows never carry provider config. */
@@ -238,8 +222,8 @@ export function capabilityExpanded(
   next: { toolset: Toolset; plugins: SafeComponent[] },
   generation: HostGeneration = '0.3',
 ): boolean {
-  const before = flattenRows(compileTools(previous.toolset, previous.plugins, process.platform, undefined, generation))
-  const after = flattenRows(compileTools(next.toolset, next.plugins, process.platform, undefined, generation))
+  const before = flattenRows(compileTools(previous.toolset, previous.plugins, process.platform, generation))
+  const after = flattenRows(compileTools(next.toolset, next.plugins, process.platform, generation))
   return after.some((entry) => {
     if (entry.disabled) return false
     const old = before.find((prior) => prior.name === entry.name && !prior.disabled)

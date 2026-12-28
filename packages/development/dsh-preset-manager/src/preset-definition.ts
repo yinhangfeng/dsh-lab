@@ -6,7 +6,6 @@ import {
   compileTools,
   exactKeys,
   identifier,
-  OPS_INTEGRATION_PACKAGE,
   parseComponent,
   plainObject,
   componentPackageNames,
@@ -14,6 +13,9 @@ import {
 } from './toolsets.js'
 import type { CompiledPresetDefinition, LeafEntry, SafeComponent, Toolset } from './toolsets.js'
 import type { JsonObject } from './types.js'
+
+/** Package the retired OPS PTC variant appended as its consumer row; read-only from here on. */
+const RETIRED_OPS_INTEGRATION = 'dsh-ops/integration'
 
 export interface PresetSpec {
   id: string
@@ -27,40 +29,36 @@ export interface PresetSpec {
 export interface ToolsetVariants {
   standard: boolean
   ptc: boolean
-  /** PTC composition plus the `dsh-ops/integration` consumer; requires dsh-ops in the profile. */
-  opsPtc: boolean
 }
 /** The declared toolset is exposed by default; the other combination is opt-in. */
 export function defaultVariants(toolset: Toolset): ToolsetVariants {
-  return { standard: toolset === 'standard', ptc: toolset === 'ptc', opsPtc: false }
+  return { standard: toolset === 'standard', ptc: toolset === 'ptc' }
 }
 export function parseVariants(value: unknown): ToolsetVariants {
   const object = plainObject(value, 'toolset variants')
+  // `opsPtc` is the retired OPS PTC combination. Records written while it existed still load —
+  // the variant is dropped here, and the publish that follows retires its runtime.
   exactKeys(object, ['standard', 'ptc', 'opsPtc'], 'toolset variants')
   if (typeof object.standard !== 'boolean' || typeof object.ptc !== 'boolean')
     throw new Error('Invalid toolset variants')
-  // Records written before the OPS variant existed stay valid.
   if (object.opsPtc !== undefined && typeof object.opsPtc !== 'boolean') throw new Error('Invalid toolset variants')
-  const opsPtc = object.opsPtc === true
-  if (!object.standard && !object.ptc && !opsPtc) throw new Error('At least one toolset variant must stay enabled')
-  return { standard: object.standard, ptc: object.ptc, opsPtc }
+  const variants = { standard: object.standard, ptc: object.ptc }
+  if (!variants.standard && !variants.ptc) throw new Error('At least one toolset variant must stay enabled')
+  return variants
 }
-export type VariantKey = 'standard' | 'ptc' | 'opsPtc'
+export type VariantKey = 'standard' | 'ptc'
 export function enabledVariants(variants: ToolsetVariants): VariantKey[] {
-  return (['standard', 'ptc', 'opsPtc'] as const).filter((key) => variants[key])
+  return (['standard', 'ptc'] as const).filter((key) => variants[key])
 }
 /** Runtime identity is bound to one combination so toggling never re-purposes an existing id. */
 export function variantRuntimeId(runtimeId: string, key: VariantKey, declared: Toolset): string {
-  if (key === 'opsPtc') return `${runtimeId}-ops-ptc`
   return key === declared ? runtimeId : `${runtimeId}-${key}`
 }
 export function variantName(name: string, key: VariantKey, declared: Toolset): string {
-  if (key === 'opsPtc') return `${name}（OPS PTC）`
   return key === declared ? name : `${name}（${key === 'ptc' ? 'PTC' : '标准'}）`
 }
 export function variantSpec(spec: PresetSpec, key: VariantKey): PresetSpec {
-  const toolset: Toolset = key === 'opsPtc' ? 'ptc' : key
-  return { ...spec, toolset, name: variantName(spec.name, key, spec.toolset) }
+  return { ...spec, toolset: key, name: variantName(spec.name, key, spec.toolset) }
 }
 export interface PresetProvenance {
   /** Repository identity; branch, cache and preset paths are not part of it. */
@@ -168,7 +166,6 @@ export function compilePreset(
   runtimeId: string,
   providerName = '@vuact/dsh-preset-manager/provider',
   repositorySourceKey?: string,
-  ops = false,
   generation: HostGeneration = '0.3',
 ): CompiledPresetDefinition {
   const valid = parsePresetSpec(spec)
@@ -178,13 +175,7 @@ export function compilePreset(
     description: valid.description,
     plugins: [
       { id: 'preset-persona', name: '@deepseek-ai/dsh-persona', config: { prefix: valid.prompt } },
-      ...compileTools(
-        valid.toolset,
-        valid.plugins,
-        process.platform,
-        ops ? { presetId: runtimeId } : undefined,
-        generation,
-      ),
+      ...compileTools(valid.toolset, valid.plugins, process.platform, generation),
       {
         id: 'preset-repository-skills',
         name: providerName,
@@ -259,8 +250,9 @@ export function parseCompiledDefinition(value: unknown): CompiledPresetDefinitio
         },
       }
     }
-    // The OPS consumer row is plugin-owned: it carries one exact preset id and no repo-controlled config.
-    if (row.name === OPS_INTEGRATION_PACKAGE) {
+    // The retired OPS PTC variant appended a `dsh-ops/integration` consumer row. Nothing compiles
+    // one any more, but a definition stored while it existed has to stay readable.
+    if (row.name === RETIRED_OPS_INTEGRATION) {
       if (rowId !== 'preset-ops') throw new Error('Unsupported compiled module')
       const opsConfig = plainObject(config, 'compiled ops consumer')
       exactKeys(opsConfig, ['preset', 'profile', 'files', 'replaceOfficial'], 'compiled ops consumer')
@@ -268,7 +260,7 @@ export function parseCompiledDefinition(value: unknown): CompiledPresetDefinitio
         throw new Error('Invalid compiled ops consumer')
       return {
         id: rowId,
-        name: OPS_INTEGRATION_PACKAGE,
+        name: RETIRED_OPS_INTEGRATION,
         config: { preset: id, profile: 'ptc', files: true, replaceOfficial: opsConfig.replaceOfficial === true },
       }
     }

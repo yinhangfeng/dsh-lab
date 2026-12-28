@@ -44,7 +44,7 @@ describe('persistent atomic preset state', () => {
       state.localPresets.push({
         id,
         enabled: true,
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
         spec,
         ...(version.provenance ? { provenance: version.provenance } : {}),
       })
@@ -217,8 +217,8 @@ describe('persistent atomic preset state', () => {
     }
     const migrated = validatePresetState(legacy)
     expect(migrated.schemaVersion).toBe(2)
-    expect(migrated.localPresets[0]?.variants).toEqual({ standard: false, ptc: true, opsPtc: false })
-    expect(migrated.imports[0]?.variants).toEqual({ standard: true, ptc: false, opsPtc: false })
+    expect(migrated.localPresets[0]?.variants).toEqual({ standard: false, ptc: true })
+    expect(migrated.imports[0]?.variants).toEqual({ standard: true, ptc: false })
     // A version-2 record without variants is corrupt rather than silently defaulted.
     expect(() => validatePresetState({ ...legacy, schemaVersion: 2 })).toThrow('missing toolset variants')
   })
@@ -257,7 +257,7 @@ describe('persistent atomic preset state', () => {
           runtimeId: legacyId,
           sourceKey: legacySourceKey,
           repositoryId: 'dev',
-          variants: { standard: true, ptc: false, opsPtc: false },
+          variants: { standard: true, ptc: false },
         },
       ],
       lastGood: { [legacyId]: version },
@@ -314,7 +314,7 @@ describe('persistent atomic preset state', () => {
           runtimeId: 'preset-repo-aaaaaaaaaaaaaaaaaaaa-dev',
           repository: 'repo',
           repositoryId: 'dev',
-          variants: { standard: true, ptc: false, opsPtc: false },
+          variants: { standard: true, ptc: false },
           extraSkills: ['sample-skill'],
         },
       ],
@@ -328,7 +328,7 @@ describe('persistent atomic preset state', () => {
             runtimeId: 'preset-repo-aaaaaaaaaaaaaaaaaaaa-dev',
             repository: 'repo',
             repositoryId: 'dev',
-            variants: { standard: true, ptc: false, opsPtc: false },
+            variants: { standard: true, ptc: false },
             extraSkills: ['../escape'],
           },
         ],
@@ -351,7 +351,7 @@ describe('persistent atomic preset state', () => {
       { ...emptyPresetState(), selectedRepositoryIds: ['standard'] },
       {
         ...emptyPresetState(),
-        localPresets: [{ id, enabled: 'yes', variants: { standard: true, ptc: false, opsPtc: false }, spec }],
+        localPresets: [{ id, enabled: 'yes', variants: { standard: true, ptc: false }, spec }],
       },
       { ...emptyPresetState(), versions: [{ ...publishedVersion(id, spec), hash: 'bad' }] },
       {
@@ -364,8 +364,8 @@ describe('persistent atomic preset state', () => {
       validatePresetState({
         ...emptyPresetState(),
         localPresets: [
-          { id, enabled: true, variants: { standard: true, ptc: false, opsPtc: false }, spec },
-          { id, enabled: true, variants: { standard: true, ptc: false, opsPtc: false }, spec },
+          { id, enabled: true, variants: { standard: true, ptc: false }, spec },
+          { id, enabled: true, variants: { standard: true, ptc: false }, spec },
         ],
       }),
     ).toThrow('Duplicate')

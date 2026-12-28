@@ -42,17 +42,13 @@ function localId(value: unknown): string {
     throw new TypeError('Invalid local id')
   return id
 }
-function variantsValue(value: unknown): { standard: boolean; ptc: boolean; opsPtc: boolean } {
+function variantsValue(value: unknown): { standard: boolean; ptc: boolean } {
   const variants = plainObject(value, 'toolset variants')
-  exactKeys(variants, ['standard', 'ptc', 'opsPtc'], 'toolset variants')
+  exactKeys(variants, ['standard', 'ptc'], 'toolset variants')
   if (typeof variants.standard !== 'boolean' || typeof variants.ptc !== 'boolean')
     throw new TypeError('Invalid toolset variants')
-  if (variants.opsPtc !== undefined && typeof variants.opsPtc !== 'boolean')
-    throw new TypeError('Invalid toolset variants')
-  const opsPtc = variants.opsPtc === true
-  if (!variants.standard && !variants.ptc && !opsPtc)
-    throw new TypeError('At least one toolset variant must stay enabled')
-  return { standard: variants.standard, ptc: variants.ptc, opsPtc }
+  if (!variants.standard && !variants.ptc) throw new TypeError('At least one toolset variant must stay enabled')
+  return { standard: variants.standard, ptc: variants.ptc }
 }
 /** Strict wire inputs; no component trust, arbitrary plugin, or configuration override field is accepted. */
 export function parseManagerRequest(method: ManagerMethod, value: unknown): Record<string, unknown> {
@@ -117,7 +113,7 @@ const skillsSchema = {
 }
 const variantsSchema = {
   type: 'object',
-  properties: { standard: { type: 'boolean' }, ptc: { type: 'boolean' }, opsPtc: { type: 'boolean' } },
+  properties: { standard: { type: 'boolean' }, ptc: { type: 'boolean' } },
   required: ['standard', 'ptc'],
   additionalProperties: false,
 }

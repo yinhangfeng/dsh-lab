@@ -10,7 +10,7 @@ import {
   text,
   validateSkills,
 } from '../src/preset-definition.js'
-import { parseCompiledDefinition } from '../src/preset-definition.js'
+import { parseCompiledDefinition, parseVariants } from '../src/preset-definition.js'
 import type { PresetCatalogInput } from '../src/preset-definition.js'
 const entry = { id: 'dev', name: '开发', prompt: 'Develop', toolset: 'standard', skills: ['one'] }
 function input(presets: unknown[]): PresetCatalogInput {
@@ -22,6 +22,17 @@ function input(presets: unknown[]): PresetCatalogInput {
     readPrompt: async () => 'Prompt',
   }
 }
+
+describe('retired OPS PTC combination', () => {
+  it('accepts a stored variants object that still names it and drops the key', () => {
+    // Records written while the OPS PTC combination existed carry a third key; they must keep
+    // loading, and the key disappears so the next publish retires its runtime.
+    expect(parseVariants({ standard: true, ptc: false, opsPtc: true })).toEqual({ standard: true, ptc: false })
+    expect(parseVariants({ standard: false, ptc: true, opsPtc: false })).toEqual({ standard: false, ptc: true })
+    expect(() => parseVariants({ standard: false, ptc: false, opsPtc: true })).toThrow('At least one toolset variant')
+    expect(() => parseVariants({ standard: true, ptc: false, opsPtc: 'yes' })).toThrow('Invalid toolset variants')
+  })
+})
 
 describe('compiled composition', () => {
   it('keeps the standard plan, compaction and delegation groups as validated data', () => {
@@ -58,7 +69,7 @@ describe('compiled composition', () => {
       skills: ['one'],
       plugins: [],
     }
-    const compiled = compilePreset(spec, 'preset-probe', undefined, undefined, false, '0.4')
+    const compiled = compilePreset(spec, 'preset-probe', undefined, undefined, '0.4')
     // `preset-progress-updates` and the subagent rows are not components: they must still survive
     // the store validator, which only accepts component rows and the Host-owned rows.
     const parsed = parseCompiledDefinition(compiled)

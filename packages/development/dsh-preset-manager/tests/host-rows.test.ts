@@ -20,7 +20,7 @@ describe('vendored Host preset rows', () => {
   })
   it('mirrors the generation that removed the workflow engine', () => {
     const names = (generation: '0.3' | '0.4', toolset: 'standard' | 'ptc') =>
-      new Set(flattenRows(compileTools(toolset, [], 'linux', undefined, generation)).map((row) => row.name))
+      new Set(flattenRows(compileTools(toolset, [], 'linux', generation)).map((row) => row.name))
     const retired = ['@deepseek-ai/dsh-workflow-ptc', '@deepseek-ai/dsh-tool-workflow']
     for (const name of retired) {
       expect(names('0.3', 'standard').has(name)).toBe(true)
@@ -36,8 +36,8 @@ describe('vendored Host preset rows', () => {
   })
   it('mounts the runtime inspector in every standard preset and the executor in every PTC one', () => {
     for (const generation of ['0.3', '0.4'] as const) {
-      const standard = flattenRows(compileTools('standard', [], 'linux', undefined, generation))
-      const ptc = flattenRows(compileTools('ptc', [], 'linux', undefined, generation))
+      const standard = flattenRows(compileTools('standard', [], 'linux', generation))
+      const ptc = flattenRows(compileTools('ptc', [], 'linux', generation))
       expect(standard.some((row) => row.name === '@deepseek-ai/dsh-tool-cordis')).toBe(true)
       // PTC swaps the inspector for its executor, exactly as the Host does.
       expect(ptc.some((row) => row.name === '@deepseek-ai/dsh-tool-cordis')).toBe(false)
@@ -48,7 +48,6 @@ describe('vendored Host preset rows', () => {
           'standard',
           [{ id: 'ptc', component: 'ptc-executor', config: {}, enabled: true }],
           'linux',
-          undefined,
           generation,
         ),
       )
@@ -57,8 +56,8 @@ describe('vendored Host preset rows', () => {
   })
   it('turns the terminal pair into one row that renames itself on Windows', () => {
     for (const generation of ['0.3', '0.4'] as const) {
-      const posix = flattenRows(compileTools('standard', [], 'linux', undefined, generation))
-      const windows = flattenRows(compileTools('standard', [], 'win32', undefined, generation))
+      const posix = flattenRows(compileTools('standard', [], 'linux', generation))
+      const windows = flattenRows(compileTools('standard', [], 'win32', generation))
       expect(posix.some((row) => row.name === '@deepseek-ai/dsh-tool-bash')).toBe(true)
       expect(posix.some((row) => row.name === '@deepseek-ai/dsh-tool-pwsh')).toBe(false)
       expect(windows.some((row) => row.name === '@deepseek-ai/dsh-tool-pwsh')).toBe(true)
@@ -67,7 +66,7 @@ describe('vendored Host preset rows', () => {
   })
   it('keeps the market row off and the profile-manager row on, as the Host composes them', () => {
     for (const generation of ['0.3', '0.4'] as const) {
-      const rows = flattenRows(compileTools('standard', [], 'linux', undefined, generation))
+      const rows = flattenRows(compileTools('standard', [], 'linux', generation))
       const market = rows.find((row) => row.name === '@deepseek-ai/dsh-plugin-market/tools')
       const manager = rows.find((row) => row.name === '@deepseek-ai/dsh-plugin-manager/tools')
       expect(market?.disabled).toBe(true)

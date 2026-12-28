@@ -39,7 +39,7 @@ describe('controlled toolsets', () => {
     expect(compileTools('ptc', []).some((tool) => tool.name.endsWith('tool-registry-ptc'))).toBe(true)
   })
   it('compiles the 0.4 composition when the Host dropped the workflow engine', () => {
-    const rows = compileTools('standard', [], 'linux', undefined, '0.4')
+    const rows = compileTools('standard', [], 'linux', '0.4')
     const leaves = flattenRows(rows)
     // 0.4 retired both workflow plugins; a preset that still named them failed to activate with
     // `never started`, because the Loader never mounted the row it could not import.
@@ -58,7 +58,7 @@ describe('controlled toolsets', () => {
     ])
       expect(leaves.some((row) => row.name === name && !row.disabled)).toBe(true)
     // The PTC executor is still added for the PTC toolset and nothing becomes repo-configurable.
-    const ptc = flattenRows(compileTools('ptc', [], 'linux', undefined, '0.4'))
+    const ptc = flattenRows(compileTools('ptc', [], 'linux', '0.4'))
     expect(ptc.some((row) => row.name === '@deepseek-ai/dsh-tool-registry-ptc')).toBe(true)
     expect(toolsetBaseline('0.3')).toBe(TOOLSET_BASELINE)
     expect(toolsetBaseline('0.4')).toBe(TOOLSET_BASELINE_0_4)
@@ -71,7 +71,7 @@ describe('controlled toolsets', () => {
     // without a fiber and activation reported `never started`. Pinning the exact delta keeps a
     // future row edit from reintroducing a package 0.4 does not publish.
     const packages = (generation: '0.3' | '0.4') =>
-      new Set(flattenRows(compileTools('standard', [], 'linux', undefined, generation)).map((row) => row.name))
+      new Set(flattenRows(compileTools('standard', [], 'linux', generation)).map((row) => row.name))
     const legacy = packages('0.3')
     const current = packages('0.4')
     const retired = ['@deepseek-ai/dsh-workflow-ptc', '@deepseek-ai/dsh-tool-workflow']

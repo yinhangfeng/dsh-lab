@@ -390,15 +390,6 @@ export function ptcRuntimeAvailable(ctx: Context): boolean {
     return false
   }
 }
-/** Whether this profile can mount the OPS consumer row; the OPS PTC variant is skipped otherwise. */
-export function opsIntegrationAvailable(ctx: Context): boolean {
-  try {
-    createRequire(ctx.baseUrl ?? import.meta.url).resolve('dsh-ops/integration')
-    return true
-  } catch {
-    return false
-  }
-}
 export async function apply(ctx: Context, rawConfig: unknown): Promise<void> {
   const config = normalizeConfig(rawConfig)
   const identity = actualHostIdentity(ctx)
@@ -434,7 +425,6 @@ export async function apply(ctx: Context, rawConfig: unknown): Promise<void> {
     registry: nativePresetRegistry(ctx),
     source: service.runtime,
     ptcAvailable: ptcRuntimeAvailable(ctx),
-    opsAvailable: opsIntegrationAvailable(ctx),
     // The compiled rows must mirror this Host's own preset: 0.4 retired the workflow engine.
     hostGeneration: hostGeneration(ctx),
     // Slow user-visible operations report one line with a phase breakdown, so a long import can be

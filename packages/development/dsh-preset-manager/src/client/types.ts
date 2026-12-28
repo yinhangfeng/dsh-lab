@@ -48,7 +48,6 @@ export interface PresetSpec {
 export interface ToolsetVariants {
   standard: boolean
   ptc: boolean
-  opsPtc: boolean
 }
 export interface Candidate {
   id: string
@@ -84,7 +83,6 @@ export interface ManagerView {
   localPresets: LocalPreset[]
   catalogError: string | null
   ptcAvailable: boolean
-  opsAvailable: boolean
   coldResumeLimitation: string
 }
 export interface Editor {

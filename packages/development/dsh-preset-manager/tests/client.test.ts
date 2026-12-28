@@ -184,13 +184,12 @@ function managerView(): PresetManagerView {
     sourceKey: 'repo-a',
     commit: 'commit-a',
     ptcAvailable: true,
-    opsAvailable: true,
     candidates: [
       {
         id: 'dev',
         runtimeId: 'preset-repo-a-dev',
         repository: 'repo-a',
-        variants: { standard: true, ptc: false, opsPtc: false },
+        variants: { standard: true, ptc: false },
         sourceKey: 'repo-a',
         commit: 'commit-a',
         valid: true,
@@ -489,7 +488,7 @@ async function fixture(
         ...manager,
         localPresets: [
           ...manager.localPresets,
-          { id, enabled: true, variants: { standard: true, ptc: false, opsPtc: false }, spec: value, status: 'ready' },
+          { id, enabled: true, variants: { standard: true, ptc: false }, spec: value, status: 'ready' },
         ],
       }
     }
@@ -911,7 +910,7 @@ describe('Preset native settings client', () => {
       expectedRevision: 0,
       repositoryId: 'dev',
       name: 'Development',
-      variants: { standard: true, ptc: false, opsPtc: false },
+      variants: { standard: true, ptc: false },
     })
     expect(f.manager().localPresets).toHaveLength(1)
     expect(f.manager().selectedRepositoryIds).toEqual([])
@@ -969,7 +968,7 @@ describe('Preset native settings client', () => {
         {
           id: 'preset-local-11111111-1111-4111-8111-111111111111',
           enabled: true,
-          variants: { standard: true, ptc: false, opsPtc: false },
+          variants: { standard: true, ptc: false },
           status: 'ready',
           spec: spec('local', 'Local'),
         },
