@@ -170,6 +170,8 @@ function safeEnvironment(allowLocalRepository: boolean) {
     ['protocol.file.allow', allowLocalRepository ? 'always' : 'never'],
     ['protocol.ext.allow', 'never'],
   ]
+  // Keep global/system Git configuration in effect (for example http.<url>.proxy), while
+  // these explicit entries still override hooks, fsmonitor, templates and transport protocols.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -177,9 +179,6 @@ function safeEnvironment(allowLocalRepository: boolean) {
     SSH_ASKPASS: '/bin/false',
     GIT_SSH_COMMAND:
       'ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_COUNT: String(config.length),
     GIT_OPTIONAL_LOCKS: '0',
     GCM_INTERACTIVE: 'never',

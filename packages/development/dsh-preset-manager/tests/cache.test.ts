@@ -149,6 +149,24 @@ test('a clone that cannot complete leaves neither a staging directory nor a chec
   assert.deepEqual(await readdir(path.join(cache.cloneDir, 'local')), [])
 })
 
+test('user global Git configuration stays visible so configured proxies apply', async () => {
+  const f = await cacheFixture()
+  const cache = new RepositoryCache({ ...f.options, selectedSkills: ['sample'] })
+  await cache.sync()
+  const env = f.calls.find(({ argv }) => argv[0] === 'git')!.env!
+  const home = path.join(f.root, 'home')
+  await mkdir(home, { recursive: true })
+  await writeFile(
+    path.join(home, '.gitconfig'),
+    '[http "https://github.com"]\n\tproxy = http://proxy.example.invalid:7890\n',
+  )
+  const result = await runCommand(['git', 'config', '--get', 'http.https://github.com.proxy'], f.root, {
+    env: { ...env, HOME: home },
+  })
+  assert.equal(result.exitCode, 0, result.stderr?.toString())
+  assert.equal(result.stdout.toString().trim(), 'http://proxy.example.invalid:7890')
+})
+
 test('initialization is offline; first sync atomically materializes and restart reuses verified snapshot', async () => {
   const f = await cacheFixture(),
     cache = new RepositoryCache(f.options)
@@ -163,7 +181,21 @@ test('initialization is offline; first sync atomically materializes and restart 
   assert.match(fetch!.argv.at(-1)!, /^\+refs\/heads\/master:refs\/preset-cache\/[a-f0-9]{64}$/)
   assert.ok(fetch!.argv.includes('--no-recurse-submodules'))
   assert.ok(fetch!.argv.includes('--no-write-fetch-head'))
-  assert.ok(f.calls.every(({ env }) => env!.GIT_TERMINAL_PROMPT === '0' && env!.GIT_CONFIG_GLOBAL === '/dev/null'))
+  assert.ok(
+    f.calls.every(
+      ({ env }) =>
+        env!.GIT_TERMINAL_PROMPT === '0' &&
+        env!.GIT_CONFIG_GLOBAL === undefined &&
+        env!.GIT_CONFIG_SYSTEM === undefined &&
+        env!.GIT_CONFIG_NOSYSTEM === undefined,
+    ),
+  )
+  const injectedConfig = new Map<string, string | undefined>()
+  for (let index = 0; index < Number(f.calls[0]!.env!.GIT_CONFIG_COUNT); index += 1)
+    injectedConfig.set(f.calls[0]!.env![`GIT_CONFIG_KEY_${index}`]!, f.calls[0]!.env![`GIT_CONFIG_VALUE_${index}`])
+  assert.equal(injectedConfig.get('core.hooksPath'), '/dev/null')
+  assert.equal(injectedConfig.get('core.fsmonitor'), 'false')
+  assert.equal(injectedConfig.get('protocol.ext.allow'), 'never')
   const before = f.calls.length
   const restored = new RepositoryCache(f.options)
   assert.equal((await restored.initialize())!.id, snapshot.id)
