@@ -1,0 +1,11 @@
+{
+  "screenshots": [
+    "screenshots/session-categories.png",
+    "screenshots/session-directories.png",
+    "screenshots/session-handoff.png",
+    "screenshots/session-cross-node.png",
+    "screenshots/settings-modules.png",
+    "screenshots/settings-network.png",
+    "screenshots/mobile-session.png"
+  ]
+}
