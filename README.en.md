@@ -9,7 +9,7 @@ With Dev Kit installed, three things stop being friction:
 - **Long session lists stop being wallpaper** — sessions sit under categories, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 
-Supports DSH `0.3.0-rc.1` … `0.3.0-rc.5`. MIT.
+Supports DSH `0.3.0-rc.1` … `0.4.0-rc.1`. MIT.
 
 Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Modules that need a real machine (terminal, node network) are unavailable there; everything else is clickable.
 
@@ -58,9 +58,9 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 
 | dist-tag | Line | Supported DSH |
 | --- | --- | --- |
-| `latest` | `0.4.5` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
-| `next` | main's prerelease (now `0.4.6-next.x`) | Same; one ships with every push to main |
-| `alpha` | `0.4.4-alpha.x` | Same, the previous prerelease round |
+| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — use this |
+| `next` | main's prerelease (now `0.4.7-next.x`) | Same; one ships with every push to main |
+| `alpha` | `0.4.6-alpha.x` | Same, the previous prerelease round |
 
 `next` and `latest` support the same hosts: `next` is where each prerelease lands, `latest` is the stable line.
 If a release published within the last 24 hours does not install, name it exactly — pnpm holds fresh releases back for a day.

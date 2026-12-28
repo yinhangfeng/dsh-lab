@@ -9,7 +9,7 @@ The main machine is a server, reached over the browser; the work moves between r
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 - **A phone is not a shrunken desktop** — the sidebar is a drawer pulled out by gesture, and sessions still read and send
 
-Supports DSH `0.3.0-rc.1` … `0.3.0-rc.5`. MIT.
+Supports DSH `0.3.0-rc.1` … `0.4.0-rc.1`. MIT.
 
 ## Install
 
@@ -48,9 +48,9 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 
 | dist-tag | Line | Supported DSH |
 | --- | --- | --- |
-| `latest` | `0.4.5` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
-| `next` | main's prerelease (now `0.4.6-next.x`) | Same; one ships with every push to main |
-| `alpha` | `0.4.4-alpha.x` | Same, the previous prerelease round |
+| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — use this |
+| `next` | main's prerelease (now `0.4.7-next.x`) | Same; one ships with every push to main |
+| `alpha` | `0.4.6-alpha.x` | Same, the previous prerelease round |
 
 ## Seventeen modules, one switch each
 
