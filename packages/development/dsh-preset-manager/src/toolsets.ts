@@ -4,21 +4,21 @@ import { hostRows } from './host-preset-rows.js'
 import type { HostLeafRow, HostRowSpec } from './host-preset-rows.js'
 import type { JsonObject, JsonValue } from './types.js'
 
-/** Qualified against the installed DSH 0.2.2-rc.1 standard and ptc patches. */
-export const TOOLSET_BASELINE = '0.3.0-rc.1'
 /** Fingerprint of the vendored rows a generation compiles to. */
 function rowsFingerprint(generation: HostGeneration): string {
   const rows = JSON.stringify([hostRows(generation, 'standard'), hostRows(generation, 'ptc')])
   return createHash('sha256').update(rows).digest('hex').slice(0, 8)
 }
 /**
- * Baseline of the 0.4 composition: the workflow engine is gone and `progress-updates` joined.
+ * Baselines: the row composition of each Host generation, plus a fingerprint of that table.
  *
- * It is also the recompile trigger. A stored version keeps the baseline it was compiled against and
- * is reused only while this string matches, so a Host upgrade — or a changed row table — makes every
- * active preset rebuild its rows instead of mounting the stale ones. The fingerprint keeps that
- * working when the Host stays on 0.4 but ships a different composition.
+ * They are the recompile trigger. A stored version keeps the baseline it was compiled against and is
+ * reused only while this string matches, so a Host upgrade — or a corrected row table — makes every
+ * active preset rebuild its rows instead of mounting stale or missing ones. Keying on the table
+ * itself also covers a Host that stays on the same release line but ships a different composition.
  */
+export const TOOLSET_BASELINE = `0.3.0-rc.1+${rowsFingerprint('0.3')}`
+/** 0.4 retired the workflow engine and added `progress-updates` ahead of the instruction rows. */
 export const TOOLSET_BASELINE_0_4 = `0.4.0-rc.1+${rowsFingerprint('0.4')}`
 export type Toolset = 'standard' | 'ptc'
 export const COMPONENT_PACKAGES = {

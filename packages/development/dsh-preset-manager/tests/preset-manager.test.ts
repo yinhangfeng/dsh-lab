@@ -9,6 +9,7 @@ import type { PresetCatalogInput } from '../src/preset-definition.js'
 import { emptyPresetState, FilePresetStore, PresetConflictError, validatePresetState } from '../src/preset-store.js'
 import type { PresetState, PresetStore } from '../src/preset-store.js'
 import type { CompiledPresetDefinition, PluginEntry } from '../src/toolsets.js'
+import { TOOLSET_BASELINE } from '../src/toolsets.js'
 import type { HostGeneration } from '../src/host-generation.js'
 const leaf = (rows: readonly PluginEntry[] | undefined, id: string) => {
   const row = rows?.find((entry) => entry.id === id && !('group' in entry))
@@ -691,7 +692,7 @@ describe('manual repository import and independent local presets', () => {
     const view = await f.manager.createBlank({ expectedRevision: 0, name: 'Carried over' })
     const id = view.localPresets[0]?.id ?? ''
     const stored = f.store.state.lastGood[id]
-    expect(stored?.compilerBaseline).toBe('0.3.0-rc.1')
+    expect(stored?.compilerBaseline).toBe(TOOLSET_BASELINE)
     const legacyRows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
     expect(legacyRows.some((name) => name === '@deepseek-ai/dsh-tool-workflow')).toBe(true)
     await f.manager.dispose()
@@ -707,7 +708,7 @@ describe('manual repository import and independent local presets', () => {
     const rows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
     expect(rows.some((name) => name.includes('workflow'))).toBe(false)
     expect(rows).toContain('@deepseek-ai/dsh-progress-updates')
-    expect(f.store.state.lastGood[id]?.compilerBaseline).toBe('0.3.0-rc.1')
+    expect(f.store.state.lastGood[id]?.compilerBaseline).toBe(TOOLSET_BASELINE)
     await upgraded.dispose()
     // A downgrade rebuilds the 0.3 rows back instead of keeping the newer shape.
     const restored = new PresetManager({ store: f.store, registry: f.registry, source: f.source })
