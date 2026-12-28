@@ -54,6 +54,7 @@ function BodyOutlet({
   renderSlot,
   id,
   wide,
+  collapsed,
   active,
   expandSidebar,
   hookContext,
@@ -63,7 +64,11 @@ function BodyOutlet({
     readonly active: boolean
     readonly hookContext: ReturnType<ReturnType<typeof createScrollerBroker>['contextFor']>
   }) {
-  return renderSlot('sidebar.workspaces.view', { wide, active, expandSidebar }, { entryKey: id, hookContext })
+  return renderSlot(
+    'sidebar.workspaces.view',
+    { wide, collapsed, active, expandSidebar },
+    { entryKey: id, hookContext },
+  )
 }
 
 /** Delay icon rendering until it is inside the tab-only assembly error boundary. */
@@ -74,6 +79,7 @@ function IconOutlet({ renderSlot, id, active }: ViewSlots & { readonly id: strin
 /** Fixed, shell-owned frame: neither extension HMR nor selection replaces the native parent/key. */
 export function BrowserViewsFrame({
   wide,
+  collapsed,
   expandSidebar,
   views,
   selectView,
@@ -267,7 +273,7 @@ export function BrowserViewsFrame({
       >
         {renderSlot(
           'sidebar.workspaces',
-          { wide, expandSidebar: nativeExpand },
+          { wide, collapsed, expandSidebar: nativeExpand },
           { hookContext: broker.contextFor(NATIVE_VIEW) },
         )}
       </div>
@@ -293,6 +299,7 @@ export function BrowserViewsFrame({
                 renderSlot={renderSlot}
                 id={id}
                 wide={wide}
+                collapsed={collapsed}
                 active={active === id}
                 expandSidebar={expandSidebar}
                 hookContext={broker.contextFor(id)}

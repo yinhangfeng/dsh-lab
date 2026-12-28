@@ -1,4 +1,4 @@
-// Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.5 SidebarRoot.tsx.
+// Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1 SidebarRoot.tsx.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 // The official shell responsibilities remain; only its browser seat becomes a fixed views frame.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -235,16 +235,12 @@ export function SidebarRoot({
       : column.current?.querySelector<HTMLElement>('[data-sidebar-toggle]')
     if (opener != null && !isBehindModal(opener)) focusWithoutRing(opener, { preventScroll: true })
   }, [drawer, collapsed])
-  const [pointerInside, setPointerInside] = useState(false)
   /**
-   * Track the pointer against the column on every move.
-   *
-   * `0.3.0` replaced the linger timer: a pointer that left used to keep the scrollbar visible for
-   * two seconds, which also kept it visible while the pointer sat still outside the column.
+   * Track the pointer against the column on every move; the hand-off owns the scroller's quiet attribute.
    */
   const trackPointer = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const rect = event.currentTarget.getBoundingClientRect()
-    setPointerInside(
+    scrollHandoff.setPointerInside(
       event.clientX >= rect.left &&
         event.clientX < rect.right &&
         event.clientY >= rect.top &&
@@ -294,18 +290,17 @@ export function SidebarRoot({
         !wide && css.collapsed,
         !wide && animateRail.current && css.railIn,
         !drawer && collapsed && wide && css.fading,
-        !pointerInside && css.quietBars,
       )}
       style={wide ? { width: !drawer && collapsed ? lastWideWidth.current : width } : undefined}
       data-sidebar-animating={animating || undefined}
       onPointerEnter={trackPointer}
       onPointerMove={trackPointer}
       onPointerLeave={() => {
-        setPointerInside(false)
+        scrollHandoff.setPointerInside(false)
       }}
     >
       {darwinDesktop && (
-        <div className={css.topStrip} data-window-drag>
+        <div className={css.topStrip} data-window-drag={!collapsed || drawer || undefined}>
           {toggle}
         </div>
       )}
@@ -441,6 +436,7 @@ export function SidebarRoot({
           <div className={css.regionArea}>
             <BrowserViewsFrame
               wide={wide}
+              collapsed={collapsed}
               expandSidebar={() => {
                 if (collapsed) toggleSidebar()
               }}

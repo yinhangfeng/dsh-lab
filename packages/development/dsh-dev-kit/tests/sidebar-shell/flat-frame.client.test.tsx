@@ -101,6 +101,7 @@ function fixture() {
     return (
       <BrowserViewsFrame
         wide={wide}
+        collapsed={!wide}
         expandSidebar={expand}
         views={views}
         selectView={model.select}

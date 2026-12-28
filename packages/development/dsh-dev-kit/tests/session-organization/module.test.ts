@@ -35,7 +35,11 @@ function setup() {
   const open = vi.fn(async (descriptor: { name?: string }) =>
     descriptor?.name === 'dev_kit_session_task_states' ? stateUnit : unit,
   )
-  const workspaceRegistry = { get: vi.fn(() => ({ sessionIds: ['s'] })) }
+  const mainDirectory = vi.fn(() => '/release')
+  const workspaceRegistry = {
+    get: vi.fn(() => ({ sessionIds: ['s'], defaultEnvironmentId: 'env' })),
+    environments: { mainDirectory },
+  }
   const listeners = new Map<string, Set<(...args: unknown[]) => unknown>>()
   const on = vi.fn((name: string, listener: (...args: unknown[]) => unknown) => {
     let set = listeners.get(name)
@@ -59,7 +63,7 @@ function setup() {
   const emit = (name: string, ...args: unknown[]) => {
     for (const listener of listeners.get(name) ?? []) listener(...args)
   }
-  return { ctx, unit, stateUnit, routes, open, records, stateRecords, emit }
+  return { ctx, unit, stateUnit, routes, open, records, stateRecords, emit, mainDirectory, workspaceRegistry }
 }
 const move = {
   action: 'move' as const,
@@ -310,7 +314,7 @@ describe('organization owned Host module lifecycle', () => {
   })
   it('does not let a non-ordinary session consume a reserved category', async () => {
     const { ctx, routes, emit } = setup()
-    ctx.workspaceRegistry.get.mockReturnValue({ sessionIds: ['s'], path: '/release' } as never)
+    ctx.workspaceRegistry.get.mockReturnValue({ sessionIds: ['s'], defaultEnvironmentId: 'env' } as never)
     const handle = await registerSessionOrganizationData(ctx as never, { storageBackend: 'json' })
     try {
       const created = await handle.store.mutate({

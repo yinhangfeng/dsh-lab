@@ -11,8 +11,8 @@ That copy does not update itself. **A DSH upgrade is a manual sync.**
 | Field | Value |
 | --- | --- |
 | Upstream package | `@deepseek-ai/dsh-client-ui-sidebar` |
-| Baseline version | `0.3.0-rc.5` |
-| Upstream source | [`@deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.5`](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-sidebar/v/0.3.0-rc.5); the vendored upstream files are byte-identical to the [rc.1 source](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-sidebar). |
+| Baseline version | `0.4.0-rc.1` |
+| Upstream source | [`@deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1`](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-sidebar/v/0.4.0-rc.1); the ported upstream delta is the 0.4.0 contract change (`SidebarSectionOwnerProps.collapsed`), the quiet-scrollbar hand-off that moved into `scroll-handoff.ts` (`data-sidebar-scrollbar-quiet`), and the macOS titlebar drag guard. |
 | Local copy | `src/client/sidebar-shell/` |
 | Declared requirement | `engines.dsh` and the `@deepseek-ai/*` peer range in `package.json` |
 | Licence | MIT, attribution in `THIRD-PARTY-NOTICES.md` |
@@ -45,7 +45,7 @@ Porting an upstream change means re-applying it **around** these, not reverting 
 | Tab strip | Rendered only while `views.tabs.length > 0` | With no extension view the shell must be indistinguishable from official |
 | Tab strip geometry | The strip carries no top padding, is one 32px row tall and publishes that height; while `[data-view-strip]` is present the shell's 8px gap above the region tightens to 4px | The strip is DevKit-only, so its own gap doubled the shell's and read as a hole between two stacked controls; the published height must equal the room every body subtracts. It is view chrome that stays visible while a list scrolls, so it spends a row, not a toolbar |
 | Pane room | `.frame[data-wide] .pane` is `height: calc(100cqh - var(--dev-kit-view-strip))` and `container-type: size`, so a body's `100cqh` is the room under the strip | The official browser sizes itself against the shell viewport and cannot know about the strip; without the pane owning the subtraction it was one strip taller than its room and scrolled the tab strip away |
-| Scrollers | `scroller-broker.ts` arbitrates the retained native browser and two independent extension panes, active pane only | Hidden occurrence cleanup cannot clear the visible list's wheel handoff |
+| Scrollers | `scroller-broker.ts` arbitrates the retained native browser and two independent extension panes, active pane only; `scroll-handoff.ts` owns the pointer-driven `data-sidebar-scrollbar-quiet` attribute the 0.4.0 shell expects on the section scroller | Hidden occurrence cleanup cannot clear the visible list's wheel handoff; the quiet scrollbar must not reflow a row |
 | Native ownership and fallback | Official browser remains mounted in its original pane; only selecting another tab hides/inerts that pane. Off/body/icon failure never replaces its content | Preserve native DOM, search, shortcut and dialog ownership; isolate extension failures from each other |
 | Attention body | Independent flat view leads with the state tier, so a pin only orders inside its tier; it offers real manual/recent/state, archive filters and public Add Workspace controls | Running/idle/uncategorized roots remain; do not replace official Sessions rows or add category-management child slots |
 | Attention preference | Separate browser key `dev-kit.session-organization.attention-sort.v1`, state default; Classified retains its original key/manual default | Explicit order choices survive refresh without leaking between views |

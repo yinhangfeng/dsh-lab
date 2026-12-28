@@ -79,7 +79,14 @@ export async function registerSessionOrganizationData(
         if (!workspace) throw new OrganizationError('not-found')
         if (!store.snapshot(workspaceId).taskSets.some((row) => row.id === taskSetId))
           throw new OrganizationError('not-found')
-        reserved.set(workspace.path, { workspaceId, taskSetId, at: Date.now() })
+        let directory: string
+        try {
+          directory = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+        } catch {
+          // A Workspace whose environment record is gone cannot scope a creation intent.
+          throw new OrganizationError('not-found')
+        }
+        reserved.set(directory, { workspaceId, taskSetId, at: Date.now() })
       },
       // The reserved scope owns no Workspace: its members are exactly the Sessions
       // no Workspace claims. It answers membership per Session because the live

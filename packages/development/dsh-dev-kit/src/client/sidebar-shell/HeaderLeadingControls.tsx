@@ -1,4 +1,4 @@
-// Adapted from @deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.1.
+// Adapted from @deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 import {
   IconNewChatOutlineRegular,
