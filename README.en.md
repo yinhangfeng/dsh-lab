@@ -59,7 +59,7 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 | dist-tag | Line | Supported DSH |
 | --- | --- | --- |
 | `latest` | `0.4.4` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
-| `next` | `0.4.4-next.x` | Same, every prerelease round |
+| `next` | main's prerelease (now `0.4.5-next.x`) | Same; one ships with every push to main |
 | `alpha` | `0.4.4-alpha.x` | Same, the previous prerelease round |
 
 `next` and `latest` support the same hosts: `next` is where each prerelease lands, `latest` is the stable line.

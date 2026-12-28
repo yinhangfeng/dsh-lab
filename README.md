@@ -60,7 +60,7 @@ dsh plugin remove @vuact/dsh-dev-kit
 | dist-tag | 版本线 | 支持的 DSH |
 | --- | --- | --- |
 | `latest` | `0.4.4` | `0.3.0-rc.1` … `0.3.0-rc.5` — 用这条 |
-| `next` | `0.4.4-next.x` | 同上，每轮预发布 |
+| `next` | 主线预发布（当前 `0.4.5-next.x`） | 同上，主线每推进一次自动出一条 |
 | `alpha` | `0.4.4-alpha.x` | 同上，上一轮预发布 |
 
 `next` 与 `latest` 支持同一批宿主：`next` 是每轮预发布的落点，`latest` 是正式版。
