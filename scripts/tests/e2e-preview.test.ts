@@ -53,6 +53,22 @@ describe('preview E2E better-sidebar phase contract', () => {
   })
 })
 
+describe('preview E2E preset-manager write phase contract', () => {
+  it('keeps P6-P8 opt-in behind the preset-writes phase', () => {
+    const list = cases() as Array<{ id: string; section: string; phase?: string }>
+    for (const id of ['P1', 'P2', 'P4', 'P5']) {
+      const item = list.find((entry) => entry.id === id)
+      expect(item?.section).toBe('preset-manager')
+      expect(item?.phase).toBeUndefined()
+    }
+    for (const id of ['P6', 'P7', 'P8']) {
+      const item = list.find((entry) => entry.id === id)
+      expect(item?.section).toBe('preset-manager')
+      expect(item?.phase).toBe('preset-writes')
+    }
+  })
+})
+
 describe('preview E2E phase restart outcome', () => {
   const route = '/dev-kit/api/maintenance'
 

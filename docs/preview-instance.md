@@ -80,7 +80,21 @@ E2E 通过 `playwright-core` 驱动真实浏览器，失败时会往工作目录
 的版本，也可以是 HEAD 上发布标签的版本——发布提交只改 `version` 字段，该标签的
 tarball 与工作区是同一份代码。两者都不匹配时该用例记为 NOT RUN，不会静默通过。
 
-默认运行只读。显式 opt-in 的 better-sidebar 降级阶段（`--toggle-better-sidebar` 或
+默认运行只读。显式 opt-in 的预设管理写入阶段（`--with-preset-writes`）会通过设置页把预览
+profile 的技能源保存为 `https://github.com/yinhangfeng/dsh-lab.git` 的 `e2e/preset-source`
+分支并同步，清空旧来源的预设选择（仅当来源需要变更时），导入 fixture 的 `E2E 标准预设` 与
+`E2E PTC 预设`，再切换并恢复两行的工具组合变体；对应 P6–P8 三条用例，结果会带
+`[preset-writes]` 阶段标记。该阶段只在预览 profile 内写状态，可重复执行；完成后保留 fixture
+导入状态，供随后的只读 P1/P2/P4/P5 断言健康状态。只选写入用例时必须显式带开关，例如：
+
+```sh
+pnpm run e2e:preview -- --with-preset-writes --only P6,P7,P8
+```
+
+fixture 分支按 orphan 分支维护，目录约定与预设/技能清单见该分支的 `README.md`；同步走 HTTPS
+访问 GitHub，网络不可达时阶段会以可见错误失败，不会自动回退到其它来源或跳过断言。
+
+显式 opt-in 的 better-sidebar 降级阶段（`--toggle-better-sidebar` 或
 `--only-phase without-better-sidebar`）会翻转 profile manifest 并重启实例，因此先取租约：
 
 - 阶段重启走产品自身的 `POST /dev-kit/api/maintenance/restart`（先 `{force:false}`，忙时

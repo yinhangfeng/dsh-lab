@@ -39,6 +39,20 @@ function previewWorkspace() {
 }
 export const EXIT = { pass: 0, fail: 1, partial: 3 }
 const NAV_TIMEOUT_MS = 30_000
+/**
+ * Fixture source used by the opt-in preset-manager write phase. It lives on the
+ * orphan `e2e/preset-source` branch of this repository; the write cases point the
+ * preview profile at this HTTPS source, sync it, import its two presets and
+ * exercise toolset variants. Read-only cases then assert the same fixture state.
+ */
+const E2E_PRESET_SOURCE = {
+  repository: 'https://github.com/yinhangfeng/dsh-lab.git',
+  branch: 'e2e/preset-source',
+  presets: ['E2E 标准预设', 'E2E PTC 预设'],
+  skills: ['e2e-skill-alpha', 'e2e-skill-beta', 'e2e-skill-gamma'],
+}
+/** Activation failures must never surface as normal preset state. */
+const PRESET_FAILURE_PATTERN = /Preset activation failed|never started|激活失败|未启动/u
 /** Errors from these origins are environment noise, not this shell. */
 const IGNORED_ERROR_ORIGINS = [
   /127\.0\.0\.1:9231/u,
@@ -548,6 +562,144 @@ async function openSettingsSection(page, label) {
       await page.waitForTimeout(600)
     }
   }
+}
+
+function flatText(value) {
+  return String(value).replace(/\s+/gu, ' ').trim()
+}
+
+/** Open Settings → 预设管理 and optionally one of its two tabs. */
+async function openPresetManager(page, tab) {
+  await openSettingsSection(page, '预设管理')
+  const dialog = page.locator('[role=dialog]').last()
+  await dialog.waitFor({ state: 'visible', timeout: 15_000 })
+  await dialog.getByRole('tab', { name: '技能源', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+  if (tab !== undefined) await dialog.getByRole('tab', { name: tab, exact: true }).click({ timeout: 10_000 })
+  await page.waitForTimeout(300)
+  return dialog
+}
+
+async function settingsDialogText(page) {
+  return flatText(
+    await page
+      .locator('[role=dialog]')
+      .last()
+      .innerText()
+      .catch(() => ''),
+  )
+}
+
+async function presetAlerts(page) {
+  const texts = await page
+    .locator('[role=dialog] [role=alert]')
+    .allInnerTexts()
+    .catch(() => [])
+  return texts.map((text) => flatText(text)).filter(Boolean)
+}
+
+/** Candidate rows keyed by their selection checkbox aria-label. */
+async function readPresetRows(page) {
+  return page.locator('[role=dialog] input[type=checkbox][aria-label]').evaluateAll((inputs) =>
+    inputs.map((input) => {
+      const row = input.parentElement
+      const status = row?.querySelector('small')?.textContent ?? ''
+      return {
+        name: input.getAttribute('aria-label') ?? '',
+        checked: input.checked,
+        disabled: input.disabled,
+        status: status.trim(),
+        text: (row?.innerText ?? '').replace(/\s+/gu, ' ').trim(),
+      }
+    }),
+  )
+}
+
+const PRESET_READY = new Set(['就绪', 'Ready'])
+const PRESET_AVAILABLE = new Set(['未导入', 'Not imported'])
+
+async function waitForCondition(check, timeoutMs, failure) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await check()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error(typeof failure === 'function' ? failure() : failure)
+    await new Promise((done) => setTimeout(done, 250))
+  }
+}
+
+async function confirmSettingsModal(page, title) {
+  const confirm = page.locator('[role=dialog]').last()
+  await waitForCondition(
+    async () => flatText(await confirm.innerText().catch(() => '')).includes(title),
+    8_000,
+    `confirmation dialog "${title}" did not open`,
+  )
+  await confirm.getByRole('button', { name: '确认', exact: true }).click({ timeout: 10_000 })
+}
+
+/** Save the preset selection when it changed; the caller owns the confirmation step. */
+async function savePresetSelection(page) {
+  const dialog = page.locator('[role=dialog]').last()
+  const save = dialog.getByRole('button', { name: '保存导入预设', exact: true })
+  if (await save.isDisabled()) return false
+  await save.click({ timeout: 10_000 })
+  await confirmSettingsModal(page, '确认导入预设')
+  return true
+}
+
+async function waitForToastGone(page, text, timeoutMs = 8_000) {
+  await waitForCondition(
+    async () => !flatText(await page.locator('body').innerText()).includes(text),
+    timeoutMs,
+    `toast "${text}" stayed visible`,
+  )
+}
+
+/** Wait for a sync click to settle, distinguishing success from a visible error. */
+async function waitForPresetSync(page) {
+  const start = Date.now()
+  let sawProgress = false
+  for (;;) {
+    const body = flatText(await page.locator('body').innerText())
+    const alerts = await presetAlerts(page)
+    if (body.includes('同步已完成')) return
+    const busy =
+      body.includes('来源状态 正在同步') ||
+      (await page.getByRole('button', { name: '取消同步', exact: true }).count()) > 0
+    if (busy) sawProgress = true
+    if (Date.now() - start > 1200 && !busy) {
+      if (alerts.length) throw new Error(`preset source sync failed: ${alerts.join(' | ')}`)
+      if (sawProgress) throw new Error('preset source sync stopped without success feedback')
+    }
+    if (Date.now() - start > 3_000 && !sawProgress && !alerts.length)
+      throw new Error('preset source sync did not start')
+    if (Date.now() - start > 75_000)
+      throw new Error(`preset source sync timed out after 75s${alerts.length ? `: ${alerts.join(' | ')}` : ''}`)
+    await page.waitForTimeout(200)
+  }
+}
+
+/** Wait for one toolset variant toggle to be acknowledged by the Host. */
+async function waitForVariantSaved(page, baselineAlerts, label) {
+  const start = Date.now()
+  for (;;) {
+    const body = flatText(await page.locator('body').innerText())
+    const alerts = await presetAlerts(page)
+    if (body.includes('工具组合变体已保存')) return
+    if (alerts.length && alerts.join(' | ') !== baselineAlerts)
+      throw new Error(`changing ${label} failed: ${alerts.join(' | ')}`)
+    if (Date.now() - start > 15_000) throw new Error(`changing ${label} produced no save feedback`)
+    await page.waitForTimeout(150)
+  }
+}
+
+/** Assert no activation failure text or visible error alert in the open preset dialog. */
+async function assertPresetHealth(page, label) {
+  const text = await settingsDialogText(page)
+  const failure = text.match(PRESET_FAILURE_PATTERN)
+  if (failure) throw new Error(`${label}: "${failure[0]}" rendered in preset settings`)
+  const alerts = await presetAlerts(page)
+  if (alerts.length) throw new Error(`${label}: visible error alert: ${alerts.join(' | ')}`)
 }
 
 /**
@@ -1913,39 +2065,60 @@ export function cases() {
       section: 'preset-manager',
       title: 'settings page lists repository presets',
       async run({ page }) {
-        await openSettingsSection(page, '预设管理')
-        await page.waitForTimeout(3000)
-        const text = await page.locator('body').innerText()
+        const dialog = await openPresetManager(page, '预设')
+        const text = await settingsDialogText(page)
         if (!/仓库预设/u.test(text)) throw new Error('preset page shows no repository preset section')
-        if (!/技能源/u.test(text)) throw new Error('preset page shows no source tab')
-        const presets = (text.match(/基于仓库预设创建/gu) ?? []).length
-        if (presets === 0) throw new Error('no repository preset rows rendered')
-        return `${presets} repository presets`
+        if (
+          !(await dialog
+            .getByRole('tab', { name: '技能源', exact: true })
+            .isVisible()
+            .catch(() => false))
+        )
+          throw new Error('preset page shows no source tab')
+        const rows = await waitForCondition(
+          async () => {
+            const current = await readPresetRows(page)
+            return current.length > 0 ? current : false
+          },
+          15_000,
+          'no repository preset rows rendered',
+        )
+        return `${rows.length} repository presets`
       },
     },
     {
       id: 'P2',
       section: 'preset-manager',
-      title: 'each preset row carries a status and a definition entry',
+      title: 'each preset row carries a healthy status and a definition entry',
       async run({ page }) {
-        await openSettingsSection(page, '预设管理')
+        await openPresetManager(page, '预设')
+        let lastRows = []
         // A profile that has never synced the preset source resolves its rows
         // after the first fetch, so read the status once it has settled.
-        const body = page.locator('body')
-        for (let waited = 0; waited < 20_000; waited += 1_000) {
-          if (/就绪|未就绪|Ready|未导入|不可用|无效|已停用|正在同步/u.test(await body.innerText())) break
-          await page.waitForTimeout(1_000)
+        const rows = await waitForCondition(
+          async () => {
+            await assertPresetHealth(page, 'P2')
+            lastRows = await readPresetRows(page)
+            if (lastRows.length === 0) return false
+            if (lastRows.some((row) => !row.status)) return false
+            return lastRows
+          },
+          20_000,
+          () =>
+            `preset rows did not resolve a status: ${
+              lastRows.map((row) => `${row.name}=${row.status || '(none)'}`).join(', ') || 'no rows'
+            }`,
+        )
+        let ready = 0
+        let available = 0
+        for (const row of rows) {
+          if (!row.text.includes('查看定义')) throw new Error(`preset "${row.name}" has no definition entry`)
+          if (PRESET_READY.has(row.status)) ready += 1
+          else if (PRESET_AVAILABLE.has(row.status)) available += 1
+          else throw new Error(`preset "${row.name}" has unhealthy status "${row.status}"`)
         }
-        const text = await body.innerText()
-        // One "查看定义" control per repository preset; the prose repeats the
-        // create-button phrase, so it cannot count rows.
-        const rows = (text.match(/查看定义/gu) ?? []).length
-        const statuses = (text.match(/就绪|未就绪|Ready|未导入|不可用/gu) ?? []).length
-        const definitions = rows
-        if (statuses < rows) throw new Error(`${String(rows)} presets but only ${String(statuses)} statuses`)
-        if (definitions < rows)
-          throw new Error(`${String(rows)} presets but only ${String(definitions)} definition entries`)
-        return `${rows} presets each with status and definition`
+        if (ready < 1) throw new Error(`no repository preset is ready (${String(available)} not imported)`)
+        return `${String(rows.length)} presets healthy (${String(ready)} ready, ${String(available)} not imported)`
       },
     },
     {
@@ -1953,34 +2126,38 @@ export function cases() {
       section: 'preset-manager',
       title: 'toolset variants are offered per preset',
       async run({ page }) {
-        await openSettingsSection(page, '预设管理')
-        // Variants are drawn once the preset row resolves its toolset.
-        const body = page.locator('body')
-        for (let waited = 0; waited < 20_000; waited += 1_000) {
-          if ((await body.innerText()).includes('标准')) break
-          await page.waitForTimeout(1_000)
+        const dialog = await openPresetManager(page, '预设')
+        let variants
+        try {
+          variants = await waitForCondition(
+            async () => {
+              const groups = dialog.locator('[role=group][aria-label="工具组合"]')
+              const count = await groups.count()
+              if (count === 0) return false
+              const rows = []
+              for (let index = 0; index < count; index += 1) {
+                const group = groups.nth(index)
+                const text = flatText(await group.innerText())
+                const boxes = await group.locator('input[type=checkbox]').count()
+                if (boxes < 2 || !text.includes('标准') || !text.includes('PTC')) return false
+                rows.push(text)
+              }
+              return rows
+            },
+            20_000,
+            'preset rows expose no 标准/PTC variant controls',
+          )
+        } catch (error) {
+          // Older compact rows hid variants behind the definition entry.
+          const text = await settingsDialogText(page)
+          if (!text.includes('标准') && text.includes('查看定义'))
+            throw new Error('preset rows expose no 标准/PTC variant controls')
+          throw error
         }
-        let text = await body.innerText()
-        if (!text.includes('标准')) {
-          // The row keeps its variants behind the definition entry when the
-          // preset list renders in its compact form.
-          await page
-            .getByText('查看定义', { exact: true })
-            .first()
-            .click({ timeout: 15_000 })
-            .catch(() => {})
-          for (let waited = 0; waited < 10_000; waited += 1_000) {
-            text = await body.innerText()
-            if (text.includes('标准')) break
-            await page.waitForTimeout(1_000)
-          }
-        }
-        for (const variant of ['标准', 'PTC']) {
-          if (!text.includes(variant)) throw new Error(`variant ${variant} is missing`)
-        }
+        const text = await settingsDialogText(page)
         if (text.includes('OPS PTC')) throw new Error('the removed OPS PTC variant is still offered')
-        const counts = ['标准', 'PTC'].map((variant) => (text.match(new RegExp(variant, 'gu')) ?? []).length)
-        return `variants 标准/PTC present (${counts.join('/')} mentions)`
+        await assertPresetHealth(page, 'P4')
+        return `${String(variants.length)} presets expose 标准/PTC variants`
       },
     },
     {
@@ -1988,12 +2165,16 @@ export function cases() {
       section: 'preset-manager',
       title: 'preset definition lists its toolset and repository skills',
       async run({ page }) {
-        await openSettingsSection(page, '预设管理')
-        await page.waitForTimeout(3000)
+        await openPresetManager(page, '预设')
+        await waitForCondition(
+          async () => (await page.getByText('查看定义', { exact: true }).count()) > 0,
+          15_000,
+          'no preset definition entry rendered',
+        )
         await page.getByText('查看定义', { exact: true }).first().click({ timeout: 15_000 })
         const dialog = page.locator('[role=dialog]').last()
         await dialog.waitFor({ state: 'visible', timeout: 15_000 })
-        const text = (await dialog.innerText()).replace(/\s+/gu, ' ')
+        const text = flatText(await dialog.innerText())
         if (!/工具组合/u.test(text)) throw new Error('definition has no toolset row')
         if (!/仓库技能/u.test(text)) throw new Error('definition has no repository skills row')
         if (!/仓库预设 ID/u.test(text)) throw new Error('definition has no preset identity row')
@@ -2003,7 +2184,242 @@ export function cases() {
           .map((item) => item.trim())
           .filter(Boolean).length
         if (count < 3) throw new Error(`definition lists only ${String(count)} skills`)
+        const failure = text.match(PRESET_FAILURE_PATTERN)
+        if (failure) throw new Error(`definition rendered "${failure[0]}"`)
+        const alerts = await presetAlerts(page)
+        if (alerts.length) throw new Error(`definition shows an error alert: ${alerts.join(' | ')}`)
         return `${count} repository skills plus toolset and identity`
+      },
+    },
+    {
+      id: 'P6',
+      section: 'preset-manager',
+      phase: 'preset-writes',
+      title: 'e2e fixture preset source saves, syncs and becomes effective',
+      async run({ page }) {
+        const dialog = await openPresetManager(page, '技能源')
+        const repoInput = dialog.locator('#preset-source-repository')
+        const branchInput = dialog.locator('#preset-source-branch')
+        await repoInput.waitFor({ state: 'visible', timeout: 10_000 })
+        await branchInput.waitFor({ state: 'visible', timeout: 10_000 })
+        const repository = await repoInput.inputValue()
+        const branch = await branchInput.inputValue()
+        let saved = false
+        if (repository !== E2E_PRESET_SOURCE.repository || branch !== E2E_PRESET_SOURCE.branch) {
+          // Active presets whose skills the fixture lacks would block a source
+          // change; clear the selection before pointing the source at the fixture.
+          await dialog.getByRole('tab', { name: '预设', exact: true }).click({ timeout: 10_000 })
+          const before = await readPresetRows(page)
+          let cleared = false
+          for (const row of before) {
+            if (!row.checked) continue
+            const box = dialog.getByRole('checkbox', { name: row.name, exact: true })
+            if (await box.isChecked()) {
+              await box.uncheck({ timeout: 10_000 })
+              cleared = true
+            }
+          }
+          if (cleared) {
+            if (!(await savePresetSelection(page)))
+              throw new Error('clearing the imported preset selection left save disabled')
+            await waitForCondition(
+              async () => flatText(await page.locator('body').innerText()).includes('导入预设已保存'),
+              15_000,
+              'clearing the imported preset selection produced no save feedback',
+            )
+            await waitForToastGone(page, '导入预设已保存')
+          }
+          await dialog.getByRole('tab', { name: '技能源', exact: true }).click({ timeout: 10_000 })
+          await repoInput.fill(E2E_PRESET_SOURCE.repository)
+          await branchInput.fill(E2E_PRESET_SOURCE.branch)
+          const save = dialog.getByRole('button', { name: '保存来源配置', exact: true })
+          if (await save.isDisabled()) throw new Error('saving the changed e2e preset source is disabled')
+          await save.click({ timeout: 10_000 })
+          await confirmSettingsModal(page, '确认来源配置')
+          await waitForCondition(
+            async () => flatText(await page.locator('body').innerText()).includes('来源配置已保存'),
+            15_000,
+            'saving the e2e preset source produced no save feedback',
+          )
+          await waitForToastGone(page, '来源配置已保存')
+          saved = true
+        }
+        const syncButton = page.locator('[role=dialog]').last().getByRole('button', { name: '立即同步', exact: true })
+        await waitForCondition(
+          async () => !(await syncButton.isDisabled()),
+          75_000,
+          '立即同步 stayed disabled before the sync click',
+        )
+        await syncButton.click({ timeout: 10_000 })
+        await waitForPresetSync(page)
+        await page.waitForTimeout(500)
+        const text = await settingsDialogText(page)
+        if (
+          !/当前有效来源.*?Git 仓库\s+https:\/\/github\.com\/yinhangfeng\/dsh-lab\.git\s+分支\s+e2e\/preset-source/u.test(
+            text,
+          )
+        )
+          throw new Error('effective preset source did not become the e2e fixture repository and branch')
+        if (!/来源状态\s+(就绪|Ready)/u.test(text)) throw new Error('preset source status is not ready after sync')
+        const commit = text.match(/Commit\s+([0-9a-f]{40})/u)?.[1]
+        if (!commit) throw new Error('synced preset source shows no commit hash')
+        await assertPresetHealth(page, 'P6')
+        return `${saved ? 'saved and synced' : 'already configured; synced'} ${E2E_PRESET_SOURCE.repository}#${E2E_PRESET_SOURCE.branch} @ ${commit.slice(0, 8)}`
+      },
+    },
+    {
+      id: 'P7',
+      section: 'preset-manager',
+      phase: 'preset-writes',
+      title: 'e2e fixture presets import and compile ready without activation failures',
+      async run({ page }) {
+        const dialog = await openPresetManager(page, '预设')
+        let listed = []
+        await waitForCondition(
+          async () => {
+            listed = await readPresetRows(page)
+            return E2E_PRESET_SOURCE.presets.every((name) => listed.some((row) => row.name === name))
+          },
+          20_000,
+          () => {
+            const missing = E2E_PRESET_SOURCE.presets.filter((name) => !listed.some((row) => row.name === name))
+            return `e2e fixture presets are not listed (missing: ${missing.join(', ') || 'none'}; listed: ${
+              listed.map((row) => row.name).join(', ') || 'none'
+            })`
+          },
+        )
+        for (const name of E2E_PRESET_SOURCE.presets) {
+          const box = dialog.getByRole('checkbox', { name, exact: true })
+          if (!(await box.isChecked())) await box.check({ timeout: 10_000 })
+        }
+        await page.waitForTimeout(200)
+        const baselineAlerts = (await presetAlerts(page)).join(' | ')
+        if (await savePresetSelection(page)) {
+          const start = Date.now()
+          let saved = false
+          for (;;) {
+            const body = flatText(await page.locator('body').innerText())
+            const failure = (await settingsDialogText(page)).match(PRESET_FAILURE_PATTERN)
+            if (failure) throw new Error(`preset import rendered "${failure[0]}"`)
+            const alerts = await presetAlerts(page)
+            if (alerts.length && alerts.join(' | ') !== baselineAlerts)
+              throw new Error(`preset import failed: ${alerts.join(' | ')}`)
+            if (body.includes('导入预设已保存')) {
+              saved = true
+              break
+            }
+            if (Date.now() - start > 60_000) throw new Error('preset import produced no save feedback')
+            await page.waitForTimeout(250)
+          }
+          if (!saved) throw new Error('preset import produced no save feedback')
+          await waitForToastGone(page, '导入预设已保存')
+        }
+        let rows = []
+        await waitForCondition(
+          async () => {
+            await assertPresetHealth(page, 'P7')
+            rows = await readPresetRows(page)
+            const map = new Map(rows.map((row) => [row.name, row]))
+            return E2E_PRESET_SOURCE.presets.every((name) => {
+              const row = map.get(name)
+              return row !== undefined && PRESET_READY.has(row.status)
+            })
+          },
+          30_000,
+          () => {
+            const map = new Map(rows.map((row) => [row.name, row]))
+            return `e2e fixture presets did not become ready: ${E2E_PRESET_SOURCE.presets
+              .map((name) => `${name}=${map.get(name)?.status || '(none)'}`)
+              .join(', ')}`
+          },
+        )
+        const map = new Map(rows.map((row) => [row.name, row]))
+        for (const name of E2E_PRESET_SOURCE.presets) {
+          const row = map.get(name)
+          if (!row?.text.includes('查看定义')) throw new Error(`ready preset "${name}" has no definition entry`)
+        }
+        return `${String(E2E_PRESET_SOURCE.presets.length)} fixture presets ready with no activation failures`
+      },
+    },
+    {
+      id: 'P8',
+      section: 'preset-manager',
+      phase: 'preset-writes',
+      title: 'toolset variants switch and restore while presets stay ready',
+      async run({ page }) {
+        let dialog = await openPresetManager(page, '预设')
+        const readyCheck = async () => {
+          const rows = await readPresetRows(page)
+          const map = new Map(rows.map((row) => [row.name, row]))
+          return E2E_PRESET_SOURCE.presets.every((name) => {
+            const row = map.get(name)
+            return row !== undefined && PRESET_READY.has(row.status)
+          })
+        }
+        await waitForCondition(readyCheck, 20_000, 'e2e fixture presets are not both ready before variant toggles')
+        const toggles = [
+          { name: E2E_PRESET_SOURCE.presets[0], variant: 'PTC' },
+          { name: E2E_PRESET_SOURCE.presets[1], variant: '标准' },
+        ]
+        for (const { name, variant } of toggles) {
+          const row = dialog.getByRole('checkbox', { name, exact: true }).locator('xpath=..')
+          const toggle = row.getByRole('group', { name: '工具组合' }).getByRole('checkbox', {
+            name: variant,
+            exact: true,
+          })
+          if ((await toggle.count()) === 0) throw new Error(`row "${name}" exposes no ${variant} variant toggle`)
+          if (await toggle.isDisabled()) throw new Error(`row "${name}" ${variant} variant toggle is disabled`)
+          // A previous interrupted run may have left the extra variant on; reset
+          // to the declared-only baseline before testing the on/off cycle.
+          if (await toggle.isChecked()) {
+            const baselineReset = (await presetAlerts(page)).join(' | ')
+            await toggle.click({ timeout: 10_000 })
+            await waitForVariantSaved(page, baselineReset, `${name} reset -${variant}`)
+            await waitForCondition(
+              async () => !(await toggle.isChecked()),
+              8_000,
+              `row "${name}" ${variant} variant did not reset to unchecked`,
+            )
+            await waitForToastGone(page, '工具组合变体已保存')
+            await assertPresetHealth(page, `P8 reset ${variant}`)
+          }
+          const baselineOn = (await presetAlerts(page)).join(' | ')
+          await toggle.click({ timeout: 10_000 })
+          await waitForVariantSaved(page, baselineOn, `${name} +${variant}`)
+          await waitForCondition(
+            async () => toggle.isChecked(),
+            8_000,
+            `row "${name}" ${variant} variant did not become checked`,
+          )
+          await waitForToastGone(page, '工具组合变体已保存')
+          await assertPresetHealth(page, `P8 +${variant}`)
+          const baselineOff = (await presetAlerts(page)).join(' | ')
+          await toggle.click({ timeout: 10_000 })
+          await waitForVariantSaved(page, baselineOff, `${name} -${variant}`)
+          await waitForCondition(
+            async () => !(await toggle.isChecked()),
+            8_000,
+            `row "${name}" ${variant} variant did not become unchecked`,
+          )
+          await waitForToastGone(page, '工具组合变体已保存')
+          await assertPresetHealth(page, `P8 -${variant}`)
+        }
+        // Reopen the page so the restored variants prove the saved state.
+        await gotoShell(page, page.url()).catch(() => {})
+        await page.waitForTimeout(800)
+        dialog = await openPresetManager(page, '预设')
+        await waitForCondition(readyCheck, 20_000, 'e2e fixture presets are not ready after reopening settings')
+        for (const { name, variant } of toggles) {
+          const row = dialog.getByRole('checkbox', { name, exact: true }).locator('xpath=..')
+          const toggle = row.getByRole('group', { name: '工具组合' }).getByRole('checkbox', {
+            name: variant,
+            exact: true,
+          })
+          if (await toggle.isChecked())
+            throw new Error(`row "${name}" ${variant} variant was not restored after reopening`)
+        }
+        await assertPresetHealth(page, 'P8 restored')
+        return 'switched PTC on the standard preset and 标准 on the PTC preset, restored both; rows stayed ready'
       },
     },
   ]
@@ -2087,9 +2503,25 @@ export async function main(argv = process.argv.slice(2)) {
   }
   try {
     console.log(`env: ${await prepareEnvironment(page, url)}`)
-    const selected = cases().filter((item) => only === undefined || only.has(item.id))
-    if (selected.length === 0) throw new Error(`--only selected no case (${[...(only ?? [])].join(',')})`)
-    if (phaseOnly !== 'without-better-sidebar') for (const item of selected) await runCase(item)
+    const allCases = cases()
+    const writeCases = allCases.filter((item) => item.phase === 'preset-writes')
+    const readCases = allCases.filter((item) => item.phase !== 'preset-writes')
+    const requestedWrites = writeCases.filter((item) => only === undefined || only.has(item.id))
+    const requestedReads = readCases.filter((item) => only === undefined || only.has(item.id))
+    if (only !== undefined && requestedWrites.length + requestedReads.length === 0)
+      throw new Error(`--only selected no case (${[...only].join(',')})`)
+    const withPresetWrites = argv.includes('--with-preset-writes')
+    if (only !== undefined && requestedWrites.length > 0 && !withPresetWrites)
+      throw new Error(
+        `--only includes preset-manager write cases (${requestedWrites.map((item) => item.id).join(', ')}); pass --with-preset-writes to enable them`,
+      )
+    const selectedWrites = withPresetWrites ? requestedWrites : []
+    if (selectedWrites.length + requestedReads.length === 0)
+      throw new Error(`--only selected no case (${[...(only ?? [])].join(',')})`)
+    if (phaseOnly !== 'without-better-sidebar') {
+      for (const item of selectedWrites) await runCase(item, ctx, 'preset-writes')
+      for (const item of requestedReads) await runCase(item)
+    }
     results.push({
       id: 'H3',
       section: 'host',
@@ -2159,7 +2591,7 @@ export async function main(argv = process.argv.slice(2)) {
             await phasePage.waitForTimeout(5_000)
           }
         }
-        const all = cases().filter((item) => only === undefined || only.has(item.id))
+        const all = readCases.filter((item) => only === undefined || only.has(item.id))
         for (const item of all)
           await runCase(
             item.fallback === undefined ? item : { ...item, run: item.fallback },
