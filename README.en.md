@@ -153,8 +153,8 @@ and sessions stay readable and writable.
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-sidebar.png" alt="Phone sidebar drawer">
-<p align="center"><sub>Categories and counts in the drawer</sub></p>
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-sidebar.png" alt="Swipe right to open the sidebar">
+<p align="center"><sub>Swipe right for the drawer, categories and counts inside</sub></p>
 </td>
 <td width="50%">
 <img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="Phone session view">

@@ -136,8 +136,8 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-sidebar.png" alt="手机侧栏抽屉">
-<p align="center"><sub>分类与计数在抽屉里</sub></p>
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-sidebar.png" alt="右滑拉出侧栏">
+<p align="center"><sub>右滑拉出侧栏：分类与计数都在抽屉里</sub></p>
 </td>
 <td width="50%">
 <img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="手机会话页">
