@@ -1,0 +1,12 @@
+name: E2E PTC 预设
+description: dsh-lab e2e 仓库预设来源的 ptc 组合，仅用于验证同步、导入与激活
+toolset: ptc
+skills:
+  - e2e-skill-alpha
+  - e2e-skill-beta
+  - e2e-skill-gamma
+instructions: |-
+  # E2E PTC 预设（ptc）
+
+  这是 `dsh-lab` e2e 仓库预设来源的 PTC 组合，只用于验证 preset-manager 的导入与激活流程，
+  不承载真实任务指令。
