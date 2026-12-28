@@ -73,7 +73,7 @@ dsh plugin remove @vuact/dsh-dev-kit
 | **默认侧栏** | 关 | 会话第一次出现时展开右侧栏，展开时打开哪个页面也可以指定 |
 | **左侧栏** | 关 | 记住你拖出来的侧栏宽度；侧栏接不住时用最小外壳画官方会话列表 |
 | **GWM 工作区管理** | 开 | 与 [`gwm`](https://github.com/yinhangfeng/gwm) 集成，按 `host/owner/repo` 找本地 checkout |
-| **RPX（只读）** | 开 | 在 Agent 目录树里显示 RPX 登记信息和入口，只读，不启动 RPX、不改数据 |
+| **RPX（只读）** | 开 | 给有 [`rpx`](https://github.com/yinhangfeng/rpx) 配置或登记的目录打标，点开在侧栏里打开 rpx 配置页；只读，不启动 rpx、不改数据 |
 | **空闲重启** | 关 | Host 闲置一段时间后自动重启，长跑不占着资源 |
 
 侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；
@@ -145,6 +145,18 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 </td>
 </tr>
 </table>
+
+## RPX 服务入口
+
+[`rpx`](https://github.com/yinhangfeng/rpx) 是本地开发用的反向代理和服务守护：把 `app.localhost` 这样的域名
+对到本地开发进程，访问时按需拉起、闲置自动休眠，配置写在项目目录的 `rpx.config.yaml`（也兼容 `rpx.config.ts`）。
+
+RPX 模块开着时，Agent 目录树会给登记过 rpx 服务或放着 `rpx.config.ts` 的目录打一个蓝色 **RPX** 标记，
+悬停能看到登记了几个服务。点这个标记，右侧栏会打开 RPX 标签页，里面嵌的就是 rpx 自己的配置页：
+服务状态、启停和配置都在这一页里管，顶部的路径还能切到别的项目。
+
+DevKit 只做只读发现：读取 `~/.stacks/rpx`（可在 **设置 → DevKit → RPX** 里改状态目录）下的登记记录和
+配置路径，不导入配置、不执行 `rpx`、也不写登记。rpx 的管理页没有登录，只建议在可信网络里使用。
 
 ## 安全与数据
 

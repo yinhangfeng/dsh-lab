@@ -74,7 +74,7 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 | **Default right sidebar** | off | Expand the right sidebar the first time a session appears, and choose which page it opens |
 | **Left sidebar** | off | Remember the width you dragged out; fall back to a minimal shell for the official session list when the sidebar cannot host it |
 | **GWM workspaces** | on | Integrates with [`gwm`](https://github.com/yinhangfeng/gwm) to find local checkouts by `host/owner/repo` |
-| **RPX (read-only)** | on | Show RPX registrations and entry points in the agent tree; read-only, never starts RPX or edits its data |
+| **RPX (read-only)** | on | Marks directories that have an [`rpx`](https://github.com/yinhangfeng/rpx) config or registrations in the agent tree, and opens the rpx config page in the sidebar; read-only, never starts rpx or edits its data |
 | **Idle restart** | off | Restart the host after it has been idle, so long runs do not hold resources |
 
 The sidebar's file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
@@ -150,6 +150,21 @@ and sessions still read and send.
 </td>
 </tr>
 </table>
+
+## RPX service entry
+
+[`rpx`](https://github.com/yinhangfeng/rpx) is a local development reverse proxy and service daemon: it routes
+domains like `app.localhost` to local dev processes, starts them on demand and lets them sleep when idle. Project
+config lives in `rpx.config.yaml` (`rpx.config.ts` still works).
+
+With the RPX module on, the agent directory tree marks every directory that has registered rpx services or holds
+an `rpx.config.ts` with a blue **RPX** badge — hover to see how many services are registered there. Clicking the
+badge opens the RPX tab in the right sidebar, which embeds rpx's own config page: service state, start/stop and
+settings are all handled there, and the path at the top switches to another project.
+
+DevKit only does read-only discovery: it reads the registry and config paths under `~/.stacks/rpx` (change the
+state directory in **Settings → DevKit → RPX**), never imports a config, never runs `rpx` and never writes a
+registration. The rpx management page has no login, so use it on trusted networks only.
 
 ## Security and data
 
