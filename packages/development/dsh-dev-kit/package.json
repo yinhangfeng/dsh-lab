@@ -21,7 +21,7 @@
     "mobile"
   ],
   "homepage": "https://github.com/yinhangfeng/dsh-lab/tree/main/packages/development/dsh-dev-kit#readme",
-  "description": "Dev Kit for DSH: task directories in the session header, session organization with task states, one-click session handoff, and an encrypted multi-node network across your machines",
+  "description": "Dev Kit for DSH: task directories under the composer, session organization with task states, one-click session handoff, and a node network across your machines",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yinhangfeng/dsh-lab.git",
@@ -116,7 +116,8 @@
     "lib/agent-tree-client.js",
     "lib/agent-tree-client.js.map",
     "lib/network",
-    "src/network"
+    "src/network",
+    "docs/modules.md"
   ],
   "engines": {
     "node": ">=24.9.0",

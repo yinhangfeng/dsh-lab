@@ -22,7 +22,7 @@ dsh plugin add @vuact/dsh-dev-kit
 | 包 | 说明 |
 | --- | --- |
 | `@vuact/dsh-preset-manager` | 预设同步与自定义预设 |
-| `@vuact/dsh-dev-kit` | 会话头目录菜单与终端 / code-server 入口 |
+| `@vuact/dsh-dev-kit` | 任务目录、会话分类与转交、节点网络等十七个模块 |
 
 包必须声明这些字段才可发布：
 

@@ -5,7 +5,7 @@ No fork, no patched core — only the public extension API — to put the things
 
 With Dev Kit installed, three things stop being friction:
 
-- **Switch directories without leaving the conversation** — the session header changes working directory and branch, and opens a terminal or code-server from there
+- **Switch directories without leaving the conversation** — the row under the composer changes working directory and branch, and opens the host terminal in the new directory
 - **Long session lists stop being wallpaper** — sessions sit under categories, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 
@@ -36,7 +36,7 @@ Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-
 ## Install
 
 ```bash
-dsh plugin add @vuact/dsh-dev-kit@next
+dsh plugin add @vuact/dsh-dev-kit
 ```
 
 Then open **Settings → DevKit**: all seventeen modules are listed there, each with its own switch, applied on save.
@@ -58,12 +58,12 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 
 | dist-tag | Line | Supported DSH |
 | --- | --- | --- |
-| `next` | `0.4.4-next.x` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
-| `alpha` | `0.4.4-alpha.x` | Same, previous prerelease |
-| `latest` | `0.3.0-alpha.0` | Only up to `0.2.2-rc.5` |
+| `latest` | `0.4.4` | `0.3.0-rc.1` … `0.3.0-rc.5` — use this |
+| `next` | `0.4.4-next.x` | Same, every prerelease round |
+| `alpha` | `0.4.4-alpha.x` | Same, the previous prerelease round |
 
-`latest` is still on the old line, so a bare package name installs a version that only supports `0.2.2-rc.5`.
-Use `@next`.
+`next` and `latest` support the same hosts: `next` is where each prerelease lands, `latest` is the stable line.
+If a release published within the last 24 hours does not install, name it exactly — pnpm holds fresh releases back for a day.
 
 ## Seventeen modules, one switch each
 
@@ -72,7 +72,7 @@ sidebar width and idle restart are off. Everything else works out of the box.
 
 | Module | Default | What it does |
 | --- | --- | --- |
-| **Task directories** | on | Three entry points — session header, the session "More" menu, the row under the composer — switch working directory and branch, and open a terminal or code-server; the sidebar carries a file tree aggregated from the agent's footprint |
+| **Task directories** | on | Three entry points (the row under the composer is on by default; the session header and the session "More" menu can be enabled) switch working directory and branch, and open the host terminal in the new directory; the sidebar carries a file tree aggregated from the agent's footprint |
 | **Session organization** | off | Categories, manual reassignment, and optional model-assisted titles and categories for new activity; each row also shows a task state (running / waiting for approval / completed unviewed / needs confirmation) |
 | **Session handoff** | on | One action under a message: the payload is that message, edit it, pick a destination, then send or fill it as a draft |
 | **Node network** | off | One machine hosts an embedded encrypted gateway; the others join with an invite; peers prefer LAN / P2P direct paths and fall back to the gateway relay |
@@ -210,7 +210,8 @@ See [the preview instance guide](docs/preview-instance.md) (Chinese).
 [docs/README.md](docs/README.md) routes by task: [development](docs/development.md),
 [plugin conventions](docs/plugin-development.md), [testing](docs/testing.md), [release](docs/release.md),
 [preview instance](docs/preview-instance.md), [performance](docs/performance.md). Per-module settings, routes and
-boundaries live in each package's own README.
+boundaries live in
+[`packages/development/dsh-dev-kit/docs/modules.md`](packages/development/dsh-dev-kit/docs/modules.md).
 
 ## Feedback
 
