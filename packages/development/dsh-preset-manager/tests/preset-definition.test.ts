@@ -48,6 +48,30 @@ describe('compiled composition', () => {
     // Round-tripping through the store validator keeps the children intact.
     expect(parseCompiledDefinition(compiled).plugins.filter((row) => 'group' in row)).toHaveLength(3)
   })
+  it('compiles and re-reads the 0.4 rows, including the fixed progress-update row', () => {
+    const spec = {
+      id: 'probe',
+      name: 'Probe',
+      description: '',
+      prompt: 'Do the work.',
+      toolset: 'standard' as const,
+      skills: ['one'],
+      plugins: [],
+    }
+    const compiled = compilePreset(spec, 'preset-probe', undefined, undefined, false, '0.4')
+    // `preset-progress-updates` is not a component: it must still survive the store validator,
+    // which only accepts component rows and the fixed rows the Host preset owns.
+    const parsed = parseCompiledDefinition(compiled)
+    expect(parsed.plugins[1]?.id).toBe('preset-progress-updates')
+    expect(parsed.plugins[1]?.name).toBe('@deepseek-ai/dsh-progress-updates')
+    const delegation = parsed.plugins.find((row) => row.id === 'preset-delegation')
+    if (!delegation || !('group' in delegation)) throw new Error('Missing delegation group')
+    expect(delegation.config.map((row) => row.name)).toContain('@deepseek-ai/dsh-tool-subagent')
+    expect(delegation.config.map((row) => row.name)).not.toContain('@deepseek-ai/dsh-tool-workflow')
+    // The 0.3 composition keeps them, so the same spec still compiles for an older Host.
+    const legacy = parseCompiledDefinition(compilePreset(spec, 'preset-probe'))
+    expect(legacy.plugins.some((row) => row.id === 'preset-progress-updates')).toBe(false)
+  })
 })
 describe('data-only preset definitions', () => {
   it('resolves prompt at same source commit and compiles native selectedSkills', async () => {

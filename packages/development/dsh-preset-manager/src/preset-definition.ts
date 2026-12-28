@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import type { HostGeneration } from './host-generation.js'
+import { FIXED_ROW_PACKAGES } from './standard-rows.js'
 import {
   COMPONENT_PACKAGES,
   compileTools,
@@ -167,6 +169,7 @@ export function compilePreset(
   providerName = '@vuact/dsh-preset-manager/provider',
   repositorySourceKey?: string,
   ops = false,
+  generation: HostGeneration = '0.3',
 ): CompiledPresetDefinition {
   const valid = parsePresetSpec(spec)
   return {
@@ -175,7 +178,13 @@ export function compilePreset(
     description: valid.description,
     plugins: [
       { id: 'preset-persona', name: '@deepseek-ai/dsh-persona', config: { prefix: valid.prompt } },
-      ...compileTools(valid.toolset, valid.plugins, process.platform, ops ? { presetId: runtimeId } : undefined),
+      ...compileTools(
+        valid.toolset,
+        valid.plugins,
+        process.platform,
+        ops ? { presetId: runtimeId } : undefined,
+        generation,
+      ),
       {
         id: 'preset-repository-skills',
         name: providerName,
@@ -262,6 +271,14 @@ export function parseCompiledDefinition(value: unknown): CompiledPresetDefinitio
         name: OPS_INTEGRATION_PACKAGE,
         config: { preset: id, profile: 'ptc', files: true, replaceOfficial: opsConfig.replaceOfficial === true },
       }
+    }
+    // Rows the Host preset owns without exposing as a component: nothing to configure, nothing
+    // repo authors can reach, but a stored definition still has to read them back.
+    const fixed = FIXED_ROW_PACKAGES[rowId]
+    if (fixed?.includes(String(row.name))) {
+      exactKeys(config, [], 'compiled fixed row')
+      if (row.disabled !== undefined) throw new Error('Invalid compiled disabled flag')
+      return { id: rowId, name: String(row.name) }
     }
     // A compiled row may name the component by its current package or by a pre-`0.3.0` alias,
     // so presets imported against the older Host stay readable.

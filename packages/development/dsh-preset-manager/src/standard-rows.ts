@@ -1,3 +1,4 @@
+import type { HostGeneration } from './host-generation.js'
 import type { JsonObject } from './types.js'
 import type { PluginEntry } from './toolsets.js'
 
@@ -88,6 +89,38 @@ export function platformRows(platform: NodeJS.Platform): readonly PluginEntry[] 
   return STANDARD_ROWS.map((row) =>
     row.id === 'preset-terminal' && !('group' in row) ? { ...row, name: '@deepseek-ai/dsh-tool-pwsh' } : row,
   )
+}
+
+/**
+ * The rows DSH 0.4's standard preset adds, drops and keeps, as one list.
+ *
+ * 0.4 retired the workflow engine (`dsh-workflow-ptc` and `dsh-tool-workflow` stopped publishing
+ * after `0.3.0-rc.5`) and added `dsh-progress-updates` ahead of the instruction rows. The
+ * `delegation` group stays as its shell: once the workflow children are gone it isolates a
+ * service nothing provides, while the subagent rows it holds keep their exact 0.3 configuration.
+ * Upstream mounts those three rows at the top level instead; the tool surface is identical, and
+ * only component rows are schema-validated, so keeping the group keeps the compiled shape stable.
+ */
+export const STANDARD_ROWS_0_4: readonly PluginEntry[] = [
+  { id: 'preset-progress-updates', name: '@deepseek-ai/dsh-progress-updates' },
+  ...STANDARD_ROWS.map((row) =>
+    row.id === 'preset-delegation' && 'group' in row
+      ? {
+          ...row,
+          config: row.config.filter((child) => child.id !== 'preset-workflow-ptc' && child.id !== 'preset-workflow'),
+        }
+      : row,
+  ),
+]
+
+/** Rows that belong to a Host preset without being user-selectable components. */
+export const FIXED_ROW_PACKAGES: Readonly<Record<string, readonly string[]>> = {
+  'preset-progress-updates': ['@deepseek-ai/dsh-progress-updates'],
+}
+
+/** The standard rows for one Host generation. */
+export function standardRows(generation: HostGeneration): readonly PluginEntry[] {
+  return generation === '0.4' ? STANDARD_ROWS_0_4 : STANDARD_ROWS
 }
 
 export type { JsonObject }

@@ -1,8 +1,17 @@
+import type { HostGeneration } from './host-generation.js'
 import type { JsonObject, JsonValue } from './types.js'
-import { STANDARD_ROWS } from './standard-rows.js'
+import { standardRows } from './standard-rows.js'
 
 /** Qualified against the installed DSH 0.2.2-rc.1 standard and ptc patches. */
 export const TOOLSET_BASELINE = '0.3.0-rc.1'
+/**
+ * Baseline of the 0.4 composition: the workflow engine is gone and `progress-updates` joined.
+ *
+ * It is also the recompile trigger. A stored version keeps the baseline it was compiled against,
+ * so a Host upgrade makes every active preset rebuild its rows instead of mounting the retired
+ * ones, and a downgrade rebuilds them back.
+ */
+export const TOOLSET_BASELINE_0_4 = '0.4.0-rc.1'
 export type Toolset = 'standard' | 'ptc'
 export const COMPONENT_PACKAGES = {
   'agent-instructions': '@deepseek-ai/dsh-agent-instructions',
@@ -159,17 +168,22 @@ function baseConfig(component: Component): JsonObject {
 }
 /** The OPS consumer row; it binds dsh-ops to exactly this preset id inside the preset composition. */
 export const OPS_INTEGRATION_PACKAGE = 'dsh-ops/integration'
+/** Baseline string that makes a stored version recompile when the Host generation changes. */
+export function toolsetBaseline(generation: HostGeneration): string {
+  return generation === '0.4' ? TOOLSET_BASELINE_0_4 : TOOLSET_BASELINE
+}
 export function compileTools(
   toolset: Toolset,
   components: readonly SafeComponent[],
   platform = process.platform,
   ops?: { presetId: string },
+  generation: HostGeneration = '0.3',
 ): PluginEntry[] {
   const override = (id: string) => components.find((entry) => entry.component === id)
-  const rows: PluginEntry[] = STANDARD_ROWS.map((row) => {
+  const rows: PluginEntry[] = standardRows(generation).map((row) => {
     if ('group' in row) return row
     const component = row.id.replace(/^preset-/, '') as Component
-    const extra = override(component)
+    const extra = component in COMPONENT_PACKAGES ? override(component) : undefined
     const config = { ...(row.config ?? {}), ...extra?.config }
     const name = component === 'terminal' && platform === 'win32' ? '@deepseek-ai/dsh-tool-pwsh' : row.name
     return {
@@ -228,9 +242,10 @@ export function flattenRows(
 export function capabilityExpanded(
   previous: { toolset: Toolset; plugins: SafeComponent[] },
   next: { toolset: Toolset; plugins: SafeComponent[] },
+  generation: HostGeneration = '0.3',
 ): boolean {
-  const before = flattenRows(compileTools(previous.toolset, previous.plugins))
-  const after = flattenRows(compileTools(next.toolset, next.plugins))
+  const before = flattenRows(compileTools(previous.toolset, previous.plugins, process.platform, undefined, generation))
+  const after = flattenRows(compileTools(next.toolset, next.plugins, process.platform, undefined, generation))
   return after.some((entry) => {
     if (entry.disabled) return false
     const old = before.find((prior) => prior.name === entry.name && !prior.disabled)

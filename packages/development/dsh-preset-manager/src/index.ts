@@ -13,6 +13,7 @@ import {
   defaultCacheRoot,
 } from './config.js'
 import { RepositoryCache, describeResource } from './repository-cache.js'
+import { hostGeneration } from './host-generation.js'
 import { PresetManager } from './preset-manager.js'
 import { FilePresetStore, PresetConflictError } from './preset-store.js'
 import { PresetRuntime, nativePresetRegistry, presetStoreDirectory } from './preset-runtime.js'
@@ -434,6 +435,8 @@ export async function apply(ctx: Context, rawConfig: unknown): Promise<void> {
     source: service.runtime,
     ptcAvailable: ptcRuntimeAvailable(ctx),
     opsAvailable: opsIntegrationAvailable(ctx),
+    // The compiled rows must mirror this Host's own preset: 0.4 retired the workflow engine.
+    hostGeneration: hostGeneration(ctx),
     // Slow user-visible operations report one line with a phase breakdown, so a long import can be
     // attributed after the fact instead of guessed at.
     warn: (message) => ctx.logger.warn(message),

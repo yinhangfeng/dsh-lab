@@ -16,13 +16,14 @@ import {
   text,
 } from './preset-definition.js'
 import type { PresetProvenance, PresetSpec, ToolsetVariants } from './preset-definition.js'
+import type { HostGeneration } from './host-generation.js'
 import {
   COMPONENT_PACKAGES,
   componentPackageNames,
   exactKeys,
   leafConfig,
   plainObject,
-  TOOLSET_BASELINE,
+  toolsetBaseline,
 } from './toolsets.js'
 import type { CompiledPresetDefinition, Component, LeafEntry } from './toolsets.js'
 
@@ -483,6 +484,7 @@ export function publishedVersion(
   source?: PresetProvenance,
   now = new Date().toISOString(),
   ops = false,
+  generation: HostGeneration = '0.3',
 ): PublishedVersion {
   if (runtimeId.startsWith('preset-repo-') && !source)
     throw new Error('Repository version is missing source provenance')
@@ -495,6 +497,7 @@ export function publishedVersion(
         ? (source.repository ?? (source.sourceKey === undefined ? undefined : repositoryOfSourceKey(source.sourceKey)))
         : undefined,
       ops,
+      generation,
     ),
   )
   return {
@@ -502,7 +505,7 @@ export function publishedVersion(
     hash: definitionHash(spec),
     spec: parsePresetSpec(spec),
     publishedAt: now,
-    compilerBaseline: TOOLSET_BASELINE,
+    compilerBaseline: toolsetBaseline(generation),
     compiledDefinition,
     compiledHash: compiledDefinitionHash(compiledDefinition),
     ...(source ? { provenance: source } : {}),

@@ -9,10 +9,14 @@ import type { PresetCatalogInput } from '../src/preset-definition.js'
 import { emptyPresetState, FilePresetStore, PresetConflictError, validatePresetState } from '../src/preset-store.js'
 import type { PresetState, PresetStore } from '../src/preset-store.js'
 import type { CompiledPresetDefinition, PluginEntry } from '../src/toolsets.js'
+import type { HostGeneration } from '../src/host-generation.js'
 const leaf = (rows: readonly PluginEntry[] | undefined, id: string) => {
   const row = rows?.find((entry) => entry.id === id && !('group' in entry))
   return row && !('group' in row) ? row : undefined
 }
+/** Every package name a compiled tree mounts, group children included. */
+const flatten = (rows: readonly PluginEntry[]): string[] =>
+  rows.flatMap((row) => ('group' in row ? (row.config ?? []).map((child) => child.name) : [row.name]))
 
 class MemoryStore implements PresetStore {
   state = emptyPresetState()
@@ -58,7 +62,7 @@ const dev = {
   skills: ['one'],
   toolset: 'standard',
 }
-function fixture(overrides: { opsAvailable?: boolean; slow?: boolean } = {}) {
+function fixture(overrides: { opsAvailable?: boolean; slow?: boolean; hostGeneration?: HostGeneration } = {}) {
   const store = new MemoryStore()
   const registry = new Registry()
   let counter = 0
@@ -93,6 +97,7 @@ function fixture(overrides: { opsAvailable?: boolean; slow?: boolean } = {}) {
     clock: () => (overrides.slow ? (clock += 4000) : (clock += 10)),
     warn: (message) => warnings.push(message),
     opsAvailable: overrides.opsAvailable ?? true,
+    hostGeneration: overrides.hostGeneration,
     uuid: () => `11111111-1111-4111-8111-${String(++counter).padStart(12, '0')}`,
     now: () => '2026-11-20T00:00:00Z',
   })
@@ -680,6 +685,35 @@ describe('manual repository import and independent local presets', () => {
       f.registry.definitions.get(id)?.plugins.find((row) => row.id === 'preset-agent-instructions')?.config,
     ).toEqual({ maxBytes: 65536 })
     await legacy.dispose()
+  })
+  it('rebuilds a stored 0.3 composition when the same profile boots a 0.4 Host', async () => {
+    const f = fixture()
+    const view = await f.manager.createBlank({ expectedRevision: 0, name: 'Carried over' })
+    const id = view.localPresets[0]?.id ?? ''
+    const stored = f.store.state.lastGood[id]
+    expect(stored?.compilerBaseline).toBe('0.3.0-rc.1')
+    const legacyRows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
+    expect(legacyRows.some((name) => name === '@deepseek-ai/dsh-tool-workflow')).toBe(true)
+    await f.manager.dispose()
+    // Same store, same spec, newer Host: the retired rows would fail to import with
+    // `never started`, so the manager rebuilds them instead of trusting the stored definition.
+    const upgraded = new PresetManager({
+      store: f.store,
+      registry: f.registry,
+      source: f.source,
+      hostGeneration: '0.4',
+    })
+    await upgraded.initialize()
+    const rows = flatten(f.registry.definitions.get(id)?.plugins ?? [])
+    expect(rows.some((name) => name.includes('workflow'))).toBe(false)
+    expect(rows).toContain('@deepseek-ai/dsh-progress-updates')
+    expect(f.store.state.lastGood[id]?.compilerBaseline).toBe('0.3.0-rc.1')
+    await upgraded.dispose()
+    // A downgrade rebuilds the 0.3 rows back instead of keeping the newer shape.
+    const restored = new PresetManager({ store: f.store, registry: f.registry, source: f.source })
+    await restored.initialize()
+    expect(flatten(f.registry.definitions.get(id)?.plugins ?? [])).toContain('@deepseek-ai/dsh-tool-workflow')
+    await restored.dispose()
   })
   it('restores profile-isolated disk state and historical definitions even when source is unavailable', async () => {
     const f = fixture()
