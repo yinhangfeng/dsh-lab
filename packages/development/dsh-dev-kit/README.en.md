@@ -7,11 +7,9 @@ A remote-development plugin for [DSH (DeepSeek Harness)](https://github.com/deep
 The main machine is a server, reached over the browser; the work moves between repositories all day; and some of it needs what only another machine has — a browser that is already logged in, a desktop to drive. Dev Kit is shaped by that routine:
 
 - **Switch directories without leaving the conversation** — the row under the composer changes working directory and branch, and the sidebar carries a file tree aggregated from the agent's footprint
-- **Long session lists stop being wallpaper** — sessions sit under categories, with who is running and who is waiting for you marked on each row
+- **Long session lists stop being wallpaper** — the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 - **A phone is not a shrunken desktop** — the sidebar is a drawer pulled out by gesture, and sessions still read and send
-
-MIT.
 
 ## Install
 
@@ -28,7 +26,7 @@ can be switched off one by one; turning a module off keeps the categories, assig
 <table>
 <tr>
 <td width="60%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/settings.png" alt="DevKit settings">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-modules.png" alt="DevKit settings">
 <p align="center"><sub>First stop after install: Settings → DevKit, seventeen modules on one screen</sub></p>
 </td>
 </tr>
@@ -40,9 +38,6 @@ To remove it:
 dsh plugin remove @vuact/dsh-dev-kit
 ```
 
-Prereleases live on `@next`. If a version published within the last 24 hours does not install, name it exactly —
-pnpm holds fresh releases back for a day.
-
 ### Versions must match
 
 The plugin declares `engines.dsh`. When the host release is outside that range, DSH reports an incompatibility
@@ -53,6 +48,9 @@ at startup and skips the plugin — it is never half-loaded or silently downgrad
 | `latest` | stable; the default install |
 | `next` | main's prerelease, one ships with every push to main |
 | `alpha` | the previous prerelease round |
+
+`next` and `latest` support the same hosts: `next` is where each prerelease lands, `latest` is the stable line.
+If a release published within the last 24 hours does not install, name it exactly — pnpm holds fresh releases back for a day.
 
 ## Seventeen modules, one switch each
 
@@ -82,6 +80,21 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 The sidebar's file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
 without it the tab does not appear and the menus and other entry points work as usual.
 
+## Task directories
+
+DSH keeps “which directory am I working in” inside the workspace list. Task directories moves it to the row
+under the composer: switch directory, switch branch, open the host terminal — all without leaving the
+conversation. It only records checkouts you have already confirmed, so switching never clones twice.
+
+<table>
+<tr>
+<td width="70%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="Task directories under the composer">
+<p align="center"><sub>One row under the composer: directory, branch, terminal</sub></p>
+</td>
+</tr>
+</table>
+
 ## Sessions and status
 
 With **Session organization** on, the sidebar gains two tabs next to the stock **Sessions** tab (the per-workspace recent list): **Needs attention** and **Classified**.
@@ -110,21 +123,6 @@ Row markers come from the host and are read-only in Dev Kit — a reload or anot
 </tr>
 </table>
 
-## Sessions and directories
-
-DSH keeps “which directory am I working in” inside the workspace list. Task directories moves it to the row
-under the composer: switch directory, switch branch, open the host terminal — all without leaving the
-conversation. It only records checkouts you have already confirmed, so switching never clones twice.
-
-<table>
-<tr>
-<td width="70%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="Task directories under the composer">
-<p align="center"><sub>One row under the composer: directory, branch, terminal</sub></p>
-</td>
-</tr>
-</table>
-
 ## Session handoff
 
 One “handoff” button under a message. It asks two things: the text (that message, editable) and where it goes
@@ -134,7 +132,7 @@ or save as a draft. The source session keeps no record.
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-handoff.png" alt="Handoff dialog on desktop">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-handoff.png" alt="Handoff dialog on desktop">
 <p align="center"><sub>Desktop: pick an existing session, send or save as draft</sub></p>
 </td>
 <td width="50%">
@@ -153,11 +151,11 @@ carry on.
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network.png" alt="Sessions on another node">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-cross-node.png" alt="Sessions on another node">
 <p align="center"><sub>Another machine's sessions sit in the sidebar; fork one when you need it</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network-settings.png" alt="Node network settings">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-network.png" alt="Node network settings">
 <p align="center"><sub>Gateway, invite codes and members are managed in settings</sub></p>
 </td>
 </tr>
@@ -175,7 +173,7 @@ and sessions still read and send.
 <p align="center"><sub>Swipe right for the drawer, categories and counts inside</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="Session page on a phone">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-session.png" alt="Session page on a phone">
 <p align="center"><sub>Session body and the composer</sub></p>
 </td>
 </tr>
@@ -203,6 +201,10 @@ and sessions still read and send.
 ## Documentation
 
 - [docs/modules.md](docs/modules.md) — per-module switches, options, storage, routes and boundaries
-- [Repository README](../../README.en.md) — the whole repository (including `@vuact/dsh-preset-manager`),
+- [Repository README](../../../README.en.md) — the whole repository (including `@vuact/dsh-preset-manager`),
   development and the preview instance
 - 中文版: [README.md](README.md)
+
+## License
+
+MIT. See [LICENSE](../../../LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) in the repository.

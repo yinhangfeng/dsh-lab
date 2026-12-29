@@ -7,11 +7,9 @@
 主开发机是服务器、用浏览器连 DSH，日常又要在好几个仓库之间切；有些活还得借另一台机器的能力——那边登录着的浏览器、那边的桌面。Dev Kit 就是为这种一天做的：
 
 - **换目录不用离开对话** — 输入框下方就能切工作目录与分支，侧栏还有一棵按 Agent 足迹聚合的文件树
-- **长会话列表不再糊成一片** — 按分类摆开，谁在跑、谁等你回头看一眼都标在行上
+- **长会话列表不再糊成一片** — 侧栏多了「待处理」和「分类」两个视图，谁在跑、谁等你回头看一眼都标在行上
 - **一台机器聊不完的活接着干** — 几台机器组成节点网络，另一台上的会话在侧栏就能看、能 Fork 过来
 - **手机上不是缩小版桌面** — 侧栏靠手势拉出，会话照旧能读能发
-
-MIT。
 
 ## 安装
 
@@ -28,7 +26,7 @@ dsh plugin add @vuact/dsh-dev-kit
 <table>
 <tr>
 <td width="60%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/settings.png" alt="DevKit 设置">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-modules.png" alt="DevKit 设置">
 <p align="center"><sub>装完第一站：设置 → DevKit，一屏看完十七个模块，逐个开关</sub></p>
 </td>
 </tr>
@@ -40,8 +38,6 @@ dsh plugin add @vuact/dsh-dev-kit
 dsh plugin remove @vuact/dsh-dev-kit
 ```
 
-预发布版本走 `@next`；刚发出去的版本装不上时，写完整版本号（pnpm 对 24 小时内的新版本有冷静期）。
-
 ### 版本对得上才装得上
 
 插件在 manifest 里声明 `engines.dsh`。宿主版本不在范围内时，DSH 启动就会报不兼容并跳过它，
@@ -52,6 +48,9 @@ dsh plugin remove @vuact/dsh-dev-kit
 | `latest` | 正式版，默认安装这条 |
 | `next` | 主线预发布，主线每推进一次自动出一条 |
 | `alpha` | 上一轮预发布 |
+
+`next` 与 `latest` 支持同一批宿主：`next` 是每轮预发布的落点，`latest` 是正式版。
+刚发出去的版本如果装不上，写完整版本号——pnpm 对 24 小时内的新版本有冷静期。
 
 ## 十七个模块，各自一个开关
 
@@ -81,6 +80,20 @@ dsh plugin remove @vuact/dsh-dev-kit
 侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；
 没装时它不出现，菜单和其它入口照常可用。
 
+## 任务目录
+
+DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目录把它搬到输入框下方那一条：换目录、换分支、
+用宿主终端打开，都不用离开当前对话；它只记录你已经确认过的 checkout，不会因为切目录重复 clone。
+
+<table>
+<tr>
+<td width="70%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="输入框下方的任务目录">
+<p align="center"><sub>输入框下方一条：目录、分支、终端，都在手边</sub></p>
+</td>
+</tr>
+</table>
+
 ## 会话列表与会话状态
 
 打开 **会话归类** 后，侧栏在原来的 **会话**（按工作区列最近会话）旁边多出 **待处理** 和 **分类** 两个页签。
@@ -109,20 +122,6 @@ dsh plugin remove @vuact/dsh-dev-kit
 </tr>
 </table>
 
-## 会话与目录
-
-DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目录把它搬到输入框下方那一条：换目录、换分支、
-用宿主终端打开，都不用离开当前对话；它只记录你已经确认过的 checkout，不会因为切目录重复 clone。
-
-<table>
-<tr>
-<td width="70%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="输入框下方的任务目录">
-<p align="center"><sub>输入框下方一条：目录、分支、终端，都在手边</sub></p>
-</td>
-</tr>
-</table>
-
 ## 会话转交
 
 一条消息底下有个「转交」按钮。点开只有两件事：文案（就是这条消息，可以改）和去处（新建会话，
@@ -131,7 +130,7 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-handoff.png" alt="桌面端的转交弹窗">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-handoff.png" alt="桌面端的转交弹窗">
 <p align="center"><sub>桌面：挑一条已有会话，直接发送或先填草稿</sub></p>
 </td>
 <td width="50%">
@@ -149,11 +148,11 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network.png" alt="其它节点上的会话">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-cross-node.png" alt="其它节点上的会话">
 <p align="center"><sub>另一台机器上的会话就列在侧栏，需要时 Fork 到本机</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network-settings.png" alt="节点网络设置">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-network.png" alt="节点网络设置">
 <p align="center"><sub>网关、邀请码与成员，都在设置里管</sub></p>
 </td>
 </tr>
@@ -170,7 +169,7 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <p align="center"><sub>右滑拉出侧栏：分类与计数都在抽屉里</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="手机会话页">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-session.png" alt="手机会话页">
 <p align="center"><sub>会话正文与底部输入区</sub></p>
 </td>
 </tr>
@@ -196,5 +195,9 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 ## 文档
 
 - [docs/modules.md](docs/modules.md) — 每个模块的开关、选项、存储、路由与边界
-- [仓库 README](../../README.md) — 整个仓库（含另一个包 `@vuact/dsh-preset-manager`）、开发与预览实例
+- [仓库 README](../../../README.md) — 整个仓库（含另一个包 `@vuact/dsh-preset-manager`）、开发与预览实例
 - 中文入口就是本页；English: [README.en.md](README.en.md)
+
+## 许可
+
+MIT。见仓库根目录 [LICENSE](../../../LICENSE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

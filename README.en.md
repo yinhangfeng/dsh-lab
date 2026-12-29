@@ -9,10 +9,8 @@ No fork, no patched core — only the public extension API — to put the things
 With Dev Kit installed, three things stop being friction:
 
 - **Switch directories without leaving the conversation** — the row under the composer changes working directory and branch, and opens the host terminal in the new directory
-- **Long session lists stop being wallpaper** — sessions sit under categories, with who is running and who is waiting for you marked on each row
+- **Long session lists stop being wallpaper** — the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
-
-MIT.
 
 Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Modules that need a real machine (terminal, node network) are unavailable there; everything else is clickable.
 
@@ -47,6 +45,15 @@ Then open **Settings → DevKit**: all seventeen modules are listed there, each 
 For a first run, keep just three — **Task directories** (switch directory and branch), **Session organization**
 (a categorized list), **Session handoff** (send one message to another session). The rest are on by default and
 can be switched off one by one; turning a module off keeps the categories, assignments and settings you already saved.
+
+<table>
+<tr>
+<td width="60%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-modules.png" alt="DevKit settings">
+<p align="center"><sub>First stop: Settings → DevKit, all seventeen modules on one screen</sub></p>
+</td>
+</tr>
+</table>
 
 To remove it:
 
@@ -96,6 +103,12 @@ sidebar width and idle restart are off. Everything else works out of the box.
 The sidebar file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
 without it the tab stays hidden and every other entry point still works.
 
+## Task directories
+
+DSH keeps "which directory am I working in" inside the workspace list. Task directories moves it to the row under
+the composer: switch directory or branch, open the host terminal, without leaving the conversation. It only records
+checkouts you already confirmed, so switching never clones twice.
+
 ## Sessions and status
 
 With **Session organization** on, the sidebar gains two tabs next to the stock **Sessions** tab (the per-workspace recent list): **Needs attention** and **Classified**.
@@ -124,21 +137,6 @@ Row markers come from the host and are read-only in Dev Kit — a reload or anot
 </tr>
 </table>
 
-## Task directories
-
-DSH keeps "which directory am I working in" inside the workspace list. Task directories moves it into the session
-header: change directory or branch, open a terminal or the editor, without leaving the conversation. It reuses
-checkouts you already confirmed, so switching never clones twice.
-
-<table>
-<tr>
-<td width="60%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/settings.png" alt="DevKit settings">
-<p align="center"><sub>First stop: Settings → DevKit, all seventeen modules on one screen</sub></p>
-</td>
-</tr>
-</table>
-
 ## Session handoff
 
 Every message carries a handoff action. The dialog holds two things: the text (that message, editable) and where it
@@ -148,7 +146,7 @@ or fill it as a draft. The source session records nothing.
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-handoff.png" alt="Handoff dialog on desktop">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-handoff.png" alt="Handoff dialog on desktop">
 <p align="center"><sub>Desktop: pick an existing session, send or draft</sub></p>
 </td>
 <td width="50%">
@@ -166,11 +164,11 @@ of the same workspace that live on other nodes — read them in place, or fork a
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network.png" alt="Sessions on other nodes">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-cross-node.png" alt="Sessions on other nodes">
 <p align="center"><sub>Another machine's sessions in the sidebar; fork one when needed</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network-settings.png" alt="Node network settings">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-network.png" alt="Node network settings">
 <p align="center"><sub>Gateway, invite and members all live in Settings</sub></p>
 </td>
 </tr>
@@ -188,7 +186,7 @@ and sessions stay readable and writable.
 <p align="center"><sub>Swipe right for the drawer, categories and counts inside</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="Phone session view">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-session.png" alt="Phone session view">
 <p align="center"><sub>Session body and composer</sub></p>
 </td>
 </tr>

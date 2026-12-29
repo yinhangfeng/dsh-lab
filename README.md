@@ -9,10 +9,8 @@
 装上 Dev Kit 之后，这几件事不用再绕：
 
 - **换目录不用离开对话**——输入框下方就能切工作目录与分支，并用宿主终端在新目录里打开
-- **长会话列表不再糊成一片**——按分类摆开，谁在跑、谁等你回头看一眼都标出来
+- **长会话列表不再糊成一片**——侧栏多了「待处理」和「分类」两个视图，谁在跑、谁等你回头看，都标在行上
 - **一台机器聊不完的活接着干**——几台机器组成节点网络，另一台上的会话在侧栏就能看、能 Fork 过来
-
-MIT。
 
 不想先装？[在线预览](https://yinhangfeng.github.io/dsh-lab/) 是跑在浏览器里的一份 DSH，已经装好 Dev Kit。
 终端、节点网络这类要吃真机的模块在里面不可用，其余的直接点就行。
@@ -21,7 +19,7 @@ MIT。
 
 | 包 | 一句话 |
 | --- | --- |
-| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | 十七个可单独开关的模块：会话目录、归类与任务状态、会话转交、多设备组网、移动端手势 |
+| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | 十七个可单独开关的模块：任务目录、会话归类与会话状态、会话转交、多设备组网、移动端手势 |
 | [`@vuact/dsh-preset-manager`](packages/development/dsh-preset-manager/README.md) | 从任意 Git 仓库同步 DSH 预设（提示词 + 技能组合），也支持本地自定义预设 |
 
 <table>
@@ -48,6 +46,15 @@ dsh plugin add @vuact/dsh-dev-kit
 第一次用，建议先只留这三个：**任务目录**（切目录与分支）、**会话归类**（列表按分类摆开）、
 **会话转交**（把一条消息交给另一个会话）。其余模块默认就在，不喜欢可以单独关掉；关掉不会删掉
 已经保存的分类、归属和配置。
+
+<table>
+<tr>
+<td width="60%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-modules.png" alt="DevKit 设置">
+<p align="center"><sub>装完第一站：设置 → DevKit，一屏看完十七个模块，逐个开关</sub></p>
+</td>
+</tr>
+</table>
 
 要卸掉：
 
@@ -97,6 +104,11 @@ dsh plugin remove @vuact/dsh-dev-kit
 侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；
 没装时它不出现，菜单和其它入口照常可用。
 
+## 任务目录
+
+DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目录把它搬到输入框下方那一条：换目录、换分支、
+用宿主终端打开，都不用离开当前对话；它只记录你已经确认过的 checkout，不会因为切目录重复 clone。
+
 ## 会话列表与会话状态
 
 打开 **会话归类** 后，侧栏在原来的 **会话**（按工作区列最近会话）旁边多出 **待处理** 和 **分类** 两个页签。
@@ -125,20 +137,6 @@ dsh plugin remove @vuact/dsh-dev-kit
 </tr>
 </table>
 
-## 会话与目录
-
-DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目录把它搬到输入框下方那一条：换目录、换分支、
-用宿主终端打开，都不用离开当前对话；它只记录你已经确认过的 checkout，不会因为切目录重复 clone。
-
-<table>
-<tr>
-<td width="60%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/settings.png" alt="DevKit 设置">
-<p align="center"><sub>装完第一站：设置 → DevKit，一屏看完十七个模块，逐个开关</sub></p>
-</td>
-</tr>
-</table>
-
 ## 会话转交
 
 一条消息底下有个「转交」按钮。点开只有两件事：文案（就是这条消息，可以改）和去处（新建会话，
@@ -147,7 +145,7 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-handoff.png" alt="桌面端的转交弹窗">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-handoff.png" alt="桌面端的转交弹窗">
 <p align="center"><sub>桌面：挑一条已有会话，直接发送或先填草稿</sub></p>
 </td>
 <td width="50%">
@@ -165,11 +163,11 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network.png" alt="其它节点上的会话">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-cross-node.png" alt="其它节点上的会话">
 <p align="center"><sub>另一台机器上的会话就列在侧栏，需要时 Fork 到本机</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/node-network-settings.png" alt="节点网络设置">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/settings-network.png" alt="节点网络设置">
 <p align="center"><sub>网关、邀请码与成员，都在设置里管</sub></p>
 </td>
 </tr>
@@ -186,7 +184,7 @@ DSH 默认把「在哪个目录里干活」藏在工作区列表里。任务目�
 <p align="center"><sub>右滑拉出侧栏：分类与计数都在抽屉里</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/mobile-session.png" alt="手机会话页">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/mobile-session.png" alt="手机会话页">
 <p align="center"><sub>会话正文与底部输入区</sub></p>
 </td>
 </tr>
