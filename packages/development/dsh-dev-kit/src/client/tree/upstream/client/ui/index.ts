@@ -1,18 +1,87 @@
-// @ts-nocheck — vendored from dsh-better-sidebar 0.33.0 (src/client/ui/index.ts)
-// at commit 0f4b87c49dc6ae4aef7371be0a78f9d277a7b4e0 (tag v0.33.0).
+// @ts-nocheck — vendored from dsh-better-sidebar 0.37.0 (src/client/ui/index.ts)
+// at commit ede7f7dc2fe9ea822af932f53b7f925e0de3c03d (tag v0.37.0).
 // Regenerate with `node scripts/sync-better-sidebar-tree.mjs`; CI runs the same
 // script with --check, so a manual edit fails instead of drifting. Upstream does
 // not satisfy this repo's exactOptionalPropertyTypes, hence the file-level opt-out.
+export {
+  Checkbox,
+  NumberInput,
+  SettingRow,
+  type TabOption,
+  Tabs,
+  type TabsProps,
+  TextArea,
+  type TextAreaProps,
+  TextInput,
+  type TextInputProps,
+  ToggleSwitch,
+} from './controls.tsx'
+export {
+  type GitFileStatus,
+  type GitStatusView,
+  type GitTone,
+  invalidateGitStatus,
+  statusOfXY,
+  useGitStatus,
+} from './git-status.ts'
 /**
  * The global UI kit's public face. Pages import from HERE (`./ui/index.ts`)
  * so the component set is one reviewable surface; the modules behind it stay
  * free to split further without touching call sites.
  */
 export {
-  Chip, ConfirmDialog, IconButton, Notice, SectionHeader, StatusBadge,
+  ActionButton,
+  type ActionButtonProps,
+  Chip,
+  ConfirmDialog,
+  Dialog,
+  type DialogProps,
+  DownloadLink,
+  downloadOrShareFile,
+  FileAttachmentChip,
+  type FileAttachmentChipProps,
+  IconButton,
+  type IconButtonProps,
+  Notice,
+  SectionHeader,
+  StatusBadge,
   type StatusTone,
 } from './kit.tsx'
+export { LoadingIndicator, type LoadingIndicatorProps } from './loading-indicator.tsx'
+export { Menu, MenuSurface } from './menu.tsx'
 export {
-  invalidateGitStatus, statusOfXY, useGitStatus,
-  type GitFileStatus, type GitStatusView, type GitTone,
-} from './git-status.ts'
+  ActionFooter,
+  type ActionFooterProps,
+  Callout,
+  type CalloutProps,
+  ChoiceCard,
+  type ChoiceCardProps,
+  type ChoiceOption,
+  Disclosure,
+  type DisclosureProps,
+  EmptyState,
+  type EmptyStateProps,
+  ErrorBlock,
+  type ErrorBlockProps,
+  type Fact,
+  FactList,
+  type FactListProps,
+  FactRow,
+  type FactRowProps,
+  FallbackPane,
+  type FallbackPaneProps,
+  Field,
+  type FieldProps,
+  ListRow,
+  type ListRowProps,
+  type PatternTone,
+  StatusLine,
+  type StatusLineProps,
+} from './patterns.tsx'
+export { SearchField, type SearchFieldProps } from './search-field.tsx'
+export { SelectMenu, type SelectMenuProps, type SelectOption } from './select-menu.tsx'
+export { SidebarToolbar, type SidebarToolbarProps } from './sidebar-toolbar.tsx'
+export { SourceSwitcher, type SourceSwitcherItem, type SourceSwitcherProps } from './source-switcher.tsx'
+export { type ScrollLoadOptions, useScrollLoad } from './use-scroll-load.ts'
+export { WorkbenchSection, type WorkbenchSectionProps } from './workbench-section.tsx'
+export { WorkbenchStack, type WorkbenchStackSection } from './workbench-stack.tsx'

@@ -20,17 +20,17 @@ import { validSnapshot } from '../directory-validation.ts'
 import { treeSnapshotData, type TreeSnapshotData } from './snapshot.ts'
 import { gitIndicators } from '../markers.ts'
 import css from './agent-tree.module.css'
-import explorerCss from './upstream/client/sidebar.module.css'
-import { TreePanel } from './upstream/client/TreePanel.tsx'
-import { createOpenInApp } from './upstream/client/open-in-app.ts'
+import explorerCss from './upstream/client/explorer/explorer.module.css'
+import { TreePanel } from './upstream/client/explorer/tree-panel.tsx'
+import { createOpenInApp } from './upstream/client/explorer/open-in-app.ts'
 import {
   openWithSshActive,
   openWithUrl,
   parseOpenWithConfig,
   resolveOpenWithTargets,
-} from './upstream/client/open-with.ts'
-import { updatePluginSettings } from './upstream/client/plugin-settings.ts'
-import { api } from './upstream/client/api.ts'
+} from './upstream/client/explorer/open-with.ts'
+import { updatePluginSettings } from './upstream/client/shell/plugin-settings.ts'
+import { api } from './upstream/client/shell/api.ts'
 import { hostUrl } from '../directory-store.ts'
 import type { RpxDirectoryView, RpxView, RpxViewOptions } from './rpx-summary.ts'
 import { EMPTY_RPX, RpxBadge, rpxScopeKey, useRpxView } from './rpx-controls.tsx'

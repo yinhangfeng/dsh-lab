@@ -6,14 +6,14 @@ const state = vi.hoisted(() => ({ run: vi.fn(), prefs: { prefs: { explorerExclud
 vi.mock('../../src/client/tree/dialog-prefs.ts', () => ({
   useDialogPrefs: () => ({ status: 'ready', store: { getSnapshot: () => state.prefs, subscribe: () => () => {} } }),
 }))
-vi.mock('../../src/client/tree/upstream/client/open-in-app.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/open-in-app.ts', () => ({
   createOpenInApp: () => ({ probe: async () => false, available: () => false }),
 }))
-vi.mock('../../src/client/tree/upstream/client/use-dir-watch.ts', () => ({ useDirectoryWatch: () => {} }))
+vi.mock('../../src/client/tree/upstream/client/explorer/use-dir-watch.ts', () => ({ useDirectoryWatch: () => {} }))
 vi.mock('../../src/client/tree/upstream/client/ui/git-status.ts', () => ({
   useGitStatus: () => ({ dirHasChanges: () => false, statusOf: () => undefined }),
 }))
-vi.mock('../../src/client/tree/upstream/client/api.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/shell/api.ts', () => ({
   api: {
     fsTrees: async (_scope: unknown, paths: string[]) => ({
       levels: paths.map((path) => ({
@@ -35,6 +35,8 @@ import { AgentTreeView } from '../../src/client/tree/index.ts'
 const navigation = { signal: new AbortController().signal, current: () => true, prepare: () => true, accepted: vi.fn() }
 const service = {
   getFileActions: () => [{ id: 'owned', label: 'Owned terminal', dirs: true, run: state.run }],
+  getTreeToolbarActions: () => [],
+  getTreeDocks: () => [],
   subscribe: () => () => {},
   getFileIcons: () => [],
   folderIcon: () => null,
@@ -88,7 +90,7 @@ it('forwards file/reference callbacks and keeps directory clicks and directory-s
   fireEvent.click(screen.getByText('folder'))
   expect(props.onToggleDir).toHaveBeenCalledWith('/workspace/folder')
   expect(props.onOpenFile).toHaveBeenCalledOnce()
-  const input = screen.getByRole('textbox')
+  const input = screen.getByRole('searchbox')
   fireEvent.change(input, { target: { value: 'f' } })
   await waitFor(() => expect(screen.getAllByText('file.txt').length).toBeGreaterThan(1))
   const results = document.querySelectorAll('[class*="editorSearchResult"]')

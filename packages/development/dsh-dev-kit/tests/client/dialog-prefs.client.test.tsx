@@ -2,7 +2,9 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 const { get, update } = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }))
-vi.mock('../../src/client/tree/upstream/client/api.ts', () => ({ api: { settingsGet: get, settingsUpdate: update } }))
+vi.mock('../../src/client/tree/upstream/client/shell/api.ts', () => ({
+  api: { settingsGet: get, settingsUpdate: update },
+}))
 import { useDialogPrefs } from '../../src/client/tree/dialog-prefs.ts'
 afterEach(() => {
   cleanup()

@@ -32,7 +32,7 @@ describe('vendored better-sidebar tree', () => {
     // for good — fail here instead of discovering it years later.
     expect(script, `record the commit for ${String(pin)} in UPSTREAM_COMMITS`).toContain(`'${String(pin)}':`)
     const vendored = await readFile(
-      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/FileTree.tsx'),
+      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/explorer/file-tree.tsx'),
       'utf8',
     )
     expect(vendored).toMatch(
@@ -43,7 +43,7 @@ describe('vendored better-sidebar tree', () => {
   it('keeps filter, metadata and the optional read-only picker as recorded divergences', async () => {
     const { readFile } = await import('node:fs/promises')
     const forked = await readFile(
-      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/FileTree.tsx'),
+      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/explorer/file-tree.tsx'),
       'utf8',
     )
     // Three hunks: the prop, its destructuring, and the place it is applied.
@@ -61,7 +61,7 @@ describe('vendored better-sidebar tree', () => {
     expect(forked).toContain('dsh-lab:picker-every-directory')
     expect(forked.match(/dsh-lab:picker-no-mutation/g)).toHaveLength(5)
     const panel = await readFile(
-      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/TreePanel.tsx'),
+      join(repoRoot, 'packages/development/dsh-dev-kit/src/client/tree/upstream/client/explorer/tree-panel.tsx'),
       'utf8',
     )
     expect(panel).toContain('dsh-lab:directory-picker-pass')

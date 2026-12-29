@@ -90,8 +90,10 @@ const PACKAGES = {
     },
   },
   '@vuact/dsh-dev-kit': {
-    // The merged outline tab is exercised against the current 0.3.0 line only; older Host
-    // lines cannot load its Client half, so advertising them would be a false promise.
+    // The vendored better-sidebar 0.37 explorer targets Host 0.4.0-rc.1 (its open-in-app
+    // adapter reads the 0.4 `remote:desktopFiles` service), so older Host lines are no
+    // longer advertised.
+    hosts: ['0.4.0-rc.1'],
     peers: [
       '@deepseek-ai/cordis',
       '@deepseek-ai/dsh-agent',

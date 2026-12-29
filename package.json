@@ -6,7 +6,7 @@
   "description": "Personal DSH ecosystem monorepo: plugins, libraries, tools and examples",
   "packageManager": "pnpm@12.31.0",
   "engines": {
-    "node": "^24.11.0 || >=26.0.0"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
     "build": "node scripts/css-module-types.mjs && tsc -b && tsc -p tsconfig.client.json && node scripts/compile-client-types.mjs && node scripts/bundle.mjs",

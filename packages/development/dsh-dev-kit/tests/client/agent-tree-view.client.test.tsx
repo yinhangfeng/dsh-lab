@@ -19,7 +19,7 @@ vi.mock('../../src/client/tree/agent-tree.tsx', () => ({
     )
   },
 }))
-vi.mock('../../src/client/tree/upstream/client/locales.ts', () => ({ attachLocale: vi.fn() }))
+vi.mock('../../src/client/tree/upstream/client/locales/index.ts', () => ({ attachLocale: vi.fn() }))
 import { AgentTreeView, createLauncher } from '../../src/client/tree/index.ts'
 const props = {
   ctx: {},

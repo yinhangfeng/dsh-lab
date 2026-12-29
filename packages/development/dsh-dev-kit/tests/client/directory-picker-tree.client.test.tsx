@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Translate } from '../../src/client/locale.ts'
 import type { TreeSnapshotData } from '../../src/client/tree/snapshot.ts'
-import type { FsEntry } from '../../src/client/tree/upstream/client/api.ts'
+import type { FsEntry } from '../../src/client/tree/upstream/client/shell/api.ts'
 
 // Only I/O adapters are mocked: View → Body → TreePanel → FileTree, the shared
 // primitives, compact-chain helpers and the directory-watch hook all run for real.
@@ -33,13 +33,13 @@ vi.mock('../../src/client/tree/dialog-prefs.ts', () => ({
     store: { getSnapshot: () => state.prefs, subscribe: () => () => {}, updatePluginSettings: state.pin },
   }),
 }))
-vi.mock('../../src/client/tree/upstream/client/open-in-app.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/open-in-app.ts', () => ({
   createOpenInApp: state.createApp,
 }))
 vi.mock('../../src/client/tree/upstream/client/ui/git-status.ts', () => ({
   useGitStatus: state.git,
 }))
-vi.mock('../../src/client/tree/upstream/client/api.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/shell/api.ts', () => ({
   api: {
     fsTrees: state.trees,
     fsSearch: state.search,
@@ -53,7 +53,7 @@ vi.mock('../../src/client/tree/upstream/client/api.ts', () => ({
   SidebarApiError: class extends Error {},
 }))
 import { AgentTreeView, type DirectoryPicker } from '../../src/client/tree/index.ts'
-import { t as treeT } from '../../src/client/tree/upstream/client/locales.ts'
+import { t as treeT } from '../../src/client/tree/upstream/client/locales/index.ts'
 
 class WatchSocket {
   static OPEN = 1
@@ -76,6 +76,8 @@ class WatchSocket {
 const t: Translate = (key) => key
 const service = {
   getFileActions: state.registryActions,
+  getTreeToolbarActions: () => [],
+  getTreeDocks: () => [],
   subscribe: () => () => {},
   getFileIcons: () => [],
   folderIcon: () => null,
@@ -300,7 +302,7 @@ it('starts recent-only on each mount and intersects directory-only with the rece
 it('selects directory search hits, never renders/opens file hits, and applies the live recent toggle to search results', async () => {
   render(<Harness />)
   await screen.findByText('b')
-  const input = screen.getByRole('textbox')
+  const input = screen.getByRole('searchbox')
   fireEvent.change(input, { target: { value: 'leaf' } })
   const hit = await screen.findByRole('button', { name: 'group/a/b/leafdir' })
   expect(screen.queryByRole('button', { name: 'unused' })).toBeNull()
@@ -329,7 +331,7 @@ it('has no file-manager controls, reference, launch/menu actions or write/drop/c
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: clipboard } })
   render(<Harness />)
   await screen.findByText('b')
-  expect(screen.getByRole('textbox')).not.toBeNull()
+  expect(screen.getByRole('searchbox')).not.toBeNull()
   // Shared better-sidebar locale is intentionally used by its toolbar.
   const buttons = screen.getAllByRole('button')
   expect(buttons.length).toBe(7) // recent/refresh/sort plus root/group/a/b: every layer has its own row
@@ -403,7 +405,7 @@ it('aborts late search on hide/scope swap/unmount and never paints another Sessi
   )
   const view = render(<Harness />)
   await screen.findByText('b')
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'late' } })
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'late' } })
   await waitFor(() => expect(state.search).toHaveBeenCalledOnce())
   const signal = state.search.mock.calls[0]![3] as AbortSignal
   view.rerender(<Harness visible={false} />)
@@ -444,7 +446,8 @@ it('hides a pending inline file-manager edit when an existing view switches into
   const edit = screen.getAllByRole('textbox').at(-1)!
   fireEvent.change(edit, { target: { value: 'should-not-write' } })
   view.rerender(<Harness picker />)
-  expect(screen.getAllByRole('textbox')).toHaveLength(1) // only the retained search box
+  expect(screen.queryAllByRole('textbox')).toHaveLength(0) // pending inline edit is hidden
+  expect(screen.getAllByRole('searchbox')).toHaveLength(1) // only the retained search box
   fireEvent.blur(edit)
   expect(await screen.findByText('b')).not.toBeNull()
   expect(document.querySelector('input[type="file"]')).toBeNull()

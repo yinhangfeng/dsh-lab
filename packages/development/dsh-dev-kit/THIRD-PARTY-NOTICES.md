@@ -31,7 +31,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## dsh-better-sidebar explorer
 
 The Agent tree and directory-picker surfaces adapt the explorer from
-`dsh-better-sidebar` 0.33.0. Its vendored source is under
+`dsh-better-sidebar` 0.37.0. Its vendored source is under
 [src/client/tree/upstream](<src/client/tree/upstream/>); local adapters and patches
 are maintained by DevKit. The upstream copyright and permission notice follows.
 

@@ -3,11 +3,12 @@
  * Regenerate the vendored better-sidebar file tree.
  *
  * The Agent file tree reuses better-sidebar's explorer, so we own a copy of the
- * runtime closure of its `FileTree.tsx`. Vendoring (rather than importing the
- * package's `src/` directly) is deliberate and was forced by two findings:
+ * runtime closure of its `client/explorer/file-tree.tsx`. Vendoring (rather than
+ * importing the package's `src/` directly) is deliberate and was forced by two
+ * findings:
  *
  *   1. `scripts/css-modules.ts` resolves stylesheets with `node:path` only, so a
- *      file of ours cannot import the package's `sidebar.module.css` by name.
+ *      file of ours cannot import the package's CSS modules by name.
  *   2. Upstream sources do not satisfy this repo's `exactOptionalPropertyTypes`,
  *      so typechecking them from `node_modules` fails with errors we cannot fix
  *      in a dependency.
@@ -35,14 +36,14 @@ const outDir = join(packageDir, 'src/client/tree/upstream')
  * toolbar. Both need the `filter` prop threaded, which is why both are patched.
  */
 const ENTRIES = [
-  'client/FileTree.tsx',
-  'client/TreePanel.tsx',
+  'client/explorer/file-tree.tsx',
+  'client/explorer/tree-panel.tsx',
   // The "open with" adapters the explorer's row menu uses; our tab passes the
   // same ones so a custom external editor configured in better-sidebar applies.
-  'client/open-in-app.ts',
-  'client/open-with.ts',
+  'client/explorer/open-in-app.ts',
+  'client/explorer/open-with.ts',
   // The pin toggle writes back through this helper (its own serialized queue).
-  'client/plugin-settings.ts',
+  'client/shell/plugin-settings.ts',
 ]
 const ENTRY = ENTRIES[0]
 
@@ -55,7 +56,7 @@ const ENTRY = ENTRIES[0]
 const PATCHES = [
   {
     id: 'panel-navigation-pass',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `        service={service}`,
     replace: `        service={service}
         {...(props.navigation ? { navigation: props.navigation } : {})}`,
@@ -82,7 +83,7 @@ const PATCHES = [
   },
   {
     id: 'panel-body-notice-prop',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  full?: boolean`,
     replace: `  full?: boolean
   /** A fail-closed body state; keeps the original toolbar mounted. */
@@ -90,40 +91,40 @@ const PATCHES = [
   },
   {
     id: 'panel-body-notice-destructure',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  const [query, setQuery] = useState('')`,
     replace: `  const { bodyNotice } = props // dsh-lab:body-notice
   const [query, setQuery] = useState('')`,
   },
   {
     id: 'panel-body-notice-start',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `      {/* Search results: parked (not unmounted) while the query is empty.`,
     replace: `      {bodyNotice !== undefined ? <div className={css.editorSearchHint}>{bodyNotice}</div> : <>
       {/* Search results: parked (not unmounted) while the query is empty.`,
   },
   {
     id: 'panel-body-notice-end',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `      {upload !== null && (`,
     replace: `      </>}
       {upload !== null && (`,
   },
   {
     id: 'panel-search-pause',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `    if (needle === '') {`,
     replace: `    if (needle === '' || bodyNotice !== undefined) {`,
   },
   {
     id: 'panel-search-pause-dependency',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  }, [sessionId, cwd, needle, excludeKey])`,
     replace: `  }, [sessionId, cwd, needle, excludeKey, bodyNotice !== undefined])`,
   },
   {
     id: 'panel-search-filter',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  const dirHits = useMemo(() => new Set(results?.dirs), [results])`,
     replace: `  const dirHits = useMemo(() => new Set(results?.dirs), [results])
   // dsh-lab:search-filter — apply the same predicate to global name-search hits.
@@ -131,13 +132,13 @@ const PATCHES = [
   },
   {
     id: 'panel-search-filter-empty',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `results.matches.length === 0`,
     replace: `filteredResults.matches.length === 0`,
   },
   {
     id: 'panel-search-filter-map',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `results.matches.map((rel) => {`,
     replace: `filteredResults.matches.map((rel) => {`,
   },
@@ -158,9 +159,13 @@ const PATCHES = [
   },
   {
     id: 'filter-destructure',
-    find: `    onPathRenamed, onPathDeleted, refreshTick, onUploadRequest, busy, hidden, visible, service,
+    find: `    hidden,
+    visible,
+    service,
   } = props`,
-    replace: `    onPathRenamed, onPathDeleted, refreshTick, onUploadRequest, busy, hidden, visible, service,
+    replace: `    hidden,
+    visible,
+    service,
     filter, // dsh-lab:filter-destructure
   } = props`,
   },
@@ -174,7 +179,7 @@ const PATCHES = [
   },
   {
     id: 'panel-filter-prop',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  /** The sidebar registry service (file-icon registrations; passed through to FileTree). */
   service?: BetterSidebarService
 }) {`,
@@ -188,10 +193,14 @@ const PATCHES = [
   },
   {
     id: 'panel-filter-destructure',
-    entry: 'client/TreePanel.tsx',
-    find: `    onReferenceFile, onPathRenamed, onPathDeleted, visible, full, service,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `    visible,
+    full,
+    service,
   } = props`,
-    replace: `    onReferenceFile, onPathRenamed, onPathDeleted, visible, full, service,
+    replace: `    visible,
+    full,
+    service,
     filter, // dsh-lab:panel-filter-destructure
   } = props`,
   },
@@ -230,10 +239,14 @@ const PATCHES = [
     id: 'dirrow-meta-render',
     // Anchored on the chain-aware name span: the same symlink line also exists on
     // file rows, so the bare symlink element is not unique.
-    find: `        {chain.length > 1 ? chain.map(link => link.name).join('/') : entry.name}
+    find: `        {chain.length > 1
+          ? chain.map(link => link.name).join('/')
+          : entry.name}
       </span>
       {entry.isSymlink && <IconLinkOutlineRegular size={12} className={css.explorerSymlink} />}`,
-    replace: `        {chain.length > 1 ? chain.map(link => link.name).join('/') : entry.name}
+    replace: `        {chain.length > 1
+          ? chain.map(link => link.name).join('/')
+          : entry.name}
       </span>
       {props.meta /* dsh-lab:dirrow-meta-render */}
       {entry.isSymlink && <IconLinkOutlineRegular size={12} className={css.explorerSymlink} />}`,
@@ -254,13 +267,13 @@ const PATCHES = [
   actions: RowActions
 }
 
-const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
+const RootRow = memo((props: RootRowProps): ReactNode => {`,
     replace: `  copied: boolean
   meta?: ReactNode // dsh-lab:rootrow-meta
   actions: RowActions
 }
 
-const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
+const RootRow = memo((props: RootRowProps): ReactNode => {`,
   },
   {
     id: 'rootrow-meta-render',
@@ -270,13 +283,13 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'rootrow-meta-pass',
-    find: `            copied={copiedPath === root}
-            actions={actions}
-          />`,
-    replace: `            copied={copiedPath === root}
-            meta={rowMeta?.(root, true)} // dsh-lab:rootrow-meta-pass
-            actions={actions}
-          />`,
+    find: `                copied={copiedPath === root}
+                actions={actions}
+              />`,
+    replace: `                copied={copiedPath === root}
+                meta={rowMeta?.(root, true)} // dsh-lab:rootrow-meta-pass
+                actions={actions}
+              />`,
   },
   {
     id: 'file-action-submenu',
@@ -286,14 +299,22 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
     find: `      ...applicable.map((action): MenuItem => ({
         id: \`file-action:\${action.id}\`,
         label: actionLabelOf(action),
-        ...(action.icon === undefined ? {} : { icon: actionIconOf(action, 14) }),
+        ...(action.icon === undefined
+          ? {}
+          : {
+              icon: actionIconOf(action, 14),
+            }),
       })),`,
     replace: `      ...applicable.map((action): MenuItem => {
         const children = (action as { submenu?: readonly { id: string; label: string | (() => string); icon?: unknown }[] }).submenu
         return {
           id: \`file-action:\${action.id}\`,
           label: actionLabelOf(action),
-          ...(action.icon === undefined ? {} : { icon: actionIconOf(action, 14) }),
+          ...(action.icon === undefined
+            ? {}
+            : {
+                icon: actionIconOf(action, 14),
+              }),
           // dsh-lab:begin file-action-submenu
           ...(children === undefined
             ? {}
@@ -319,9 +340,23 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'file-action-child-run',
-    find: `      const pending = action.run({ path, root: current.cwd, sessionId: current.sessionId, isDir, fail })`,
+    find: `      const pending = action.run({
+        path,
+        root: current.cwd,
+        sessionId: current.sessionId,
+        isDir,
+        fail,
+      })`,
     replace: `      // dsh-lab:begin file-action-child-run
-      const pending = action.run({ path, root: current.cwd, sessionId: current.sessionId, isDir, fail, ...(current.navigation ? { navigation: current.navigation } : {}), ...(child === undefined ? {} : { child }) } as never)
+      const pending = action.run({
+        path,
+        root: current.cwd,
+        sessionId: current.sessionId,
+        isDir,
+        fail,
+        ...(current.navigation ? { navigation: current.navigation } : {}),
+        ...(child === undefined ? {} : { child }),
+      } as never)
       // dsh-lab:end file-action-child-run`,
   },
   {
@@ -331,13 +366,13 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'panel-reactnode-import',
-    entry: 'client/TreePanel.tsx',
-    find: `import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes } from 'react'`,
-    replace: `import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'`,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `import { createElement, useEffect, useMemo, useRef, useState } from 'react'`,
+    replace: `import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'`,
   },
   {
     id: 'panel-toolbar-extra-prop',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  /** Row filter for the tree below (see FileTree); absent → every row shows. */
   filter?: (path: string, isDir: boolean) => boolean
   // dsh-lab:end panel-filter-prop`,
@@ -349,23 +384,23 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'panel-toolbar-extra-render',
-    entry: 'client/TreePanel.tsx',
-    find: `        <IconButton
-          label={t('refresh')}`,
-    replace: `        {toolbarExtra /* dsh-lab:toolbar-extra */}
-        <IconButton
-          label={t('refresh')}`,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `          <IconButton
+            label={t('refresh')}`,
+    replace: `          {toolbarExtra /* dsh-lab:toolbar-extra */}
+          <IconButton
+            label={t('refresh')}`,
   },
   {
     id: 'panel-toolbar-extra-destructure',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `    filter, // dsh-lab:panel-filter-destructure`,
     replace: `    filter, // dsh-lab:panel-filter-destructure
     toolbarExtra, // dsh-lab:toolbar-extra-destructure`,
   },
   {
     id: 'panel-rowmeta-prop',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  /** Extra control rendered inside the search row, before the built-in icons. */
   toolbarExtra?: ReactNode`,
     replace: `  /** Extra control rendered inside the search row, before the built-in icons. */
@@ -375,14 +410,14 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'panel-rowmeta-destructure',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `    toolbarExtra, // dsh-lab:toolbar-extra-destructure`,
     replace: `    toolbarExtra, // dsh-lab:toolbar-extra-destructure
     rowMeta, // dsh-lab:panel-rowmeta-destructure`,
   },
   {
     id: 'panel-filter-pass',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `        sort={sort}
         service={service}`,
     replace: `        sort={sort}
@@ -393,20 +428,20 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   // Directory choice is an optional mode of the SAME explorer, never a second tree.
   {
     id: 'picker-toolbar-fit-modal',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `      <div className={css.editorTreeSearch}>`,
     replace: `      <div className={css.editorTreeSearch} style={directoryPicker ? { paddingInline: 0, paddingBlockStart: 0, flexWrap: 'wrap' } : undefined}>`,
   },
   {
     id: 'picker-search-own-row',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `          className={css.editorSearchInput}`,
     replace: `          className={css.editorSearchInput}
           style={directoryPicker ? { flexBasis: '100%', width: '100%', boxSizing: 'border-box' } : undefined}`,
   },
   {
     id: 'picker-search-results-use-modal-inset',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `        className={clsx(css.explorerBody, !searching && css.explorerHiddenPane)}`,
     replace: `        className={clsx(css.explorerBody, !searching && css.explorerHiddenPane)}
         style={directoryPicker ? { paddingInline: 0 } : undefined}`,
@@ -417,79 +452,107 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
     replace: `      className={clsx(css.explorerBody, hidden === true && css.explorerHiddenPane)}
       style={directoryPicker ? { paddingInline: 0 } : undefined} // dsh-lab:picker-modal-inset`,
   },
-  ...['client/FileTree.tsx', 'client/TreePanel.tsx'].map((entry) => ({
+  ...['client/explorer/file-tree.tsx', 'client/explorer/tree-panel.tsx'].map((entry) => ({
     id: `directory-picker-prop-${entry}`,
     entry,
     find: `  service?: BetterSidebarService`,
     replace: `  /** Read-only directory selection; absent preserves the original file manager. */
-  directoryPicker?: import('../../agent-tree.tsx').DirectoryPicker
+  directoryPicker?: import('../../../agent-tree.tsx').DirectoryPicker
   service?: BetterSidebarService`,
   })),
   {
     id: 'picker-panel-destructure',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  const { bodyNotice } = props // dsh-lab:body-notice`,
     replace: `  const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice`,
   },
   {
     id: 'picker-panel-pass',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `        {...(rowMeta ? { rowMeta } : {})} // dsh-lab:panel-rowmeta-pass`,
     replace: `        {...(rowMeta ? { rowMeta } : {})} // dsh-lab:panel-rowmeta-pass
         {...(directoryPicker ? { directoryPicker } : {})} // dsh-lab:directory-picker-pass`,
   },
   {
     id: 'picker-panel-upload-guard',
-    entry: 'client/TreePanel.tsx',
-    find: `    if (items.length === 0 || cwd === undefined || upload !== null) return`,
-    replace: `    if (directoryPicker || items.length === 0 || cwd === undefined || upload !== null) return`,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `    if (items.length === 0 || cwd === undefined || upload !== null)
+      return`,
+    replace: `    if (directoryPicker || items.length === 0 || cwd === undefined || upload !== null)
+      return`,
   },
   {
     id: 'picker-panel-upload-hide-start',
-    entry: 'client/TreePanel.tsx',
-    find: `        <IconButton
-          label={t('uploadFiles')}`,
-    replace: `        {!directoryPicker && <>
-        <IconButton
-          label={t('uploadFiles')}`,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `          <IconButton
+            label={t('uploadFiles')}`,
+    replace: `          {!directoryPicker && <>
+          <IconButton
+            label={t('uploadFiles')}`,
   },
   {
     id: 'picker-panel-upload-hide-end',
-    entry: 'client/TreePanel.tsx',
-    find: `      </div>
-      {uploadStatus !== '' && (`,
-    replace: `        </>}
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `              />
+            )
+          })}
+        </div>`,
+    replace: `              />
+            )
+          })}
+          </>}
+        </div>`,
+  },
+  {
+    id: 'picker-panel-upload-inputs-hide-start',
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `        <input
+          ref={fileInputRef}`,
+    replace: `        {!directoryPicker && <>
+        <input
+          ref={fileInputRef}`,
+  },
+  {
+    id: 'picker-panel-upload-inputs-hide-end',
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `          }}
+        />
       </div>
-      {uploadStatus !== '' && (`,
+      {treeActionError !== null && (`,
+    replace: `          }}
+        />
+        </>}
+      </div>
+      {treeActionError !== null && (`,
   },
   {
     id: 'picker-search-visible',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `    if (needle === '' || bodyNotice !== undefined) {`,
     replace: `    if (visible === false || needle === '' || bodyNotice !== undefined) {`,
   },
   {
     id: 'picker-search-visible-dependency',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  }, [sessionId, cwd, needle, excludeKey, bodyNotice !== undefined])`,
     replace: `  }, [sessionId, cwd, needle, excludeKey, bodyNotice !== undefined, visible])`,
   },
   {
     id: 'picker-search-late-answer',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `        setResults(found)`,
     replace: `        if (controller.signal.aborted) return // dsh-lab:search-lifetime
         setResults(found)`,
   },
   {
     id: 'picker-search-directories-only',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `matches: results.matches.filter(rel => !filter || filter(resolveSidebarPath(cwd, rel), dirHits.has(rel)))`,
     replace: `matches: results.matches.filter(rel => (!directoryPicker || dirHits.has(rel)) && (!filter || filter(resolveSidebarPath(cwd, rel), dirHits.has(rel))))`,
   },
   {
     id: 'picker-search-select',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `    const target = resolveSidebarPath(cwd, rel)`,
     replace: `    const target = resolveSidebarPath(cwd, rel)
     if (directoryPicker) {
@@ -499,20 +562,20 @@ const RootRow = memo(function RootRow(props: RootRowProps): ReactNode {`,
   },
   {
     id: 'picker-search-path-validation',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `import { isWithinWorkspace, resolveSidebarPath } from './paths.ts'`,
     replace: `import { isWithinWorkspace, resolveSidebarPath } from './paths.ts'
-import { validPath } from '../../../directory-validation.ts'`,
+import { validPath } from '../../../../directory-validation.ts'`,
   },
   {
     id: 'picker-search-file-guard',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `                    else onOpenFile(resolveSidebarPath(cwd, rel))`,
     replace: `                    else if (!directoryPicker) onOpenFile(resolveSidebarPath(cwd, rel))`,
   },
   {
     id: 'picker-search-selected',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `className={clsx(css.editorSearchResult, isDirHit && css.editorSearchResultDir)}`,
     replace: `className={clsx(css.editorSearchResult, isDirHit && css.editorSearchResultDir, directoryPicker?.selectedPath === resolveSidebarPath(cwd, rel) && css.explorerRowSelected)}
                   aria-pressed={directoryPicker ? directoryPicker.selectedPath === resolveSidebarPath(cwd, rel) : undefined}`,
@@ -525,9 +588,9 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-file-path-validation',
-    find: `import { relativeTo } from './paths.ts'`,
-    replace: `import { relativeTo } from './paths.ts'
-import { validPath } from '../../../directory-validation.ts'`,
+    find: `import { relativeTo, resolveSidebarPath } from './paths.ts'`,
+    replace: `import { relativeTo, resolveSidebarPath } from './paths.ts'
+import { validPath } from '../../../../directory-validation.ts'`,
   },
   {
     id: 'picker-row-actions-mode',
@@ -572,13 +635,54 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-row-actions-drop-guard',
-    find: `    dragOver: handleRowDragOver,
+    find: `  const actions = useMemo<RowActions>(() => ({
+    activate: handleActivate,
+    contextMenu: handleContextMenu,
+    touchStart: handleRowTouchStart,
+    touchMove: handleRowTouchMove,
+    touchEnd: handleRowTouchEnd,
+    takeLongPressClick,
+    reference: handleReference,
+    fileAction: handleFileAction,
+    dragOver: handleRowDragOver,
     drop: handleDrop,
-  }), [handleActivate, handleContextMenu, handleReference, handleFileAction, handleRowDragOver, handleDrop])`,
-    replace: `    readOnly: directoryPicker !== undefined,
+  }), [
+    handleActivate,
+    handleContextMenu,
+    handleRowTouchStart,
+    handleRowTouchMove,
+    handleRowTouchEnd,
+    takeLongPressClick,
+    handleReference,
+    handleFileAction,
+    handleRowDragOver,
+    handleDrop,
+  ])`,
+    replace: `  const actions = useMemo<RowActions>(() => ({
+    readOnly: directoryPicker !== undefined,
+    activate: handleActivate,
+    contextMenu: handleContextMenu,
+    touchStart: handleRowTouchStart,
+    touchMove: handleRowTouchMove,
+    touchEnd: handleRowTouchEnd,
+    takeLongPressClick,
+    reference: handleReference,
+    fileAction: handleFileAction,
     dragOver: directoryPicker ? blockPickerDrop : handleRowDragOver,
     drop: directoryPicker ? blockPickerDrop : handleDrop,
-  }), [handleActivate, handleContextMenu, handleReference, handleFileAction, handleRowDragOver, handleDrop, directoryPicker !== undefined])`,
+  }), [
+    handleActivate,
+    handleContextMenu,
+    handleRowTouchStart,
+    handleRowTouchMove,
+    handleRowTouchEnd,
+    takeLongPressClick,
+    handleReference,
+    handleFileAction,
+    handleRowDragOver,
+    handleDrop,
+    directoryPicker !== undefined,
+  ])`,
   },
   {
     id: 'picker-drop-blocker',
@@ -612,18 +716,18 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-dir-reference-hide-end',
-    find: `              actions.reference(target.path, true)
-            }}
-          >
-            {t('referenceFile')}
-          </button>
-        )}`,
-    replace: `              actions.reference(target.path, true)
-            }}
-          >
-            {t('referenceFile')}
-          </button>
-        ))}`,
+    find: `                actions.reference(target.path, true)
+              }}
+            >
+              {t('referenceFile')}
+            </button>
+          )}`,
+    replace: `                actions.reference(target.path, true)
+              }}
+            >
+              {t('referenceFile')}
+            </button>
+          ))}`,
   },
   {
     id: 'picker-root-reference-hide-start',
@@ -634,18 +738,18 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-root-reference-hide-end',
-    find: `              actions.reference(path, true)
-            }}
-          >
-            {t('referenceFile')}
-          </button>
-        )}`,
-    replace: `              actions.reference(path, true)
-            }}
-          >
-            {t('referenceFile')}
-          </button>
-        ))}`,
+    find: `                actions.reference(path, true)
+              }}
+            >
+              {t('referenceFile')}
+            </button>
+          )}`,
+    replace: `                actions.reference(path, true)
+              }}
+            >
+              {t('referenceFile')}
+            </button>
+          ))}`,
   },
   {
     id: 'picker-root-selected-prop',
@@ -694,8 +798,12 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-no-compact-chain',
-    find: `      const chain: readonly FsEntry[] = entry.compact === true ? compactChain(entry, path => data[path]) : [entry]`,
-    replace: `      const chain: readonly FsEntry[] = !directoryPicker && entry.compact === true ? compactChain(entry, path => data[path]) : [entry] // dsh-lab:picker-every-directory`,
+    find: `      const chain: readonly FsEntry[] = entry.compact === true
+        ? compactChain(entry, path => data[path])
+        : [entry]`,
+    replace: `      const chain: readonly FsEntry[] = !directoryPicker && entry.compact === true
+        ? compactChain(entry, path => data[path])
+        : [entry] // dsh-lab:picker-every-directory`,
   },
   {
     id: 'picker-no-compact-chain-dependency',
@@ -704,8 +812,12 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-no-compact-preload',
-    find: `    if (cwd === undefined || visibleRef.current === false) return\n    loadLevels(compactLoadTargets`,
-    replace: `    if (cwd === undefined || visibleRef.current === false || propsRef.current.directoryPicker) return\n    loadLevels(compactLoadTargets`,
+    find: `    if (cwd === undefined || visibleRef.current === false)
+      return
+    loadLevels(compactLoadTargets`,
+    replace: `    if (cwd === undefined || visibleRef.current === false || propsRef.current.directoryPicker)
+      return
+    loadLevels(compactLoadTargets`,
   },
   {
     id: 'picker-no-git-poll',
@@ -723,7 +835,7 @@ import { validPath } from '../../../directory-validation.ts'`,
     ['rename', `  const commitRename = (path: string, raw: string): void => {`],
     ['mkdir', `  const commitNewFolder = (dir: string, raw: string): void => {`],
     ['create', `  const commitNewFile = (dir: string, raw: string): void => {`],
-    ['delete', `  const performDelete = (target: { path: string; isDir: boolean; scope: FsScope }): void => {`],
+    ['delete', `  const performDelete = (target: { path: string, isDir: boolean, scope: FsScope }): void => {`],
     ['batch-delete', `  const performBatchDelete = (armed: FsScope): void => {`],
   ].map(([id, anchor]) => ({
     id: `picker-no-mutation-${id}`,
@@ -768,8 +880,10 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'picker-menu-dispatch-guard',
-    find: `          if (target === null) return`,
-    replace: `          if (target === null || propsRef.current.directoryPicker) return`,
+    find: `          if (target === null)
+            return`,
+    replace: `          if (target === null || propsRef.current.directoryPicker)
+            return`,
   },
   {
     id: 'tree-load-mounted-ref',
@@ -779,9 +893,11 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'tree-load-mounted-start',
-    find: `    if (visibleRef.current === false) return
+    find: `    if (visibleRef.current === false)
+      return
     const force = options?.force === true`,
-    replace: `    if (!mountedRef.current || visibleRef.current === false) return
+    replace: `    if (!mountedRef.current || visibleRef.current === false)
+      return
     const force = options?.force === true`,
   },
   {
@@ -800,12 +916,12 @@ import { validPath } from '../../../directory-validation.ts'`,
     return () => { mountedRef.current = false; generationRef.current += 1 }
   }, [])`,
   },
-  ...['client/FileTree.tsx', 'client/TreePanel.tsx'].map((entry) => ({
+  ...['client/explorer/file-tree.tsx', 'client/explorer/tree-panel.tsx'].map((entry) => ({
     id: `navigation-prop-${entry}`,
     entry,
     find: `  service?: BetterSidebarService`,
     replace: `  /** Optional per-instance navigation handoff; no generic menu acceptance. */
-  navigation?: import('../../../tree-action-navigation.ts').TreeActionNavigation
+  navigation?: import('../../../../tree-action-navigation.ts').TreeActionNavigation
   service?: BetterSidebarService`,
   })),
   // One refresh control, two readers: the panel's own refresh button also asks the
@@ -813,7 +929,7 @@ import { validPath } from '../../../directory-validation.ts'`,
   // the caller injecting a second, identically shaped refresh icon beside it.
   {
     id: 'panel-refresh-prop',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  /** Extra control rendered inside the search row, before the built-in icons. */
   toolbarExtra?: ReactNode`,
     replace: `  /** Extra control rendered inside the search row, before the built-in icons. */
@@ -823,7 +939,7 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'panel-refresh-destructure',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `  const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice`,
     replace: `  const { bodyNotice, directoryPicker } = props // dsh-lab:body-notice
   // dsh-lab:begin refresh-hook
@@ -832,7 +948,7 @@ import { validPath } from '../../../directory-validation.ts'`,
   },
   {
     id: 'panel-refresh-hook',
-    entry: 'client/TreePanel.tsx',
+    entry: 'client/explorer/tree-panel.tsx',
     find: `          onClick={() => { setRefreshTick(tick => tick + 1) }}`,
     replace: `          onClick={() => { setRefreshTick(tick => tick + 1); onRefresh?.() }} // dsh-lab:refresh-hook`,
   },
@@ -840,12 +956,12 @@ import { validPath } from '../../../directory-validation.ts'`,
   // surface is clipped and painted under the tree rows.
   {
     id: 'panel-sort-menu-portal',
-    entry: 'client/TreePanel.tsx',
-    find: `          align="end"
-          compact`,
-    replace: `          align="end"
-          portal // dsh-lab:sort-menu-portal
-          compact`,
+    entry: 'client/explorer/tree-panel.tsx',
+    find: `            align="end"
+            compact`,
+    replace: `            align="end"
+            portal // dsh-lab:sort-menu-portal
+            compact`,
   },
 ]
 
@@ -911,8 +1027,8 @@ async function runtimeClosure() {
 /**
  * Alpha-line specifier adaptation.
  *
- * Upstream `0.33.0` imports Client components from the bare package roots, which is
- * correct on the `0.2.2-rc` Host line. Newer Hosts keep the root as a Client-row stub
+ * Earlier upstream releases (e.g. `0.33.0`) imported Client components from the bare
+ * package roots, which is correct on the `0.2.2-rc` Host line. Newer Hosts keep the root as a Client-row stub
  * (`apply` only) and publish the components at `/client`; importing the root there
  * yields `undefined` at runtime. This rewrite is applied to the vendored copy so the
  * tree matches the Host line this checkout targets, and `--check` stays authoritative
@@ -943,11 +1059,13 @@ function alphaClientSpecifiers(source) {
  *
  * The published package carries no `gitHead`, and the registry metadata has none either, so
  * the version alone cannot be traced back to a commit. These were resolved by shallow-cloning
- * the tag and diffing its `src/` against the installed package: `v0.33.0` matches byte for
- * byte apart from build-generated `*.generated.ts`. Add an entry whenever the pin moves.
+ * the tag and diffing its `src/` against the installed package: `v0.33.0` and `v0.37.0` match
+ * byte for byte apart from build-generated `*.generated.ts`. Add an entry whenever the pin
+ * moves.
  */
 const UPSTREAM_COMMITS = {
   '0.33.0': '0f4b87c49dc6ae4aef7371be0a78f9d277a7b4e0',
+  '0.37.0': 'ede7f7dc2fe9ea822af932f53b7f925e0de3c03d',
 }
 
 const HEADER = (rel, version) => {

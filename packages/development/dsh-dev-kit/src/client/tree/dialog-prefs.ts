@@ -1,7 +1,7 @@
 /** Profile-wide adapter over public sidebar settings RPC, never its private store. */
 import * as React from 'react'
-import { api } from './upstream/client/api.ts'
-import { parsePrefs } from './upstream/client/prefs.ts'
+import { api } from './upstream/client/shell/api.ts'
+import { parsePrefs } from './upstream/client/shell/prefs.ts'
 
 function checkedPrefs(value: unknown) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('sidebar-settings-invalid')

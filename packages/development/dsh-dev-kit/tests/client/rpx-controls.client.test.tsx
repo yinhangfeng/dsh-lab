@@ -43,10 +43,10 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconChevronDownOutlineRegular: (props: Record<string, any>) => <svg className={props.className} />,
   IconFolderOpenOutlineRegular: () => <svg />,
 }))
-vi.mock('../../src/client/tree/upstream/client/TreePanel.tsx', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/tree-panel.tsx', () => ({
   TreePanel: (props: Record<string, any>) => <div>{props.rowMeta(captured.chain[0], true, captured.chain)}</div>,
 }))
-vi.mock('../../src/client/tree/upstream/client/open-in-app.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/open-in-app.ts', () => ({
   createOpenInApp: () => ({ probe: async () => true }),
 }))
 vi.mock('../../src/client/tree/filter-pref.ts', () => ({

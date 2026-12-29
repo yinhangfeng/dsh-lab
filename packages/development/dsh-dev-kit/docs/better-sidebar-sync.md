@@ -15,12 +15,12 @@ The `PATCHES` table below is the authoritative record.
 | Field | Value |
 | --- | --- |
 | Upstream package | `dsh-better-sidebar` |
-| Baseline version | `0.33.0` |
-| **Baseline commit** | `0f4b87c49dc6ae4aef7371be0a78f9d277a7b4e0` (tag `v0.33.0`) |
+| Baseline version | `0.37.0` |
+| **Baseline commit** | `ede7f7dc2fe9ea822af932f53b7f925e0de3c03d` (tag `v0.37.0`) |
 | Pinned in | `devDependencies['dsh-better-sidebar']` of `packages/development/dsh-dev-kit/package.json` |
 | Commit recorded in | `UPSTREAM_COMMITS` in `scripts/sync-better-sidebar-tree.mjs`; every vendored file header names it |
 | Upstream source | <https://github.com/omdsh-dev/DSH-better-sidebar> |
-| Local copy | `src/client/tree/upstream/` (29 files) |
+| Local copy | `src/client/tree/upstream/` (53 files) |
 | Generator | `scripts/sync-better-sidebar-tree.mjs` |
 | Licence | MIT, attribution in `THIRD-PARTY-NOTICES.md` |
 
@@ -30,32 +30,34 @@ why the CI check below exists.
 ### Why the commit is recorded by hand
 
 The published package carries **no `gitHead`**, and the npm registry metadata has none either
-(`npm view dsh-better-sidebar@0.33.0 gitHead` is empty), so a version number alone cannot be
+(`npm view dsh-better-sidebar@0.37.0 gitHead` is empty), so a version number alone cannot be
 traced back to a commit. `UPSTREAM_COMMITS` closes that gap. Each entry was established by
 shallow-cloning the tag and diffing its `src/` against the installed package:
 
 ```sh
-git clone --depth 1 --branch v0.33.0 https://github.com/omdsh-dev/DSH-better-sidebar /tmp/bs-033
-diff -rq --exclude='*.generated.ts' /tmp/bs-033/src \
-  node_modules/.pnpm/dsh-better-sidebar@0.33.0*/node_modules/dsh-better-sidebar/src
+git clone --depth 1 --branch v0.37.0 https://github.com/omdsh-dev/DSH-better-sidebar /tmp/bs-037
+diff -rq --exclude='*.generated.ts' /tmp/bs-037/src \
+  node_modules/.pnpm/dsh-better-sidebar@0.37.0*/node_modules/dsh-better-sidebar/src
 ```
 
-For `0.33.0` the two trees are identical apart from `*.generated.ts`, which is produced at
-build time and never committed upstream. **When the pin moves, resolve the new tag the same
-way and add its commit** — otherwise the next person is back to guessing.
+For `0.33.0` and `0.37.0` the two trees are identical apart from `*.generated.ts`, which is
+produced at build time and never committed upstream. **When the pin moves, resolve the new tag
+the same way and add its commit** — otherwise the next person is back to guessing.
 
-### This copy has never been re-synced
+### Baseline history
 
-The baseline has been `0.33.0` since the fork; upstream is at `0.34.0-alpha.2`. `verify:vendored`
-only proves that the vendored copy equals **the installed 0.33.0 plus this repo's patches** — it
-does not track upstream at all, so a green check says nothing about being current.
+The copy was forked from `0.33.0` and re-synced to `0.37.0` (`29` → `53` files; upstream moved
+the explorer into `client/explorer/`, the shell adapters into `client/shell/`, and split out
+`client/ui/`, `client/editor/` and `shared/`). `verify:vendored` only proves that the vendored
+copy equals **the installed 0.37.0 plus this repo's patches** — it does not track upstream at
+all, so a green check says nothing about being current.
 
 ## Why vendored, not imported
 
 Both reasons are structural, not stylistic:
 
 1. `scripts/css-modules.ts` resolves stylesheets with `node:path` only, so a file of ours
-   cannot import the package's `sidebar.module.css` by name.
+   cannot import the package's CSS modules (`explorer/explorer.module.css`, …) by name.
 2. Upstream sources do not satisfy this repo's `exactOptionalPropertyTypes`, so typechecking
    them out of `node_modules` fails with errors we cannot fix in a dependency.
 
@@ -66,10 +68,10 @@ keeps working untouched — no import rewriting to keep in sync.
 
 | Vendored (copied + patched) | Not vendored (still the installed plugin) |
 | --- | --- |
-| `client/FileTree.tsx`, `client/TreePanel.tsx` | the `betterSidebar` service and its stores |
-| `client/open-in-app.ts`, `client/open-with.ts` | Host routes (`fs.trees`, `fs.read`, `fs.search`, upload) |
-| `client/plugin-settings.ts` | settings persistence and the settings popup |
-| the rest of the runtime closure (icons, paths, sort, polling, CSS modules) | every other tab type the plugin ships |
+| `client/explorer/file-tree.tsx`, `client/explorer/tree-panel.tsx` | the `betterSidebar` service and its stores |
+| `client/explorer/open-in-app.ts`, `client/explorer/open-with.ts` | Host routes (`fs.trees`, `fs.read`, `fs.search`, upload) |
+| `client/shell/plugin-settings.ts` | settings persistence and the settings popup |
+| the rest of the runtime closure (`client/ui/`, `client/editor/`, `client/locales/`, `client/shell/`, `shared/`, CSS modules) | every other tab type the plugin ships |
 
 At runtime the vendored copy talks to the **installed** `betterSidebar` service through the
 `service` prop. That service is the compatibility boundary; see "Vendored version vs
@@ -120,16 +122,21 @@ That is only safe while the service surface this copy uses is unchanged. What th
 actually consumes from `betterSidebar`:
 
 - `service.fileIcon(path, size)` and `service.folderIcon(path, expanded, size)` — row glyphs.
+- `service.getFileActions()`, `service.getTreeToolbarActions()`, `service.getTreeDocks()` and
+  `service.subscribe(...)` — row menus, toolbar actions and docks (0.37's `TreePanel` snapshots
+  the latter two on mount and on every registry change).
 - the settings RPC reached through `plugin-settings.ts` — exclude/open-with preferences.
 
-Check those before assuming a newer install is fine. Measured example (0.33.0 → 0.34.0-alpha.2):
+Check those before assuming a newer install is fine. Measured upgrade (0.33.0 → 0.37.0):
 
 | Item | Result |
 | --- | --- |
-| `open-in-app.ts`, `open-with.ts`, `plugin-settings.ts` | byte-identical |
-| `FileTree.tsx` / `TreePanel.tsx` | 75 / 132 changed lines, none on the `service` call sites |
-| `BetterSidebarService` | adds required `clues` and `windows`; the members above are unchanged |
-| `PATCHES` anchors | 2 of 100 fail (`panel-toolbar-extra-render`, `picker-panel-upload-hide-start`) |
+| Source layout | `FileTree`/`TreePanel`/`open-in-app`/`open-with` moved to `client/explorer/`; `api`/`prefs`/`plugin-settings` to `client/shell/`; `locales.ts` to `locales/index.ts`; `sidebar.module.css` → `explorer/explorer.module.css`; new `ui/`, `editor/`, `shared/` |
+| Runtime closure | 29 → 53 files |
+| `open-in-app.ts` | now resolves the DSH 0.4 `remote:desktopFiles` service; degrades to no control if absent |
+| `TreePanel.tsx` | now calls `service.getTreeToolbarActions()` / `service.getTreeDocks()`; fakes must provide them |
+| `PATCHES` anchors | 28 anchors needed re-alignment after the move |
+| Upstream engines | DSH `>=0.4.0-rc.1 <0.5.0`, Node `^24.22.3 || >=26.13.1`; DevKit narrows to Host `0.4.0-rc.1` and the same Node range |
 
 An additive service change is tolerable; a removed or retyped member this copy calls is not.
 
@@ -141,9 +148,10 @@ An additive service change is tolerable; a removed or retyped member this copy c
    ```bash
    node scripts/sync-better-sidebar-tree.mjs
    ```
-   Success prints `29 files vendored`. Failure names the first anchor that no longer matches
+   Success prints `53 files vendored`. Failure names the first anchor that no longer matches
    exactly once and prints the anchor text — that is the signal to align by hand, not to
-   loosen the anchor.
+   loosen the anchor. The generator reports stale files instead of deleting them; remove
+   those upstream-removed files before continuing.
 3. **Align a failed anchor.** Open the target file in the freshly installed package
    (`node_modules/dsh-better-sidebar/src/…`), find where upstream moved the code, and update
    that `PATCHES` entry's `find`/`replace` so the delta survives the move. Re-run until clean.

@@ -6,7 +6,7 @@ import type { AgentTreeBodyProps } from '../../src/client/tree/agent-tree.tsx'
 import { snapshot } from './snapshot-fixture.ts'
 import { treeSnapshotData } from '../../src/client/tree/snapshot.ts'
 const capture = vi.hoisted(() => ({ props: {} as Record<string, any>, external: vi.fn(), update: vi.fn() }))
-vi.mock('../../src/client/tree/upstream/client/TreePanel.tsx', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/tree-panel.tsx', () => ({
   TreePanel: (props: Record<string, any>) => {
     capture.props = props
     return (
@@ -17,11 +17,13 @@ vi.mock('../../src/client/tree/upstream/client/TreePanel.tsx', () => ({
     )
   },
 }))
-vi.mock('../../src/client/tree/upstream/client/open-in-app.ts', () => ({
+vi.mock('../../src/client/tree/upstream/client/explorer/open-in-app.ts', () => ({
   createOpenInApp: () => ({ probe: async () => true }),
 }))
-vi.mock('../../src/client/tree/upstream/client/api.ts', () => ({ api: { openExternal: capture.external } }))
-vi.mock('../../src/client/tree/upstream/client/plugin-settings.ts', () => ({ updatePluginSettings: capture.update }))
+vi.mock('../../src/client/tree/upstream/client/shell/api.ts', () => ({ api: { openExternal: capture.external } }))
+vi.mock('../../src/client/tree/upstream/client/shell/plugin-settings.ts', () => ({
+  updatePluginSettings: capture.update,
+}))
 import { AgentTreeBody } from '../../src/client/tree/agent-tree.tsx'
 
 function fixture(extra: Partial<AgentTreeBodyProps> = {}): AgentTreeBodyProps {
