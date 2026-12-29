@@ -1,5 +1,8 @@
 # dsh-lab
 
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-dev-kit?label=dev-kit)](https://www.npmjs.com/package/@vuact/dsh-dev-kit)
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-preset-manager?label=preset-manager)](https://www.npmjs.com/package/@vuact/dsh-preset-manager)
+
 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 的 out-of-tree 插件集：
 不 fork、不改 DSH 源码，只用公开扩展 API，把每天都要重复的操作收进界面。
 
@@ -9,7 +12,7 @@
 - **长会话列表不再糊成一片**——按分类摆开，谁在跑、谁等你回头看一眼都标出来
 - **一台机器聊不完的活接着干**——几台机器组成节点网络，另一台上的会话在侧栏就能看、能 Fork 过来
 
-主要支持 DSH `0.3.0-rc.1` 到 `0.4.0-rc.1`，MIT。
+MIT。
 
 不想先装？[在线预览](https://yinhangfeng.github.io/dsh-lab/) 是跑在浏览器里的一份 DSH，已经装好 Dev Kit。
 终端、节点网络这类要吃真机的模块在里面不可用，其余的直接点就行。
@@ -55,13 +58,13 @@ dsh plugin remove @vuact/dsh-dev-kit
 ### 版本对得上才装得上
 
 插件在 manifest 里声明 `engines.dsh`。宿主版本不在范围内时，DSH 启动就会报不兼容并跳过它，
-不会半加载、也不会降级跑。npm 上的三条 dist-tag 分的正是这件事：
+不会半加载、也不会降级跑。npm 上按 dist-tag 分线：
 
-| dist-tag | 版本线 | 支持的 DSH |
-| --- | --- | --- |
-| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — 用这条 |
-| `next` | 主线预发布（当前 `0.4.7-next.x`） | 同上，主线每推进一次自动出一条 |
-| `alpha` | `0.4.6-alpha.x` | 同上，上一轮预发布 |
+| dist-tag | 版本线 |
+| --- | --- |
+| `latest` | 正式版，默认安装这条 |
+| `next` | 主线预发布，主线每推进一次自动出一条 |
+| `alpha` | 上一轮预发布 |
 
 `next` 与 `latest` 支持同一批宿主：`next` 是每轮预发布的落点，`latest` 是正式版。
 刚发出去的版本如果装不上，写完整版本号——pnpm 对 24 小时内的新版本有冷静期。

@@ -1,5 +1,8 @@
 # dsh-lab
 
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-dev-kit?label=dev-kit)](https://www.npmjs.com/package/@vuact/dsh-dev-kit)
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-preset-manager?label=preset-manager)](https://www.npmjs.com/package/@vuact/dsh-preset-manager)
+
 Out-of-tree plugins for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness).
 No fork, no patched core — only the public extension API — to put the things you repeat every day into the UI.
 
@@ -9,7 +12,7 @@ With Dev Kit installed, three things stop being friction:
 - **Long session lists stop being wallpaper** — sessions sit under categories, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 
-Supports DSH `0.3.0-rc.1` … `0.4.0-rc.1`. MIT.
+MIT.
 
 Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Modules that need a real machine (terminal, node network) are unavailable there; everything else is clickable.
 
@@ -54,13 +57,13 @@ dsh plugin remove @vuact/dsh-dev-kit
 ### Versions must match
 
 The plugin declares `engines.dsh`. When the host release is outside that range, DSH reports an incompatibility
-at startup and skips the plugin — it is never half-loaded or silently downgraded. The npm dist-tags exist for this:
+at startup and skips the plugin — it is never half-loaded or silently downgraded. npm splits the lines by dist-tag:
 
-| dist-tag | Line | Supported DSH |
-| --- | --- | --- |
-| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — use this |
-| `next` | main's prerelease (now `0.4.7-next.x`) | Same; one ships with every push to main |
-| `alpha` | `0.4.6-alpha.x` | Same, the previous prerelease round |
+| dist-tag | Line |
+| --- | --- |
+| `latest` | stable; the default install |
+| `next` | main's prerelease, one ships with every push to main |
+| `alpha` | the previous prerelease round |
 
 `next` and `latest` support the same hosts: `next` is where each prerelease lands, `latest` is the stable line.
 If a release published within the last 24 hours does not install, name it exactly — pnpm holds fresh releases back for a day.

@@ -1,5 +1,7 @@
 # Dev Kit
 
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-dev-kit)](https://www.npmjs.com/package/@vuact/dsh-dev-kit)
+
 A remote-development plugin for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness), built around working across several repositories from one browser tab. Seventeen modules, one switch each.
 
 The main machine is a server, reached over the browser; the work moves between repositories all day; and some of it needs what only another machine has — a browser that is already logged in, a desktop to drive. Dev Kit is shaped by that routine:
@@ -9,7 +11,7 @@ The main machine is a server, reached over the browser; the work moves between r
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 - **A phone is not a shrunken desktop** — the sidebar is a drawer pulled out by gesture, and sessions still read and send
 
-Supports DSH `0.3.0-rc.1` … `0.4.0-rc.1`. MIT.
+MIT.
 
 ## Install
 
@@ -46,11 +48,11 @@ pnpm holds fresh releases back for a day.
 The plugin declares `engines.dsh`. When the host release is outside that range, DSH reports an incompatibility
 at startup and skips the plugin — it is never half-loaded or silently downgraded. npm splits the lines by dist-tag:
 
-| dist-tag | Line | Supported DSH |
-| --- | --- | --- |
-| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — use this |
-| `next` | main's prerelease (now `0.4.7-next.x`) | Same; one ships with every push to main |
-| `alpha` | `0.4.6-alpha.x` | Same, the previous prerelease round |
+| dist-tag | Line |
+| --- | --- |
+| `latest` | stable; the default install |
+| `next` | main's prerelease, one ships with every push to main |
+| `alpha` | the previous prerelease round |
 
 ## Seventeen modules, one switch each
 

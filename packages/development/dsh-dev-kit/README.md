@@ -1,5 +1,7 @@
 # Dev Kit
 
+[![npm](https://img.shields.io/npm/v/@vuact/dsh-dev-kit)](https://www.npmjs.com/package/@vuact/dsh-dev-kit)
+
 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 的跨仓库远程开发插件：十七个模块，各自一个开关。
 
 主开发机是服务器、用浏览器连 DSH，日常又要在好几个仓库之间切；有些活还得借另一台机器的能力——那边登录着的浏览器、那边的桌面。Dev Kit 就是为这种一天做的：
@@ -9,7 +11,7 @@
 - **一台机器聊不完的活接着干** — 几台机器组成节点网络，另一台上的会话在侧栏就能看、能 Fork 过来
 - **手机上不是缩小版桌面** — 侧栏靠手势拉出，会话照旧能读能发
 
-支持 DSH `0.3.0-rc.1` … `0.4.0-rc.1`，MIT。
+MIT。
 
 ## 安装
 
@@ -45,11 +47,11 @@ dsh plugin remove @vuact/dsh-dev-kit
 插件在 manifest 里声明 `engines.dsh`。宿主版本不在范围内时，DSH 启动就会报不兼容并跳过它，
 不会半加载、也不会降级跑。npm 上按 dist-tag 分线：
 
-| dist-tag | 版本线 | 支持的 DSH |
-| --- | --- | --- |
-| `latest` | `0.4.6` | `0.3.0-rc.1` … `0.4.0-rc.1` — 用这条 |
-| `next` | 主线预发布（当前 `0.4.7-next.x`） | 同上，主线每推进一次自动出一条 |
-| `alpha` | `0.4.6-alpha.x` | 同上，上一轮预发布 |
+| dist-tag | 版本线 |
+| --- | --- |
+| `latest` | 正式版，默认安装这条 |
+| `next` | 主线预发布，主线每推进一次自动出一条 |
+| `alpha` | 上一轮预发布 |
 
 ## 十七个模块，各自一个开关
 
