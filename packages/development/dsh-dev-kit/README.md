@@ -17,6 +17,12 @@
 dsh plugin add @vuact/dsh-dev-kit
 ```
 
+部分侧栏功能（如 Agent 文件树、RPX 配置页）依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)，推荐同时安装：
+
+```bash
+dsh plugin add dsh-better-sidebar
+```
+
 装完在 **设置 → DevKit** 里，十七个模块一列排开，按需开关，保存立即生效。
 
 第一次用，建议先打开这三个：**任务目录**（切目录与分支）、**会话归类**（列表按分类摆开）、
@@ -77,8 +83,8 @@ dsh plugin remove @vuact/dsh-dev-kit
 | **RPX（只读）** | 开 | 给有 [`rpx`](https://github.com/yinhangfeng/rpx) 配置或登记的目录打标，点开在侧栏里打开 rpx 配置页；只读，不启动 rpx、不改数据 |
 | **空闲重启** | 关 | Host 闲置一段时间后自动重启，长跑不占着资源 |
 
-侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；
-没装时它不出现，菜单和其它入口照常可用。
+侧栏里的文件树标签页、RPX 配置页等部分侧栏功能依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)，
+推荐与 Dev Kit 一起安装；没装时这些侧栏入口不出现，菜单和其它功能照常可用。
 
 ## 任务目录
 

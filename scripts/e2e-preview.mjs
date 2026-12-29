@@ -882,23 +882,35 @@ async function openSession(page) {
     await page.waitForTimeout(1400)
   }
   // Sessions are whatever this shared preview happens to hold, so read a title
-  // from the sidebar instead of depending on a fixture name.
+  // from the sidebar instead of depending on a fixture name. Prefer a settled
+  // Session over one waiting on approval: the latter replaces its composer and
+  // header entry with the approval card, which breaks callers that measure them.
   for (let attempt = 0; attempt < 20; attempt += 1) {
     // Session row actions are hidden until hover, so read the labels from the DOM
     // rather than through a visibility-filtered role query.
     const labels = await page
       .locator('button[aria-label]')
       .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''))
-    const title = labels.map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1]).find((value) => value !== undefined)
-    if (title !== undefined) {
+    const titles = [
+      ...new Set(labels.map((label) => label.match(/^会话“(.+)”的操作$/u)?.[1]).filter((value) => value !== undefined)),
+    ]
+    const candidates = []
+    for (const title of titles) {
       // Text repeats across views: a folded category keeps a hidden copy of a row
-      // the session list shows, so click the copy that is on screen.
+      // the session list shows, so inspect the copy that is on screen.
       const row = await firstVisible(page.getByText(title, { exact: true }))
-      if (row !== undefined) {
-        await row.click({ timeout: 10_000 })
-        await page.waitForTimeout(2500)
-        return title
-      }
+      if (row === undefined) continue
+      const pending = await row.evaluate((element) => {
+        const container = element.closest('[role="treeitem"]') ?? element.parentElement
+        return /(待审批|等待审批|Pending approval|Awaiting approval)/iu.test(container?.innerText ?? '')
+      })
+      candidates.push({ title, row, pending })
+    }
+    candidates.sort((a, b) => Number(a.pending) - Number(b.pending))
+    for (const candidate of candidates) {
+      await candidate.row.click({ timeout: 10_000 })
+      await page.waitForTimeout(2500)
+      return candidate.title
     }
     await page.waitForTimeout(500)
   }
@@ -970,6 +982,9 @@ async function chooseExistingTarget(page, dialog, index = 0) {
   const options = (await list.locator('label').allInnerTexts())
     .map((text) => text.trim())
     .filter((text) => !/^(新建会话|New Session)$/u.test(text))
+    // A running Session queues a draft until its turn ends, so its composer cannot
+    // show the marker within this case's wait window.
+    .filter((text) => !/ · (运行中|Running)$/u.test(text))
   if (options.length <= index) skip('the target roster is too short in this preview')
   const chosen = options[index]
   await list.getByRole('radio', { name: chosen }).first().click({ timeout: 10_000 })
@@ -1901,7 +1916,15 @@ export function cases() {
       section: 'dev-kit',
       title: 'a composer row with room shows the whole Dev Kit group unscrolled',
       async run({ page }) {
-        await openSession(page)
+        // Start from a fresh Session: an old Session can be sitting on an approval
+        // prompt (or another view) whose hidden composer still leaves a zero-sized
+        // strip in the DOM, which would make the geometry checks below vacuous.
+        const create = await firstVisible(
+          page.getByRole('button', { name: /^(新会话|新建会话|New session|New chat)/u }),
+        )
+        if (create === undefined) skip('this shell offers no way to open a fresh Session')
+        await create.click({ timeout: 15_000 })
+        await page.waitForTimeout(2500)
         const strip = page.locator('[data-dev-kit="composer-tools"]').first()
         if ((await strip.count()) === 0) skip('this shell renders no Dev Kit group in the composer')
         await page.waitForTimeout(600)
@@ -1913,7 +1936,7 @@ export function cases() {
             scrollLeft: node.scrollLeft,
             scrollable: node.hasAttribute('data-scrollable'),
             faded: getComputedStyle(node).maskImage !== 'none',
-            box: { left: box.left, right: box.right },
+            box: { left: box.left, right: box.right, width: box.width },
             entries: [...node.children].map((child) => {
               const rect = child.getBoundingClientRect()
               return { entry: child.getAttribute('data-entry') ?? '', left: rect.left, right: rect.right }
@@ -1921,6 +1944,8 @@ export function cases() {
           }
         })
         if (state.width < 768) skip('this shell is narrow enough that the group may legitimately scroll')
+        if (state.box.width <= 1) throw new Error('the Dev Kit group has no visible layout box in this composer')
+        if (state.entries.length === 0) throw new Error('the Dev Kit group renders no entries in this composer')
         if (state.overflow > 1)
           throw new Error(
             `the group still scrolls ${String(state.overflow)}px of itself inside a ${String(state.width)}px window`,
@@ -1942,7 +1967,9 @@ export function cases() {
       async run({ browser, url }) {
         const context = await browser.newContext({
           ignoreHTTPSErrors: true,
-          viewport: { width: 340, height: 760 },
+          // Three 24px entries plus gaps need 80px; at 320px the strip caps at 61px,
+          // leaving enough overflow to exercise the horizontal wheel fallback.
+          viewport: { width: 320, height: 760 },
         })
         try {
           const page = await context.newPage()

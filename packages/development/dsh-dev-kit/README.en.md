@@ -17,6 +17,12 @@ The main machine is a server, reached over the browser; the work moves between r
 dsh plugin add @vuact/dsh-dev-kit
 ```
 
+Some sidebar features (such as the Agent file tree and the RPX configuration page) depend on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar); installing it alongside Dev Kit is recommended:
+
+```bash
+dsh plugin add dsh-better-sidebar
+```
+
 Then open **Settings → DevKit**: all seventeen modules are listed there, each with its own switch, applied on save.
 
 For a first run, turn on three — **Task directories** (switch directory and branch), **Session organization**
@@ -77,8 +83,9 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 | **RPX (read-only)** | on | Marks directories that have an [`rpx`](https://github.com/yinhangfeng/rpx) config or registrations in the agent tree, and opens the rpx config page in the sidebar; read-only, never starts rpx or edits its data |
 | **Idle restart** | off | Restart the host after it has been idle, so long runs do not hold resources |
 
-The sidebar's file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
-without it the tab does not appear and the menus and other entry points work as usual.
+Some sidebar features, including the file-tree tab and the RPX configuration page, depend on
+[`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar); installing it alongside Dev Kit is recommended.
+Without it those sidebar entries stay hidden and the menus and other entry points work as usual.
 
 ## Task directories
 
