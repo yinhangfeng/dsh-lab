@@ -935,6 +935,21 @@ async function awaitHostVersion(config, version) {
   )
 }
 
+/** Profile dependency spec changes between the pre-upgrade record and the current manifest. */
+export function profileDependencyChanges(before, after) {
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort((left, right) =>
+    left.localeCompare(right),
+  )
+  return names
+    .filter((name) => before[name] !== after[name])
+    .map((name) => ({ name, from: before[name] ?? null, to: after[name] ?? null }))
+}
+
+/** Plugin names an upgrade must not resolve from a registry: explicit --replace plus local --plugin builds. */
+export function localPluginNames(manifests, replace = []) {
+  return new Set([...replace, ...manifests.map((pkg) => pkg.name)])
+}
+
 /**
  * Upgrade the preview runtime, replace the plugins the runbook rebuilt, and
  * prove the Host owns the port on the exact version. Any failure rolls the
@@ -943,20 +958,25 @@ async function awaitHostVersion(config, version) {
 async function upgradeHost(config, version, { registry, plugins = [], replace = [], pluginRegistry }) {
   assertIsolatedHome(config)
   if (!valid(version)) throw new Error(`invalid DSH version: ${version}`)
+  const supplied = plugins.map((tarball) => tarballManifest(resolve(tarball)))
+  const replaced = localPluginNames(supplied, replace)
   const present = existsSync(config.runtime.bin) ? versionAt(config.runtime.manifest) : undefined
   const previous = valid(present) ? present : undefined
   if (previous === undefined) provisionRuntime(config, version)
   if (previous === version) {
     console.log(`already dsh ${version}; no upgrade performed`)
+    const state = observe(config)
+    if (state.owned && state.proc) await reconcilePresetSource(config, state.proc)
     return
   }
   const incompatible = incompatiblePlugins(installedPlugins(config), version)
-  // A plugin we rebuild ourselves arrives as a tarball or is named in --replace.
+  // A plugin we rebuild ourselves arrives as a tarball or is named in --replace;
+  // a --plugin tarball counts as replaced without repeating its name in --replace.
   // Anything else is upgraded from its own registry when a release admits the target.
   const upgrades = []
   const unresolvable = []
   for (const row of incompatible) {
-    if (replace.includes(row.name)) continue
+    if (replaced.has(row.name)) continue
     const newest = await newestAdmitting(row.name, version, { registry: pluginRegistry })
     if (newest === undefined) unresolvable.push(row)
     else if (newest !== row.version) upgrades.push({ name: row.name, from: row.version, to: newest })
@@ -1007,6 +1027,10 @@ async function upgradeHost(config, version, { registry, plugins = [], replace = 
     await awaitHostVersion(config, previous)
     throw new Error(`upgrade to dsh ${version} failed and was rolled back to ${previous}`)
   }
+  for (const change of profileDependencyChanges(snapshot, profileDeps(config)))
+    console.log(`profile: ${change.name} ${change.from ?? '(absent)'} -> ${change.to ?? '(removed)'}`)
+  const state = observe(config)
+  if (state.owned && state.proc) await reconcilePresetSource(config, state.proc)
   console.log(`upgraded: dsh ${version}; rollback is \`pnpm local:instance upgrade-host ${previous}\``)
 }
 
@@ -1072,6 +1096,157 @@ function authCookie(config, tokenUrl) {
     )
     .filter(Boolean)
   return cookies.length > 0 ? cookies.join('; ') : undefined
+}
+
+/** Decode one Host /api Remote response envelope; HTTP failures become explicit errors. */
+export function parseRpcResponse(status, text) {
+  if (status === 404)
+    return {
+      ok: false,
+      status,
+      error: { code: 'endpoint-unavailable', message: 'the Host does not serve this endpoint' },
+    }
+  if (status === 401)
+    return { ok: false, status, error: { code: 'unauthorized', message: 'the Host rejected the launch session' } }
+  if (status !== 200)
+    return { ok: false, status, error: { code: `http-${status}`, message: String(text).trim().slice(0, 200) } }
+  let envelope
+  try {
+    envelope = JSON.parse(text)
+  } catch {
+    return { ok: false, status, error: { code: 'invalid-response', message: 'the response is not JSON' } }
+  }
+  const result = envelope?.result
+  if (result?.ok === true) return { ok: true, status, value: result.value }
+  return {
+    ok: false,
+    status,
+    error: result?.error ?? { code: 'invalid-response', message: 'no RPC result in response' },
+  }
+}
+
+/** One JSON RPC call on the Host's /api channel, authenticated with the launch cookie. */
+function hostRpc(config, proc, endpoint, args = {}) {
+  const token = readToken(config, false, proc)
+  const cookie = token ? authCookie(config, token) : undefined
+  if (!cookie)
+    return { ok: false, status: 0, error: { code: 'no-session', message: 'no current launch token for the Host' } }
+  const url = `${config.publicUrl.replace(/\/$/u, '')}/api/${endpoint}`
+  const payload = JSON.stringify({ type: 'client-request', rpcId: endpoint, method: endpoint, payload: { args } })
+  const response = spawnSync(
+    'curl',
+    [
+      '-sk',
+      '-X',
+      'POST',
+      '-H',
+      `cookie: ${cookie}`,
+      '-H',
+      'content-type: application/json',
+      '--data-binary',
+      payload,
+      '--max-time',
+      '120',
+      '-w',
+      '\n%{http_code}',
+      url,
+    ],
+    { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+  )
+  if (response.error || response.status !== 0)
+    return {
+      ok: false,
+      status: 0,
+      error: {
+        code: 'unreachable',
+        message: response.error?.message ?? `curl exited ${String(response.status)}`,
+      },
+    }
+  const output = response.stdout ?? ''
+  const split = output.lastIndexOf('\n')
+  if (split < 0)
+    return { ok: false, status: 0, error: { code: 'invalid-response', message: 'curl produced no HTTP status' } }
+  return parseRpcResponse(Number(output.slice(split + 1).trim()), output.slice(0, split))
+}
+
+const PRESET_MANAGER_PLUGIN = '@vuact/dsh-preset-manager'
+
+/** presetSource/view, retried while a freshly restarted Host is still bringing its /api routes up. */
+async function presetSourceView(config, proc) {
+  let last
+  for (let attempt = 0; attempt < 20; attempt++) {
+    last = hostRpc(config, proc, 'presetSource/view', {})
+    if (last.ok) return last
+    const code = last.error?.code
+    if (code !== 'unreachable' && code !== 'no-session' && code !== 'unauthorized' && code !== 'endpoint-unavailable')
+      return last
+    if (attempt < 19) await delay(1_000)
+  }
+  return last
+}
+
+/**
+ * Rebuild a stale preset-source snapshot on the preview Host.
+ *
+ * preset-manager's engineHash covers the files it ships, so upgrading or rebuilding the
+ * plugin changes the hash and leaves the cached snapshot marked stale ("Retained
+ * historical snapshot; synchronize to validate current skill roots and preset source").
+ * Until someone clicks 立即同步 in settings, preset cases fail E2E. Trigger the same
+ * Remote sync through the Host's /api channel instead of driving the settings page.
+ */
+async function reconcilePresetSource(config, proc) {
+  if (!installedPlugins(config).some((row) => row.name === PRESET_MANAGER_PLUGIN)) {
+    console.log(`preset source: skipped (profile has no ${PRESET_MANAGER_PLUGIN})`)
+    return { state: 'skipped' }
+  }
+  try {
+    const view = await presetSourceView(config, proc)
+    if (!view.ok) {
+      if (view.error?.code === 'endpoint-unavailable') {
+        console.log('preset source: skipped (Host serves no presetSource endpoint)')
+        return { state: 'skipped' }
+      }
+      console.log(
+        `preset source: warning: cannot read status (${view.error?.code ?? 'error'}: ${view.error?.message ?? 'unknown'})`,
+      )
+      return { state: 'error' }
+    }
+    const status = view.value?.status ?? {}
+    if (status.state === 'ready') {
+      console.log('preset source: ready')
+      return { state: 'ready' }
+    }
+    const message = String(status.error?.message ?? '')
+    if (status.state !== 'stale' || !/historical snapshot/iu.test(message)) {
+      console.log(
+        `preset source: ${String(status.state ?? 'unknown')} — left untouched${message ? ` (${message})` : ''}`,
+      )
+      return { state: 'untouched' }
+    }
+    console.log(`preset source: stale snapshot (${message}); synchronizing`)
+    const sync = hostRpc(config, proc, 'presetSource/sync', { request: {} })
+    if (!sync.ok) {
+      console.log(
+        `preset source: warning: sync failed (${sync.error?.code ?? 'error'}: ${sync.error?.message ?? 'unknown'}); resynchronize from settings before E2E`,
+      )
+      return { state: 'stale' }
+    }
+    const latest = await presetSourceView(config, proc)
+    const latestStatus = latest.ok ? (latest.value?.status ?? {}) : {}
+    if (latestStatus.state === 'ready') {
+      console.log(
+        `preset source: resynchronized (commit ${String(latestStatus.commit ?? '').slice(0, 8) || 'unknown'})`,
+      )
+      return { state: 'resynchronized' }
+    }
+    console.log(
+      `preset source: warning: still ${String(latestStatus.state ?? 'unknown')} after sync; resynchronize from settings before E2E`,
+    )
+    return { state: 'stale' }
+  } catch (error) {
+    console.log(`preset source: warning: ${error instanceof Error ? error.message : String(error)}`)
+    return { state: 'error' }
+  }
 }
 
 /** Compare served asset bytes with the installed files for packages that expose routes. */
@@ -1307,6 +1482,15 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       })
       break
     }
+    case 'reconcile-presets': {
+      requirePreviewLock(config, env, worktreeRoot())
+      const state = observe(config)
+      if (!state.owned || !state.proc)
+        throw new Error(`no verified running instance on ${config.port}; start the preview instance first`)
+      const result = await reconcilePresetSource(config, state.proc)
+      if (result.state === 'stale' || result.state === 'error') process.exitCode = 1
+      break
+    }
     case 'install':
       if (!args[1]) throw new Error('usage: local-test-instance install <tarball>')
       requirePreviewLock(config, env, worktreeRoot())
@@ -1318,7 +1502,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       break
     default:
       throw new Error(
-        'usage: local-test-instance <lock|unlock|busy|start|stop|restart|status|token|verify <tarball>|install <tarball>|upgrade-host <version>|reset> [--redacted]',
+        'usage: local-test-instance <lock|unlock|busy|start|stop|restart|status|token|verify <tarball>|install <tarball>|upgrade-host <version>|reconcile-presets|reset> [--redacted]',
       )
   }
 }

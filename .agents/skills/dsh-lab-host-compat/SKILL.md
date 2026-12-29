@@ -40,7 +40,7 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 4. **打包与逐包 Host 证据。** 打包产物才对应发布内容：`DSH_PACK_DESTINATION=artifacts/host-compat/<目标版本> pnpm run pack`。然后对受影响包分别给出结论：dev-kit 用 `pnpm verify:host artifacts/host-compat/<目标版本>/<tarball> <绝对安装目录>`；preset-manager 以 `pnpm pack` 和预览实例安装/浏览器检查为准。
    - 完成条件：每个包都有 PASS／FAIL／NOT RUN 与理由；安装退出码不算兼容证据。
 
-5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，升级运行时并安装本分支构建的包，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据；退出码 0=全部通过，1=有失败，3=有 NOT RUN；`NOT RUN` 必须写明原因并阻塞本次资格结论）。
+5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，用 `pnpm preview:instance upgrade-host <目标版本> --plugin <dev-kit tarball> --plugin <preset-manager tarball>` 升级运行时并安装本分支构建的包（`--plugin` 自动替代旧版本，不必再写 `--replace`）。升级后 helper 会检查 preset-manager 预设源快照，因 engineHash 变化而 `stale` 的历史快照会自动用 `presetSource/sync` 重建；仍为 `stale` 时先运行 `pnpm preview:instance reconcile-presets`，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据；退出码 0=全部通过，1=有失败，3=有 NOT RUN；`NOT RUN` 必须写明原因并阻塞本次资格结论）。
    - 完成条件：实例版本等于目标版本、lease 已释放、E2E 结果逐项记录。
 
 6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
