@@ -1,4 +1,4 @@
-// Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1 SidebarRoot.tsx.
+// Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.2 SidebarRoot.tsx.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 // The official shell responsibilities remain; only its browser seat becomes a fixed views frame.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -287,6 +287,7 @@ export function SidebarRoot({
       tabIndex={drawer ? -1 : undefined}
       className={clsx(
         css.root,
+        windowsTitlebar && css.windowsTitlebar,
         !wide && css.collapsed,
         !wide && animateRail.current && css.railIn,
         !drawer && collapsed && wide && css.fading,

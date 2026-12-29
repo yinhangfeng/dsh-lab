@@ -11,8 +11,8 @@ That copy does not update itself. **A DSH upgrade is a manual sync.**
 | Field | Value |
 | --- | --- |
 | Upstream package | `@deepseek-ai/dsh-client-ui-sidebar` |
-| Baseline version | `0.4.0-rc.1` |
-| Upstream source | [`@deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1`](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-sidebar/v/0.4.0-rc.1); the ported upstream delta is the 0.4.0 contract change (`SidebarSectionOwnerProps.collapsed`), the quiet-scrollbar hand-off that moved into `scroll-handoff.ts` (`data-sidebar-scrollbar-quiet`), and the macOS titlebar drag guard. |
+| Baseline version | `0.4.0-rc.2` |
+| Upstream source | [`@deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.2`](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-sidebar/v/0.4.0-rc.2); the ported upstream deltas are the 0.4.0 contract change (`SidebarSectionOwnerProps.collapsed`), the quiet-scrollbar hand-off that moved into `scroll-handoff.ts` (`data-sidebar-scrollbar-quiet`), the macOS titlebar drag guard, and rc.2's `.windowsTitlebar` root class replacing the `:global([data-windows-titlebar])` selectors (the `html:has([data-sidebar-collapsed='true'])` menu-start rule is gone upstream). |
 | Local copy | `src/client/sidebar-shell/` |
 | Declared requirement | `engines.dsh` and the `@deepseek-ai/*` peer range in `package.json` |
 | Licence | MIT, attribution in `THIRD-PARTY-NOTICES.md` |
