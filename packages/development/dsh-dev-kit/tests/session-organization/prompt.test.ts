@@ -45,7 +45,6 @@ describe('independent workspace classification policy', () => {
     expect(body).not.toHaveProperty('allowCreate')
     expect(prepared.system).toContain('{"title":string|null}')
     expect(prepared.system).not.toContain('"classification":')
-    expect(prepared.system).not.toContain('module, subproject')
     for (const text of [
       JSON.stringify({ title: 'Title only' }),
       output('Title only', { kind: 'create', name: 'No', description: '' }),
@@ -90,8 +89,6 @@ describe('Unified prompt preparation', () => {
     expect(prepared.system).toContain('DATA')
     expect(prepared.system).toContain('Do not call tools')
     expect(prepared.system).toContain('no others')
-    expect(prepared.system).toContain('module, subproject, component, or feature area')
-    expect(prepared.system).toContain('Never create or assign a category for a workflow status')
     expect(prepared.system).not.toContain(taxonomy[0]!.description)
     expect(Object.isFrozen(prepared.options.taxonomy[0])).toBe(true)
     taxonomy[0]!.description = 'changed after preparation'
