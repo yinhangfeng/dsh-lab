@@ -45,6 +45,7 @@ pnpm preview:instance provision           # 安装运行时并初始化 profile�
 pnpm preview:instance start               # 启动
 pnpm preview:instance stop                # 停止
 pnpm preview:instance restart             # 重启
+pnpm preview:instance reconcile-presets   # 重建 preset-manager 的 stale 预设源快照
 pnpm preview:instance unlock              # 释放锁
 ```
 
@@ -54,6 +55,25 @@ pnpm preview:instance unlock              # 释放锁
 pnpm run pack                              # 产出 tarball
 pnpm preview:instance install ./artifacts/xxx.tgz
 ```
+
+## 升级 Host 与预设源快照
+
+```sh
+pnpm preview:instance upgrade-host <version> [--plugin <tarball>]... [--replace <name>]...
+pnpm preview:instance reconcile-presets
+```
+
+`upgrade-host` 把独立 npm 安装升到精确版本，失败时回滚运行时与改动过的 profile 依赖。
+`--plugin <tarball>` 把本地构建的插件包装进 profile，并自动视同 `--replace`：不再向 registry
+查询该插件的升级版本，也不必重复写 `--replace <name>`；`--replace` 只用于不通过 tarball 替换的包。
+升级成功后逐条打印 profile 依赖的变化（例如手工装过的 tarball 被本分支构建替换）。
+
+preset-manager 的预设源快照带 engineHash（覆盖插件自身发布的文件）。升级或重装插件后哈希变化，
+旧快照会被标成 `stale`（`Retained historical snapshot; synchronize to validate current skill roots
+and preset source`），设置页与预设相关 E2E 都要先同步一次才恢复。`upgrade-host` 在 Host 就绪后经
+Host 的 `/api` 通道调用 `presetSource/view` 检查状态，遇到这种历史快照就用 `presetSource/sync`
+重建并确认回到 `ready`；没装 preset-manager 的 profile 直接跳过。也可单独运行
+`reconcile-presets`（先持有租约；仍为 `stale` 或读不到状态时退出码 1）。
 
 ## 并行工作时的租约
 

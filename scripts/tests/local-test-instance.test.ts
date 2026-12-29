@@ -531,6 +531,84 @@ describe('third-party plugin resolution', () => {
     })
     expect(await helpers.newestAdmitting('p', '0.2.3-alpha.2', { fetchImpl })).toBe('1.1.0')
   })
+
+  it('treats every --plugin tarball as replaced before asking a registry', () => {
+    const names = helpers.localPluginNames(
+      [
+        { name: '@vuact/dsh-dev-kit', version: '0.4.6' },
+        { name: '@vuact/dsh-preset-manager', version: '0.4.6' },
+      ],
+      ['dsh-better-sidebar'],
+    )
+    expect([...names].sort()).toEqual(['@vuact/dsh-dev-kit', '@vuact/dsh-preset-manager', 'dsh-better-sidebar'])
+  })
+
+  it('reports profile dependency specs that an upgrade changed', () => {
+    expect(
+      helpers.profileDependencyChanges(
+        {
+          '@vuact/dsh-dev-kit': '/tmp/vuact-dsh-dev-kit-0.4.5.tgz',
+          '@vuact/dsh-preset-manager': '/tmp/vuact-dsh-preset-manager-0.4.7.tgz',
+          'dsh-better-sidebar': '0.37.0',
+        },
+        {
+          '@vuact/dsh-dev-kit': '/tmp/vuact-dsh-dev-kit-0.4.5.tgz',
+          '@vuact/dsh-preset-manager': 'artifacts/host-compat/0.4.0-rc.2/vuact-dsh-preset-manager-0.4.6.tgz',
+          'dsh-better-sidebar': '0.37.0',
+        },
+      ),
+    ).toEqual([
+      {
+        name: '@vuact/dsh-preset-manager',
+        from: '/tmp/vuact-dsh-preset-manager-0.4.7.tgz',
+        to: 'artifacts/host-compat/0.4.0-rc.2/vuact-dsh-preset-manager-0.4.6.tgz',
+      },
+    ])
+  })
+})
+
+describe('preview Host RPC and preset-source reconciliation', () => {
+  it('unwraps a successful /api Remote response', () => {
+    expect(
+      helpers.parseRpcResponse(200, JSON.stringify({ result: { ok: true, value: { status: { state: 'stale' } } } })),
+    ).toEqual({
+      ok: true,
+      status: 200,
+      value: { status: { state: 'stale' } },
+    })
+  })
+
+  it('keeps the Remote error code from a refused invocation', () => {
+    expect(
+      helpers.parseRpcResponse(
+        200,
+        JSON.stringify({
+          result: { ok: false, error: { code: 'preset/operation-failed', message: 'fetch failed', details: {} } },
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      status: 200,
+      error: { code: 'preset/operation-failed', message: 'fetch failed', details: {} },
+    })
+  })
+
+  it.each([
+    [404, 'not found', 'endpoint-unavailable'],
+    [401, 'unauthorized', 'unauthorized'],
+    [500, 'handler failure', 'http-500'],
+  ])('classifies HTTP %i without claiming an RPC result', (status, text, code) => {
+    const parsed = helpers.parseRpcResponse(status, text)
+    expect(parsed).toMatchObject({ ok: false, status, error: { code } })
+  })
+
+  it('rejects a 200 response that carries no JSON envelope', () => {
+    expect(helpers.parseRpcResponse(200, '<html>')).toMatchObject({ ok: false, error: { code: 'invalid-response' } })
+    expect(helpers.parseRpcResponse(200, JSON.stringify({ result: { ok: false } }))).toMatchObject({
+      ok: false,
+      error: { code: 'invalid-response' },
+    })
+  })
 })
 
 describe('runtime provisioning contract', () => {
