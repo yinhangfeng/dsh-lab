@@ -12,7 +12,7 @@ With Dev Kit installed, three things stop being friction:
 - **Long session lists stop being wallpaper** — the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
 - **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
 
-Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Modules that need a real machine (terminal, node network) are unavailable there; everything else is clickable.
+Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Session organization and the node network are on by default with demo data and an offline preview node; modules that need a real machine (terminal) are unavailable there, and everything else is clickable.
 
 <p align="center"><sub><a href="README.md">中文版</a></sub></p>
 

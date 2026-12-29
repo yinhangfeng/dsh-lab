@@ -225,6 +225,31 @@ const SESSIONS = [
       },
     ],
   },
+  {
+    id: 'demo-release-cleanup',
+    workspace: 'acme-infra',
+    title: '清理旧版发布脚本参数',
+    taskSet: '已发布',
+    state: 'idle',
+    turns: [
+      {
+        user: '`scripts/release.mjs` 里已经没人用的 `--legacy` 分支可以删了吧？删完顺手把帮助文案也更新掉。',
+        tools: [
+          {
+            name: 'grep',
+            arguments: { pattern: 'legacy', path: `${WORKSPACE_ROOT}/acme-infra` },
+            result: `${WORKSPACE_ROOT}/acme-infra/scripts/release.mjs:14:  // TODO: legacy 参数等待下线\n`,
+          },
+        ],
+        todos: [
+          { content: '删除 legacy 分支', status: 'completed' },
+          { content: '补一条无参数默认 stable 的检查', status: 'completed' },
+        ],
+        assistant:
+          '删完了：`scripts/release.mjs` 去掉了 `--legacy` 分支和旧提示，默认频道仍是 `stable`、canary 默认 0。确认没有脚本再传这个参数，变更已合入并随 `0.4.4` 发布。',
+      },
+    ],
+  },
 ]
 
 const line = (value) => `${JSON.stringify(value)}\n`
@@ -581,6 +606,7 @@ export function stampDemoFixture(root) {
           assignments,
           sessionOrder: [],
           audit: [],
+          idempotencyTail: [],
         },
       }),
     )
