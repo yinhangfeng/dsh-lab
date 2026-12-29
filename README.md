@@ -27,11 +27,11 @@ MIT。
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-organization.png" alt="会话归类">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-categories.png" alt="会话分类">
 <p align="center"><sub>会话按分类摆开，谁在跑、谁等你回头看，一眼看得出来</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-directories.png" alt="任务目录">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="任务目录">
 <p align="center"><sub>这个会话动过哪些文件，顺着目录树看，不用去猜</sub></p>
 </td>
 </tr>
@@ -77,7 +77,7 @@ dsh plugin remove @vuact/dsh-dev-kit
 | 模块 | 默认 | 做什么 |
 | --- | --- | --- |
 | **任务目录** | 开 | 三个入口（输入框下方默认开，会话头与会话「更多」菜单可开）切工作目录与分支，并用宿主终端在新目录里打开；侧栏还有一棵按 Agent 足迹聚合的文件树 |
-| **会话归类** | 关 | 分类、人工调整归属，也可以让辅助模型给新活动自动生成标题与归类；每行还带任务状态（运行中 / 等待审批 / 已完成未查看 / 待确认） |
+| **会话归类** | 关 | 侧栏加「待处理」「分类」两个视图：分类、人工调整归属，也可以让辅助模型给新活动自动生成标题与归类；「待处理」跨工作区按状态排，每行带状态标记（运行中 / 等待审批/输入 / 已完成未查看 / 待确认） |
 | **会话转交** | 开 | 消息底下的一条操作：文案就是这条消息本身，改一改、挑个去处，直接发送或先填成草稿 |
 | **节点网络** | 关 | 一台机器跑内嵌加密网关，其它机器贴邀请码加入；节点间优先局域网 / P2P 直连，连不上再走网关中继 |
 | **手机端侧栏手势** | 开 | 窄屏左半边向右滑开会话列表、右半边向左滑开侧卡，手势只观察不拦截 |
@@ -96,6 +96,34 @@ dsh plugin remove @vuact/dsh-dev-kit
 
 侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；
 没装时它不出现，菜单和其它入口照常可用。
+
+## 会话列表与会话状态
+
+打开 **会话归类** 后，侧栏在原来的 **会话**（按工作区列最近会话）旁边多出 **待处理** 和 **分类** 两个页签。
+
+- **待处理**：跨工作区一条清单，按状态排：等待审批/输入 → 已完成未查看、待确认 → 运行中 → 空闲；置顶只在同一档里前移。工具条按「待处理 / 运行中 / 总数」顺序给三个计数（`6/0/6`，悬停看全称），可搜索、切换排序（待处理优先 / 手动 / 最近更新）、隐藏已归档。
+- **分类**：按「工作区 → 分类 → 会话」摆放，拖拽调整归属；也可让辅助模型给新活动自动生成标题与归类，或给分类预设进入提示词与 Agent preset。
+
+每行左侧的状态标记来自宿主，Dev Kit 只读不改写，刷新或换标签页都一样；标题下方的灰字是分类名，不是状态：
+
+| 标记 | 状态 | 含义 |
+| --- | --- | --- |
+| 旋转指示器 | 运行中 | 正在跑一轮；有子代理在跑时指示器外圈会多出小圆点 |
+| 黄点 | 等待审批 / 输入 | 等你审批、审计划或回答问题 |
+| 绿实心点 | 已完成未查看 | 一轮已经跑完，还没打开看过 |
+| 绿空心环 | 待确认 | 已经看过，但还没点「标记为已完成」 |
+| 无标记 | 空闲 | 没有要你处理的事 |
+
+「把…标记为已完成」清掉待处理标记；只打开会话不算（打开会把「已完成未查看」变成「待确认」）。
+
+<table>
+<tr>
+<td width="80%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-attention.png" alt="待处理会话列表">
+<p align="center"><sub>待处理：跨工作区按状态排；实心点是已完成未查看，空心环是待确认</sub></p>
+</td>
+</tr>
+</table>
 
 ## 会话与目录
 

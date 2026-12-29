@@ -62,7 +62,7 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 | Module | Default | What it does |
 | --- | --- | --- |
 | **Task directories** | on | Three entry points (the row under the composer is on by default; the session header and the session “More” menu can be enabled) switch working directory and branch, and open the host terminal in the new directory; the sidebar carries a file tree aggregated from the agent's footprint |
-| **Session organization** | off | Categories and manual assignment, or let an auxiliary model title and categorize new activity; every row also carries a task state (running / waiting for approval / finished unseen / needs confirmation) |
+| **Session organization** | off | Adds **Needs attention** and **Classified** views to the sidebar: categories, manual reassignment, optional model-assisted titles and categories for new activity; Needs attention is one cross-workspace list ordered by state, with a state marker on every row (running / waiting for approval or input / completed, not viewed / needs confirmation) |
 | **Session handoff** | on | One action under a message: the text is that message itself, edit it, pick a destination, send it or save it as a draft |
 | **Node network** | off | One machine runs the embedded gateway, others join with an invite code; nodes prefer a LAN / P2P direct link and fall back to gateway relay |
 | **Phone sidebar gestures** | on | On narrow screens, swipe right on the left half to open the session list, swipe left on the right half to open the side panel — observed, never intercepted |
@@ -82,6 +82,34 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 The sidebar's file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
 without it the tab does not appear and the menus and other entry points work as usual.
 
+## Sessions and status
+
+With **Session organization** on, the sidebar gains two tabs next to the stock **Sessions** tab (the per-workspace recent list): **Needs attention** and **Classified**.
+
+- **Needs attention** — one cross-workspace list ordered by state: waiting for approval/input → completed-not-viewed and needs-confirmation (one tier) → running → idle. A pin moves a row up only within its own tier. The toolbar shows three counts in the fixed order needs attention / running / total (`6/0/6`; hover for labels), with search, an order menu (needs attention first / manual / last updated) and a hide-archived toggle.
+- **Classified** — workspaces → categories → sessions; drag to reassign, or let an auxiliary model suggest titles and categories for new activity, and attach an entry prompt or agent preset to a category.
+
+Row markers come from the host and are read-only in Dev Kit — a reload or another tab shows the same thing. The grey line under a title is its category, not its state:
+
+| Marker | State | Meaning |
+| --- | --- | --- |
+| Spinner | Running | A turn is in flight; running subagents add orbiting dots around it |
+| Amber dot | Waiting for approval / input | Waiting for you to approve, review a plan or answer |
+| Solid green dot | Completed, not viewed | A turn finished and has not been opened yet |
+| Hollow green ring | Needs confirmation | Seen, but not marked done yet |
+| None | Idle | Nothing is waiting on you |
+
+"Mark … done" clears the needs-attention marker; opening a session alone does not (it turns Completed, not viewed into Needs confirmation).
+
+<table>
+<tr>
+<td width="80%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-attention.png" alt="Needs attention session list">
+<p align="center"><sub>Needs attention: one list across workspaces, ordered by state; solid dots are completed-not-viewed, hollow rings need confirmation</sub></p>
+</td>
+</tr>
+</table>
+
 ## Sessions and directories
 
 DSH keeps “which directory am I working in” inside the workspace list. Task directories moves it to the row
@@ -91,7 +119,7 @@ conversation. It only records checkouts you have already confirmed, so switching
 <table>
 <tr>
 <td width="70%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-directories.png" alt="Task directories under the composer">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="Task directories under the composer">
 <p align="center"><sub>One row under the composer: directory, branch, terminal</sub></p>
 </td>
 </tr>

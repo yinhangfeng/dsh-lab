@@ -26,11 +26,11 @@ Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-
 <table>
 <tr>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-organization.png" alt="Session organization">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-categories.png" alt="Session organization">
 <p align="center"><sub>Sessions under categories; who is running, who is waiting for you</sub></p>
 </td>
 <td width="50%">
-<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/assets/dev-kit/session-directories.png" alt="Task directories">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-directories.png" alt="Task directories">
 <p align="center"><sub>Which files this session touched, in a directory tree</sub></p>
 </td>
 </tr>
@@ -76,7 +76,7 @@ sidebar width and idle restart are off. Everything else works out of the box.
 | Module | Default | What it does |
 | --- | --- | --- |
 | **Task directories** | on | Three entry points (the row under the composer is on by default; the session header and the session "More" menu can be enabled) switch working directory and branch, and open the host terminal in the new directory; the sidebar carries a file tree aggregated from the agent's footprint |
-| **Session organization** | off | Categories, manual reassignment, and optional model-assisted titles and categories for new activity; each row also shows a task state (running / waiting for approval / completed unviewed / needs confirmation) |
+| **Session organization** | off | Adds **Needs attention** and **Classified** views to the sidebar: categories, manual reassignment, optional model-assisted titles and categories for new activity; Needs attention is one cross-workspace list ordered by state, with a state marker on every row (running / waiting for approval or input / completed, not viewed / needs confirmation) |
 | **Session handoff** | on | One action under a message: the payload is that message, edit it, pick a destination, then send or fill it as a draft |
 | **Node network** | off | One machine hosts an embedded encrypted gateway; the others join with an invite; peers prefer LAN / P2P direct paths and fall back to the gateway relay |
 | **Phone side-panel gestures** | on | On narrow screens, swipe right on the left half for the session list, left on the right half for the side panel — observation only, never intercepting |
@@ -95,6 +95,34 @@ sidebar width and idle restart are off. Everything else works out of the box.
 
 The sidebar file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
 without it the tab stays hidden and every other entry point still works.
+
+## Sessions and status
+
+With **Session organization** on, the sidebar gains two tabs next to the stock **Sessions** tab (the per-workspace recent list): **Needs attention** and **Classified**.
+
+- **Needs attention** — one cross-workspace list ordered by state: waiting for approval/input → completed-not-viewed and needs-confirmation (one tier) → running → idle. A pin moves a row up only within its own tier. The toolbar shows three counts in the fixed order needs attention / running / total (`6/0/6`; hover for labels), with search, an order menu (needs attention first / manual / last updated) and a hide-archived toggle.
+- **Classified** — workspaces → categories → sessions; drag to reassign, or let an auxiliary model suggest titles and categories for new activity, and attach an entry prompt or agent preset to a category.
+
+Row markers come from the host and are read-only in Dev Kit — a reload or another tab shows the same thing. The grey line under a title is its category, not its state:
+
+| Marker | State | Meaning |
+| --- | --- | --- |
+| Spinner | Running | A turn is in flight; running subagents add orbiting dots around it |
+| Amber dot | Waiting for approval / input | Waiting for you to approve, review a plan or answer |
+| Solid green dot | Completed, not viewed | A turn finished and has not been opened yet |
+| Hollow green ring | Needs confirmation | Seen, but not marked done yet |
+| None | Idle | Nothing is waiting on you |
+
+"Mark … done" clears the needs-attention marker; opening a session alone does not (it turns Completed, not viewed into Needs confirmation).
+
+<table>
+<tr>
+<td width="80%">
+<img src="https://raw.githubusercontent.com/yinhangfeng/dsh-lab/main/packages/development/dsh-dev-kit/screenshots/session-attention.png" alt="Needs attention session list">
+<p align="center"><sub>Needs attention: one list across workspaces, ordered by state; solid dots are completed-not-viewed, hollow rings need confirmation</sub></p>
+</td>
+</tr>
+</table>
 
 ## Task directories
 
