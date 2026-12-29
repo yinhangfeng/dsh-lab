@@ -1,0 +1,15 @@
+{
+  "name": "dsh-shots-fixture",
+  "version": "0.0.8",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "description": "截图专用的演示数据插件：只在隔离的 shots profile 里造工作区、会话与目录足迹，不向模型发请求。",
+  "files": [
+    "index.mjs",
+    "package.json"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*"
+  }
+}
