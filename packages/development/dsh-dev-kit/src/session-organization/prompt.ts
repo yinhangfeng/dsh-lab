@@ -235,6 +235,8 @@ export function prepareUnifiedOrganizationInput(
           'Return exactly one JSON object with these keys and no others: {"title":string|null,"classification":decision,"reason":string}. No Markdown, code fences, prefixes or commentary.',
           'decision is exactly {"kind":"existing","id":string}, {"kind":"create","name":string,"description":string}, {"kind":"keep"}, or {"kind":"unclassified"}. Use only ids in taxonomy; never rename a set or edit an existing description.',
           'Prefer an existing appropriate set. Create only when allowCreate=true and no existing set fits. Use keep for an adequate current assignment; unclassified when no set is justified.',
+          'A category names a lasting area of work within the workspace — a module, subproject, component, or feature area. Never create or assign a category for a workflow status, progress, review state, priority, or other temporary Session state; task state conveys that instead.',
+          'When creating a category, use a concise area name and describe the scope of that module, subproject, component, or feature.',
         ]),
     "For titleWanted=false return title=null. Otherwise return one nonempty plain natural-language title in the human messages' language, at most titleMaxLength Unicode characters, without terminal/control codes.",
     'currentProviderTitle is a stable automatic anchor. If it remains accurate return it exactly unchanged; continuations, acknowledgements and details in the same task do not justify rewording.',

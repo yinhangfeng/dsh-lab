@@ -34,23 +34,33 @@ const WORKSPACES = [
     id: '41d0c6c1-7f1a-4c6e-9d2e-6c1b0e1a8f01',
     slug: 'acme-web',
     title: 'acme-web · 结算与收银台',
-    taskSets: ['进行中', '待评审', '待验证'],
+    taskSets: [
+      { name: '结算页', description: '收银台页面、支付提交流程与交互测试' },
+      { name: '折扣引擎', description: '折扣规则、纯函数抽取与表驱动测试' },
+    ],
   },
   {
     id: '41d0c6c1-7f1a-4c6e-9d2e-6c1b0e1a8f02',
     slug: 'acme-api',
     title: 'acme-api · 订单服务',
-    taskSets: ['进行中', '待评审'],
+    taskSets: [
+      { name: '订单接口', description: '创建订单路由与幂等键边界' },
+      { name: '事件消费', description: '订单事件批量消费与积压告警' },
+    ],
   },
   {
     id: '41d0c6c1-7f1a-4c6e-9d2e-6c1b0e1a8f03',
     slug: 'acme-infra',
     title: 'acme-infra · 部署与发版',
-    taskSets: ['待验证', '已发布'],
+    taskSets: [
+      { name: 'Web 发布', description: 'web 服务频道配置与灰度发布' },
+      { name: '发布脚本', description: 'scripts/release.mjs 参数与帮助文案维护' },
+    ],
   },
 ]
 
-const taskSetId = (workspace, name) => `2f4d0a55-0000-4000-8000-${workspace.id.slice(-12)}${String(workspace.taskSets.indexOf(name)).padStart(2, '0')}`
+const taskSetId = (workspace, name) =>
+  `2f4d0a55-0000-4000-8000-${workspace.id.slice(-12)}${String(workspace.taskSets.findIndex((set) => set.name === name)).padStart(2, '0')}`
 
 /** Session catalogue: enough spread to show categories, task states and handoff. */
 const SESSIONS = [
@@ -58,7 +68,7 @@ const SESSIONS = [
     id: 'demo-checkout-retry',
     workspace: 'acme-web',
     title: '结算页弱网重复下单',
-    taskSet: '待评审',
+    taskSet: '结算页',
     state: 'unviewed',
     turns: [
       {
@@ -101,7 +111,7 @@ const SESSIONS = [
     id: 'demo-vitest-flake',
     workspace: 'acme-web',
     title: '收银台单测偶发超时',
-    taskSet: '进行中',
+    taskSet: '结算页',
     state: 'waiting',
     turns: [
       {
@@ -126,7 +136,7 @@ const SESSIONS = [
     id: 'demo-discount-pure',
     workspace: 'acme-web',
     title: '把折扣计算抽成纯函数',
-    taskSet: '待验证',
+    taskSet: '折扣引擎',
     state: 'idle',
     turns: [
       {
@@ -147,7 +157,7 @@ const SESSIONS = [
     id: 'demo-idempotency-key',
     workspace: 'acme-api',
     title: '幂等键的边界用例',
-    taskSet: '进行中',
+    taskSet: '订单接口',
     state: 'unacknowledged',
     turns: [
       {
@@ -178,7 +188,7 @@ const SESSIONS = [
     id: 'demo-consumer-lag',
     workspace: 'acme-api',
     title: '消费位移积压告警',
-    taskSet: '待评审',
+    taskSet: '事件消费',
     state: 'idle',
     turns: [
       {
@@ -199,7 +209,7 @@ const SESSIONS = [
     id: 'demo-rc-channel',
     workspace: 'acme-infra',
     title: 'rc 频道灰度发布',
-    taskSet: '待验证',
+    taskSet: 'Web 发布',
     state: 'unacknowledged',
     turns: [
       {
@@ -229,7 +239,7 @@ const SESSIONS = [
     id: 'demo-release-cleanup',
     workspace: 'acme-infra',
     title: '清理旧版发布脚本参数',
-    taskSet: '已发布',
+    taskSet: '发布脚本',
     state: 'idle',
     turns: [
       {
@@ -572,10 +582,10 @@ export function stampDemoFixture(root) {
   )
 
   for (const entry of WORKSPACES) {
-    const taskSets = entry.taskSets.map((name, index) => ({
+    const taskSets = entry.taskSets.map(({ name, description }, index) => ({
       id: taskSetId(entry, name),
       name,
-      description: '',
+      description,
       createdAt: T0 + index,
       updatedAt: T0 + index,
     }))
