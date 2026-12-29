@@ -91,7 +91,7 @@ dsh plugin remove @vuact/dsh-dev-kit
 | **默认侧栏** | 关 | 会话第一次出现时展开右侧栏，展开时打开哪个页面也可以指定 |
 | **左侧栏** | 关 | 记住你拖出来的侧栏宽度；侧栏接不住时用最小外壳画官方会话列表 |
 | **GWM 工作区管理** | 开 | 与 [`gwm`](https://github.com/yinhangfeng/gwm) 集成，按 `host/owner/repo` 找本地 checkout |
-| **RPX（只读）** | 开 | 在 Agent 目录树里显示 RPX 登记信息和入口，只读，不启动 RPX、不改数据 |
+| **RPX（只读）** | 开 | 给有 [`rpx`](https://github.com/yinhangfeng/rpx) 配置或登记的目录打标，点开在侧栏里打开 rpx 配置页；只读，不启动 rpx、不改数据 |
 | **空闲重启** | 关 | Host 闲置一段时间后自动重启，长跑不占着资源 |
 
 侧栏里的文件树标签页依赖 [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar)；

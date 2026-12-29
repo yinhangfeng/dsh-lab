@@ -76,7 +76,7 @@ right sidebar, the left sidebar and idle restart start off; everything else is r
 | **Default right sidebar** | off | Expand the right sidebar the first time a session appears, and choose which page it opens |
 | **Left sidebar** | off | Remember the width you dragged out; fall back to a minimal shell for the official session list when the sidebar cannot host it |
 | **GWM workspaces** | on | Integrates with [`gwm`](https://github.com/yinhangfeng/gwm) to find local checkouts by `host/owner/repo` |
-| **RPX (read-only)** | on | Show RPX registrations and entry points in the agent tree; read-only, never starts RPX or edits its data |
+| **RPX (read-only)** | on | Marks directories that have an [`rpx`](https://github.com/yinhangfeng/rpx) config or registrations in the agent tree, and opens the rpx config page in the sidebar; read-only, never starts rpx or edits its data |
 | **Idle restart** | off | Restart the host after it has been idle, so long runs do not hold resources |
 
 The sidebar's file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);

@@ -90,7 +90,7 @@ sidebar width and idle restart are off. Everything else works out of the box.
 | **Default sidebar** | off | Expand the right panel when a session first appears, and choose what it opens |
 | **Sidebar width** | off | Remember the width you dragged; when the shell cannot take the seat, draw the official session list in a minimal shell |
 | **GWM workspace manager** | on | Integration with [`gwm`](https://github.com/yinhangfeng/gwm): find a local checkout by `host/owner/repo` |
-| **RPX (read-only)** | on | Show RPX registry info in the agent directory tree; read-only, never starts RPX or changes data |
+| **RPX (read-only)** | on | Marks directories that have an [`rpx`](https://github.com/yinhangfeng/rpx) config or registrations in the agent tree, and opens the rpx config page in the sidebar; read-only, never starts rpx or edits its data |
 | **Idle restart** | off | Restart the host after it idles, so long-running setups do not hold resources |
 
 The sidebar file-tree tab depends on [`dsh-better-sidebar`](https://www.npmjs.com/package/dsh-better-sidebar);
