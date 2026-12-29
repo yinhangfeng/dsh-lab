@@ -1,4 +1,4 @@
-import { posix, win32, type PlatformPath } from 'node:path'
+import { posix, win32 } from 'node:path'
 import type { Evidence, ExecutionReceipt, PathUse } from '../types.js'
 
 export function record(value: unknown): Record<string, unknown> {
@@ -9,7 +9,7 @@ export function string(value: unknown): string | undefined {
     ? value
     : undefined
 }
-export function pathApi(cwd: string): PlatformPath {
+export function pathApi(cwd: string): typeof posix {
   return /^[A-Za-z]:[\\/]|^\\\\/.test(cwd) ? win32 : posix
 }
 export function resolvePath(input: string, cwd: string | null): string | undefined {

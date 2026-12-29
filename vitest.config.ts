@@ -90,6 +90,7 @@ export default defineConfig({
     ],
   },
   test: {
+    setupFiles: ['./scripts/vitest-setup.mts'],
     include: ['packages/**/tests/**/*.test.{ts,tsx}', 'scripts/tests/**/*.test.{ts,tsx}'],
     // The whole suite runs in parallel workers on shared CI machines: several Check and
     // release runs can overlap, and a 10s bound made unrelated heavy tests fail at random

@@ -36,31 +36,29 @@ const BOLD_HEADING_LEVEL = 2
  * 纯字符串处理，目标是"与正文渲染出的 textContent 一致"，不追求完整 CommonMark。
  */
 export function stripMarkdownInline(text: string): string {
-  return (
-    text
-      // 行内代码：`code` / `` code `` / ``` code ``` → code
-      .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
-      // 图片：![alt](url) → alt
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      // 链接：[text](url) → text
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      // 转义字符：\* → *（放在强调前，避免转义出的 * 被当成强调包裹符）
-      .replace(/\\([`*_~\[\]()<>#+\-.!|])/g, '$1')
-      // 粗斜体：***x***
-      .replace(/\*\*\*(.*?)\*\*\*/g, '$1')
-      // 加粗：**x**
-      .replace(/\*\*(.*?)\*\*/g, '$1')
-      // 斜体：*x*（孤立 * 原样保留：3 * 4、a*b 等不误删）
-      .replace(/\*([^\s*][^*]*?)\*/g, '$1')
-      // 粗斜体：___x___
-      .replace(/___(.*?)___/g, '$1')
-      // 加粗：__x__
-      .replace(/__(.*?)__/g, '$1')
-      // 斜体：_x_
-      .replace(/_([^\s_][^_]*?)_/g, '$1')
-      // 删除线：~~x~~
-      .replace(/~~(.*?)~~/g, '$1')
-  )
+  return text
+    // 行内代码：`code` / `` code `` / ``` code ``` → code
+    .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
+    // 图片：![alt](url) → alt
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    // 链接：[text](url) → text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    // 转义字符：\* → *（放在强调前，避免转义出的 * 被当成强调包裹符）
+    .replace(/\\([`*_~\[\]()<>#+\-.!|])/g, '$1')
+    // 粗斜体：***x***
+    .replace(/\*\*\*(.*?)\*\*\*/g, '$1')
+    // 加粗：**x**
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    // 斜体：*x*（孤立 * 原样保留：3 * 4、a*b 等不误删）
+    .replace(/\*([^\s*][^*]*?)\*/g, '$1')
+    // 粗斜体：___x___
+    .replace(/___(.*?)___/g, '$1')
+    // 加粗：__x__
+    .replace(/__(.*?)__/g, '$1')
+    // 斜体：_x_
+    .replace(/_([^\s_][^_]*?)_/g, '$1')
+    // 删除线：~~x~~
+    .replace(/~~(.*?)~~/g, '$1')
 }
 
 export function parseMarkdownHeadings(markdown: string): MarkdownHeading[] {
