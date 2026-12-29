@@ -48,7 +48,10 @@ directory and adapts the copy:
    `dsh-client-ui-slots` reach the page from the harness shell itself, so the
    staged plugin manifest must not claim its own copies of them.
 4. **Home patch** — disables `ui-sidebar`, whose `sidebar.panellist` seat Dev
-   Kit's shell claims, then inserts `dsh-dev-kit`.
+   Kit's shell claims, then inserts Dev Kit under entry id `dev-kit`. The entry id
+   is also the Host settings namespace the client reads (`configForms.get('dev-kit')`);
+   using any other id (such as `dsh-dev-kit`) leaves the DevKit settings page stuck
+   at "Settings are loading or read-only."
 
 The page uses the harness's own `apps/web/src/preview.ts` unchanged. An earlier
 revision replaced it with an entry that pre-registered `dsh-client-ui-slots` and

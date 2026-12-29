@@ -16,7 +16,8 @@
  *    optional peer. The packer walks declarations, not call sites, so both
  *    would otherwise be pulled in as hard requirements.
  * 3. The home patch disables the stock `ui-sidebar`, whose `sidebar.panellist`
- *    seat Dev Kit's own shell claims.
+ *    seat Dev Kit's own shell claims, and inserts Dev Kit under the entry id
+ *    `dev-kit` — the Host settings namespace the client's config form reads.
  *
  * Usage: node preview/pack-image.mjs --harness <harness-root> [--out <dir>]
  */
@@ -58,7 +59,10 @@ const flag = (name, fallback) => {
 const harness = resolve(flag('harness'))
 const pluginDir = resolve(flag('plugin', join(repo, 'packages/development/dsh-dev-kit')))
 const outDir = resolve(flag('out', join(harness, 'apps/web/dist/preview')))
-const pluginName = 'dsh-dev-kit'
+// The profile entry id is also the Host settings namespace; the client reads
+// `configForms.get('dev-kit')`, so an id like `dsh-dev-kit` leaves its settings
+// page permanently in the unavailable/read-only state.
+const pluginId = 'dev-kit'
 const packageName = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8')).name
 
 const packer = await import(pathToFileURL(join(harness, 'packages/experimental/webworker-packer/lib/index.js')).href)
@@ -105,7 +109,7 @@ const resolveDir = (require, name) => {
 }
 
 rmSync(join('/tmp', 'dsh-preview-stage'), { recursive: true, force: true })
-const staging = join('/tmp', 'dsh-preview-stage', pluginName)
+const staging = join('/tmp', 'dsh-preview-stage', pluginId)
 cpSync(pluginDir, staging, {
   recursive: true,
   dereference: true,
@@ -178,7 +182,7 @@ for (const name of declared) {
 const homePatch = [
   ...(await homePatchOf()),
   { id: 'ui-sidebar', disabled: true },
-  { insert: [{ id: pluginName, name: packageName }] },
+  { insert: [{ id: pluginId, name: packageName }] },
 ]
 
 const result = packer.packVfsImage({
