@@ -39,8 +39,8 @@ const view: NetworkStateResponse = {
   enabled: true,
   sessionId: 's1',
   mode: 'fixed',
-  activeNode: 'win11',
-  localNode: 'win11',
+  activeNode: 'workstation',
+  localNode: 'workstation',
   localCwd: '/work/dsh-lab',
   agentPreset: 'standard',
   localWorkspaceId: 'ws-local',
@@ -49,8 +49,8 @@ const view: NetworkStateResponse = {
   workspaceLinked: true,
   nodes: [
     {
-      id: 'win11',
-      name: 'Win11 WSL',
+      id: 'workstation',
+      name: 'Workstation WSL',
       description: '',
       autoSwitch: true,
       url: null,
@@ -95,7 +95,7 @@ function diagnostics() {
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway' as const,
     networkId: 'a'.repeat(32),
@@ -192,7 +192,7 @@ describe('network selector model', () => {
   })
 
   it('maps selection ids to Host payloads and back', () => {
-    expect(selectedMenuId(view)).toBe('node:win11')
+    expect(selectedMenuId(view)).toBe('node:workstation')
     expect(selectedMenuId({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('auto')
     expect(selectionPayload('auto')).toEqual({ mode: 'auto' })
     expect(selectionPayload('node:mac')).toEqual({ mode: 'fixed', activeNode: 'mac' })
@@ -217,13 +217,13 @@ describe('network selector model', () => {
   })
 
   it('renders the current node, remote target path, transport, status and localized notes', () => {
-    expect(selectorLabel(view)).toBe('Fixed · Win11 WSL')
+    expect(selectorLabel(view)).toBe('Fixed · Workstation WSL')
     expect(selectorLabel({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook')
     expect(selectorTitle({ ...view, mode: 'auto', activeNode: 'mac' })).toBe('Auto · MacBook · /work/dsh-lab')
     expect(selectorTitle({ ...view, mode: 'auto', activeNode: 'mac', workspaceLinked: false, targetCwd: null })).toBe(
       'Auto · MacBook · no workspace match',
     )
-    expect(nodeOptionLabel(view.nodes[0]!)).toBe('Win11 WSL · This machine')
+    expect(nodeOptionLabel(view.nodes[0]!)).toBe('Workstation WSL · This machine')
     expect(nodeOptionLabel(view.nodes[1]!)).toBe('MacBook · online · LAN')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'p2p' })).toBe('MacBook · online · P2P')
     expect(nodeOptionLabel({ ...view.nodes[1]!, transport: 'none' })).toBe('MacBook · online')
@@ -485,7 +485,7 @@ describe('network selector model', () => {
 
   it('validates pull-fork results including origin and idempotency markers', () => {
     const base = {
-      targetNode: 'win11',
+      targetNode: 'workstation',
       targetSessionId: 'child-1',
       cwd: '/work/win',
       atSeq: 2,

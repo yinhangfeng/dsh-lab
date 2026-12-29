@@ -100,6 +100,12 @@ E2E 通过 `playwright-core` 驱动真实浏览器，失败时会往工作目录
 的版本，也可以是 HEAD 上发布标签的版本——发布提交只改 `version` 字段，该标签的
 tarball 与工作区是同一份代码。两者都不匹配时该用例记为 NOT RUN，不会静默通过。
 
+退出码：`0` 表示全部通过，或只剩已登记的已知缺口；`1` 表示有失败；`3` 表示存在列表外的
+`NOT RUN`。标准预览 fixture 的已知缺口（编号与原因精确匹配）维护在 `scripts/e2e-preview.mjs`
+的 `EXPECTED_NOT_RUN`（当前为 D2、D24、D26、D28），这些用例的 `NOT RUN` 不改变退出码，摘要
+里计入 expected 并在结果中照常列出；用例 ID 不在列表里、或同一 ID 的 `NOT RUN` 原因变了，
+仍按退出码 3 阻塞。需要登记新缺口时同时更新该列表并在 MR 正文说明。
+
 默认运行只读。显式 opt-in 的预设管理写入阶段（`--with-preset-writes`）会通过设置页把预览
 profile 的技能源保存为 `https://github.com/yinhangfeng/dsh-lab.git` 的 `e2e/preset-source`
 分支并同步，清空旧来源的预设选择（仅当来源需要变更时），导入 fixture 的 `E2E 标准预设` 与

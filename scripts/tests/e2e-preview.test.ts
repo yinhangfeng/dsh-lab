@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
 const helpers = await import(new URL('../e2e-preview.mjs', import.meta.url).href)
-const { buildUnderTestVersions, cases, chromePath, EXIT, onlyVersionBumps, releaseTagsForHead } = helpers
+const {
+  buildUnderTestVersions,
+  cases,
+  chromePath,
+  classifyNotRun,
+  EXIT,
+  EXPECTED_NOT_RUN,
+  onlyVersionBumps,
+  releaseTagsForHead,
+} = helpers
 
 describe('preview E2E launch contract', () => {
   it('honours an explicit browser override', () => {
@@ -14,6 +23,34 @@ describe('preview E2E launch contract', () => {
 
   it('separates a pass, a failure and a partial provider run', () => {
     expect(EXIT).toEqual({ pass: 0, fail: 1, partial: 3 })
+  })
+})
+
+describe('preview E2E NOT RUN classification', () => {
+  type Item = { id: string; status: string; detail: string }
+  const classify = (results: Item[]) => classifyNotRun(results) as { known: Item[]; unexpected: Item[] }
+
+  it('accepts only the registered fixture gaps and keeps a new NOT RUN visible', () => {
+    const expected = Object.entries(EXPECTED_NOT_RUN) as Array<[string, string]>
+    const results: Item[] = [
+      ...expected.map(([id, detail]) => ({ id, status: 'NOT RUN', detail })),
+      { id: 'X1', status: 'NOT RUN', detail: 'something new' },
+      { id: 'D2', status: 'PASS', detail: 'fixed' },
+    ]
+    const { known, unexpected } = classify(results)
+    expect(known.map((item) => item.id).sort()).toEqual(Object.keys(EXPECTED_NOT_RUN).sort())
+    expect(unexpected.map((item) => item.id)).toEqual(['X1'])
+  })
+
+  it('does not accept a registered id that now stops for a different reason', () => {
+    const { known, unexpected } = classify([{ id: 'D2', status: 'NOT RUN', detail: 'a new failure' }])
+    expect(known).toEqual([])
+    expect(unexpected.map((item) => item.id)).toEqual(['D2'])
+  })
+
+  it('registers only case ids that exist in the suite', () => {
+    const ids = new Set((cases() as Array<{ id: string }>).map((item) => item.id))
+    for (const id of Object.keys(EXPECTED_NOT_RUN)) expect(ids.has(id)).toBe(true)
   })
 })
 

@@ -35,7 +35,7 @@ async function tempDir(): Promise<string> {
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     gatewayUrl: '',
@@ -282,7 +282,7 @@ describe('remote workspace session listing and pull-fork', () => {
     expect(listed.result).toMatchObject({
       schemaVersion: NETWORK_SCHEMA_VERSION,
       nodeId: identity.nodeId,
-      nodeName: 'Win11 WSL',
+      nodeName: 'Workstation WSL',
       sharedId: 'dsh-lab',
     })
     const sessions = (listed.result as { sessions: Array<Record<string, unknown>> }).sessions
@@ -323,7 +323,7 @@ describe('remote workspace session listing and pull-fork', () => {
       schemaVersion: NETWORK_SCHEMA_VERSION,
       atSeq: 2,
       sourceNode: identity.nodeId,
-      sourceNodeName: 'Win11 WSL',
+      sourceNodeName: 'Workstation WSL',
       sourceSession: 's1',
       sourceTitle: 's1',
       sourceCwd: root,

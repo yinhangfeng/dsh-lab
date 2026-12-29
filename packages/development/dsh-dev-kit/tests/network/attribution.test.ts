@@ -25,8 +25,8 @@ const handshake = {
 }
 const nodes: NetworkNodeView[] = [
   {
-    id: 'win11',
-    name: 'Win11',
+    id: 'workstation',
+    name: 'Workstation',
     description: '',
     autoSwitch: true,
     url: null,
@@ -53,7 +53,7 @@ const nodes: NetworkNodeView[] = [
 ]
 
 const calls: ToolAttribution[] = [
-  { callId: 'call-1', sessionId: 's1', nodeId: 'win11', toolName: 'bash', cwd: '/work/dsh-lab', at: 1 },
+  { callId: 'call-1', sessionId: 's1', nodeId: 'workstation', toolName: 'bash', cwd: '/work/dsh-lab', at: 1 },
   { callId: 'call-2', sessionId: 's1', nodeId: 'mac', toolName: 'read_file', cwd: '/work/mac-dsh-lab', at: 2 },
   {
     callId: 'call-3',

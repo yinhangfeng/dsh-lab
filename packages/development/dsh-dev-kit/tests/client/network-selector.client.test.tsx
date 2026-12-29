@@ -16,8 +16,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
-    activeNode: 'win11',
-    localNode: 'win11',
+    activeNode: 'workstation',
+    localNode: 'workstation',
     localCwd: '/work/dsh-lab',
     agentPreset: 'standard',
     localWorkspaceId: 'ws-local',
@@ -26,8 +26,8 @@ function view(overrides: Partial<NetworkStateResponse> = {}): NetworkStateRespon
     workspaceLinked: true,
     nodes: [
       {
-        id: 'win11',
-        name: 'Win11 WSL',
+        id: 'workstation',
+        name: 'Workstation WSL',
         description: '',
         autoSwitch: true,
         url: null,
@@ -199,7 +199,7 @@ describe('NetworkSelector', () => {
     })
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Workstation WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
 
     const dialog = await screen.findByRole('dialog')
@@ -222,7 +222,7 @@ describe('NetworkSelector', () => {
     })
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Workstation WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Fork' }))
     await screen.findByText('Fork failed: no completed turn yet — finish one turn before forking')
@@ -244,7 +244,7 @@ describe('NetworkSelector', () => {
     })
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Workstation WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Fork' }))
     const status = await screen.findByRole('status')
@@ -275,8 +275,8 @@ describe('NetworkSelector', () => {
       schemaVersion: 10,
       generatedAt: 100,
       enabled: true,
-      nodeId: 'win11',
-      displayName: 'Win11 WSL',
+      nodeId: 'workstation',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'member',
       networkId: 'a'.repeat(32),
@@ -395,11 +395,11 @@ describe('NetworkSelector', () => {
     )
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Workstation WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Network diagnostics/ }))
     const dialog = await screen.findByRole('dialog')
     await waitFor(() => expect(dialog.textContent).toContain('last error: HTTP 503'))
-    expect(dialog.textContent).toContain('Node: Win11 WSL (win11)')
+    expect(dialog.textContent).toContain('Node: Workstation WSL (workstation)')
     expect(dialog.textContent).toContain('Role: Member')
     expect(dialog.textContent).toContain('Gateway listener 0.0.0.0:39871 · running')
     expect(dialog.textContent).toContain('Invite: dsh-net://')
@@ -441,7 +441,7 @@ describe('NetworkSelector', () => {
     const fetch = vi.fn(async () => json(state))
     const store = createNetworkStore({ fetch, pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Win11 WSL' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed · Workstation WSL' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork to node/ }))
     fireEvent.click(screen.getAllByRole('option')[1]!)
     const hint = await screen.findByText(/Previous fork to this node/)
@@ -475,7 +475,7 @@ describe('NetworkSelector', () => {
     try {
       const store = createNetworkStore({ fetch: vi.fn(async () => json(view())), pollMs: 60_000 })
       const { rerender, unmount } = render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-      await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+      await screen.findByRole('button', { name: 'Fixed · Workstation WSL' })
       await waitFor(() => expect(observed).toHaveLength(1))
       expect(observed[0]!.target).toBe(root)
       expect(observed[0]!.target).not.toBe(document.body)
@@ -495,7 +495,7 @@ describe('NetworkSelector', () => {
 
   it('returns to the local node from the menu without taking toolbar space', async () => {
     const remote = view({ mode: 'fixed', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
-    const local = view({ mode: 'fixed', activeNode: 'win11' })
+    const local = view({ mode: 'fixed', activeNode: 'workstation' })
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') return json(local)
       return json(remote)
@@ -511,18 +511,18 @@ describe('NetworkSelector', () => {
         fetch.mock.calls.some(
           (call) =>
             call[1]?.method === 'POST' &&
-            String(call[1].body).includes('"activeNode":"win11"') &&
+            String(call[1].body).includes('"activeNode":"workstation"') &&
             String(call[1].body).includes('"mode":"fixed"'),
         ),
       ).toBe(true),
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: /Fixed · Win11 WSL/ })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Fixed · Workstation WSL/ })).toBeTruthy())
     store.dispose()
   })
 
   it('keeps auto mode when returning to the local node from the menu', async () => {
     const remote = view({ mode: 'auto', activeNode: 'mac', targetCwd: '/work/dsh-lab' })
-    const local = view({ mode: 'auto', activeNode: 'win11' })
+    const local = view({ mode: 'auto', activeNode: 'workstation' })
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') return json(local)
       return json(remote)
@@ -536,11 +536,11 @@ describe('NetworkSelector', () => {
         fetch.mock.calls.some((call) => {
           if (call[1]?.method !== 'POST') return false
           const body = JSON.parse(String(call[1].body)) as Record<string, unknown>
-          return body.mode === 'auto' && body.activeNode === 'win11'
+          return body.mode === 'auto' && body.activeNode === 'workstation'
         }),
       ).toBe(true),
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: /Auto · Win11 WSL/ })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Auto · Workstation WSL/ })).toBeTruthy())
     store.dispose()
   })
 
@@ -559,7 +559,7 @@ describe('NetworkSelector', () => {
     }
     const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Workstation WSL' })
     expect(screen.queryByRole('button', { name: /Forked from/ })).toBeNull()
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork origin · MacBook Pro/ }))
@@ -588,7 +588,7 @@ describe('NetworkSelector', () => {
     }))
     const store = createNetworkStore({ fetch: vi.fn(async () => json(view())), pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Workstation WSL' })
     expect(trigger.textContent).toBe('')
     expect(trigger.querySelectorAll('svg')).toHaveLength(1)
     store.dispose()
@@ -619,7 +619,7 @@ describe('NetworkSelector', () => {
     }
     const store = createNetworkStore({ fetch: vi.fn(async () => json(view({ origin }))), pollMs: 60_000 })
     render(<NetworkSelector sessionId="s1" t={t} store={store} />)
-    const trigger = await screen.findByRole('button', { name: 'Fixed · Win11 WSL' })
+    const trigger = await screen.findByRole('button', { name: 'Fixed · Workstation WSL' })
     expect(screen.queryByRole('button', { name: /Forked from/ })).toBeNull()
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('menuitem', { name: /Fork origin · MacBook Pro/ }))

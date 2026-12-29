@@ -168,7 +168,8 @@ export class DirectoryActivityService extends Service {
   private readonly now: () => number
   private readonly sourceTtlMs: number
   private readonly cacheSize: number
-  private readonly ready: Promise<void>
+  private ready: Promise<void>
+  private readyFailed = false
   private initialized = false
   private closing = false
   /**
@@ -355,7 +356,18 @@ export class DirectoryActivityService extends Service {
     })
   }
   async start(): Promise<void> {
-    await this.ready
+    if (this.readyFailed) {
+      this.readyFailed = false
+      this.ready = this.initialize()
+    }
+    try {
+      await this.ready
+    } catch (error) {
+      // Keep the instance retryable: the caller keeps this service registered, so the
+      // next request retries initialization instead of creating a second instance.
+      this.readyFailed = true
+      throw error
+    }
   }
   /**
    * Suspend or resume observation. A suspended observer holds no buckets and

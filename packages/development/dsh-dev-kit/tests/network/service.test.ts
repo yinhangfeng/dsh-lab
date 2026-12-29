@@ -33,7 +33,7 @@ const OFF_ID = '1111111111111111'
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     gatewayUrl: '',
@@ -666,20 +666,20 @@ describe('NetworkService workspaces, nodes and selection', () => {
       },
     })
     const { service } = make({
-      config: { description: 'Win11 WSL with the dsh-lab repo' },
+      config: { description: 'Workstation WSL with the dsh-lab repo' },
       engine: mock.engine,
       store,
     })
     const rows = service.nodes(undefined)
     expect(rows.find((node) => node.local)).toMatchObject({
-      description: 'Win11 WSL with the dsh-lab repo',
+      description: 'Workstation WSL with the dsh-lab repo',
       autoSwitch: true,
     })
     expect(rows.find((node) => node.id === MAC_ID)).toMatchObject({
       description: 'macOS laptop with Xcode',
       autoSwitch: true,
     })
-    expect(service.diagnostics()).toMatchObject({ description: 'Win11 WSL with the dsh-lab repo' })
+    expect(service.diagnostics()).toMatchObject({ description: 'Workstation WSL with the dsh-lab repo' })
     expect(service.diagnostics().peers[0]).toMatchObject({
       description: 'macOS laptop with Xcode',
       autoSwitch: true,
@@ -825,7 +825,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       schemaVersion: 10,
       ok: true,
       nodeId: identity.nodeId,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       workspaces: [{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }],
       protocolVersion: NETWORK_PROTOCOL_VERSION,
       capabilities: [...NETWORK_CAPABILITIES],
@@ -833,7 +833,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
     expect(service.directory()).toMatchObject({
       schemaVersion: 10,
       nodeId: identity.nodeId,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       peers: [{ nodeId: MAC_ID, displayName: 'MacBook Pro', online: true, path: 'lan' }],
       protocolVersion: NETWORK_PROTOCOL_VERSION,
     })
@@ -1279,7 +1279,7 @@ describe('NetworkService peer RPC, tool catalog and diagnostics', () => {
       generatedAt: 77,
       enabled: true,
       nodeId: identity.nodeId,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       networkId: 'a'.repeat(32),

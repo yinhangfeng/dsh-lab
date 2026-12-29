@@ -32,20 +32,22 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
    - 还有别的 `chore/host-*` 分支没合入时串行：报告「先合入 <旧版本> 的 MR」后结束，不并发开第二个适配 MR。
    - 完成条件：`gwm status <repo-ref> --slot host-compat --json` 显示 `branch` 是 `chore/host-<目标版本>`、`dirty` 为 `false`，后续命令都在该 `path` 内执行。
 
-3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
+3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目；确需收窄已登记区间时不要静默删除，在 MR 正文说明原因并等真人确认。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
    - 目标版本还要同步进 `pnpm-workspace.yaml` 的 `@deepseek-ai/dsh-*` overrides。
    - 适配提交不改包版本号；预发布 `next` 由合入 `main` 后 release workflow 自动计算版本并在临时 release 分支提交/tag 发布。正式版才按发布契约另开独立版本提升提交合入 main。
+   - `pnpm install` 可能被 pnpm 12 的 release-age 策略自动填入逐包 `minimumReleaseAgeExclude`；只保留一条版本化通配 `'@deepseek-ai/dsh-*@<目标版本>'`（例如 `'@deepseek-ai/dsh-*@0.4.0-rc.2'`），删掉自动生成的逐包条目再提交。
    - 完成条件：`pnpm host:compat` 对 `required` 全部为 yes；每条失败都归到具体包与契约依据；修复只针对目标版本适配。
 
 4. **打包与逐包 Host 证据。** 打包产物才对应发布内容：`DSH_PACK_DESTINATION=artifacts/host-compat/<目标版本> pnpm run pack`。然后对受影响包分别给出结论：dev-kit 用 `pnpm verify:host artifacts/host-compat/<目标版本>/<tarball> <绝对安装目录>`；preset-manager 以 `pnpm pack` 和预览实例安装/浏览器检查为准。
    - 完成条件：每个包都有 PASS／FAIL／NOT RUN 与理由；安装退出码不算兼容证据。
 
-5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，用 `pnpm preview:instance upgrade-host <目标版本> --plugin <dev-kit tarball> --plugin <preset-manager tarball>` 升级运行时并安装本分支构建的包（`--plugin` 自动替代旧版本，不必再写 `--replace`）。升级后 helper 会检查 preset-manager 预设源快照，因 engineHash 变化而 `stale` 的历史快照会自动用 `presetSource/sync` 重建；仍为 `stale` 时先运行 `pnpm preview:instance reconcile-presets`，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据；退出码 0=全部通过，1=有失败，3=有 NOT RUN；`NOT RUN` 必须写明原因并阻塞本次资格结论）。
+5. **真机验证。** 按 `docs/host-compat-automation.md` 与 `docs/preview-instance.md` 的隔离实例约定，设置 `DSH_TEST_*` 变量指向目标预览实例；先确认 `owner: owned`，取 lease，用 `pnpm preview:instance upgrade-host <目标版本> --plugin <dev-kit tarball> --plugin <preset-manager tarball>` 升级运行时并安装本分支构建的包（`--plugin` 自动替代旧版本，不必再写 `--replace`）。升级后 helper 会检查 preset-manager 预设源快照，因 engineHash 变化而 `stale` 的历史快照会自动用 `presetSource/sync` 重建；仍为 `stale` 时先运行 `pnpm preview:instance reconcile-presets`，再运行 `pnpm e2e:preview`（用 `--only` 运行相关用例，用 `--report` 落证据）。退出码 0=全部通过（或只剩 `scripts/e2e-preview.mjs` 中 `EXPECTED_NOT_RUN` 已登记、编号与原因一致的已知缺口，摘要里计入 expected），1=有失败，3=有列表外的 NOT RUN；列表外 NOT RUN（新用例或原因变化）必须写明原因并阻塞本次资格结论，新增已知缺口要同时更新该列表并在 MR 正文说明。
    - 完成条件：实例版本等于目标版本、lease 已释放、E2E 结果逐项记录。
 
 6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
-   - push 分支并用 `create-mr` 建 MR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。合入由真人完成。
-   - 定时会话不自己合入、不自己打 tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 检测产物相关变更并自动发布 `next`（例如计算为 `0.4.5-next.0`，版本提交只在临时 release 分支/tag 中），不需要手工打 tag。
+   - push 分支后用 `gh pr create --base main --head <分支> --title <标题> --body-file <正文文件>` 建 PR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。
+   - 正文固定注明：适配提交不含版本号 commit（不改包版本号）；合入 `main` 后由 `.github/workflows/release.yml` 检测产物相关变更并在临时 release 分支自动提交/tag 发布 `next`（例如 `0.4.5-next.0`），`main` 不留 release 提交，不需要手工打 tag。合入由真人完成。
+   - 定时会话不自己合入、不自己打 tag。
    - 完成条件：MR 已建并说明证据；合入后用 registry 查询确认该版本已上架。
 
 7. **报告。** 写 `artifacts/host-compat/<日期>-<目标版本>.md`：被测源码／产物指纹、逐包结论、每层证据、发布结果、未验证场景与剩余缺口。`artifacts/` 被 gitignore，报告进不了 MR——把结论与证据摘要同时写进 MR 正文。

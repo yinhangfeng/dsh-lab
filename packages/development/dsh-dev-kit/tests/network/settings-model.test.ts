@@ -11,7 +11,7 @@ import type { NetworkConfig } from '../../src/network/types.ts'
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     gatewayUrl: 'https://gateway.example:39871',

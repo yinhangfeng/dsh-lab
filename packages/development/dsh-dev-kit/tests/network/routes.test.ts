@@ -78,7 +78,7 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
   const identity = generateIdentity()
   const config: NetworkConfig = {
     enabled: true,
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     gatewayUrl: '',
@@ -92,7 +92,7 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
     readConfig: () => config,
     store: memoryStore() as never,
     identity,
-    hostname: () => 'win11',
+    hostname: () => 'workstation',
   })
   server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://route.invalid').pathname
@@ -200,7 +200,7 @@ describe('network routes', () => {
     const invalid = await post(owner, { sessionId: 's1', targetNode: TARGET_NODE, extra: true })
     expect(invalid.status).toBe(400)
     await expect(invalid.json()).resolves.toEqual({ error: 'invalid-request' })
-    expect((await post(owner, { sessionId: 's1', targetNode: 'win11' })).status).toBe(400)
+    expect((await post(owner, { sessionId: 's1', targetNode: 'workstation' })).status).toBe(400)
     expect((await post(owner, { sessionId: 's1', targetNode: TARGET_NODE, atSeq: -1 })).status).toBe(400)
     const malformedJson = await fetch(`${base}${NETWORK_FORK_ROUTE}`, {
       method: 'POST',
@@ -250,7 +250,7 @@ describe('network routes', () => {
       schemaVersion: 10,
       enabled: true,
       nodeId,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       networkId: 'a'.repeat(32),
@@ -331,7 +331,7 @@ describe('network routes', () => {
         headers: { ...owner, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
-    expect((await post({ action: 'repin', nodeId: 'win11' })).status).toBe(400)
+    expect((await post({ action: 'repin', nodeId: 'workstation' })).status).toBe(400)
     expect((await post({ action: 'bad', nodeId: TARGET_NODE })).status).toBe(400)
     expect((await post({ action: 'repin', nodeId: TARGET_NODE, extra: 1 })).status).toBe(400)
     const ok = await post({ action: 'repin', nodeId: TARGET_NODE })
@@ -383,7 +383,7 @@ describe('network routes', () => {
       presets: { available: false, presets: [] },
     }
     const pull = {
-      targetNode: 'win11',
+      targetNode: 'workstation',
       targetSessionId: 'child-1',
       cwd: '/work/win',
       atSeq: 2,

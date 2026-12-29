@@ -21,7 +21,7 @@ const JOIN_KEY = 'A'.repeat(43)
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: '  Win11  ',
+    displayName: '  Workstation  ',
     description: '',
     role: 'gateway',
     gatewayUrl: 'https://Gateway.Example:39871/',
@@ -47,7 +47,7 @@ describe('network config normalization', () => {
     expect(gateway.notes).toEqual([])
     expect(gateway.config).toMatchObject({
       enabled: true,
-      displayName: 'Win11',
+      displayName: 'Workstation',
       description: '',
       role: 'gateway',
       gatewayUrl: 'https://gateway.example:39871',

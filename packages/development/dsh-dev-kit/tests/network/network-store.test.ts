@@ -24,8 +24,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     enabled: true,
     sessionId: 's1',
     mode: 'fixed',
-    activeNode: 'win11',
-    localNode: 'win11',
+    activeNode: 'workstation',
+    localNode: 'workstation',
     localCwd: '/work/dsh-lab',
     agentPreset: 'standard',
     localWorkspaceId: 'ws-local',
@@ -34,8 +34,8 @@ function stateView(overrides: Partial<NetworkStateResponse> = {}): NetworkStateR
     workspaceLinked: true,
     nodes: [
       {
-        id: 'win11',
-        name: 'Win11 WSL',
+        id: 'workstation',
+        name: 'Workstation WSL',
         description: '',
         autoSwitch: true,
         url: null,
@@ -85,7 +85,7 @@ function diagnosticsView() {
     generatedAt: 100,
     enabled: true,
     nodeId: '0123456789abcdef',
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     networkId: 'a'.repeat(32),
@@ -197,7 +197,7 @@ describe('shared client network store', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     release?.(json(stateView()))
     await vi.waitFor(() => expect(store.getSnapshot('s1').status).toBe('ready'))
-    expect(store.getSnapshot('s1').view?.activeNode).toBe('win11')
+    expect(store.getSnapshot('s1').view?.activeNode).toBe('workstation')
     expect(seen).toContain('ready')
 
     leaseA.dispose()
@@ -228,7 +228,7 @@ describe('shared client network store', () => {
     pending[1]!(json(stateView({ activeNode: 'mac', mode: 'auto' })))
     await vi.waitFor(() => expect(store.getSnapshot('s1').view?.activeNode).toBe('mac'))
     // The stale response from the previous generation is ignored.
-    pending[0]!(json(stateView({ activeNode: 'win11' })))
+    pending[0]!(json(stateView({ activeNode: 'workstation' })))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(store.getSnapshot('s1').view?.activeNode).toBe('mac')
     second.dispose()

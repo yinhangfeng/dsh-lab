@@ -263,20 +263,35 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
    * nothing; turning it back on rehydrates from the persisted index.
    */
   let directory: DirectoryActivityService | undefined
+  /** Created on first demand and reused across a failed start: a second instance would collide on the service registration. */
+  let creating: DirectoryActivityService | undefined
+  /** The start in flight, shared by callers that arrive before the first one settles. */
+  let starting: Promise<DirectoryActivityService> | undefined
   const observer = async (): Promise<DirectoryActivityService> => {
     if (directory) return directory
-    const created = new DirectoryActivityService(
-      ctx,
-      {
-        storageBackend: config.storageBackend ?? 'json',
-        maxIntervals: config.maxIntervals ?? 10_000,
-        maxSessions: config.maxSessions ?? 256,
-      },
-      { gitEnabled: on.gitStatus, observing: on.directoryMenu() },
-    )
-    await created.start()
-    directory = created
-    return created
+    if (starting) return starting
+    const attempt = (async () => {
+      creating ??= new DirectoryActivityService(
+        ctx,
+        {
+          storageBackend: config.storageBackend ?? 'json',
+          maxIntervals: config.maxIntervals ?? 10_000,
+          maxSessions: config.maxSessions ?? 256,
+        },
+        { gitEnabled: on.gitStatus, observing: on.directoryMenu() },
+      )
+      await creating.start()
+      directory = creating
+      return creating
+    })()
+    starting = attempt
+    try {
+      // Concurrent routes and the boot warm-up share one start instead of racing two
+      // services over the same storage; a failed start leaves the next request to retry.
+      return await attempt
+    } finally {
+      if (starting === attempt) starting = undefined
+    }
   }
   /**
    * A settings toggle or an optional capability must never be able to end the Host

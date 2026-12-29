@@ -59,6 +59,10 @@ interface Options {
   withoutKv?: boolean
   /** Make the KV open fail, as an unavailable backend would. */
   kvOpenFails?: boolean
+  /** Fail this many directory-observer KV opens before letting later ones through. */
+  directoryOpenFailures?: number
+  /** Hold a directory-observer KV open, so concurrent callers can arrive mid-start. */
+  beforeDirectoryOpen?: () => Promise<void>
   unit?: KvUnit
   /** Make the skill registry throw, as a broken optional capability would. */
   skillsThrow?: boolean
@@ -66,10 +70,14 @@ interface Options {
   maintenanceFails?: boolean
 }
 
+type RouteHandler = (request: unknown, response: unknown) => Promise<void> | void
+
 function harness(options: Options = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   const routes: string[] = []
+  const handlers = new Map<string, RouteHandler>()
+  let directoryOpens = 0
   const shellContributors: Array<{ resolve: (execution: { agent?: unknown }) => Record<string, string> }> = []
   const unit = options.unit ?? memoryUnit()
   const states = memoryUnit()
@@ -94,12 +102,14 @@ function harness(options: Options = {}) {
     ctx.provide(key)
 
   ctx.set('webServer', {
-    register: vi.fn((route: { path: string }) => {
+    register: vi.fn((route: { path: string; handler?: RouteHandler }) => {
       if (options.maintenanceFails && route.path.includes('maintenance')) throw new Error('route taken')
       routes.push(route.path)
+      if (route.handler !== undefined) handlers.set(route.path, route.handler)
       return () => {
         const index = routes.indexOf(route.path)
         if (index >= 0) routes.splice(index, 1)
+        if (route.handler !== undefined && handlers.get(route.path) === route.handler) handlers.delete(route.path)
       }
     }),
     getOrigin: () => 'http://127.0.0.1:3080',
@@ -165,6 +175,11 @@ function harness(options: Options = {}) {
                 // and the Session task-state unit are separate open() results.
                 open: async (descriptor: { name?: string }) => {
                   if (options.kvOpenFails) throw new Error('kv unavailable')
+                  if (descriptor?.name === 'dev_kit') {
+                    directoryOpens += 1
+                    if (directoryOpens <= (options.directoryOpenFailures ?? 0)) throw new Error('kv unavailable')
+                    if (options.beforeDirectoryOpen) await options.beforeDirectoryOpen()
+                  }
                   if (descriptor?.name === 'dev_kit_session_task_states') return states
                   if (descriptor?.name === 'dev_kit_repository_references') return references
                   return unit
@@ -173,7 +188,7 @@ function harness(options: Options = {}) {
             },
     },
   })
-  return { ctx, routes, unit, shellContributors }
+  return { ctx, routes, handlers, directoryOpens: () => directoryOpens, unit, shellContributors }
 }
 
 const activate = async (ctx: Context, config: Parameters<typeof apply>[1] = {}, capture?: (scope: Context) => void) => {
@@ -645,6 +660,56 @@ describe('常用模型 module', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(routes).not.toContain('/dev-kit/api/model-usage')
     expect(routes).not.toContain('/dev-kit/api/model-usage/remove')
+  })
+})
+
+describe('directory observer single-flight', () => {
+  it('shares one in-flight start between concurrent requests and stays reusable after a failed start', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { ctx, handlers, directoryOpens } = harness({
+      // The boot warm-up fails once, so no observer is retained when the routes arrive.
+      directoryOpenFailures: 1,
+      beforeDirectoryOpen: async () => {
+        await gate
+      },
+    })
+    await activate(ctx)
+    const warmupOpens = directoryOpens()
+    expect(warmupOpens).toBe(1)
+    const handler = handlers.get('/dev-kit/api/directories')
+    expect(handler).toBeDefined()
+    const snapshot = vi.spyOn(DirectoryActivityService.prototype, 'snapshot').mockResolvedValue({
+      revision: 'a'.repeat(24),
+    } as never)
+    const encode = vi.spyOn(DirectoryActivityService.prototype, 'encode').mockReturnValue('{}')
+    const request = async () => {
+      const response = { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() }
+      await handler!({ method: 'GET', url: '/dev-kit/api/directories?sessionId=seat' }, response)
+      return response
+    }
+    try {
+      const first = request()
+      const second = request()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      // Both requests wait on one observer start instead of opening two services.
+      expect(directoryOpens()).toBe(warmupOpens + 1)
+      release()
+      const [one, two] = await Promise.all([first, second])
+      expect(one.writeHead.mock.calls[0]![0]).toBe(200)
+      expect(two.writeHead.mock.calls[0]![0]).toBe(200)
+      expect(directoryOpens()).toBe(warmupOpens + 1)
+      expect(snapshot).toHaveBeenCalledTimes(2)
+      // Once started, later requests reuse the same service.
+      await request()
+      expect(directoryOpens()).toBe(warmupOpens + 1)
+      expect(snapshot).toHaveBeenCalledTimes(3)
+    } finally {
+      snapshot.mockRestore()
+      encode.mockRestore()
+    }
   })
 })
 

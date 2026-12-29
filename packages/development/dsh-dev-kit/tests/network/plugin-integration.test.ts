@@ -155,7 +155,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
 
     const configA: NetworkConfig = {
       enabled: true,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       gatewayUrl: '',
@@ -206,7 +206,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
         const right = await call(stateB, { url: `${NETWORK_STATE_ROUTE}?sessionId=s2` })
         expect(right.status).toBe(200)
         const peers = right.body?.nodes as Array<{ name: string; status: string }>
-        expect(peers.find((node) => node.name === 'Win11 WSL')).toMatchObject({ status: 'online' })
+        expect(peers.find((node) => node.name === 'Workstation WSL')).toMatchObject({ status: 'online' })
       },
       { timeout: 25_000, interval: 100 },
     )
@@ -268,7 +268,7 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
 
     const configA: NetworkConfig = {
       enabled: true,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       gatewayUrl: '',
