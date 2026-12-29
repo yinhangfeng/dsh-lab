@@ -57,13 +57,13 @@ function unit(seed?: {
 }
 
 function attribution(callId: string, sessionId: string, at = 1) {
-  return { callId, sessionId, nodeId: 'win11', toolName: 'bash', cwd: '/work', at }
+  return { callId, sessionId, nodeId: 'workstation', toolName: 'bash', cwd: '/work', at }
 }
 
 function member(overrides: Partial<GatewayMemberRecord> = {}): GatewayMemberRecord {
   return {
     nodeId: NODE_ID,
-    displayName: 'win11',
+    displayName: 'workstation',
     publicKeyHex: PUB,
     state: 'authorized',
     joinedAt: 1,
@@ -160,11 +160,11 @@ describe('NetworkStore', () => {
     const store = new NetworkStore(u as never)
     await store.load()
     await Promise.all([
-      store.setSession('s1', { mode: 'fixed', activeNode: 'win11', updatedAt: 1 }),
+      store.setSession('s1', { mode: 'fixed', activeNode: 'workstation', updatedAt: 1 }),
       store.setSession('s2', { mode: 'auto', activeNode: 'mac', updatedAt: 2 }),
       store.recordCall(attribution('c1', 's1', 3)),
     ])
-    expect(store.getSession('s1')?.activeNode).toBe('win11')
+    expect(store.getSession('s1')?.activeNode).toBe('workstation')
     expect(store.getSession('s2')?.mode).toBe('auto')
     expect(store.listCalls('s1')).toHaveLength(1)
   })
@@ -187,10 +187,10 @@ describe('NetworkStore', () => {
     const u = unit()
     const store = new NetworkStore(u as never)
     await store.load()
-    await store.recordCall({ ...attribution('c1', 's1', 1), nodeId: 'win11' })
+    await store.recordCall({ ...attribution('c1', 's1', 1), nodeId: 'workstation' })
     const stored = await store.recordCall({ ...attribution('c1', 's1', 2), nodeId: 'mac' })
-    expect(stored.nodeId).toBe('win11')
-    expect(store.listCalls('s1')).toEqual([{ ...attribution('c1', 's1', 1), nodeId: 'win11' }])
+    expect(stored.nodeId).toBe('workstation')
+    expect(store.listCalls('s1')).toEqual([{ ...attribution('c1', 's1', 1), nodeId: 'workstation' }])
     expect(u.putRecord).toHaveBeenCalledTimes(1)
   })
 
@@ -247,8 +247,8 @@ describe('NetworkStore', () => {
     expect(table).toBe('sessions')
     expect(String(key)).toMatch(/^sessions-corrupt-\d+$/)
     expect(value).toEqual(broken)
-    await store.setSession('s1', { mode: 'auto', activeNode: 'win11', updatedAt: 5 })
-    expect(store.getSession('s1')?.activeNode).toBe('win11')
+    await store.setSession('s1', { mode: 'auto', activeNode: 'workstation', updatedAt: 5 })
+    expect(store.getSession('s1')?.activeNode).toBe('workstation')
   })
 
   it('rejects pre-release schema 1 and malformed payload shapes', async () => {
@@ -293,7 +293,7 @@ describe('NetworkStore', () => {
     const store = new NetworkStore(u as never)
     await store.load()
     const imported = {
-      sourceNode: 'win11',
+      sourceNode: 'workstation',
       sourceSession: 's1',
       atSeq: 1,
       sharedId: 'dsh-lab',
@@ -313,7 +313,7 @@ describe('NetworkStore', () => {
     }
     await store.recordForkImport(imported)
     await store.recordSourceFork(source)
-    expect(store.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
+    expect(store.getForkImport('workstation\u0000s1\u00001')).toEqual(imported)
     expect(store.listSourceForks('s1')).toEqual([source])
     expect(store.listSourceForks('other')).toEqual([])
     const reloaded = new NetworkStore(
@@ -323,10 +323,10 @@ describe('NetworkStore', () => {
       }) as never,
     )
     await reloaded.load()
-    expect(reloaded.getForkImport('win11\u0000s1\u00001')).toEqual(imported)
+    expect(reloaded.getForkImport('workstation\u0000s1\u00001')).toEqual(imported)
     expect(reloaded.listSourceForks('s1')).toEqual([source])
-    await reloaded.removeForkImport('win11\u0000s1\u00001')
-    expect(reloaded.getForkImport('win11\u0000s1\u00001')).toBeUndefined()
+    await reloaded.removeForkImport('workstation\u0000s1\u00001')
+    expect(reloaded.getForkImport('workstation\u0000s1\u00001')).toBeUndefined()
     await reloaded.removeForkImport('missing')
   })
 
@@ -336,7 +336,7 @@ describe('NetworkStore', () => {
     await store.load()
     const origin = {
       sessionId: 'child-1',
-      source: { nodeId: 'win11', nodeName: 'Win11 WSL', sessionId: 's1', title: 'Source', atSeq: 2 },
+      source: { nodeId: 'workstation', nodeName: 'Workstation WSL', sessionId: 's1', title: 'Source', atSeq: 2 },
       ancestors: [{ nodeId: 'linux', nodeName: 'Linux', sessionId: 'root', title: 'Root', atSeq: 1 }],
       sharedId: 'dsh-lab',
       sourceCwd: '/work/win',
@@ -489,7 +489,7 @@ describe('NetworkStore', () => {
     await store.load()
     expect(store.listTrustPins()).toEqual([])
     await store.setTrustPin(pin({ nodeId: OTHER_ID, publicKeyHex: OTHER_PUB }))
-    await store.setTrustPin(pin({ nodeId: NODE_ID, displayName: 'win11' }))
+    await store.setTrustPin(pin({ nodeId: NODE_ID, displayName: 'workstation' }))
     expect(store.listTrustPins().map((p) => p.nodeId)).toEqual([NODE_ID, OTHER_ID].sort())
     await store.setTrustPin(pin({ nodeId: NODE_ID, disabled: true, updatedAt: 9 }))
     expect(store.getTrustPin(NODE_ID)).toMatchObject({ displayName: 'mac', disabled: true, updatedAt: 9 })

@@ -433,8 +433,8 @@ type ScopedInteractionEvent =
 
 ### 11.4 真实 DSH 端到端
 
-- win11 `standard` Session（真实模型）通过 `dev_kit_node_tools` 看到 Mac `standard` 目录中的 CUA 工具（不再出现 `node_cua_*`），通过 `dev_kit_node_call` 执行 `cua_run_code` 的 `getCapabilities` / `listApps`；
-- Mac 没有 `standard` 或 preset broken 时：节点可选，root 工具目录正常，CUA 工具不存在/返回 `preset-unavailable`，不会误调 Mac `ptc` 工具；
+- Windows `standard` Session（真实模型）通过 `dev_kit_node_tools` 看到 macOS `standard` 目录中的 CUA 工具（不再出现 `node_cua_*`），通过 `dev_kit_node_call` 执行 `cua_run_code` 的 `getCapabilities` / `listApps`；
+- macOS 没有 `standard` 或 preset broken 时：节点可选，root 工具目录正常，CUA 工具不存在/返回 `preset-unavailable`，不会误调 macOS `ptc` 工具；
 - 同名 preset 摘要不同：告警出现且调用成功；
 - 切换本地 preset 或 peer 更新 preset 后缓存失效、UI 状态与上下文同步刷新；
 - 纯本机会话零侵入回归保持通过。
@@ -451,13 +451,13 @@ type ScopedInteractionEvent =
    - 远端交互事件协议与调用端审批呈现/回传；
    - 单测与集成测试。
 3. **阶段 3：真实 DSH 验证与文档**
-   - win11/Mac 隔离实例端到端测试（真实模型）；
+   - Windows/macOS 隔离实例端到端测试（真实模型）；
    - 更新 README 节点网络章节，删除“preset-scoped CUA 是 fork-required”的旧描述；
    - 如验证通过，再讨论后续是否发布 alpha。
 
 ## 12.1 真实 DSH E2E 校准补充
 
-在 win11 + Mac 真实模型端到端验证中确认并修正了以下实现细节：
+在 Windows + macOS 真实模型端到端验证中确认并修正了以下实现细节：
 
 - **问题桥必须抢在 DSH 内置远端事件桥之前**：`dsh-api-remotes` 以 root listener 注册 `user-questions/request`，会把任意 Agent-scoped 问题转发到客户端 UI；临时 scoped Agent 没有可见 UI Session，因此若不抢在前面会一直等待到超时。`ScopedToolExecutor` 以 `{ prepend: true }` 注册 answerer，只认领 `activeQuestions` 中的临时 Agent，其余问题调用 `next()` 原样交还。
 - **DSH 交互 seam 分工**：ask_user_question 与 CUA 应用/系统输入 consent 都走 `userQuestions.ask` → `user-questions/request`，已由调用端 UI 真实往返验证；独立 `approval/request` waterfall 要求事件被持久化 `turn/start`/`turn/end` 包围，当前只被 node-local 沙箱升级工具（`bound`，不参与 scoped-proxy）使用，第一版不伪造临时 turn，不额外桥接。若未来出现使用 `approval/request` 的 preset-scoped 工具，再按同一调用端归属原则统一设计。

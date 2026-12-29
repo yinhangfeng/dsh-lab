@@ -15,7 +15,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 调度形态 | DSH 内置定时任务（Host Schedule） | 每天投递到新会话，正文在 `.agents/schedules/host-compat.md` |
 | 检查渠道 | `next` 自动适配，`alpha` 仅报告，`latest` 只作参考 | `latest` 线的 Client 包不发布 `/client` 子路径；试验版不为它改基线 |
 | 覆盖范围 | 全部非 private 包 | 当前是 `@vuact/dsh-dev-kit`、`@vuact/dsh-preset-manager` |
-| 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本，只增不减 | 删除旧条目会让老用户装不上；收窄需人工确认 |
+| 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本；适配只追加新版本，不删除旧条目 | 删除旧条目会让老用户装不上；确需收窄已登记区间时在 MR 正文说明原因并经人工确认 |
 | 发布渠道 | 跟随 DSH dist-tag | 预发布版本号按 npm/tag 计算为 `x.y.z-next.N`，合入 main 后由 release workflow 在临时 release 分支提交并打 tag 发布，不向 main 写版本提交；正式版版本提升随 MR 合入 main 发布 `latest` |
 | 失败策略 | fail-closed | 任一门禁不过就停在报告，不放宽区间、不跳过 hook、不加版本豁免 |
 
@@ -35,7 +35,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 ## 4. 授权与边界
 
 - 定时任务应在新会话中执行；所有适配改动走 MR，**合入 `main` 由真人完成**。
-- 定时任务不直接推 `main`、不手工打 release tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 根据产物相关变更自动发布 `next`（临时 release 分支 + tag，不在 main 留版本提交）；正式版由独立版本提升提交合入 main 发布 `latest`，两者都不修改已发布版本。
+- 定时任务不直接推 `main`、不手工打 release tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 根据产物相关变更自动发布 `next`（临时 release 分支 + tag，不在 main 留版本提交）；正式版由独立版本提升提交合入 main 发布 `latest`，两者都不修改已发布版本。适配 MR 正文固定注明：适配提交不含版本号 commit，合入 main 后的上述自动发布行为。
 - 任一门禁失败、slot/worktree 不干净、分支已存在或 registry 查询失败时停止并报告；不绕过门禁、不放宽版本区间、不加版本豁免。
 - 预览实例的升级、重启和 E2E 必须按[本地预览实例](<preview-instance.md>)在隔离配置内执行；不要改动日常 profile 或其它实例。
 
@@ -53,7 +53,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | registry 不可达 | 检测退出码 2，记录 `NOT RUN`，不当作「无新版本」 |
 | 某包区间排除新版本 | 进入适配：改区间与编译基线，跑根门禁 |
 | 适配后门禁失败 | 停在任务分支，报告失败包与契约依据，不发版 |
-| E2E 有 `NOT RUN` | 退出码 3 一律阻塞；只有每个 NOT RUN 编号都在已知缺口里时才可继续，并在报告里列出 |
+| E2E 有 `NOT RUN` | 编号与原因都命中 `scripts/e2e-preview.mjs` 的 `EXPECTED_NOT_RUN` 才视为已知缺口：退出码 0、摘要标 expected，报告里仍逐条列出；列表外或原因变化的 NOT RUN 退出码 3，阻塞并写明原因 |
 | 预览升级后 Host 起不来或版本不符 | 按预览 helper 的回滚/恢复流程处理并报告 |
 | 发布失败 | 不改版本号重试；报告流水线现场 |
 

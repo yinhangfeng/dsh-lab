@@ -78,7 +78,7 @@ function remoteList(overrides: Record<string, unknown> = {}) {
 
 function forkResult(overrides: Record<string, unknown> = {}) {
   return {
-    targetNode: 'win11',
+    targetNode: 'workstation',
     targetSessionId: 'child-1',
     cwd: '/work/win',
     atSeq: 2,

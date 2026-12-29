@@ -4,15 +4,18 @@
  * 用法：node scripts/shots/share.mjs <url> <token> <dsh home> [sharedId...]
  */
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 const [url, token, home, ...only] = process.argv.slice(2)
 if (!url || !token || !home) throw new Error('usage: share.mjs <url> <token> <dsh home> [sharedId...]')
 
 /** 共享的逻辑 id 就是仓库名：两台机器上同一个仓库用同一个 id 对上。 */
+const workspaceRoot = process.env.SHOTS_WORKSPACE_ROOT ?? join(homedir(), 'work')
 const SHARES = [
-  { path: '/home/yinhf/work/acme-web', sharedId: 'acme-web' },
-  { path: '/home/yinhf/work/acme-api', sharedId: 'acme-api' },
-  { path: '/home/yinhf/work/acme-infra', sharedId: 'acme-infra' },
+  { path: join(workspaceRoot, 'acme-web'), sharedId: 'acme-web' },
+  { path: join(workspaceRoot, 'acme-api'), sharedId: 'acme-api' },
+  { path: join(workspaceRoot, 'acme-infra'), sharedId: 'acme-infra' },
 ]
 
 const registry = JSON.parse(await readFile(`${home}/storages/workspace.json`, 'utf8'))

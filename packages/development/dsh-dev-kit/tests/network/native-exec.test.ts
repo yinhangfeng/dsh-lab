@@ -28,7 +28,7 @@ const NODE_ID = '0123456789abcdef'
 function baseConfig(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: 'Win11',
+    displayName: 'Workstation',
     description: '',
     role: 'member',
     gatewayUrl: 'http://127.0.0.1:39871',
@@ -93,7 +93,7 @@ function pairedStreams(id = 1): { client: PeerStream; server: PeerStream } {
 describe('network execution host registry', () => {
   it('routes bound tools to the selected node and leaves non-bound tools untouched', () => {
     const service = {
-      localNodeId: 'win11',
+      localNodeId: 'workstation',
       sessionState: () => ({ mode: 'fixed' as const, activeNode: 'mac', updatedAt: 1 }),
       workspaceFor: (_session: string, node: string) => (node === 'mac' ? '/work/dsh-lab' : null),
     }
@@ -124,9 +124,9 @@ describe('network execution host registry', () => {
   })
 
   it('returns local for the local node and fails workspace tools without a shared workspace match', () => {
-    let node = 'win11'
+    let node = 'workstation'
     const service = {
-      localNodeId: 'win11',
+      localNodeId: 'workstation',
       sessionState: () => ({ mode: 'auto' as const, activeNode: node, updatedAt: 1 }),
       workspaceFor: () => (node === 'mac' ? null : '/work/dsh-lab'),
     }

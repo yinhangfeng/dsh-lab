@@ -171,8 +171,8 @@ describe('UDP STUN probing', () => {
     }
   })
 
-  it('accepts NetBird CGNAT and private observed addresses for direct paths', async () => {
-    for (const address of ['100.95.1.2', '192.168.10.5']) {
+  it('accepts CGNAT and private observed addresses for direct paths', async () => {
+    for (const address of ['100.64.1.2', '192.168.10.5']) {
       const server = await fakeStunServer({
         observed: (nonce) => ({ type: 'stun-reply', nonce, observed: { address, port: 45678 } }),
       })
@@ -229,7 +229,7 @@ describe('UDP STUN probing', () => {
 
 describe('UDP address validation and classification', () => {
   it('validates observed IP literals while preserving CGNAT and private direct endpoints', () => {
-    expect(isUsableObservedAddress('100.95.1.2')).toBe(true)
+    expect(isUsableObservedAddress('100.64.1.2')).toBe(true)
     expect(isUsableObservedAddress('100.64.0.1')).toBe(true)
     expect(isUsableObservedAddress('192.168.1.2')).toBe(true)
     expect(isUsableObservedAddress('2001:db8::1')).toBe(true)
@@ -249,9 +249,9 @@ describe('UDP address validation and classification', () => {
   })
 
   it('classifies CGNAT and IPv4-mapped IPv6 addresses', () => {
-    expect(classifyUdpEndpoint('100.95.1.2', ['100.95.1.3'])).toBe('lan')
-    expect(classifyUdpEndpoint('100.95.1.2', ['192.168.1.3'])).toBe('p2p')
-    expect(classifyUdpEndpoint('::ffff:100.95.1.2', ['100.95.1.3'])).toBe('lan')
+    expect(classifyUdpEndpoint('100.64.1.2', ['100.64.1.3'])).toBe('lan')
+    expect(classifyUdpEndpoint('100.64.1.2', ['192.168.1.3'])).toBe('p2p')
+    expect(classifyUdpEndpoint('::ffff:100.64.1.2', ['100.64.1.3'])).toBe('lan')
     expect(classifyUdpEndpoint('::ffff:192.168.1.2', ['10.0.0.1'])).toBe('p2p')
     expect(classifyUdpEndpoint('::ffff:127.0.0.1', [])).toBe('lan')
   })

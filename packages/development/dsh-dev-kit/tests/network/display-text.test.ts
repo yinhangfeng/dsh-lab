@@ -27,7 +27,7 @@ describe('sanitizeDisplayText', () => {
 
 describe('validDisplayName', () => {
   it('accepts single-line trimmed names', () => {
-    expect(validDisplayName('win11 wsl')).toBe(true)
+    expect(validDisplayName('workstation wsl')).toBe(true)
     expect(validDisplayName('MacBook Pro')).toBe(true)
   })
 

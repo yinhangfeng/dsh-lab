@@ -761,7 +761,7 @@ describe('node network settings', () => {
         {
           network: {
             enabled: true,
-            displayName: 'Win11 Gateway',
+            displayName: 'Workstation Gateway',
             description: 'macOS laptop with Xcode',
             role: 'gateway',
             gatewayUrl: 'http://gateway.example:39871',
@@ -776,7 +776,7 @@ describe('node network settings', () => {
       ),
     ).toMatchObject({
       networkEnabled: true,
-      networkDisplayName: 'Win11 Gateway',
+      networkDisplayName: 'Workstation Gateway',
       networkDescription: 'macOS laptop with Xcode',
       networkRole: 'gateway',
       networkGatewayUrl: 'http://gateway.example:39871',
@@ -791,7 +791,7 @@ describe('node network settings', () => {
     expect(
       settingsOperations({
         networkEnabled: true,
-        networkDisplayName: ' Win11 ',
+        networkDisplayName: ' Workstation ',
         networkDescription: ' macOS laptop ',
         networkRole: 'gateway',
         networkGatewayUrl: ' http://gateway.example:39871/ ',
@@ -803,7 +803,7 @@ describe('node network settings', () => {
       }),
     ).toEqual([
       { op: 'set', path: ['network', 'enabled'], value: true },
-      { op: 'set', path: ['network', 'displayName'], value: 'Win11' },
+      { op: 'set', path: ['network', 'displayName'], value: 'Workstation' },
       { op: 'set', path: ['network', 'description'], value: 'macOS laptop' },
       { op: 'set', path: ['network', 'role'], value: 'gateway' },
       { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://gateway.example:39871' },
@@ -864,7 +864,7 @@ describe('node network settings', () => {
       settingsErrors(
         {
           ...invalid,
-          networkDisplayName: 'Win11 Gateway',
+          networkDisplayName: 'Workstation Gateway',
           networkGatewayUrl: 'http://gateway.example:39871',
           networkNetworkId: NETWORK_ID,
           networkJoinKey: JOIN_KEY,
@@ -1643,8 +1643,8 @@ describe('node network settings DOM', () => {
     schemaVersion: 10,
     generatedAt: 1,
     enabled: true,
-    nodeId: 'win11',
-    displayName: 'Win11 WSL',
+    nodeId: 'workstation',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     networkId: NETWORK_ID,
@@ -1688,7 +1688,7 @@ describe('node network settings DOM', () => {
   const configured = (overrides: Partial<NonNullable<ViewConfig['network']>> = {}) =>
     networkConfig({
       enabled: true,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       networkId: NETWORK_ID,
       joinKey: JOIN_KEY,
       ...overrides,
@@ -1796,8 +1796,8 @@ describe('node network settings DOM', () => {
           members: [
             { nodeId: 'mac', displayName: 'MacBook', publicKeyHex: 'b'.repeat(64), state: 'pending', online: true },
             {
-              nodeId: 'win11',
-              displayName: 'Win11 WSL',
+              nodeId: 'workstation',
+              displayName: 'Workstation WSL',
               publicKeyHex: 'a'.repeat(64),
               state: 'authorized',
               online: true,
@@ -1824,7 +1824,7 @@ describe('node network settings DOM', () => {
     ).toBe('false')
     // The owner's own row has no member action buttons.
     expect(
-      section.querySelector('[data-dev-kit-network-member="win11"] [data-dev-kit-network-member-action]'),
+      section.querySelector('[data-dev-kit-network-member="workstation"] [data-dev-kit-network-member-action]'),
     ).toBeNull()
     fireEvent.click(section.querySelector('[data-dev-kit-network-copy-invite]')!)
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`dsh-net://192.0.2.20/${NETWORK_ID}#${JOIN_KEY}`))
@@ -1965,7 +1965,7 @@ describe('node network settings DOM', () => {
     expect(section.querySelector('[data-dev-kit-network-advanced-toggle]')).not.toBeNull()
     expect(section.querySelector('#dev-kit-networkGatewayBindHost')).toBeNull()
     fireEvent.click(section.querySelector('[data-dev-kit-network-advanced-toggle]')!)
-    expect(field(section, en.networkDisplayName).value).toBe('Win11 WSL')
+    expect(field(section, en.networkDisplayName).value).toBe('Workstation WSL')
     expect(field(section, en.networkDescription).value).toBe('')
     fireEvent.change(field(section, en.networkDescription), { target: { value: 'x'.repeat(201) } })
     expect(within(section).getByText(en.invalidNetworkDescription)).toBeTruthy()
@@ -1980,7 +1980,7 @@ describe('node network settings DOM', () => {
 
     fireEvent.change(field(section, en.networkDisplayName), { target: { value: 'x'.repeat(129) } })
     expect(within(section).getByText(en.invalidNetworkDisplayName)).toBeTruthy()
-    fireEvent.change(field(section, en.networkDisplayName), { target: { value: ' Win11 Gateway ' } })
+    fireEvent.change(field(section, en.networkDisplayName), { target: { value: ' Workstation Gateway ' } })
     fireEvent.change(field(section, en.networkGatewayUrl), { target: { value: 'http://192.0.2.20:39871/path' } })
     expect(within(section).getByText(en.invalidNetworkGatewayUrl)).toBeTruthy()
     fireEvent.change(field(section, en.networkGatewayUrl), { target: { value: ' http://192.0.2.21:39872/ ' } })
@@ -2001,7 +2001,7 @@ describe('node network settings DOM', () => {
     ]
     expect(revision).toBe(7)
     expect(ops).toEqual([
-      { op: 'set', path: ['network', 'displayName'], value: 'Win11 Gateway' },
+      { op: 'set', path: ['network', 'displayName'], value: 'Workstation Gateway' },
       { op: 'set', path: ['network', 'description'], value: 'macOS laptop with Xcode' },
       { op: 'set', path: ['network', 'gatewayUrl'], value: 'http://192.0.2.21:39872' },
       { op: 'set', path: ['network', 'gatewayBindHost'], value: '127.0.0.1' },

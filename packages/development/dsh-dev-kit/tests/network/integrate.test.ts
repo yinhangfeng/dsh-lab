@@ -184,7 +184,7 @@ function invokeRoute(
 
 const enabled: NetworkConfig = {
   enabled: true,
-  displayName: 'Win11 WSL',
+  displayName: 'Workstation WSL',
   description: '',
   role: 'gateway',
   gatewayUrl: '',

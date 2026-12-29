@@ -10,8 +10,9 @@ const executablePath = readdirSync(cache)
   .sort()
   .at(-1)
 const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] })
+const proxyServer = process.env.SHOTS_PROXY_URL
 const context = await browser.newContext({
-  proxy: { server: 'http://127.0.0.1:8118', bypass: '127.0.0.1,localhost' },
+  ...(proxyServer ? { proxy: { server: proxyServer, bypass: '127.0.0.1,localhost' } } : {}),
   viewport: { width: 1440, height: 900 },
   deviceScaleFactor: 2,
 })

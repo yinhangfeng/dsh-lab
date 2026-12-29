@@ -148,7 +148,7 @@ describe('two-node encrypted network flow through the gateway', () => {
 
     const configA: NetworkConfig = {
       enabled: true,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       gatewayUrl: '',
@@ -178,7 +178,7 @@ describe('two-node encrypted network flow through the gateway', () => {
       store: storeA,
       identity: identityA,
       workspaceShares: shareProvider({ 'ws-a': 'dsh-lab' }),
-      hostname: () => 'win11',
+      hostname: () => 'workstation',
       log: () => undefined,
     })
     const serviceB = new NetworkService(bCtx, {
@@ -376,7 +376,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     const { store: storeB, identity: identityB } = await createStore()
     const configA: NetworkConfig = {
       enabled: true,
-      displayName: 'Win11 WSL',
+      displayName: 'Workstation WSL',
       description: '',
       role: 'gateway',
       gatewayUrl: '',
@@ -403,7 +403,7 @@ describe('two-node encrypted network flow through the gateway', () => {
       store: storeA,
       identity: identityA,
       workspaceShares: shareProvider({ 'ws-a': 'dsh-lab' }),
-      hostname: () => 'win11',
+      hostname: () => 'workstation',
       log: () => undefined,
     })
     const serviceB = new NetworkService(bCtxBase as unknown as Context, {

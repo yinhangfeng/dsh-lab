@@ -22,7 +22,7 @@ const identity = generateIdentity()
 function config(overrides: Partial<NetworkConfig> = {}): NetworkConfig {
   return {
     enabled: true,
-    displayName: 'Win11 WSL',
+    displayName: 'Workstation WSL',
     description: '',
     role: 'gateway',
     gatewayUrl: '',
@@ -243,7 +243,7 @@ describe('NetworkService.forkToNode', () => {
           atSeq: 2,
           inheritedEventCount: 3,
           sourceNode: identity.nodeId,
-          sourceNodeName: 'Win11 WSL',
+          sourceNodeName: 'Workstation WSL',
           sourceSession: 's1',
           sourceTitle: 's1',
           sourceCwd: '/work/win',
