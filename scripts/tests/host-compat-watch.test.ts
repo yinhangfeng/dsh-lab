@@ -119,6 +119,44 @@ describe('per-package admission', () => {
     expect(evaluate({ enginesDsh: '', peers: {} }, '0.2.2-rc.5').admitted).toBe(false)
     expect(evaluate({ enginesDsh: 'workspace:^', peers: {} }, '0.2.2-rc.5').admitted).toBe(false)
   })
+
+  it('admits the whole declared Host line but not the next line prerelease', () => {
+    const pkg = { enginesDsh: '>=0.4.0-rc.1 <0.5.0-0', peers: {} }
+    expect(evaluate(pkg, '0.4.0-rc.1').admitted).toBe(true)
+    expect(evaluate(pkg, '0.4.0').admitted).toBe(true)
+    expect(evaluate(pkg, '0.4.1-rc.1').admitted).toBe(true)
+    expect(evaluate(pkg, '0.5.0-next.0').admitted).toBe(false)
+  })
+})
+
+describe('range-compatible automation', () => {
+  const rangeBaseline = {
+    workspace: { versions: ['0.4.0-rc.2'], baseline: '0.4.0-rc.2' },
+    packages: [
+      {
+        name: '@vuact/range-kit',
+        version: '1.0.0',
+        directory: 'packages/development/range-kit',
+        enginesDsh: '>=0.4.0-rc.1 <0.5.0-0',
+        peers: {},
+      },
+    ],
+  }
+
+  it('only moves the compile baseline when the release already lies inside the range', () => {
+    const report = analyze({ baseline: rangeBaseline, tags: { latest: '0.4.0-rc.2', next: '0.4.1' } })
+    expect(report.action).toBe('adapt')
+    expect(report.reasons).toEqual([{ kind: 'baseline', version: '0.4.1', current: '0.4.0-rc.2' }])
+  })
+
+  it('asks for a range update once the release leaves the declared line', () => {
+    const report = analyze({ baseline: rangeBaseline, tags: { next: '0.5.0-next.0' } })
+    expect(report.action).toBe('adapt')
+    expect(report.reasons).toEqual([
+      { kind: 'range', version: '0.5.0-next.0', packages: ['@vuact/range-kit'] },
+      { kind: 'baseline', version: '0.5.0-next.0', current: '0.4.0-rc.2' },
+    ])
+  })
 })
 
 describe('decision policy', () => {

@@ -30,7 +30,7 @@ dsh plugin add @vuact/dsh-dev-kit
 - `version`：精确 SemVer，所有可发布包一致
 - `files`：非空列表，避免 tarball 变成整个 checkout
 - `publishConfig.registry`：`https://registry.npmjs.org/`，指向别处会直接判失败
-- `engines.dsh`：支持的 DSH 版本；安装和 profile 启动会拒绝不在此范围的宿主
+- `engines.dsh`：支持的 DSH 版本区间（semver range，如 `>=0.4.0-rc.1 <0.5.0-0`）；安装和 profile 启动会拒绝不在此范围的宿主
 
 `scripts/verify-packages.mjs` 与 `scripts/package-check.mjs` 负责静态门禁，CI 在发布前重跑同一套规则。
 

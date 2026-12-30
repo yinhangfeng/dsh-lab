@@ -136,7 +136,7 @@ Check those before assuming a newer install is fine. Measured upgrade (0.33.0 â†
 | `open-in-app.ts` | now resolves the DSH 0.4 `remote:desktopFiles` service; degrades to no control if absent |
 | `TreePanel.tsx` | now calls `service.getTreeToolbarActions()` / `service.getTreeDocks()`; fakes must provide them |
 | `PATCHES` anchors | 28 anchors needed re-alignment after the move |
-| Upstream engines | DSH `>=0.4.0-rc.1 <0.5.0`, Node `^24.22.3 || >=26.13.1`; DevKit narrows to Host `0.4.0-rc.1` and the same Node range |
+| Upstream engines | DSH `>=0.4.0-rc.1 <0.5.0`, Node `^24.22.3 \|\| >=26.13.1`; DevKit declares `>=0.4.0-rc.1 <0.5.0-0` (the `-0` keeps 0.5.0 prereleases out) and the same Node range |
 
 An additive service change is tolerable; a removed or retyped member this copy calls is not.
 

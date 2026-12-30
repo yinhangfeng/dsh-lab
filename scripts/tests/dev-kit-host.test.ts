@@ -94,6 +94,14 @@ describe('standalone DevKit Host argument and compatibility refusal', () => {
     expect(validateHostManifest(f.host)).toBe(version)
     expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).not.toThrow()
   })
+  it('accepts a candidate declaring a semver range that admits the selected Host', () => {
+    const f = fixture()
+    f.candidate.engines.dsh = '>=0.4.0-rc.1 <0.5.0-0'
+    for (const name of peerNames) {
+      if (name !== '@deepseek-ai/cordis') f.candidate.peerDependencies[name] = '>=0.4.0-rc.1 <0.5.0-0'
+    }
+    expect(() => validateCandidateManifest(f.candidate, f.host, f.peers)).not.toThrow()
+  })
   it.each(['9.9.9', '0.3.0-alpha.1', '0.3.0', '^0.3.0-rc.1', 'v0.3.0-rc.1', undefined])(
     'rejects unqualified/nonexact Host %s',
     (version) => {
