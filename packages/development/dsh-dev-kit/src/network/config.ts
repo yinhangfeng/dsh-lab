@@ -34,6 +34,7 @@ const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const MAX_PATH = 4096
 export const MAX_SHARED_ID = 64
 /** Shared workspace id: trimmed, 1..64 chars, no control characters. Chinese/space are allowed. */
+// eslint-disable-next-line no-control-regex
 const SHARED_ID = /^[^\u0000-\u001f\u007f]{1,64}$/
 
 /** Whether a string is an IPv4 literal in canonical dotted-quad form. */

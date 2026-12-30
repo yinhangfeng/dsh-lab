@@ -26,12 +26,6 @@ const baseUri = `data:image/png;base64,${readFileSync(resolve(base)).toString('b
 const glyph = (size, fill) =>
   `<svg width="${size}" height="${size}" viewBox="0 -960 960 960" fill="${fill}"><path d="${path}"/></svg>`
 
-/** 图标落在手指经过的横线上，缩放在抽屉右缘的暗色区域里。 */
-const HINT_STYLE = 'position:absolute;left:300px;top:420px;transform:translate(-50%,-50%)'
-
-const PILL =
-  "position:absolute;left:14px;top:420px;transform:translateY(-50%);display:flex;align-items:center;gap:9px;padding:11px 16px 11px 13px;border-radius:999px;background:rgba(255,255,255,.96);box-shadow:0 8px 24px rgba(0,0,0,.24);font:500 13px/1 -apple-system,'Noto Sans CJK SC',sans-serif;color:#1b1b1f;white-space:nowrap;width:max-content"
-
 const variants = {
   // 柔光版
   soft: `<div style="position:absolute;left:207px;top:420px;transform:translate(-50%,-50%)">

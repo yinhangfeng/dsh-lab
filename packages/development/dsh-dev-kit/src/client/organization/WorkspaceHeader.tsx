@@ -12,7 +12,6 @@ import {
   IconFolderCloseRegular,
   IconFolderOpenRegular,
   IconNewChatOutlineRegular,
-  IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   IconTriangleRightFillRegular,
   Menu,

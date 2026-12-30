@@ -164,7 +164,7 @@ export function Tabs({ value, options, onChange, ariaLabel, className, variant =
             event.preventDefault()
             const current = enabled.findIndex(item => item.value === option.value)
             const rtl = getComputedStyle(event.currentTarget).direction === 'rtl'
-            const step = event.key === 'ArrowRight' !== rtl
+            const step = (event.key === 'ArrowRight') !== rtl
               ? 1
               : -1
             const index = event.key === 'Home'

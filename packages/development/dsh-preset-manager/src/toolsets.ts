@@ -168,7 +168,7 @@ export function compileTools(
   const leaf = (row: HostLeafRow): LeafEntry => {
     const component = row.component as Component | undefined
     const extra = component === undefined ? undefined : override(component)
-    const config = { ...(row.config ?? {}), ...(extra?.config ?? {}) }
+    const config = { ...row.config, ...extra?.config }
     return {
       id: row.id,
       // The Host declares the terminal as two rows that disable each other; one row that renames

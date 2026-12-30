@@ -15,7 +15,6 @@ import { createSnapshot } from './snapshot.ts'
 import { createPanelPins } from './panel-pins.ts'
 import {
   createBrowserViewsModel,
-  NATIVE_VIEW,
   type BodyCandidate,
   type BrowserViewsModel,
   type ViewCandidate,

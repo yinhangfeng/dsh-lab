@@ -1437,9 +1437,7 @@ export class SidebarStore {
   private evictSessions(): void {
     if (this.bySession.size <= SESSION_STATE_CAP)
       return
-    for (const id of [
-      ...this.bySession.keys(),
-    ]) {
+    for (const id of Array.from(this.bySession.keys())) {
       if (this.bySession.size <= SESSION_STATE_CAP)
         return
       if (id === this.snapshot.sessionId)
@@ -1509,7 +1507,7 @@ export class SidebarStore {
    * in one subscriber no longer costs the healthy ones their re-render.
    */
   private notify(): void {
-    for (const listener of [...this.listeners]) {
+    for (const listener of Array.from(this.listeners)) {
       try {
         listener()
       }

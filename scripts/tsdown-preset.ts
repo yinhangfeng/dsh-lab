@@ -1,6 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
-import { basename, join, resolve } from 'node:path'
+import { basename, join } from 'node:path'
 import type { UserConfig } from 'tsdown'
 import { cssModules } from './css-modules.ts'
 

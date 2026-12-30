@@ -38,6 +38,8 @@ import type {
 import { readers } from './validation.ts'
 
 const h = React.createElement
+/** Spread keeps the custom data attribute out of Button's declared prop types. */
+const MODAL_AUTOFOCUS_PROPS = { 'data-modal-autofocus': true }
 const PACKAGE = '@vuact/dsh-preset-manager'
 const NS = 'preset.manager'
 const dicts = {
@@ -769,7 +771,7 @@ function Presets({
             {
               key: 'confirm',
               variant: 'primary',
-              ...{ 'data-modal-autofocus': true },
+              ...MODAL_AUTOFOCUS_PROPS,
               disabled,
               onClick: executeConfirmation,
             },
@@ -1605,7 +1607,13 @@ function SkillSource({
             h(Button, { key: 'back', disabled, onClick: () => setConfirmation(false) }, t('back')),
             h(
               Button,
-              { key: 'confirm', variant: 'primary', ...{ 'data-modal-autofocus': true }, disabled, onClick: save },
+              {
+                key: 'confirm',
+                variant: 'primary',
+                ...MODAL_AUTOFOCUS_PROPS,
+                disabled,
+                onClick: save,
+              },
               t('confirm'),
             ),
           ],

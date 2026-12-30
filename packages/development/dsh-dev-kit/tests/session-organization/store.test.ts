@@ -1125,7 +1125,7 @@ describe('category entry prompt and preset', () => {
   })
 
   it('reads records written by a newer Host instead of failing the whole workspace', async () => {
-    const { store, create, medium } = await setup()
+    const { create, medium } = await setup()
     await create()
     const record = structuredClone(medium.records.get(organizationRecordKey('ws'))) as Record<string, unknown>
     const taskSets = record.taskSets as Record<string, unknown>[]

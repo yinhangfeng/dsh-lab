@@ -197,7 +197,6 @@ export class ScopedToolExecutor {
   private readonly peerEpochs = new Map<string, number>()
   private readonly activeQuestions = new Map<Agent, ActiveQuestionContext>()
   private readonly now: () => number
-  private readonly log: (message: string) => void
   private readonly idleTtlMs: number
   private readonly probeTtlMs: number
   private readonly maxExecutors: number
@@ -212,7 +211,6 @@ export class ScopedToolExecutor {
     private readonly options: ScopedToolExecutorOptions,
   ) {
     this.now = options.now ?? (() => Date.now())
-    this.log = options.log ?? (() => undefined)
     this.idleTtlMs = options.idleTtlMs ?? IDLE_TTL_MS
     this.probeTtlMs = options.probeTtlMs ?? PROBE_TTL_MS
     this.maxExecutors = options.maxExecutors ?? MAX_EXECUTORS
@@ -649,7 +647,7 @@ export class ScopedToolExecutor {
       this.creating.delete(key)
       affected.add(nodeId)
     }
-    for (const nodeId of [...this.peerEpochs.keys()]) {
+    for (const nodeId of Array.from(this.peerEpochs.keys())) {
       if (!onlinePeerIds.has(nodeId)) affected.add(nodeId)
     }
     for (const nodeId of affected) this.peerEpochs.set(nodeId, this.peerEpochOf(nodeId) + 1)

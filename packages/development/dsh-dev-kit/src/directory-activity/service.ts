@@ -34,7 +34,7 @@ import { CHECKOUT_STATUS_TTL_MS, CheckoutStatusCache } from './git-status.js'
  * it is replaced, which is why it must stay below {@link CHECKOUT_STATUS_TTL_MS}.
  */
 const GIT_REFRESH_GATE_MS = 5_000
-import { buildDirectoriesFromCache, coverage, resolutionKey } from './history.js'
+import { buildDirectoriesFromCache, resolutionKey } from './history.js'
 import { ActivityStore, type StoredActivity } from './store.js'
 import { WriteCoalescer } from './write-coalescer.js'
 

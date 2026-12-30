@@ -24,7 +24,6 @@ import type { HostGeneration } from './host-generation.js'
 import type { CompiledPresetDefinition } from './toolsets.js'
 import { PresetConflictError, publishedVersion } from './preset-store.js'
 import type { LocalPreset, PresetState, PresetStore, PublishedVersion, RepositoryImport } from './preset-store.js'
-import type { Toolset } from './toolsets.js'
 
 export interface PresetRegistry {
   register(definition: CompiledPresetDefinition): Promise<() => Promise<void>>
@@ -651,9 +650,12 @@ export class PresetManager {
           toolset: 'standard',
           plugins: [],
         })
-        await this.createLocal(state, `preset-local-${uuid}`, spec, {
-          ...(request.variants === undefined ? {} : { variants: parseVariants(request.variants) }),
-        })
+        await this.createLocal(
+          state,
+          `preset-local-${uuid}`,
+          spec,
+          request.variants === undefined ? {} : { variants: parseVariants(request.variants) },
+        )
       })
       return this.view()
     })

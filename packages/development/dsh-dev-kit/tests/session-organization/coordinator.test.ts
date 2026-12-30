@@ -1,5 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionLogOffset, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { PersistedSessionDataService } from '@deepseek-ai/dsh-session-data-persisted'
 import { prepareSession } from './session-fixture.ts'

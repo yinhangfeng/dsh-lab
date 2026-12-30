@@ -13,7 +13,6 @@ const CONTROL_PARTS = ['input', 'textarea', 'select', '[contenteditable]:not([co
 const BLOCKING_PARTS = [...CONTROL_PARTS, '[role="menu"]', '[role="dialog"]', '[role="listbox"]', '[data-sidebar-mask]']
 /** The card covers the page, so an opening swipe must never start on it. */
 const CARD_PANEL = '[data-sidebar-right-panel]'
-const BLOCKING_SELECTOR = [...BLOCKING_PARTS, CARD_PANEL].join(',')
 
 /** How far up the tree a scroll container is looked for. */
 const SCROLL_ANCESTOR_LIMIT = 24

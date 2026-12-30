@@ -14,7 +14,7 @@
     "build:release": "DSH_LAB_RELEASE=1 pnpm run build",
     "typecheck": "tsc -b && tsc -p tsconfig.client.json && pnpm run typecheck:built",
     "typecheck:built": "tsc -p tsconfig.tests.json --noEmit && tsc -p tsconfig.tools.json",
-    "lint": "oxlint packages scripts --ignore-pattern '**/xterm-client.js'",
+    "lint": "oxlint packages scripts --ignore-pattern '**/xterm-client.js' --deny-warnings",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "vitest run",

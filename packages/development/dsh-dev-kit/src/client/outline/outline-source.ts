@@ -19,7 +19,6 @@ import {
   turnOfSeq,
   type ChatSnapshotLike,
   type ContentBlockLike,
-  type TextBlockLike,
   type TurnOutlineEntryLike,
 } from './dsh-contract.ts'
 import { parseMarkdownHeadings } from './model/markdown-heading.ts'

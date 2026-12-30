@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeSession } from './session-fixture.ts'
 import {

@@ -181,7 +181,7 @@ export function sessionOrganizationStateRoute(
     if (disposal) return disposal
     closed = true
     for (const controller of controllers) controller.abort()
-    disposal = Promise.allSettled([...active]).then(() => undefined)
+    disposal = Promise.allSettled(active).then(() => undefined)
     return disposal
   }
   return route

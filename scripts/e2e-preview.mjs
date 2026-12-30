@@ -14,8 +14,8 @@
 import { spawnSync } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -529,7 +529,6 @@ async function prepareEnvironment(page, url) {
     await page.waitForTimeout(500)
   }
   throw new Skip('this dev-kit build renders no categories tab even with session organization on')
-  return 'switched session organization on'
 }
 
 /** Open Settings through the entry this shell exposes. */
@@ -992,24 +991,6 @@ async function chooseExistingTarget(page, dialog, index = 0) {
   return targetTitle(chosen)
 }
 
-/** Run one existing package test and surface its tail when it fails. */
-function runVitest(target, { testNamePattern, env = {}, timeout = 180_000, label } = {}) {
-  const args = ['exec', 'vitest', 'run', target]
-  if (testNamePattern !== undefined) args.push('-t', testNamePattern)
-  const result = spawnSync('pnpm', args, {
-    cwd: ROOT,
-    env: { ...process.env, ...env },
-    encoding: 'utf8',
-    timeout,
-  })
-  if (result.error) throw result.error
-  if (result.status !== 0) {
-    const tail = `${result.stdout ?? ''}${result.stderr ?? ''}`.slice(-400)
-    throw new Error(`${label ?? target} exited ${String(result.status)}: ${tail}`)
-  }
-  return `${label ?? target} passed`
-}
-
 /**
  * DevKit settings groups that must stay registered, read from the source so the
  * expectation cannot drift from the build under test.
@@ -1061,7 +1042,7 @@ export function onlyVersionBumps(root, commit) {
   let files = 0
   for (const line of shown.stdout.split('\n')) {
     if (line.startsWith('diff --git ')) files += 1
-    else if (/^\+\+\+ b\//u.test(line) && !line.endsWith('/package.json')) return false
+    else if (line.startsWith('+++ b/') && !line.endsWith('/package.json')) return false
     else if (/^[+-](?![+-])/u.test(line) && !/^[+-]\s*"version":\s*"/u.test(line)) return false
   }
   return files > 0
@@ -2038,27 +2019,6 @@ export function cases() {
           }
         })
         return JSON.stringify(shape)
-        const blocks = page.locator('[data-message-id], [data-turn-id], [data-turn]')
-        const count = await blocks.count()
-        const labels = await page
-          .locator('button[aria-label]')
-          .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')).filter(Boolean))
-        const interesting = labels.filter((l) => /复制|Copy|Fork|分支|转交|引用|Quote|删除|重试|Retry/u.test(l))
-        // hover each block to reveal per-message actions
-        const perBlock = []
-        for (let i = 0; i < Math.min(count, 6); i += 1) {
-          const block = blocks.nth(i)
-          if (!(await block.isVisible())) continue
-          await block.hover()
-          await page.waitForTimeout(300)
-          const inner = await block
-            .locator('button')
-            .evaluateAll((els) =>
-              els.map((e) => ({ label: e.getAttribute('aria-label'), text: (e.innerText || '').slice(0, 20) })),
-            )
-          perBlock.push({ i, inner })
-        }
-        return `blocks=${String(count)} labels=${JSON.stringify(interesting)} perBlock=${JSON.stringify(perBlock).slice(0, 800)}`
       },
     },
     {

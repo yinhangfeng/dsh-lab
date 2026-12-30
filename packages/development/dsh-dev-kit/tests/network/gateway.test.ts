@@ -1,4 +1,4 @@
-import { createSocket, type Socket } from 'node:dgram'
+import { createSocket } from 'node:dgram'
 import { createServer, connect as connectTcp, type Server } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import {

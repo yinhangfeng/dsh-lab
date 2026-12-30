@@ -326,7 +326,7 @@ function context(
               : name === 'agents' && (options.agents !== undefined || options.agentRuntime !== undefined)
                 ? {
                     ...(options.agents === undefined ? {} : { get: (id: unknown) => options.agents?.get(String(id)) }),
-                    ...(options.agentRuntime ?? {}),
+                    ...options.agentRuntime,
                   }
                 : undefined
   }

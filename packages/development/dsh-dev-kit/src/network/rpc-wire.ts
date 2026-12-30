@@ -95,8 +95,6 @@ export async function writeRpcResponse(
 
 class StreamReader {
   private readonly stream: PeerStream
-  private readonly idleTimeoutMs: number
-  private readonly signal: AbortSignal | undefined
   private chunks: Buffer[] = []
   private queuedBytes = 0
   private ended = false
@@ -110,10 +108,8 @@ class StreamReader {
     | undefined
   private cleaned = false
 
-  constructor(stream: PeerStream, idleTimeoutMs: number, signal?: AbortSignal) {
+  constructor(stream: PeerStream, signal?: AbortSignal) {
     this.stream = stream
-    this.idleTimeoutMs = idleTimeoutMs
-    this.signal = signal
     const onAbort = (): void => this.fail(invalidResponse('cancelled'))
     signal?.addEventListener('abort', onAbort, { once: true })
     const cleanup = (): void => {
@@ -237,7 +233,7 @@ export async function readRpcResponse(
   stream: PeerStream,
   options: ReadRpcResponseOptions,
 ): Promise<RpcResponsePayload> {
-  const reader = new StreamReader(stream, options.idleTimeoutMs, options.signal)
+  const reader = new StreamReader(stream, options.signal)
   try {
     const prefix = Buffer.alloc(RPC_RESPONSE_PREFIX_BYTES)
     await reader.readInto(prefix, options.initialTimeoutMs)

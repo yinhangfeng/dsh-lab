@@ -113,10 +113,12 @@ export function sanitizeToolErrorCode(code: unknown): string {
 /** Strip stack-like lines, control/ANSI sequences, local paths and bound an error message. */
 export function sanitizeToolErrorMessage(message: unknown): string {
   if (typeof message !== 'string') return 'tool execution failed'
+  // eslint-disable-next-line no-control-regex
   const withoutAnsi = message.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ' ')
   const lines = withoutAnsi.split(/\r?\n/).filter((line) => !/^\s*at\s/.test(line))
   let text = lines
     .join(' ')
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/(?:file:\/\/\/?)?(?:[A-Za-z]:\\|\/)(?:[^\s()'":]+[\\/])+[^\s()'":]*(?::\d+(?::\d+)?)?/g, '<path>')
     .replace(/\s+/g, ' ')

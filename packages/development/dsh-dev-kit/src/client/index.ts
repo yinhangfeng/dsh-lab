@@ -63,7 +63,7 @@ import {
 } from './sidebar-default.ts'
 import { SideCardClose } from './mobile-side-card-close.tsx'
 import { PhoneSeat, phoneOptionOn } from './mobile-phone.tsx'
-import { QuestionJumpSeat, questionJumpOn, useQuestionJump } from './question-jump.tsx'
+import { QuestionJumpSeat, questionJumpOn } from './question-jump.tsx'
 import { useWideTurnRail } from './turn-rail.ts'
 import { jumpToPreviousQuestion, pickPreviousQuestion, readJumpSeat } from './question-jump-model.ts'
 import { acquireDirectoryLockStore, createDirectoryLockStore } from './directory-lock.ts'

@@ -29,8 +29,6 @@ import { NETWORK_PLUGIN_VERSION } from './version.js'
 import type { WorkspaceShareProvider } from './workspace-shares.js'
 import {
   NETWORK_CONTROL_TOOL_NAMES,
-  NODE_CALL_TOOL_NAME,
-  NODE_GATEWAY_TOOL_NAME,
   briefToolCatalog,
   buildToolDescriptor,
   catalogDigestInput,
@@ -43,7 +41,6 @@ import {
   type CatalogToolShape,
   type ToolCatalogFilter,
 } from './tool-catalog.js'
-import { sanitizeDisplayText } from './display-text.js'
 import {
   matchPreset,
   presetStatusAllowsScopedTools,
@@ -55,7 +52,6 @@ import { ScopedToolError, ScopedToolExecutor } from './scoped-tool-executor.js'
 import {
   PROXY_ARGUMENTS_MAX_BYTES,
   PROXY_TIMEOUT_DEFAULT_MS,
-  isJsonValue,
   isNodeToolCallErrorCode,
   jsonByteLength,
   parseNodeToolExecutionOutcome,
@@ -563,7 +559,6 @@ export class NetworkService {
       const key = advertiseKeyFor(config)
       if (!config.enabled || config.role !== 'gateway') {
         const info = staticAdvertise(config, this.options.advertiseDeps)
-        const changed = this.advertiseKey !== key || this.advertiseState.url !== info.url
         this.advertiseKey = key
         this.advertiseState = info
         return info
@@ -620,9 +615,9 @@ export class NetworkService {
   /** Clear cached catalogs and refresh capability context for Sessions targeting one node. */
   private invalidateRemoteCachesForNode(nodeId: string): void {
     const sessionIds = new Set<string>()
-    for (const [sessionId, catalogs] of [...this.sessionCatalogs]) {
+    for (const [sessionId, catalogs] of Array.from(this.sessionCatalogs)) {
       let changed = false
-      for (const key of [...catalogs.keys()]) {
+      for (const key of Array.from(catalogs.keys())) {
         if (!key.startsWith(`${nodeId}\u0000`)) continue
         catalogs.delete(key)
         changed = true
@@ -681,13 +676,13 @@ export class NetworkService {
         this.invalidateRemoteCachesForNode(peer.id)
       }
     }
-    for (const nodeId of [...this.peerPresetFingerprints.keys()]) {
+    for (const nodeId of Array.from(this.peerPresetFingerprints.keys())) {
       if (!online.has(nodeId)) this.peerPresetFingerprints.delete(nodeId)
     }
   }
 
   private abortPendingCallsForOfflinePeers(onlinePeerIds: ReadonlySet<string>): void {
-    for (const [key, pending] of [...this.pendingCallerCalls]) {
+    for (const [key, pending] of Array.from(this.pendingCallerCalls)) {
       if (onlinePeerIds.has(pending.targetNodeId)) continue
       this.pendingCallerCalls.delete(key)
       pending.controller.abort()
@@ -704,7 +699,7 @@ export class NetworkService {
     )
     this.scopedExecutor?.retainPeers(onlinePeerIds)
     this.abortPendingCallsForOfflinePeers(onlinePeerIds)
-    for (const listener of [...this.peerListeners]) {
+    for (const listener of Array.from(this.peerListeners)) {
       try {
         listener()
       } catch (error) {
@@ -722,7 +717,7 @@ export class NetworkService {
   }
 
   private notifyStateChanged(sessionId?: string): void {
-    for (const listener of [...this.stateListeners]) {
+    for (const listener of Array.from(this.stateListeners)) {
       try {
         listener(sessionId)
       } catch (error) {
@@ -1197,7 +1192,6 @@ export class NetworkService {
     sessionId: string,
     input: { mode: NetworkMode; activeNode?: string | undefined },
   ): Promise<NetworkSessionView> {
-    const { config } = this.normalized()
     if (input.mode !== 'fixed' && input.mode !== 'auto') throw new NetworkError('invalid-request')
     const current = this.sessionState(sessionId)
     const target = input.activeNode ?? (input.mode === 'auto' ? current.activeNode : undefined)
@@ -2476,14 +2470,14 @@ export class NetworkService {
       this.forkHandles.delete(sessionId)
       await handle.dispose().catch(() => undefined)
     }
-    for (const [key, result] of [...this.forkImports]) {
+    for (const [key, result] of Array.from(this.forkImports)) {
       if (result.sessionId === sessionId) this.forkImports.delete(key)
     }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
-    for (const sessionId of [...this.capabilityContexts.keys()]) this.disposeCapabilityContext(sessionId)
+    for (const sessionId of Array.from(this.capabilityContexts.keys())) this.disposeCapabilityContext(sessionId)
     this.sessionCatalogs.clear()
     this.sessionCapabilityScopes.clear()
     this.selectionGenerations.clear()
@@ -2504,7 +2498,7 @@ export class NetworkService {
     const executor = this.scopedExecutor
     this.scopedExecutor = undefined
     if (executor !== undefined) await executor.close().catch(() => undefined)
-    await Promise.allSettled([...this.forkImporting.values()])
+    await Promise.allSettled(this.forkImporting.values())
     this.forkImporting.clear()
     this.forkImports.clear()
     const handles = [...this.forkHandles.values()]
@@ -2612,7 +2606,7 @@ export class NetworkService {
       const previous = this.localCatalogSummary
       this.localCatalogSummary = nextSummary
       if (previous?.version !== nextSummary.version || previous?.scope !== nextSummary.scope) {
-        for (const key of [...this.localCatalogSnapshots.keys()]) {
+        for (const key of Array.from(this.localCatalogSnapshots.keys())) {
           if (key !== 'default') this.localCatalogSnapshots.delete(key)
         }
         try {

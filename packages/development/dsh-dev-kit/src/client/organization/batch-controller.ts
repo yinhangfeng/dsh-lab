@@ -329,7 +329,7 @@ export function createOrganizationBatchController(
   }
   const publish = (entry: Entry, value: OrganizationBatchClientState) => {
     entry.value = Object.freeze(value)
-    for (const notify of [...entry.listeners]) notify()
+    for (const notify of Array.from(entry.listeners)) notify()
   }
   const saveOwnedAttempt = (id: string, entry: Entry, next: OwnedAttempt | undefined) => {
     const previous = entry.ownedAttempt

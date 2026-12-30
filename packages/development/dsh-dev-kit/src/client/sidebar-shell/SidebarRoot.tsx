@@ -1,7 +1,7 @@
 // Controlled adaptation of @deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.2 SidebarRoot.tsx.
 // Copyright (c) 2026 DeepSeek. MIT; see THIRD-PARTY-NOTICES.md.
 // The official shell responsibilities remain; only its browser seat becomes a fixed views frame.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {

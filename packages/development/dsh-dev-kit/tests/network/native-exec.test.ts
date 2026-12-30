@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostHandle } from '@deepseek-ai/dsh-exec-host'
-import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import {
   createNetworkHostRegistry,
   NetworkExecBridge,
@@ -269,7 +269,7 @@ describe('NetworkExecBridge', () => {
         return () => listeners.delete(listener)
       },
       emit: () => {
-        for (const listener of [...listeners]) listener()
+        for (const listener of Array.from(listeners)) listener()
       },
       listenerCount: () => listeners.size,
     }

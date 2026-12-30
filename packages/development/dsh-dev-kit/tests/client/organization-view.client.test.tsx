@@ -3274,7 +3274,7 @@ describe('workspace → category → Session hierarchy', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.entryPresetInherit }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Edit category' }))
     await flush()
-    const draft = (vi.mocked(h.c.mutate).mock.calls.at(-1)?.[0] as unknown as { draft: Record<string, unknown> }).draft
+    const draft = (vi.mocked(h.c.mutate).mock.calls.at(-1)![0] as unknown as { draft: Record<string, unknown> }).draft
     expect(draft).toEqual({ name: 'Category', description: '' })
   })
 

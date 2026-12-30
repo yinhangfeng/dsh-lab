@@ -44,7 +44,7 @@ export function stripMarkdownInline(text: string): string {
     // 链接：[text](url) → text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     // 转义字符：\* → *（放在强调前，避免转义出的 * 被当成强调包裹符）
-    .replace(/\\([`*_~\[\]()<>#+\-.!|])/g, '$1')
+    .replace(/\\([`*_~[\]()<>#+\-.!|])/g, '$1')
     // 粗斜体：***x***
     .replace(/\*\*\*(.*?)\*\*\*/g, '$1')
     // 加粗：**x**

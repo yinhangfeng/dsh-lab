@@ -14,7 +14,6 @@ import {
   IconCheckOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCopyOutlineRegular,
-  Input,
   Modal,
   SegmentedControl,
   SettingsValueField,
@@ -1799,7 +1798,6 @@ export function DevKitSettings({
       })
     return options
   })()
-  const networkInputDisabled = disabled || !value.networkEnabled
   const networkIdValue = value.networkNetworkId.trim()
   const networkJoinKeyValue = value.networkJoinKey.trim()
   const networkGatewayUrlValue = value.networkGatewayUrl.trim()

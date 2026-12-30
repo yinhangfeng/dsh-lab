@@ -154,7 +154,6 @@ export function PhoneSeat({ t, form, layout, sidebar }: PhoneSeatProps): ReactNo
   // would otherwise float over the conversation and reopen the card on the next tap.
   const [closing, setClosing] = React.useState(false)
   const closeCard = React.useCallback(() => sidebar?.toggleExpanded?.(), [sidebar])
-  const startClosing = React.useCallback(() => setClosing(true), [])
   React.useEffect(() => {
     if (!closing) return
     const timer = setTimeout(() => setClosing(false), CLOSING_GRACE_MS)

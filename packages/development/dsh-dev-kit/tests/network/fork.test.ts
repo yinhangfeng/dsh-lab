@@ -214,20 +214,7 @@ function setup(
     now: () => 500,
     log,
   })
-  if (
-    options.peers !== undefined ||
-    options.agents !== undefined ||
-    options.readSession !== undefined ||
-    options.store !== undefined ||
-    options.root !== undefined ||
-    options.shares !== undefined ||
-    options.workspaces !== undefined ||
-    options.config !== undefined ||
-    options.ctxOn !== undefined ||
-    true
-  ) {
-    service.setEngine(engine)
-  }
+  service.setEngine(engine)
   return { service, store, requestRpc, log, entity, ctx, registry, engine }
 }
 
@@ -532,7 +519,7 @@ describe('NetworkService.importFork', () => {
     expect(create.mock.calls[0]![0]).toMatchObject({ meta: { cwd: root, isSeeded: true } })
     expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be persisted: storage down'))
 
-    const fallbackCreate = vi.fn(async (options: { sessionId: string; agent: unknown }) => ({
+    const fallbackCreate = vi.fn(async (_options: { sessionId: string; agent: unknown }) => ({
       agent: { session: { id: undefined } },
       dispose: async () => undefined,
     }))

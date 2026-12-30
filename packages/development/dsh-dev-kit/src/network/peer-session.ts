@@ -44,7 +44,6 @@ import {
   WireType,
   decodeMuxFrame,
   decodeSackBitmap,
-  decodeWireFrame,
   encodeHeader,
   encodeMuxFrame,
   encodeSackBitmap,
@@ -171,7 +170,6 @@ export class PeerSession {
   private lastUdpRxAt = 0
   private lastRxAt = 0
   private lastPingSentAt = 0
-  private lastPingPayload: Buffer | undefined
   private rttMs: number | undefined
 
   private endpoints: UdpEndpoint[] = []
@@ -953,7 +951,6 @@ export class PeerSession {
   private pingPayload(): Buffer {
     const payload = Buffer.alloc(8)
     payload.writeBigUInt64BE(BigInt(this.now()))
-    this.lastPingPayload = payload
     return payload
   }
 
