@@ -4,21 +4,6 @@
   flex-direction: column;
   min-width: 0;
 }
-.bannerRow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px var(--dsh-sidebar-row-padding, 12px) 4px;
-}
-.bannerText {
-  margin: 0;
-  min-width: 0;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  line-height: 16px;
-  overflow-wrap: anywhere;
-}
 .muted {
   margin: 0;
   padding: 4px var(--dsh-sidebar-row-padding, 12px);
