@@ -92,8 +92,7 @@ const PACKAGES = {
   '@vuact/dsh-dev-kit': {
     // The vendored better-sidebar 0.37 explorer targets the Host 0.4.0 line (its open-in-app
     // adapter reads the 0.4 `remote:desktopFiles` service), so older Host lines are no
-    // longer advertised.
-    hosts: ['0.4.0-rc.1', '0.4.0-rc.2'],
+    // longer advertised in engines.dsh.
     peers: [
       '@deepseek-ai/cordis',
       '@deepseek-ai/dsh-agent',

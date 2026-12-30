@@ -6,7 +6,8 @@
  * reports per package whether the release window is admitted. It never
  * installs, builds, commits or publishes.
  *
- * The supported set is the committed `host-compat.json` list plus the current
+ * Packages declare compatibility as semver ranges in `engines.dsh` and their DSH
+ * peers. The supported set is the committed `host-compat.json` list plus the current
  * auto-channel target: it only grows, so qualifying a new Host can never drop an
  * older one. Recent releases are reported for context but do not gate anything.
  */

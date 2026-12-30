@@ -2563,17 +2563,19 @@ grant a second automatic restart that day.
 
 ## Qualification and release
 
-DSH compatibility is the exact-version union declared in `engines.dsh` and the package's DSH
-peers, covering every release listed in `host-compat.json`; service peers are resolved from the
-selected Host rather than installed as a second copy. The package declares only releases it was
-actually exercised on.
+DSH compatibility is the semver range declared in `engines.dsh` and mirrored by the package's DSH
+peers; it must admit every release listed in `host-compat.json`, which records the exact releases
+actually exercised. Service peers are resolved from the selected Host rather than installed as a
+second copy. The range covers the 0.4.0 Host line (`>=0.4.0-rc.1 <0.5.0-0`); the `-0` upper bound
+keeps 0.5.0 prereleases out because DSH admits prereleases inside a range.
 
-The Client half decides that limit, not the server half. Host releases before `0.3.0` publish no
-`/client` subpath on their Client packages, and the browser module table resolves specifiers
-exactly, so this package's browser bundle cannot load there — the Host serves, the UI is simply
-absent. Rather than ship a plugin that installs cleanly and then vanishes, `engines.dsh` names the
-supported `0.3.0` releases it runs on; a Host on another release refuses it at startup with the
-usual incompatibility message. Catalog v3 children are included as proven subagents; their names are not
+The Client half decides the lower bound, not the server half. Host releases before `0.4.0-rc.1`
+lack the 0.4 `remote:desktopFiles` service the vendored better-sidebar explorer reads, and Host
+releases before `0.3.0` publish no `/client` subpath on their Client packages, so this package's
+browser bundle cannot load there — the Host serves, the UI is simply absent. Rather than ship a
+plugin that installs cleanly and then vanishes, `engines.dsh` names the supported Host line; a Host
+on another release refuses it at startup with the usual incompatibility message.
+Catalog v3 children are included as proven subagents; their names are not
 used to guess teammate roles. Directory and asset routes unload with the owning fiber.
 Run `pnpm check`, `pnpm test:coverage`, pack and a fresh packed import before publishing.
 A published tarball carries the minified browser bundles and **no source maps** (`pnpm run

@@ -32,7 +32,8 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
    - 还有别的 `chore/host-*` 分支没合入时串行：报告「先合入 <旧版本> 的 MR」后结束，不并发开第二个适配 MR。
    - 完成条件：`gwm status <repo-ref> --slot host-compat --json` 显示 `branch` 是 `chore/host-<目标版本>`、`dirty` 为 `false`，后续命令都在该 `path` 内执行。
 
-3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目；确需收窄已登记区间时不要静默删除，在 MR 正文说明原因并等真人确认。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
+3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包确认 `engines.dsh` 与 DSH peers 的兼容区间覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目；确需收窄已登记区间时不要静默删除，在 MR 正文说明原因并等真人确认。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
+   - 兼容声明是 semver 区间（例如 `>=0.4.0-rc.1 <0.5.0-0`），同一包的 DSH peers 必须与 `engines.dsh` 用同一个区间字符串；不要退回 `a || b` 逐版本枚举，也不要用 `*`/`x` 通配。目标已落在区间内时不改区间；只有目标被区间排除（报告 `kind=range`）才放宽对应边界，通常只动上界，并把上界写成 `<下一条线>-0` 以排除下一条线的预发布（DSH 对区间内的预发布版本放行）。
    - 目标版本还要同步进 `pnpm-workspace.yaml` 的 `@deepseek-ai/dsh-*` overrides。
    - 适配提交不改包版本号；预发布 `next` 在第 6 步发 PR 前从分支头发布，正式发版 commit 由 `pnpm release:prepare` 生成并放在 PR 最后一个 commit。
    - `pnpm install` 可能被 pnpm 12 的 release-age 策略自动填入逐包 `minimumReleaseAgeExclude`；只保留一条版本化通配 `'@deepseek-ai/dsh-*@<目标版本>'`（例如 `'@deepseek-ai/dsh-*@0.4.0-rc.2'`），删掉自动生成的逐包条目再提交。

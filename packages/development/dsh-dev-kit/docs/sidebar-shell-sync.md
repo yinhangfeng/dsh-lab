@@ -76,8 +76,11 @@ Porting an upstream change means re-applying it **around** these, not reverting 
    honouring the delta table above. When an upstream change touches a delta area, the
    delta wins and the upstream intent is re-expressed inside it.
 3. **Re-declare the baseline.** Update `BASELINE` in
-   `tests/sidebar-shell/baseline.test.ts`, `engines.dsh`, the `@deepseek-ai/*` peer
-   versions and the baseline table above. Keep them in one commit with the port.
+   `tests/sidebar-shell/baseline.test.ts` and the baseline table above. The
+   compatibility range (`engines.dsh` and the `@deepseek-ai/*` DSH peers) only needs
+   widening when the new baseline falls outside it; keep the DSH peers equal to
+   `engines.dsh` and write the next line's upper bound as `<line>-0`. Keep the port
+   and any range change in one commit.
 4. **Re-check the contract surface.** Confirm the official `ui-sidebar` still declares
    the seats this shell re-declares (`sidebar.workspaces`, `sidebar.settings`,
    `sidebar.footer.action`, `sidebar.session.action`, `sidebar.panel.icon`,

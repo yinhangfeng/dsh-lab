@@ -15,11 +15,11 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 调度形态 | DSH 内置定时任务（Host Schedule） | 每天投递到新会话，正文在 `.agents/schedules/host-compat.md` |
 | 检查渠道 | `next` 自动适配，`alpha` 仅报告，`latest` 只作参考 | `latest` 线的 Client 包不发布 `/client` 子路径；试验版不为它改基线 |
 | 覆盖范围 | 全部非 private 包 | 当前是 `@vuact/dsh-dev-kit`、`@vuact/dsh-preset-manager` |
-| 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本；适配只追加新版本，不删除旧条目 | 删除旧条目会让老用户装不上；确需收窄已登记区间时在 MR 正文说明原因并经人工确认 |
+| 兼容窗口 | 各包在 `engines.dsh` / DSH peers 声明 semver 区间（如 `>=0.4.0-rc.1 <0.5.0-0`），`host-compat.json` 记录已实测通过的具体版本 + 目标版本 | 目标已在区间内时不改区间，只更新编译基线与登记版本；落在区间外才放宽边界（上界写成 `<下一条线>-0`，避免把下一条线的预发布算进当前线）；已登记版本只追加不删除，确需收窄时在 MR 正文说明原因并经人工确认 |
 | 发布渠道 | 跟随 DSH dist-tag | 预发布版本号按 npm/tag 计算为 `x.y.z-next.N`，PR 合入前由 `pnpm release:next --from <分支>` 在临时 release 分支提交并打 tag 发布 `next`，不向 main 写版本提交；正式发版 commit 由 `pnpm release:prepare` 生成并作为 PR 最后一个 commit，随 MR 合入 main 后发布 `latest` |
 | 失败策略 | fail-closed | 任一门禁不过就停在报告，不放宽区间、不跳过 hook、不加版本豁免 |
 
-检测脚本 `scripts/host-compat-watch.mjs`（`pnpm host:compat`）只读：读仓库基线、`host-compat.json` 与 registry 发布信息，给出 `none`（0）、`adapt`（10）、`report`（11）、`pending`（12）、`error`（2）。
+检测脚本 `scripts/host-compat-watch.mjs`（`pnpm host:compat`）只读：读仓库基线、`host-compat.json` 与 registry 发布信息，给出 `none`（0）、`adapt`（10）、`report`（11）、`pending`（12）、`error`（2）。兼容声明只写 semver 区间、不逐版本枚举；检测脚本沿用 DSH 的 `includePrerelease` 规则判定目标是否在区间内，所以同一条线内的新版本只触发编译基线更新，被区间排除的版本才触发区间适配。
 
 ## 3. 组成
 
@@ -27,7 +27,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | --- | --- | --- |
 | 检测 | `pnpm host:compat`（[实现](<../scripts/host-compat-watch.mjs>)） | 判定 `action` 与逐包准入结论；只读，不安装、不构建、不提交 |
 | runbook | `.agents/skills/dsh-lab-host-compat/SKILL.md` | 七步流程与停止条件；定时任务只投递一句指针 |
-| 适配 | `packages/**/package.json` 的 `engines.dsh` / peers、根 `package.json` devDependencies、`host-compat.json` | 逐包确认目标版本与已登记版本 |
+| 适配 | `packages/**/package.json` 的 `engines.dsh` / peers（同一个 semver 区间）、根 `package.json` devDependencies、`host-compat.json` | 目标在区间内只更新编译基线与登记版本；目标被区间排除时放宽区间并同步 peers |
 | 本地验证 | `pnpm check`、`pnpm test:coverage`、`pnpm pack`、`pnpm verify:host` | 改动与产物的门禁 |
 | 预览验证 | `scripts/local-test-instance.mjs`、`scripts/e2e-preview.mjs` | 隔离预览实例升级、租约与浏览器 E2E |
 | 定时任务 | Host Schedule | 每日投递到新会话，目标为仓库 checkout |
@@ -51,7 +51,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 场景 | 行为 |
 | --- | --- |
 | registry 不可达 | 检测退出码 2，记录 `NOT RUN`，不当作「无新版本」 |
-| 某包区间排除新版本 | 进入适配：改区间与编译基线，跑根门禁 |
+| 某包区间排除新版本 | 进入适配：目标在声明区间外时放宽区间边界并更新编译基线，跑根门禁 |
 | 适配后门禁失败 | 停在任务分支，报告失败包与契约依据，不发版 |
 | E2E 有 `NOT RUN` | 编号与原因都命中 `scripts/e2e-preview.mjs` 的 `EXPECTED_NOT_RUN` 才视为已知缺口：退出码 0、摘要标 expected，报告里仍逐条列出；列表外或原因变化的 NOT RUN 退出码 3，阻塞并写明原因 |
 | 预览升级后 Host 起不来或版本不符 | 按预览 helper 的回滚/恢复流程处理并报告 |

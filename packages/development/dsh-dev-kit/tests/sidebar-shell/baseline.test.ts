@@ -11,6 +11,10 @@ import { describe, expect, it } from 'vitest'
  * When it fails, run the procedure — do not update this constant to make it pass:
  * packages/development/dsh-dev-kit/docs/sidebar-shell-sync.md
  */
+const require = createRequire(import.meta.url)
+const { satisfies } = require('semver') as {
+  satisfies(version: string, range: string, options?: { includePrerelease?: boolean }): boolean
+}
 const BASELINE = '0.4.0-rc.2'
 const PACKAGE = '@deepseek-ai/dsh-client-ui-sidebar'
 const SYNC_DOC = 'packages/development/dsh-dev-kit/docs/sidebar-shell-sync.md'
@@ -27,7 +31,8 @@ describe('vendored sidebar shell baseline', () => {
     expect(
       installedVersion(),
       `The installed ${PACKAGE} moved. Port the upstream delta onto src/client/sidebar-shell/, ` +
-        `then update BASELINE, engines.dsh and the peer versions together. Procedure: ${SYNC_DOC}`,
+        `then update BASELINE and, if the new version leaves the declared compatibility range, ` +
+        `widen engines.dsh and the DSH peers together. Procedure: ${SYNC_DOC}`,
     ).toBe(BASELINE)
   })
 
@@ -36,11 +41,12 @@ describe('vendored sidebar shell baseline', () => {
       engines?: { dsh?: string }
       devDependencies?: Record<string, string>
     }
-    // `engines.dsh` is a range once a second Host line is supported, so it has to admit the
-    // baseline rather than equal it. The vendored copy still tracks one exact upstream version.
-    // Exact item match, not a substring: `0.3.0-rc.10` must not satisfy a `0.3.0-rc.1` baseline.
-    const declared = (manifest.engines?.dsh ?? '').split('||').map((range) => range.trim())
-    expect(declared).toContain(BASELINE)
+    // `engines.dsh` is a semver range, so it has to admit the baseline rather than equal it.
+    // The vendored copy still tracks one exact upstream version. DSH evaluates the range with
+    // includePrerelease, so this does too.
+    const range = manifest.engines?.dsh
+    expect(typeof range).toBe('string')
+    expect(satisfies(BASELINE, range ?? '', { includePrerelease: true })).toBe(true)
     expect(manifest.devDependencies?.[PACKAGE]).toBe(BASELINE)
   })
 })

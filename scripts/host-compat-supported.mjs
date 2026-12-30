@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-/** Exact DSH versions this repository claims to support, oldest first. */
+/** Exact DSH versions this repository has qualified, oldest first. */
 export const HOST_VERSIONS = Object.freeze(readSupported())
 
 /**
