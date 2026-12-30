@@ -10,6 +10,7 @@ const {
   EXPECTED_NOT_RUN,
   onlyVersionBumps,
   releaseTagsForHead,
+  workspaceRootFromStorage,
 } = helpers
 
 describe('preview E2E launch contract', () => {
@@ -23,6 +24,39 @@ describe('preview E2E launch contract', () => {
 
   it('separates a pass, a failure and a partial provider run', () => {
     expect(EXIT).toEqual({ pass: 0, fail: 1, partial: 3 })
+  })
+})
+
+describe('preview workspace storage resolution', () => {
+  it('resolves Host 0.4 workspaces through their default environment resources', () => {
+    const data = {
+      global: { defaultWorkspaceId: 'ws-1' },
+      tables: {
+        workspaces: { 'ws-1': { title: 'demo', defaultEnvironmentId: 'env-1' } },
+        environments: {
+          'env-1': {
+            resources: [
+              { kind: 'dir', path: '/work/demo' },
+              { kind: 'dir', path: '/work/extra' },
+            ],
+          },
+        },
+      },
+    }
+    expect(workspaceRootFromStorage(data)).toBe('/work/demo')
+  })
+
+  it('keeps reading legacy Host 0.3 workspace paths and rejects malformed records', () => {
+    expect(
+      workspaceRootFromStorage({
+        global: { defaultWorkspaceId: 'ws-1' },
+        tables: { workspaces: { 'ws-1': { path: '/legacy/demo' } } },
+      }),
+    ).toBe('/legacy/demo')
+    expect(
+      workspaceRootFromStorage({ global: { defaultWorkspaceId: 'ws-1' }, tables: { workspaces: {} } }),
+    ).toBeUndefined()
+    expect(workspaceRootFromStorage({ global: {}, tables: { workspaces: {}, environments: {} } })).toBeUndefined()
   })
 })
 

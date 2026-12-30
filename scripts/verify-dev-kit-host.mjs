@@ -282,15 +282,23 @@ async function hostChild(directory, installDirectory, root) {
     await load('agent') // Registry only: no Agent loop, model, provider, or CLI.
     await load('skill') // Current DevKit declares the registry for its session-docs/GWM providers.
     const workspace = join(root, 'workspace')
+    const docsWorkspace = join(root, 'docs-workspace')
+    const docsDirectory = join(docsWorkspace, '.dsh', 'dev-kit-host-docs', 'docs')
     const repoA = join(workspace, 'repo-a'),
       repoB = join(workspace, 'repo-b')
     const first = join(repoA, 'first'),
       second = join(repoA, 'second')
-    for (const path of [first, second, join(repoA, '.git'), join(repoB, '.git')]) await mkdir(path, { recursive: true })
+    for (const path of [first, second, join(repoA, '.git'), join(repoB, '.git'), docsDirectory]) {
+      await mkdir(path, { recursive: true })
+    }
     await load('fs-local', { cwd: workspace })
     await load('storage')
     await load('storage-json', { root: join(root, 'storage') })
+    // Real Host 0.4 workspace storage: workspace records carry no `path`, and
+    // their root lives on the default environment (`environments.mainDirectory`).
+    await load('storage-domain', { backend: 'json' })
     await load('session-persistence-jsonl', { root: join(root, 'sessions'), compression: 'none' })
+    await load('workspace')
     await load('session-query-sqlite', { path: join(root, 'query.sqlite'), openAt: 'never' })
     await load('working-directory', { defaultDirectory: workspace })
     const counters = { spawns: 0, cleaned: 0 }
@@ -334,6 +342,19 @@ async function hostChild(directory, installDirectory, root) {
     // The base `SessionDataService` has no `createData`; the persisted subclass supplies it.
     await load('session-data-persisted')
     const session = await newSession('dev-kit-host-fixture', { cwd: workspace })
+    const registeredWorkspace = await ctx.workspaceRegistry.create(docsWorkspace, 'Docs workspace')
+    const docsSession = await newSession('dev-kit-host-docs', { cwd: repoA })
+    await registeredWorkspace.attachSession(docsSession.id)
+    await writeFile(join(docsDirectory, 'fixture.md'), '# Host workspace fixture\n')
+    const registeredRecord = ctx.workspaceRegistry.list().find((item) => item.id === registeredWorkspace.id)
+    assert.ok(registeredRecord, 'Host workspace registry must expose the created workspace')
+    assert.equal('path' in registeredRecord, false, 'Host 0.4 workspace records no longer carry legacy path')
+    assert.equal(registeredRecord.defaultEnvironmentId, registeredWorkspace.defaultEnvironmentId)
+    assert.equal(
+      ctx.workspaceRegistry.environments.mainDirectory(registeredRecord.defaultEnvironmentId),
+      await realpath(docsWorkspace),
+      'Host 0.4 workspace root must resolve through its default environment',
+    )
     const notices = []
     const agent = {
       id: session.id,
@@ -353,6 +374,7 @@ async function hostChild(directory, installDirectory, root) {
       'fs',
       'subprocess',
       'storage',
+      'workspaceRegistry',
       'sessionQuery',
       'sessionPersistence',
       'webServer',
@@ -380,6 +402,29 @@ async function hostChild(directory, installDirectory, root) {
       })
     const snapshotPath = ROUTES[0] + '?sessionId=' + session.id
     await ctx.devKit.prepare(session.id, { enrichNew: true, refreshGit: true })
+    assert.equal((await request('/dev-kit/api/docs?sessionId=' + docsSession.id, null)).status, 401)
+    const docsSiteResponse = await request('/dev-kit/api/docs?sessionId=' + docsSession.id)
+    assert.equal(
+      docsSiteResponse.status,
+      200,
+      'Session docs must resolve a Host 0.4 workspace through its default environment, not the Session cwd',
+    )
+    assert.deepEqual(await docsSiteResponse.json(), {
+      entries: [{ path: 'docs/fixture.md', title: 'Host workspace fixture' }],
+    })
+    const docsDocumentResponse = await request(
+      '/dev-kit/api/docs/document?sessionId=' + docsSession.id + '&path=docs/fixture.md',
+    )
+    assert.equal(docsDocumentResponse.status, 200)
+    const docsDocument = await docsDocumentResponse.json()
+    assert.equal(docsDocument.content, '# Host workspace fixture\n')
+    assert.equal(
+      docsDocument.path,
+      join(await realpath(docsWorkspace), '.dsh', 'dev-kit-host-docs', 'docs', 'fixture.md'),
+    )
+    console.log(
+      'PASS: real Host 0.4 workspace record (no path; default environment) feeds session docs beside the Session cwd',
+    )
     const summaryResponse = await request('/dev-kit/api/directory-summary?sessionId=' + session.id)
     assert.equal(summaryResponse.status, 200)
     const summary = await summaryResponse.json()
@@ -525,11 +570,12 @@ async function hostChild(directory, installDirectory, root) {
     assert.equal(ctx.get('devKit'), undefined, 'Unload must remove directory service')
     for (const path of ROUTES)
       assert.equal((await request(path, ownerToken)).status, 404, `Unload must remove route: ${path}`)
+    assert.equal((await request('/dev-kit/api/docs?sessionId=' + docsSession.id, ownerToken)).status, 404)
     console.log(
       `PASS: selected Host ${host.manifest.version}; packed candidate ${candidate.name}@${candidate.version}; unload removes all DevKit routes`,
     )
     console.log(
-      'BOUNDARY: real Cordis, Loader/PluginPackages, sessions, tools, agent registry, session projections, working-directory, fs-local, storage/json, JSONL persistence, exact session-query, WebServer (127.0.0.1:0).',
+      'BOUNDARY: real Cordis, Loader/PluginPackages, sessions, tools, agent registry, session projections, working-directory, fs-local, storage/json/domain, workspace registry, JSONL persistence, exact session-query, WebServer (127.0.0.1:0).',
     )
     console.log(
       'STUB: connection.admit uses private fixture principals (not real credentials/cookie/Origin admission); public SubprocessRuntime supplies synthetic Git metadata only (no OS process/Git/CLI). Agent is non-driving and only queues notices. SQLite full-text is disabled (openAt:never).',
