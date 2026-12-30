@@ -2,13 +2,14 @@
 /**
  * Enforce the PR release contract.
  *
- * A PR that changes release-relevant files must end with a single
- * `chore(release): vX.Y.Z` commit that only rewrites publishable package
- * manifests and advances their lockstep version. Such a PR publishes `latest`
- * when merged to `main`. Adding the `skip-release` label cancels the formal
- * release before merge, but then package versions must remain unchanged.
+ * Only host-compat adaptation PRs (head branch `chore/host-*`, opened by the
+ * scheduled DSH compatibility task) carry a formal release: such a PR must end
+ * with a single `chore(release): vX.Y.Z` commit that only rewrites publishable
+ * package manifests and advances their lockstep version, or use the
+ * `skip-release` label with unchanged versions. Merging it publishes `latest`.
  *
- * Docs-only PRs (and other changes outside release-relevant paths) are exempt.
+ * Ordinary PRs do not release: they must leave publishable package versions
+ * unchanged and must not contain a release commit.
  */
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
@@ -21,11 +22,12 @@ import {
   readPublishablePackages,
 } from './release-plan.mjs'
 import { parseReleaseCommitSubject } from './release-prepare.mjs'
+import { HOST_BRANCH_PREFIX, isHostCompatBranch } from './host-compat-branch.mjs'
 
 export const SKIP_RELEASE_LABEL = 'skip-release'
 
 const USAGE =
-  'RELEASE_PR_BASE_SHA=<sha> RELEASE_PR_HEAD_SHA=<sha> RELEASE_PR_LABELS=<comma-separated> node scripts/release-pr-check.mjs'
+  'RELEASE_PR_BASE_SHA=<sha> RELEASE_PR_HEAD_SHA=<sha> RELEASE_PR_HEAD_REF=<branch> RELEASE_PR_LABELS=<comma-separated> node scripts/release-pr-check.mjs'
 
 function git(args, options = {}) {
   return execFileSync('git', args, {
@@ -37,6 +39,7 @@ function git(args, options = {}) {
 
 /** Check the contract from already-collected PR facts. */
 export function verifyReleasePr({
+  headRef,
   lastSubject,
   lastFiles,
   changedPaths,
@@ -45,10 +48,34 @@ export function verifyReleasePr({
   manifestPaths,
   labels = [],
 } = {}) {
+  if (typeof headRef !== 'string' || headRef.trim() === '')
+    return {
+      ok: false,
+      mode: 'error',
+      message: 'Missing PR head branch name (RELEASE_PR_HEAD_REF); cannot tell a host-compat PR from an ordinary PR',
+    }
+  const head = headRef.trim()
   const labelSet = new Set(labels.map((label) => label.trim()).filter(Boolean))
   const skipped = labelSet.has(SKIP_RELEASE_LABEL)
   const lastVersion = parseReleaseCommitSubject(lastSubject)
   const bumped = compareVersions(headVersion, baseVersion) > 0
+
+  if (!isHostCompatBranch(head)) {
+    if (headVersion !== baseVersion || lastVersion !== undefined)
+      return {
+        ok: false,
+        mode: 'ordinary',
+        message:
+          `Ordinary PR ${head} must not prepare a formal release: only host-compat adaptation PRs ` +
+          `(${HOST_BRANCH_PREFIX}*) carry \`chore(release): vX.Y.Z\`. Keep publishable package versions at ` +
+          `${baseVersion} (got ${headVersion}) and drop any release commit`,
+      }
+    return {
+      ok: true,
+      mode: 'ordinary',
+      message: `ordinary PR ${head}: no formal release; publishable package versions stay at ${headVersion}`,
+    }
+  }
 
   if (skipped) {
     if (headVersion !== baseVersion)
@@ -114,7 +141,8 @@ export function verifyReleasePr({
 async function main() {
   const baseSha = process.env.RELEASE_PR_BASE_SHA?.trim()
   const headSha = process.env.RELEASE_PR_HEAD_SHA?.trim()
-  if (!baseSha || !headSha) throw new Error(`Missing PR base/head SHA\n${USAGE}`)
+  const headRef = process.env.RELEASE_PR_HEAD_REF?.trim()
+  if (!baseSha || !headSha || !headRef) throw new Error(`Missing PR base/head SHA or head branch\n${USAGE}`)
 
   const repoRoot = git(['rev-parse', '--show-toplevel'])
   const changedPaths = git(['diff', '--name-only', `${baseSha}...${headSha}`], { cwd: repoRoot })
@@ -131,6 +159,7 @@ async function main() {
   const labels = (process.env.RELEASE_PR_LABELS ?? '').split(',').map((label) => label.trim())
 
   const result = verifyReleasePr({
+    headRef,
     lastSubject,
     lastFiles,
     changedPaths,

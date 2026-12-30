@@ -9,7 +9,7 @@ dsh plugin add @vuact/dsh-dev-kit
 
 发布分两类：
 
-- **正式版（`latest`）**：PR 的最后一个 commit 是正式发版 commit（`chore(release): v<version>`，只改可发布包版本），随 PR 合入 `main` 后由 GitHub Actions 自动发布。
+- **正式版（`latest`）**：只有版本兼容适配 PR（`chore/host-*`，由每日兼容巡检发出）的最后一个 commit 是正式发版 commit（`chore(release): v<version>`，只改可发布包版本），随 PR 合入 `main` 后由 GitHub Actions 自动发布；普通 PR 不发版、不改包版本，改动累积到下一次适配 PR 一起发布（或手工打 tag 补发）。
 - **预发布版（`alpha` / `beta` / `rc` / `next`）**：版本提交不进入 `main` 或开发分支；在临时 release 分支里提交版本号并打 `v*` tag，由 tag 触发 CI 发布。临时分支在推送后删除，tag 保留并指向完整的发布提交。
 
 所有 npm 发布都由 GitHub Actions 完成，不在开发机直接 `npm publish`。
@@ -55,7 +55,7 @@ dsh plugin add @vuact/dsh-dev-kit
 
 ## 正式版 `latest`
 
-正式发版 commit 必须是 PR 的最后一个 commit。推荐用脚本生成：
+正式发版只在版本兼容适配 PR（`chore/host-<目标版本>`）里准备：发版 commit 必须是该 PR 的最后一个 commit。普通 PR 不要运行 `release:prepare`。推荐用脚本生成：
 
 ```sh
 pnpm release:prepare                 # 默认 patch：0.4.7 -> 0.4.8
@@ -74,7 +74,7 @@ pnpm release:prepare --dry-run       # 只打印目标版本，不修改文件
 
 1. 完成全部代码、文档改动并跑完整门禁（`pnpm check` / 打包验证）。
 2. 在分支上运行 `pnpm release:prepare`；确认 `git log -1` 是刚刚的 `chore(release): v<version>`，且 `git show --stat HEAD` 只包含可发布包 `package.json`。
-3. push 分支并开 PR。PR 检查会校验发布契约：改动涉及发布相关路径时，PR 最后一个 commit 必须是 `chore(release): v<version>`，只能改可发布包 `package.json`，且版本高于 `main` 基线；纯文档、`.github/`、`.agents/` 等非产物路径的 PR 不需要发版 commit。
+3. push 分支并开 PR。`release-pr` 检查对 `chore/host-*` 适配 PR 校验发布契约：改动涉及发布相关路径时，最后一个 commit 必须是 `chore(release): v<version>`，只能改可发布包 `package.json`，且版本高于 `main` 基线（纯文档、`.github/`、`.agents/` 等非产物路径可豁免）；普通 PR 不要求发版 commit，但必须保持可发布包版本与 `main` 一致，也不能带发版 commit。
 4. 合入 `main` 后，CI 比较 `main` 与父提交的可发布包版本。版本推进时发布 `latest`；版本未推进时直接跳过，不会自动发布 `next`。
 
 如果在 `release:prepare` 之后又改了代码，必须把发版 commit 移到最后：先 `git reset --hard HEAD~1` 去掉旧发版 commit，提交新的代码改动后再重新运行 `pnpm release:prepare`（基于最新 `main` rebase 后同样要重做）。不要出现发版 commit 后面还有普通提交的 PR。
@@ -88,7 +88,7 @@ git push origin v0.4.8
 
 ### 取消正式发版（仅合入前）
 
-取消只在 PR 合入前有效：
+适用于 `chore/host-*` 适配 PR，且取消只在 PR 合入前有效：
 
 - 在对话中要求 agent 取消，或自己删掉最后一个发版 commit（例如 `git reset --hard HEAD~1`），保留功能改动后 push 分支（必要时 force push）。
 - 给 PR 加 `skip-release` label。
@@ -143,7 +143,7 @@ pnpm release:next --from <branch>
 - **push 到 `main`**：比较 `main` 与推送前提交的可发布包版本。版本推进时走 `latest` 发布；版本未推进时直接跳过。`next` 不在此自动发布。
 - **push `v*` tag**：校验 tag 去掉 `v` 后与 tag 所指提交里每个可发布包的 `version` 完全一致；预发布版本按版本后缀落到同名 dist-tag（`alpha` / `beta` / `rc` / `next`），正式版落 `latest`。
 
-`.github/workflows/check.yml` 还包含 `release-pr` job（仅 PR 事件）：校验发布契约（PR 末尾发版 commit、版本只改包清单、基线版本推进），`skip-release` label 用于取消正式发版并校验版本未变。
+`.github/workflows/check.yml` 还包含 `release-pr` job（仅 PR 事件）：对 `chore/host-*` 适配 PR 校验发布契约（PR 末尾发版 commit、版本只改包清单、基线版本推进），`skip-release` label 用于取消正式发版并校验版本未变；普通 PR 只校验可发布包版本未变且不带发版 commit。
 
 发布任务都会：
 
