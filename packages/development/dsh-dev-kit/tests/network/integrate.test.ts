@@ -18,6 +18,8 @@ import {
   NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_NODE_ROUTE,
+  NETWORK_REMOTE_SCOPE_ROUTE,
   NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_TRUST_ROUTE,
   NETWORK_WORKSPACES_ROUTE,
@@ -228,6 +230,8 @@ describe('integrateNetwork', () => {
         NETWORK_FORK_PULL_ROUTE,
         NETWORK_FORK_ROUTE,
         NETWORK_GATEWAY_MEMBERS_ROUTE,
+        NETWORK_REMOTE_NODE_ROUTE,
+        NETWORK_REMOTE_SCOPE_ROUTE,
         NETWORK_REMOTE_SESSIONS_ROUTE,
         NETWORK_STATE_ROUTE,
         NETWORK_TRUST_ROUTE,
@@ -296,7 +300,7 @@ describe('integrateNetwork', () => {
 
     current = { ...enabled, gatewayPort: port }
     fake.emit('loader/volatile-update', [['network', 'peers']])
-    await vi.waitFor(() => expect(fake.routes.size).toBe(9))
+    await vi.waitFor(() => expect(fake.routes.size).toBe(11))
     expect(fake.opens()).toBe(3)
     expect(fake.tools.has(NETWORK_STATE_TOOL)).toBe(true)
     expect(fake.tools.has(SWITCH_MACHINE_TOOL)).toBe(true)
@@ -462,7 +466,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.routes.size).toBe(9)
+    expect(fake.routes.size).toBe(11)
     expect(fake.warnings.some((line) => line.includes('recovered from a corrupted record'))).toBe(true)
     await dispose()
   })
@@ -474,7 +478,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(fake.routes.size).toBe(9)
+    expect(fake.routes.size).toBe(11)
     expect(fake.tools.size).toBe(6)
     // No gateway must be bound: an incomplete network still mounts the control surface.
     const probe = createServer()
@@ -619,7 +623,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(missing.routes.size).toBe(9)
+    expect(missing.routes.size).toBe(11)
     expect(missing.warnings.some((line) => line.includes('llm service is not available'))).toBe(true)
     await disposeMissing()
 
@@ -635,7 +639,7 @@ describe('integrateNetwork', () => {
       storageBackend: 'json',
       probeIntervalMs: 0,
     })
-    expect(throwing.routes.size).toBe(9)
+    expect(throwing.routes.size).toBe(11)
     expect(throwing.tools.size).toBe(6)
     expect(throwing.warnings.some((line) => line.includes('virtual CUA LLM route could not be registered'))).toBe(true)
     await disposeThrowing()

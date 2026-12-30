@@ -10,7 +10,7 @@ if (!('ResizeObserver' in globalThis)) {
 }
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RemoteSessionsSection } from '../../src/client/organization/RemoteSessionsSection.tsx'
+import { RemoteNodeView } from '../../src/client/organization/RemoteNodeView.tsx'
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
 import type { OrganizationBodyProps } from '../../src/client/organization/contracts.ts'
 
@@ -23,48 +23,30 @@ const t = ((key: OrganizationLocaleKey, params?: Record<string, string | number>
   return value
 }) as OrganizationBodyProps['t']
 
+const NODE = { id: 'mac', name: 'MacBook Pro' }
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-function remoteList(overrides: Record<string, unknown> = {}) {
+function session(overrides: Record<string, unknown> = {}) {
+  return {
+    sessionId: 's1',
+    title: 'Remote session',
+    category: { id: 'remote-cat', name: '网络' },
+    agentPreset: 'coding',
+    route: { provider: 'deepseek', model: 'deepseek-v3' },
+    updatedAt: 1_700_000_000_000,
+    forkable: true,
+    forkSeq: 2,
+    ...overrides,
+  }
+}
+
+function nodeView(overrides: Record<string, unknown> = {}) {
   return {
     schemaVersion: 10,
     enabled: true,
-    workspaceId: 'ws-win',
-    sharedId: 'dsh-lab',
-    nodes: [
-      {
-        id: 'mac',
-        name: 'MacBook Pro',
-        status: 'online',
-        transport: 'lan',
-        compatible: true,
-        sessions: [
-          {
-            sessionId: 's1',
-            title: 'Remote session',
-            category: { id: 'remote-cat', name: '网络' },
-            agentPreset: 'coding',
-            route: { provider: 'deepseek', model: 'deepseek-v3' },
-            updatedAt: 1_700_000_000_000,
-            forkable: true,
-            forkSeq: 2,
-          },
-          {
-            sessionId: 's-empty',
-            title: '',
-            category: null,
-            agentPreset: null,
-            route: null,
-            updatedAt: 1_700_000_000_000,
-            forkable: false,
-            forkSeq: null,
-            reason: 'fork-no-completed-turn',
-          },
-        ],
-      },
-    ],
-    categories: [{ id: 'local-cat', name: '网络' }],
+    node: { id: 'mac', name: 'MacBook Pro', status: 'online', transport: 'lan', compatible: true },
     presets: {
       available: true,
       presets: [
@@ -72,6 +54,27 @@ function remoteList(overrides: Record<string, unknown> = {}) {
         { id: 'other', name: 'Other', isDefault: false },
       ],
     },
+    workspaces: [
+      {
+        workspaceId: 'ws-win',
+        sharedId: 'dsh-lab',
+        title: 'dsh-lab',
+        categories: [{ id: 'local-cat', name: '网络' }],
+        sessions: [
+          session(),
+          session({
+            sessionId: 's-empty',
+            title: '',
+            category: null,
+            agentPreset: null,
+            route: null,
+            forkable: false,
+            forkSeq: null,
+            reason: 'fork-no-completed-turn',
+          }),
+        ],
+      },
+    ],
     ...overrides,
   }
 }
@@ -124,36 +127,39 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('RemoteSessionsSection', () => {
-  it('stays collapsed until expanded, lists node sessions, and pulls a fork with matched category and source preset', async () => {
+function renderView(props: Partial<React.ComponentProps<typeof RemoteNodeView>> = {}) {
+  const onOpenSession = vi.fn()
+  const onRefreshLocal = vi.fn()
+  const view = render(
+    <RemoteNodeView
+      node={NODE}
+      query=""
+      onOpenSession={onOpenSession}
+      onRefreshLocal={onRefreshLocal}
+      t={t}
+      {...props}
+    />,
+  )
+  return { ...view, onOpenSession, onRefreshLocal }
+}
+
+describe('RemoteNodeView', () => {
+  it('loads a read-only peer view, groups sessions by category, and forks into the matching local workspace', async () => {
     const calls: Array<{ url: string; init?: RequestInit | undefined }> = []
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init })
       if (String(url).includes('/fork-pull')) return json(forkResult())
-      return json(remoteList())
+      return json(nodeView())
     })
     vi.stubGlobal('fetch', fetch)
-    const onOpenSession = vi.fn()
-    const onRefreshLocal = vi.fn()
-    render(
-      <RemoteSessionsSection
-        workspaceId="ws win"
-        workspaceName="dsh-lab"
-        onOpenSession={onOpenSession}
-        onRefreshLocal={onRefreshLocal}
-        t={t}
-      />,
-    )
+    const { onOpenSession, onRefreshLocal } = renderView()
 
-    const toggle = screen.getByRole('button', { name: "Other nodes' sessions" })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(fetch).not.toHaveBeenCalled()
-    fireEvent.click(toggle)
     await screen.findByText('Remote session')
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(String(calls[0]!.url)).toContain('remote-sessions?workspaceId=ws%20win')
-
-    expect(screen.getByText('MacBook Pro')).toBeTruthy()
+    expect(String(calls[0]!.url)).toContain('remote-node?nodeId=mac')
+    expect(screen.getByText('Read-only · from MacBook Pro; fork to continue on this node')).toBeTruthy()
+    expect(screen.getByText('dsh-lab')).toBeTruthy()
+    expect(screen.getByText('网络')).toBeTruthy()
+    expect(screen.getByText('Uncategorized')).toBeTruthy()
     expect(screen.getByText('Untitled session')).toBeTruthy()
     expect(screen.getByText(/No completed turn yet/)).toBeTruthy()
     const forkButtons = screen.getAllByRole('button', { name: 'Fork to this node' })
@@ -172,14 +178,14 @@ describe('RemoteSessionsSection', () => {
     const pullCall = calls.find((call) => String(call.url).includes('/fork-pull'))
     expect(pullCall?.init?.method).toBe('POST')
     expect(JSON.parse(String(pullCall?.init?.body))).toEqual({
-      workspaceId: 'ws win',
+      workspaceId: 'ws-win',
       sourceNode: 'mac',
       sessionId: 's1',
       atSeq: 2,
       category: { mode: 'existing', taskSetId: 'local-cat' },
       preset: { mode: 'source' },
     })
-    expect(onRefreshLocal).toHaveBeenCalledWith('ws win')
+    expect(onRefreshLocal).toHaveBeenCalledWith('ws-win')
     expect(onOpenSession).toHaveBeenCalledWith('child-1')
     expect(screen.getByRole('dialog').textContent).toContain('Created local session child-1')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Open session' }))
@@ -192,25 +198,19 @@ describe('RemoteSessionsSection', () => {
       calls.push({ url, init })
       if (String(url).includes('/fork-pull')) return json(forkResult({ alreadyExisted: true }))
       return json(
-        remoteList({
-          nodes: [
+        nodeView({
+          workspaces: [
             {
-              id: 'mac',
-              name: 'MacBook Pro',
-              status: 'online',
-              transport: 'lan',
-              compatible: true,
+              workspaceId: 'ws-win',
+              sharedId: 'dsh-lab',
+              title: 'dsh-lab',
+              categories: [],
               sessions: [
-                {
-                  sessionId: 's1',
-                  title: 'Remote session',
+                session({
                   category: { id: 'remote-cat', name: 'Remote category' },
                   agentPreset: 'missing-preset',
                   route: null,
-                  updatedAt: 1_700_000_000_000,
-                  forkable: true,
-                  forkSeq: 2,
-                },
+                }),
               ],
             },
           ],
@@ -218,17 +218,7 @@ describe('RemoteSessionsSection', () => {
       )
     })
     vi.stubGlobal('fetch', fetch)
-    const onOpenSession = vi.fn()
-    render(
-      <RemoteSessionsSection
-        workspaceId="ws-win"
-        workspaceName="dsh-lab"
-        onOpenSession={onOpenSession}
-        onRefreshLocal={vi.fn()}
-        t={t}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: "Other nodes' sessions" }))
+    const { onOpenSession } = renderView()
     fireEvent.click(
       (await screen.findAllByRole('button', { name: 'Fork to this node' })).find(
         (button) => !(button as HTMLButtonElement).disabled,
@@ -241,7 +231,7 @@ describe('RemoteSessionsSection', () => {
     expect((screen.getByRole('radio', { name: 'Leave uncategorized' }) as HTMLInputElement).checked).toBe(true)
     const sourcePreset = screen.getByRole('radio', { name: /Use the source preset/ }) as HTMLInputElement
     expect(sourcePreset.disabled).toBe(true)
-    let submit = within(dialog).getByRole('button', { name: 'Fork to this node' }) as HTMLButtonElement
+    const submit = within(dialog).getByRole('button', { name: 'Fork to this node' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
 
     fireEvent.click(screen.getByRole('radio', { name: /Create a matching category/ }))
@@ -261,18 +251,9 @@ describe('RemoteSessionsSection', () => {
   it('offers only explicit host default when the local preset roster is unavailable', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => json(remoteList({ presets: { available: false, presets: [], error: 'unavailable' } }))),
+      vi.fn(async () => json(nodeView({ presets: { available: false, presets: [], error: 'unavailable' } }))),
     )
-    render(
-      <RemoteSessionsSection
-        workspaceId="ws-win"
-        workspaceName="dsh-lab"
-        onOpenSession={vi.fn()}
-        onRefreshLocal={vi.fn()}
-        t={t}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: "Other nodes' sessions" }))
+    renderView()
     fireEvent.click(
       (await screen.findAllByRole('button', { name: 'Fork to this node' })).find(
         (button) => !(button as HTMLButtonElement).disabled,
@@ -294,19 +275,10 @@ describe('RemoteSessionsSection', () => {
   it('localizes category and preset failures from the pull endpoint without closing the dialog', async () => {
     const fetch = vi.fn(async (url: string) => {
       if (String(url).includes('/fork-pull')) return json({ error: 'category-unavailable' }, 409)
-      return json(remoteList())
+      return json(nodeView())
     })
     vi.stubGlobal('fetch', fetch)
-    render(
-      <RemoteSessionsSection
-        workspaceId="ws-win"
-        workspaceName="dsh-lab"
-        onOpenSession={vi.fn()}
-        onRefreshLocal={vi.fn()}
-        t={t}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: "Other nodes' sessions" }))
+    renderView()
     fireEvent.click(
       (await screen.findAllByRole('button', { name: 'Fork to this node' })).find(
         (button) => !(button as HTMLButtonElement).disabled,
@@ -320,27 +292,86 @@ describe('RemoteSessionsSection', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
-  it('shows failed loads with a retry and renders the truthful empty states', async () => {
+  it('shows failed loads with a retry, node offline and per-workspace error states truthfully', async () => {
     let attempts = 0
     const fetch = vi.fn(async () => {
       attempts += 1
       if (attempts === 1) return json({ error: 'unavailable' }, 503)
-      return json(remoteList({ sharedId: null }))
+      return json(
+        nodeView({
+          node: { id: 'mac', name: 'MacBook Pro', status: 'offline', transport: 'none', compatible: true },
+          workspaces: [],
+        }),
+      )
     })
     vi.stubGlobal('fetch', fetch)
-    render(
-      <RemoteSessionsSection
-        workspaceId="ws-win"
-        workspaceName="dsh-lab"
-        onOpenSession={vi.fn()}
-        onRefreshLocal={vi.fn()}
+    renderView()
+    await screen.findByText('Could not read sessions: unavailable')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Offline')
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    cleanup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json(
+          nodeView({
+            workspaces: [
+              {
+                workspaceId: 'ws-win',
+                sharedId: 'dsh-lab',
+                title: 'dsh-lab',
+                categories: [],
+                sessions: [],
+                error: 'peer-incompatible',
+              },
+            ],
+          }),
+        ),
+      ),
+    )
+    renderView()
+    await screen.findByText('Unavailable')
+  })
+
+  it('filters fetched remote sessions by title without asking for local content search', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(nodeView())),
+    )
+    const { rerender, onOpenSession, onRefreshLocal } = renderView()
+    await screen.findByText('Remote session')
+    rerender(
+      <RemoteNodeView node={NODE} query="remote" onOpenSession={onOpenSession} onRefreshLocal={onRefreshLocal} t={t} />,
+    )
+    expect(screen.getByText('Remote session')).toBeTruthy()
+    expect(screen.queryByText('Untitled session')).toBeNull()
+    rerender(
+      <RemoteNodeView
+        node={NODE}
+        query="missing"
+        onOpenSession={onOpenSession}
+        onRefreshLocal={onRefreshLocal}
         t={t}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: "Other nodes' sessions" }))
-    await screen.findByText('unavailable')
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByText(/This workspace is not shared/)
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('No sessions match this search.')).toBeTruthy()
+  })
+
+  it('renders truthful empty states for disabled network and an unshared node', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(nodeView({ enabled: false, workspaces: [] }))),
+    )
+    renderView()
+    await screen.findByText('Node network is disabled.')
+    cleanup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(nodeView({ workspaces: [] }))),
+    )
+    renderView()
+    await screen.findByText('MacBook Pro shares no workspace with this node.')
   })
 })

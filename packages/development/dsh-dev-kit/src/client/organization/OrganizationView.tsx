@@ -10,6 +10,7 @@ import {
   Tooltip,
   IconArchiveCheckOutlineRegular,
   IconArchiveOffOutlineRegular,
+  IconChevronDownOutlineRegular,
   IconChevronsUpDownOutlineRegular,
   IconClockOutlineRegular,
   IconQueueOutlineRegular,
@@ -59,7 +60,10 @@ import {
   writeOrganizationFolds,
 } from './fold-preference.ts'
 import { SessionRow } from './SessionRow.tsx'
-import { RemoteSessionsSection } from './RemoteSessionsSection.tsx'
+import { RemoteNodeView, type RemoteScopeSelection } from './RemoteNodeView.tsx'
+import { fetchRemoteScope } from '../network-model.ts'
+import type { NetworkRemoteScopeNode } from '../../network/types.js'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { STATE_PRIORITY, taskStateOf, type OrganizationRow as Row, type PendingKind } from './row-state.ts'
 import { FlatSessions } from './FlatSessions.tsx'
 import { StateCounts } from './StateCounts.tsx'
@@ -329,6 +333,31 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
   const [query, setQuery] = React.useState('')
   /** The archive the native toast would offer to undo; it expires on its own. */
   const [undoArchive, setUndoArchive] = React.useState<{ sessionId: string; title: string }>()
+  const [scopeNode, setScopeNode] = React.useState<RemoteScopeSelection>()
+  const [scopeNodes, setScopeNodes] = React.useState<readonly NetworkRemoteScopeNode[]>([])
+  const [scopeState, setScopeState] = React.useState<{ loading: boolean; failed: boolean; enabled: boolean }>({
+    loading: false,
+    failed: false,
+    enabled: true,
+  })
+  const scopeRequest = React.useRef<AbortController>()
+  const loadRemoteScope = React.useCallback(() => {
+    scopeRequest.current?.abort()
+    const controller = new AbortController()
+    scopeRequest.current = controller
+    setScopeState((previous) => ({ ...previous, loading: true, failed: false }))
+    void fetchRemoteScope(controller.signal).then((outcome) => {
+      if (controller.signal.aborted) return
+      if (outcome.ok) {
+        setScopeNodes(outcome.data.nodes)
+        setScopeState({ loading: false, failed: false, enabled: outcome.data.enabled })
+      } else {
+        setScopeState((previous) => ({ ...previous, loading: false, failed: true }))
+      }
+    })
+  }, [])
+  React.useEffect(() => () => scopeRequest.current?.abort(), [])
+  const remoteScopeActive = scopeNode !== undefined
   React.useEffect(() => {
     if (undoArchive === undefined) return
     const timer = window.setTimeout(() => setUndoArchive(undefined), 6000)
@@ -341,7 +370,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
   searchSessions.current = props.onSearchSessions
   React.useEffect(() => {
     const needle = query.trim()
-    if (!enabled || needle === '' || searchSessions.current === undefined) {
+    if (!enabled || needle === '' || remoteScopeActive || searchSessions.current === undefined) {
       setContent(IDLE_CONTENT_SEARCH)
       return
     }
@@ -375,7 +404,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query, enabled, archivedFilter])
+  }, [query, enabled, archivedFilter, remoteScopeActive])
   React.useEffect(() => {
     if (!enabled) return
     return statesController.retain().dispose
@@ -552,12 +581,31 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
           onQuery={setQuery}
           useWorkspaceAddAvailable={props.useWorkspaceAddAvailable}
           workspaceDirectory={props.workspaceDirectory}
+          nodeScope={
+            flat
+              ? undefined
+              : {
+                  selected: scopeNode ?? null,
+                  nodes: scopeNodes,
+                  loading: scopeState.loading,
+                  failed: scopeState.failed,
+                  enabled: scopeState.enabled,
+                  onOpen: loadRemoteScope,
+                  onSelect: (next) => {
+                    if ((next?.id ?? null) !== (scopeNode?.id ?? null)) {
+                      setQuery('')
+                      setContent(IDLE_CONTENT_SEARCH)
+                    }
+                    setScopeNode(next ?? undefined)
+                  },
+                }
+          }
           t={t}
         />
       </div>
       {/* Search runs beside the pinned band, so its own state scrolls away with the list
           instead of pushing the toolbar or the Workspace row around. */}
-      {searchNotice !== undefined && (
+      {searchNotice !== undefined && !remoteScopeActive && (
         <p className={css.searchStatus} role="status" data-search-status="">
           {searchNotice}
         </p>
@@ -596,6 +644,17 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
                 />
               )
             }
+          />
+        ) : scopeNode !== undefined ? (
+          <RemoteNodeView
+            key={scopeNode.id}
+            node={scopeNode}
+            query={query}
+            onOpenSession={props.onOpenSession}
+            onRefreshLocal={(workspaceId) => {
+              props.controller.refresh(workspaceId)
+            }}
+            t={t}
           />
         ) : rosterPending ? (
           <p className={css.notice} role="status">
@@ -673,6 +732,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
         </div>
       )}
       {!flat &&
+        !remoteScopeActive &&
         query.trim() &&
         ![...rows.values()].some(
           (row) =>
@@ -684,7 +744,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
                 .toLocaleLowerCase()
                 .includes(query.trim().toLocaleLowerCase())),
         ) && <p className={css.notice}>{t('noMatch')}</p>}
-      {!flat && !workspaces.items.length && !membership.ungrouped.length && (
+      {!flat && !remoteScopeActive && !workspaces.items.length && !membership.ungrouped.length && (
         <p className={css.notice}>
           {t(workspaces.phase === 'pending' ? 'loading' : workspaces.state === 'error' ? 'failed' : 'noWorkspace')}
         </p>
@@ -748,6 +808,7 @@ function OrganizationToolbar({
   onQuery,
   useWorkspaceAddAvailable,
   workspaceDirectory,
+  nodeScope,
   t,
 }: {
   enabled: boolean
@@ -761,6 +822,7 @@ function OrganizationToolbar({
   onQuery: (value: string) => void
   useWorkspaceAddAvailable: OrganizationBodyProps['useWorkspaceAddAvailable']
   workspaceDirectory: OrganizationBodyProps['workspaceDirectory']
+  nodeScope?: NodeScopeSwitcherProps | undefined
   t: OrganizationBodyProps['t']
 }) {
   const [expanded, setExpanded] = React.useState(false)
@@ -775,7 +837,13 @@ function OrganizationToolbar({
     <>
       <header className={css.sectionHeader} data-expanded={expanded ? '' : undefined}>
         <span className={css.sectionLabel} data-hidden={expanded ? '' : undefined}>
-          {attentionFirst ? <StateCounts counts={counts} t={t} /> : t('workspacesSection')}
+          {attentionFirst ? (
+            <StateCounts counts={counts} t={t} />
+          ) : nodeScope ? (
+            <WorkspaceScopeSwitcher {...nodeScope} t={t} />
+          ) : (
+            t('workspacesSection')
+          )}
         </span>
         <div className={css.searchSlot} data-expanded={expanded ? '' : undefined}>
           <div className={css.search} data-expanded={expanded ? '' : undefined}>
@@ -804,7 +872,7 @@ function OrganizationToolbar({
               tabIndex={expanded ? 0 : -1}
               aria-label={t('search')}
               aria-hidden={expanded ? undefined : true}
-              placeholder={t('searchPlaceholder')}
+              placeholder={nodeScope?.selected ? t('remoteScopeSearchPlaceholder') : t('searchPlaceholder')}
               onChange={(event) => onQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
@@ -819,22 +887,24 @@ function OrganizationToolbar({
             </button>
           </div>
         </div>
-        <div className={css.headerActions} data-hidden={expanded ? '' : undefined}>
-          <ViewOptions
-            sort={sort}
-            archivedFilter={archivedFilter}
-            disabled={!enabled}
-            onSort={onSort}
-            onArchivedFilter={onArchivedFilter}
-            t={t}
-          />
-          <WorkspaceAdd
-            enabled={enabled}
-            useWorkspaceAddAvailable={useWorkspaceAddAvailable}
-            workspaceDirectory={workspaceDirectory}
-            t={t}
-          />
-        </div>
+        {nodeScope?.selected ? null : (
+          <div className={css.headerActions} data-hidden={expanded ? '' : undefined}>
+            <ViewOptions
+              sort={sort}
+              archivedFilter={archivedFilter}
+              disabled={!enabled}
+              onSort={onSort}
+              onArchivedFilter={onArchivedFilter}
+              t={t}
+            />
+            <WorkspaceAdd
+              enabled={enabled}
+              useWorkspaceAddAvailable={useWorkspaceAddAvailable}
+              workspaceDirectory={workspaceDirectory}
+              t={t}
+            />
+          </div>
+        )}
       </header>
     </>
   )
@@ -842,6 +912,117 @@ function OrganizationToolbar({
 
 export { ORGANIZATION_DRAG_MIME }
 export { readOrganizationDrag } from './drag.ts'
+
+interface NodeScopeSwitcherProps {
+  readonly selected: RemoteScopeSelection | null
+  readonly nodes: readonly NetworkRemoteScopeNode[]
+  readonly loading: boolean
+  readonly failed: boolean
+  readonly enabled: boolean
+  readonly onOpen: () => void
+  readonly onSelect: (node: RemoteScopeSelection | null) => void
+}
+
+const LOCAL_SCOPE_ID = '__local__'
+
+function scopeNodeStatus(
+  node: NetworkRemoteScopeNode,
+  t: OrganizationBodyProps['t'],
+): { readonly status: 'online' | 'offline' | 'unavailable'; readonly label: string } {
+  if (!node.compatible) return { status: 'unavailable', label: t('remoteSessionsNodeUnavailable') }
+  if (node.status === 'online') return { status: 'online', label: t('remoteScopeOnline') }
+  if (node.status === 'unconfigured') return { status: 'offline', label: t('remoteScopeUnconfigured') }
+  return { status: 'offline', label: t('remoteSessionsNodeOffline') }
+}
+
+/** The classified header's title doubles as the local/peer node scope switcher. */
+function WorkspaceScopeSwitcher({
+  selected,
+  nodes,
+  loading,
+  failed,
+  enabled,
+  onOpen,
+  onSelect,
+  t,
+}: NodeScopeSwitcherProps & { readonly t: OrganizationBodyProps['t'] }) {
+  const [open, setOpen] = React.useState(false)
+  const current = selected?.name ?? t('scopeLocal')
+  const label = t('scopeSwitchAria', { node: current })
+  const items: MenuEntry[] = [
+    {
+      id: LOCAL_SCOPE_ID,
+      label: t('scopeLocal'),
+      icon: <span className={css.scopeDot} data-status="self" aria-hidden="true" />,
+    },
+    ...(loading && nodes.length === 0
+      ? [{ type: 'label' as const, id: 'scope-loading', text: t('remoteScopeLoading') }]
+      : []),
+    ...(failed && nodes.length === 0
+      ? [{ id: 'scope-failed', label: t('remoteScopeLoadFailed'), disabled: true }]
+      : []),
+    ...(enabled && !loading && !failed && nodes.length === 0
+      ? [{ type: 'label' as const, id: 'scope-empty', text: t('remoteScopeEmpty') }]
+      : []),
+    ...(!enabled ? [{ type: 'label' as const, id: 'scope-disabled', text: t('remoteSessionsDisabled') }] : []),
+    ...nodes.map((node): MenuEntry => {
+      const status = scopeNodeStatus(node, t)
+      return {
+        id: node.id,
+        icon: <span className={css.scopeDot} data-status={status.status} aria-hidden="true" />,
+        label: (
+          <span className={css.scopeOption}>
+            <span className={css.scopeOptionName}>{node.name}</span>
+            <span className={css.scopeOptionMeta}>
+              {status.label} · {t('remoteScopeWorkspaceCount', { n: node.sharedWorkspaceCount })}
+            </span>
+          </span>
+        ),
+      }
+    }),
+  ]
+  return (
+    <Menu
+      open={open}
+      onClose={() => setOpen(false)}
+      align="start"
+      dense
+      portal
+      selectedIds={[selected?.id ?? LOCAL_SCOPE_ID]}
+      items={items}
+      onSelect={(id) => {
+        setOpen(false)
+        if (id === LOCAL_SCOPE_ID) {
+          onSelect(null)
+          return
+        }
+        const node = nodes.find((item) => item.id === id)
+        if (node !== undefined) onSelect({ id: node.id, name: node.name })
+      }}
+      anchor={
+        <button
+          type="button"
+          className={css.scopeTrigger}
+          aria-label={label}
+          title={label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => {
+            if (!open) onOpen()
+            setOpen((value) => !value)
+          }}
+        >
+          <span className={css.scopeName}>{t('workspacesSection')}</span>
+          <span className={css.scopeSeparator} aria-hidden="true">
+            ·
+          </span>
+          <span className={css.scopeCurrent}>{current}</span>
+          <IconChevronDownOutlineRegular className={css.scopeChevron} size={12} aria-hidden="true" />
+        </button>
+      }
+    />
+  )
+}
 
 /** Ordering and archived filter, mirroring the official view-options menu. */
 function ViewOptions({
@@ -2379,16 +2560,6 @@ function OrganizationList({
                 </ul>
               )}
             </AnimatedRows>
-            {workspace ? (
-              <RemoteSessionsSection
-                key={workspaceId}
-                workspaceId={workspaceId}
-                workspaceName={workspaceName}
-                onOpenSession={onOpenSession}
-                onRefreshLocal={() => onRefresh()}
-                t={t}
-              />
-            ) : null}
           </div>
         </div>
       )}

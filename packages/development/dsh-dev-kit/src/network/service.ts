@@ -85,6 +85,11 @@ import {
   type ForkPullRequest,
   type ForkPullResult,
   type ForkResult,
+  type NetworkRemoteNodeInfo,
+  type NetworkRemoteNodeWorkspace,
+  type NetworkRemoteNodeWorkspaces,
+  type NetworkRemoteScope,
+  type NetworkRemoteScopeNode,
   type NetworkRemoteSessionCategory,
   type NetworkRemoteSessionSummary,
   type NetworkRemoteWorkspaceNode,
@@ -2292,6 +2297,157 @@ export class NetworkService {
     }
   }
 
+  /** Fetch and validate the shared Session summary list from one peer. */
+  private async fetchPeerSessionSummaries(
+    peer: RuntimePeer,
+    sharedId: string,
+  ): Promise<{ sessions: NetworkRemoteSessionSummary[] } | { error: string }> {
+    if (peer.status !== 'online') return { error: 'node-offline' }
+    if (!peer.compatible) return { error: 'peer-incompatible' }
+    if (!peer.capabilities.includes(SESSIONS_LIST_CAPABILITY)) return { error: 'peer-incompatible' }
+    try {
+      const response = await this.requestPeerRpc(peer.id, { method: 'sessions.list', sharedId }, 8000)
+      if (!response.ok) return { error: response.error ?? 'unavailable' }
+      const list = response.result as Partial<NetworkSharedSessionList> | undefined
+      if (
+        typeof list !== 'object' ||
+        list === null ||
+        list.schemaVersion !== NETWORK_SCHEMA_VERSION ||
+        list.nodeId !== peer.id ||
+        list.sharedId !== sharedId ||
+        !Array.isArray(list.sessions)
+      ) {
+        return { error: 'unavailable' }
+      }
+      const sessions: NetworkRemoteSessionSummary[] = []
+      for (const raw of list.sessions.slice(0, MAX_REMOTE_SESSIONS)) {
+        if (typeof raw !== 'object' || raw === null) continue
+        const row = raw as Partial<NetworkRemoteSessionSummary>
+        if (
+          typeof row.sessionId !== 'string' ||
+          row.sessionId === '' ||
+          typeof row.title !== 'string' ||
+          typeof row.updatedAt !== 'number' ||
+          typeof row.forkable !== 'boolean' ||
+          (row.forkSeq !== null && (!Number.isSafeInteger(row.forkSeq) || row.forkSeq! < 0))
+        ) {
+          continue
+        }
+        const category =
+          row.category &&
+          typeof row.category === 'object' &&
+          typeof row.category.id === 'string' &&
+          typeof row.category.name === 'string'
+            ? { id: row.category.id, name: row.category.name }
+            : null
+        const route =
+          row.route &&
+          typeof row.route === 'object' &&
+          typeof row.route.provider === 'string' &&
+          typeof row.route.model === 'string'
+            ? { provider: row.route.provider, model: row.route.model }
+            : null
+        sessions.push({
+          sessionId: row.sessionId,
+          title: row.title,
+          category,
+          agentPreset: typeof row.agentPreset === 'string' && row.agentPreset !== '' ? row.agentPreset : null,
+          route,
+          updatedAt: row.updatedAt,
+          forkable: row.forkable,
+          forkSeq: row.forkSeq ?? null,
+          ...(row.forkable ? {} : { reason: 'fork-no-completed-turn' as const }),
+        })
+      }
+      return { sessions }
+    } catch (error) {
+      return { error: error instanceof NetworkError ? error.code : 'unavailable' }
+    }
+  }
+
+  /** Peer nodes that share at least one workspace with this node, for the classified scope switcher. */
+  async remoteScope(): Promise<NetworkRemoteScope> {
+    const { config } = this.normalized()
+    if (!config.enabled) return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: false, nodes: [] }
+    const localSharedIds = new Set(this.sharedWorkspaces().map((entry) => entry.sharedId))
+    const nodes: NetworkRemoteScopeNode[] = []
+    for (const peer of this.runtimePeers()) {
+      const sharedWorkspaceCount = new Set(
+        peer.workspaces.map((entry) => entry.sharedId).filter((sharedId) => localSharedIds.has(sharedId)),
+      ).size
+      if (sharedWorkspaceCount === 0) continue
+      nodes.push({
+        id: peer.id,
+        name: peer.name,
+        status: peer.status,
+        transport: peer.transport,
+        compatible: peer.compatible,
+        ...(peer.incompatibleReason === undefined ? {} : { reason: peer.incompatibleReason }),
+        sharedWorkspaceCount,
+      })
+    }
+    nodes.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
+    return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: true, nodes }
+  }
+
+  /** Owner aggregate for one remote node: its shared workspaces, sessions and local fork mapping inputs. */
+  async remoteNodeWorkspaces(nodeId: string): Promise<NetworkRemoteNodeWorkspaces> {
+    if (typeof nodeId !== 'string' || !/^[0-9a-f]{16}$/.test(nodeId)) throw new NetworkError('invalid-request')
+    const { config } = this.normalized()
+    const peer = this.peer(nodeId)
+    const node: NetworkRemoteNodeInfo = {
+      id: peer.id,
+      name: peer.name,
+      status: peer.status,
+      transport: peer.transport,
+      compatible: peer.compatible,
+      ...(peer.incompatibleReason === undefined ? {} : { reason: peer.incompatibleReason }),
+    }
+    const presets = await this.presetRoster()
+    if (!config.enabled) {
+      return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: false, node, presets, workspaces: [] }
+    }
+    const store = this.options.workspaceShares
+    if (store === undefined) {
+      return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: true, node, presets, workspaces: [] }
+    }
+    const matches: Array<{ workspace: WorkspaceRegistryEntry; sharedId: string; peerTitle?: string }> = []
+    const seen = new Set<string>()
+    for (const workspace of this.workspaceRows()) {
+      const sharedId = store.sharedIdFor(workspace.id)
+      if (sharedId === undefined || seen.has(sharedId)) continue
+      if (this.workspaceDirectory(workspace) === undefined) continue
+      seen.add(sharedId)
+      const peerEntry = peer.workspaces.find((entry) => entry.sharedId === sharedId)
+      if (peerEntry === undefined) continue
+      matches.push({
+        workspace,
+        sharedId,
+        ...(typeof peerEntry.title === 'string' && peerEntry.title.trim() !== ''
+          ? { peerTitle: peerEntry.title.trim() }
+          : {}),
+      })
+    }
+    const workspaces = await Promise.all(
+      matches.map(async ({ workspace, sharedId, peerTitle }): Promise<NetworkRemoteNodeWorkspace> => {
+        const localTitle =
+          typeof workspace.title === 'string' && workspace.title.trim() !== '' ? workspace.title.trim() : sharedId
+        const base: NetworkRemoteNodeWorkspace = {
+          workspaceId: workspace.id,
+          sharedId,
+          title: peerTitle ?? localTitle,
+          categories: this.localCategories(workspace.id),
+          sessions: [],
+        }
+        if (peer.status !== 'online') return { ...base, error: 'node-offline' }
+        if (!peer.compatible) return { ...base, error: 'peer-incompatible' }
+        const fetched = await this.fetchPeerSessionSummaries(peer, sharedId)
+        return 'error' in fetched ? { ...base, error: fetched.error } : { ...base, sessions: fetched.sessions }
+      }),
+    )
+    return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: true, node, presets, workspaces }
+  }
+
   /** Owner aggregate: peers sharing this workspace, their Session summaries and local mapping inputs. */
   async remoteWorkspaceSessions(workspaceId: string): Promise<NetworkRemoteWorkspaceSessions> {
     const { config } = this.normalized()
@@ -2331,67 +2487,9 @@ export class NetworkService {
         }
         if (peer.status !== 'online') return base
         if (!peer.compatible) return base
-        if (!peer.capabilities.includes(SESSIONS_LIST_CAPABILITY)) return { ...base, error: 'peer-incompatible' }
-        try {
-          const response = await this.requestPeerRpc(peer.id, { method: 'sessions.list', sharedId }, 8000)
-          if (!response.ok) {
-            return { ...base, error: response.error ?? 'unavailable' }
-          }
-          const list = response.result as Partial<NetworkSharedSessionList> | undefined
-          if (
-            typeof list !== 'object' ||
-            list === null ||
-            list.schemaVersion !== NETWORK_SCHEMA_VERSION ||
-            list.nodeId !== peer.id ||
-            list.sharedId !== sharedId ||
-            !Array.isArray(list.sessions)
-          ) {
-            return { ...base, error: 'unavailable' }
-          }
-          const sessions: NetworkRemoteSessionSummary[] = []
-          for (const raw of list.sessions.slice(0, MAX_REMOTE_SESSIONS)) {
-            if (typeof raw !== 'object' || raw === null) continue
-            const row = raw as Partial<NetworkRemoteSessionSummary>
-            if (
-              typeof row.sessionId !== 'string' ||
-              row.sessionId === '' ||
-              typeof row.title !== 'string' ||
-              typeof row.updatedAt !== 'number' ||
-              typeof row.forkable !== 'boolean' ||
-              (row.forkSeq !== null && (!Number.isSafeInteger(row.forkSeq) || row.forkSeq! < 0))
-            ) {
-              continue
-            }
-            const category =
-              row.category &&
-              typeof row.category === 'object' &&
-              typeof row.category.id === 'string' &&
-              typeof row.category.name === 'string'
-                ? { id: row.category.id, name: row.category.name }
-                : null
-            const route =
-              row.route &&
-              typeof row.route === 'object' &&
-              typeof row.route.provider === 'string' &&
-              typeof row.route.model === 'string'
-                ? { provider: row.route.provider, model: row.route.model }
-                : null
-            sessions.push({
-              sessionId: row.sessionId,
-              title: row.title,
-              category,
-              agentPreset: typeof row.agentPreset === 'string' && row.agentPreset !== '' ? row.agentPreset : null,
-              route,
-              updatedAt: row.updatedAt,
-              forkable: row.forkable,
-              forkSeq: row.forkSeq ?? null,
-              ...(row.forkable ? {} : { reason: 'fork-no-completed-turn' as const }),
-            })
-          }
-          return { ...base, sessions }
-        } catch (error) {
-          return { ...base, error: error instanceof NetworkError ? error.code : 'unavailable' }
-        }
+        const fetched = await this.fetchPeerSessionSummaries(peer, sharedId)
+        if ('error' in fetched) return { ...base, error: fetched.error }
+        return { ...base, sessions: fetched.sessions }
       }),
     )
     nodes.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))

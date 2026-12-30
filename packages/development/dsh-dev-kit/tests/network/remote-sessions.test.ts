@@ -494,6 +494,229 @@ describe('remote workspace session listing and pull-fork', () => {
     await service.dispose()
   })
 
+  it('lists shared peers for the scope switcher and aggregates one node view across Host 0.4 workspaces', async () => {
+    const root = await tempDir()
+    const org = organization()
+    const workspaces = [
+      { id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'win', sessionIds: ['local-1'] },
+      { id: 'ws-other', defaultEnvironmentId: 'env-other', title: 'other', sessionIds: [] },
+    ]
+    const registry = {
+      list: () => workspaces,
+      get: (id?: string) => workspaces.find((row) => row.id === id),
+      environments: {
+        mainDirectory: (id: string) => {
+          if (id === 'env-win') return root
+          if (id === 'env-other') return join(root, 'broken-path-that-is-not-used')
+          throw new Error('unknown environment')
+        },
+      },
+    }
+    const ctx = {
+      get: (name: string) => {
+        if (name === 'workspaceRegistry') return registry
+        if (name === 'agentPresets')
+          return { remoteExportList: async () => ({ presets: [{ id: 'coding', isDefault: true }] }) }
+        return undefined
+      },
+      workspaceRegistry: registry,
+      sessions: { get: () => ({ header: { cwd: root } }) },
+      tools: { getAll: () => [] },
+    } as unknown as Context
+    const offlineId = '1111111111111111'
+    const incompatibleId = '2222222222222222'
+    const unrelatedId = '3333333333333333'
+    const requestRpc = vi.fn(async (_nodeId: string, body: { method: string; sharedId?: string }) => {
+      if (body.method !== 'sessions.list') throw new Error('unexpected')
+      return {
+        ok: true,
+        result: {
+          schemaVersion: NETWORK_SCHEMA_VERSION,
+          nodeId: REMOTE_ID,
+          nodeName: 'MacBook Pro',
+          sharedId: body.sharedId,
+          sessions: [
+            {
+              sessionId: 'r1',
+              title: 'Remote one',
+              category: { id: 'rc', name: '网络' },
+              agentPreset: 'coding',
+              route: { provider: 'deepseek', model: 'v3' },
+              updatedAt: 20,
+              forkable: true,
+              forkSeq: 4,
+            },
+          ],
+        },
+      }
+    })
+    const engine = {
+      peers: () => [
+        peer({ presence: presence({ workspaces: [{ sharedId: 'shared-a', path: '/work/mac', title: 'Mac lab' }] }) }),
+        peer({
+          nodeId: offlineId,
+          displayName: 'Offline box',
+          online: false,
+          presence: presence({
+            nodeId: offlineId,
+            displayName: 'Offline box',
+            workspaces: [{ sharedId: 'shared-a', path: '/work/off', title: 'Offline lab' }],
+          }),
+        }),
+        peer({
+          nodeId: incompatibleId,
+          displayName: 'Old box',
+          compatible: false,
+          incompatibleReason: 'protocol-mismatch',
+          presence: presence({
+            nodeId: incompatibleId,
+            displayName: 'Old box',
+            protocolVersion: 7,
+            workspaces: [{ sharedId: 'shared-a', path: '/work/old', title: 'Old lab' }],
+          }),
+        }),
+        peer({
+          nodeId: unrelatedId,
+          displayName: 'Other node',
+          presence: presence({
+            nodeId: unrelatedId,
+            displayName: 'Other node',
+            workspaces: [{ sharedId: 'shared-z', path: '/work/z', title: 'Zed' }],
+          }),
+        }),
+      ],
+      requestRpc,
+      gatewayRunning: false,
+      gatewayLastError: null,
+      gatewayMemberDiagnostics: () => [],
+      peerDiagnostics: () => [],
+      clientDiagnostics: {
+        state: 'offline',
+        gatewayUrl: null,
+        lastError: null,
+        lastConnectedAt: null,
+        reconnectAttempt: 0,
+      },
+      transportSnapshot: () => ({ natType: 'unknown', localEndpoints: [], publicEndpoint: null, gatewayUdpPorts: [] }),
+      publishPresence: () => undefined,
+    } as unknown as PeerEngine
+    const service = new NetworkService(ctx, {
+      readConfig: () => config(),
+      store: ledger() as never,
+      identity,
+      workspaceShares: shareProvider({ 'ws-win': 'shared-a', 'ws-other': 'shared-other' }),
+      organization: () => org.bridge,
+      log: () => undefined,
+    })
+    service.setEngine(engine)
+
+    const scope = await service.remoteScope()
+    expect(scope).toEqual({
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      enabled: true,
+      nodes: [
+        {
+          id: REMOTE_ID,
+          name: 'MacBook Pro',
+          status: 'online',
+          transport: 'lan',
+          compatible: true,
+          sharedWorkspaceCount: 1,
+        },
+        {
+          id: offlineId,
+          name: 'Offline box',
+          status: 'offline',
+          transport: 'lan',
+          compatible: true,
+          sharedWorkspaceCount: 1,
+        },
+        {
+          id: incompatibleId,
+          name: 'Old box',
+          status: 'online',
+          transport: 'lan',
+          compatible: false,
+          reason: 'protocol-mismatch',
+          sharedWorkspaceCount: 1,
+        },
+      ],
+    })
+
+    const view = await service.remoteNodeWorkspaces(REMOTE_ID)
+    expect(view).toMatchObject({
+      schemaVersion: NETWORK_SCHEMA_VERSION,
+      enabled: true,
+      node: { id: REMOTE_ID, name: 'MacBook Pro', status: 'online', compatible: true },
+      presets: { available: true, presets: [{ id: 'coding', isDefault: true }] },
+    })
+    expect(view.workspaces).toEqual([
+      {
+        workspaceId: 'ws-win',
+        sharedId: 'shared-a',
+        title: 'Mac lab',
+        categories: [
+          { id: 't2', name: '开发' },
+          { id: 't1', name: '网络' },
+        ].sort((a, b) => a.name.localeCompare(b.name)),
+        sessions: [
+          {
+            sessionId: 'r1',
+            title: 'Remote one',
+            category: { id: 'rc', name: '网络' },
+            agentPreset: 'coding',
+            route: { provider: 'deepseek', model: 'v3' },
+            updatedAt: 20,
+            forkable: true,
+            forkSeq: 4,
+          },
+        ],
+      },
+    ])
+    expect(requestRpc).toHaveBeenCalledTimes(1)
+    expect(requestRpc.mock.calls[0]!.slice(0, 2)).toEqual([
+      REMOTE_ID,
+      { method: 'sessions.list', sharedId: 'shared-a' },
+    ])
+
+    const offlineView = await service.remoteNodeWorkspaces(offlineId)
+    expect(offlineView.workspaces).toEqual([
+      {
+        workspaceId: 'ws-win',
+        sharedId: 'shared-a',
+        title: 'Offline lab',
+        categories: view.workspaces[0]!.categories,
+        sessions: [],
+        error: 'node-offline',
+      },
+    ])
+    const oldView = await service.remoteNodeWorkspaces(incompatibleId)
+    expect(oldView.workspaces).toMatchObject([
+      { workspaceId: 'ws-win', sharedId: 'shared-a', title: 'Old lab', sessions: [], error: 'peer-incompatible' },
+    ])
+    await expect(service.remoteNodeWorkspaces('not-hex')).rejects.toMatchObject({ code: 'invalid-request' })
+    await expect(service.remoteNodeWorkspaces('0123456789abcdef')).rejects.toMatchObject({ code: 'node-unknown' })
+    await expect(service.remoteNodeWorkspaces(unrelatedId)).resolves.toMatchObject({ workspaces: [] })
+
+    const disabled = new NetworkService(ctx, {
+      readConfig: () => config({ enabled: false }),
+      store: ledger() as never,
+      identity,
+      workspaceShares: shareProvider({ 'ws-win': 'shared-a' }),
+      organization: () => org.bridge,
+      log: () => undefined,
+    })
+    disabled.setEngine(engine)
+    await expect(disabled.remoteScope()).resolves.toMatchObject({ enabled: false, nodes: [] })
+    await expect(disabled.remoteNodeWorkspaces(REMOTE_ID)).resolves.toMatchObject({
+      enabled: false,
+      node: { id: REMOTE_ID },
+      workspaces: [],
+    })
+    await disabled.dispose()
+    await service.dispose()
+  })
+
   it('pulls a fork with explicit category and preset mapping, persists origin, and injects one notice', async () => {
     const root = await tempDir()
     const org = organization()

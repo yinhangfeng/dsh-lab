@@ -602,6 +602,7 @@ afterEach(() => {
   cleanup()
   for (const controller of batchControllers.splice(0)) controller.dispose()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   // Delivered names outlive one mount on purpose, so one test's rows must not seed the next.
   clearRememberedSessionTitles()
   window.localStorage.removeItem(ORGANIZATION_SORT_KEY)
@@ -3820,6 +3821,142 @@ describe('task state endpoint', () => {
   })
 })
 
+describe('classified node scope switcher', () => {
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  const scopeBody = {
+    schemaVersion: 10,
+    enabled: true,
+    nodes: [
+      {
+        id: 'mac',
+        name: 'MacBook Pro',
+        status: 'online',
+        transport: 'lan',
+        compatible: true,
+        sharedWorkspaceCount: 1,
+      },
+      {
+        id: '1111111111111111',
+        name: 'Offline box',
+        status: 'offline',
+        transport: 'none',
+        compatible: true,
+        sharedWorkspaceCount: 1,
+      },
+      {
+        id: '2222222222222222',
+        name: 'Old box',
+        status: 'online',
+        transport: 'lan',
+        compatible: false,
+        reason: 'protocol-mismatch',
+        sharedWorkspaceCount: 1,
+      },
+    ],
+  }
+  const nodeBody = {
+    schemaVersion: 10,
+    enabled: true,
+    node: { id: 'mac', name: 'MacBook Pro', status: 'online', transport: 'lan', compatible: true },
+    presets: { available: true, presets: [{ id: 'standard', isDefault: true, name: 'Standard' }] },
+    workspaces: [
+      {
+        workspaceId: 'ws',
+        sharedId: 'dsh-lab',
+        title: 'Mac workspace',
+        categories: [{ id: 'g', name: 'Category' }],
+        sessions: [
+          {
+            sessionId: 'remote-1',
+            title: 'Remote session',
+            category: { id: 'remote-g', name: 'Remote category' },
+            agentPreset: 'standard',
+            route: { provider: 'deepseek', model: 'v3' },
+            updatedAt: 1_700_000_000_000,
+            forkable: true,
+            forkSeq: 3,
+          },
+          {
+            sessionId: 'remote-2',
+            title: 'Other remote',
+            category: null,
+            agentPreset: null,
+            route: null,
+            updatedAt: 1_700_000_000_000,
+            forkable: false,
+            forkSeq: null,
+            reason: 'fork-no-completed-turn',
+          },
+        ],
+      },
+    ],
+  }
+
+  it('lists shared peers with status, loads a read-only peer view, filters by title, and switches back locally', async () => {
+    const calls: string[] = []
+    const fetchMock = vi.fn(async (url: string) => {
+      calls.push(String(url))
+      if (String(url).includes('/dev-kit/api/network/remote-scope')) return jsonResponse(scopeBody)
+      if (String(url).includes('/dev-kit/api/network/remote-node?nodeId=mac')) return jsonResponse(nodeBody)
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const h = harness()
+    mount(h.props)
+
+    const trigger = screen.getByRole('button', { name: 'Switch node (current: This node)' })
+    expect(trigger.textContent).toContain(ORGANIZATION_COPY.en.workspacesSection)
+    expect(trigger.textContent).toContain(ORGANIZATION_COPY.en.scopeLocal)
+    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fireEvent.click(trigger)
+    const peerItem = await screen.findByRole('menuitem', { name: /MacBook Pro/ })
+    expect(peerItem.textContent).toContain(ORGANIZATION_COPY.en.remoteScopeOnline)
+    expect(peerItem.textContent).toContain('1 shared workspaces')
+    expect(screen.getByRole('menuitem', { name: /Offline box/ }).textContent).toContain('Offline')
+    expect(screen.getByRole('menuitem', { name: /Old box/ }).textContent).toContain('Unavailable')
+    expect(calls[0]).toContain('remote-scope')
+
+    fireEvent.click(peerItem)
+    await screen.findByText('Remote session')
+    const peerTrigger = screen.getByRole('button', { name: 'Switch node (current: MacBook Pro)' })
+    expect(peerTrigger.textContent).toContain(ORGANIZATION_COPY.en.workspacesSection)
+    expect(screen.getByText('Read-only · from MacBook Pro; fork to continue on this node')).toBeTruthy()
+    expect(screen.getByText('Mac workspace')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeNull()
+    expect(screen.queryByRole('button', { name: ORGANIZATION_COPY.en.addWorkspace })).toBeNull()
+    expect(calls.filter((url) => url.includes('remote-node'))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: ORGANIZATION_COPY.en.search }))
+    const input = screen.getByPlaceholderText(ORGANIZATION_COPY.en.remoteScopeSearchPlaceholder)
+    fireEvent.change(input, { target: { value: 'remote session' } })
+    expect(screen.getByText('Remote session')).toBeTruthy()
+    expect(screen.queryByText('Other remote')).toBeNull()
+    expect(h.searchContent).not.toHaveBeenCalled()
+    expect(calls.some((url) => url.includes('/search'))).toBe(false)
+
+    fireEvent.click(peerTrigger)
+    await screen.findByRole('menuitem', { name: /MacBook Pro/ })
+    expect(calls.filter((url) => url.includes('remote-scope')).length).toBe(2)
+    fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${ORGANIZATION_COPY.en.scopeLocal}$`) }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Switch node (current: This node)' })).toBeTruthy())
+    expect(screen.queryByText('Remote session')).toBeNull()
+    expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeTruthy()
+    expect((screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }) as HTMLInputElement).value).toBe('')
+  })
+
+  it('keeps the attention tab local with no node switcher', () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const h = harness()
+    mount({ ...h.props, attentionFirst: true })
+    expect(screen.queryByRole('button', { name: /Switch node/ })).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('official section header parity', () => {
   it('shows the Workspaces label, search, view options and add control in the native order', () => {
     const h = harness()
@@ -3833,10 +3970,10 @@ describe('official section header parity', () => {
     expect(add).toBeNull()
     const order = [...header.querySelectorAll('button')].map((button) => button.getAttribute('aria-label'))
     expect(order.indexOf(ORGANIZATION_COPY.en.search)).toBeLessThan(order.indexOf(ORGANIZATION_COPY.en.viewOptions))
-    expect(label.hasAttribute('data-hidden')).toBe(false)
+    expect(label.closest('[data-hidden]')).toBeNull()
     fireEvent.click(search)
     // Expanding search hides the label and the trailing cluster, exactly like the native row.
-    expect(label.hasAttribute('data-hidden')).toBe(true)
+    expect(label.closest('[data-hidden]')).toBeTruthy()
     expect(viewOptions.closest('[data-hidden]')).toBeTruthy()
   })
   it('opens directory selection directly without a Workspace menu, Session creation or navigation', async () => {
