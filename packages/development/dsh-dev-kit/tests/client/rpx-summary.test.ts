@@ -32,14 +32,15 @@ describe('safeRpxUrl', () => {
 })
 
 describe('configPath boundary', () => {
-  it('preserves encoded-input characters as literal filesystem path text, not as a URL', () => {
-    const path = '/工作 区/app & #分支'
-    expect(rpxConfigPath({ path, configPath: `${path}/rpx.config.ts` })).toBe(`${path}/rpx.config.ts`)
-    expect(rpxConfigPath({ path: '/', configPath: '/rpx.config.ts' })).toBe('/rpx.config.ts')
-    expect(rpxConfigPath({ path: 'C:/work/app', configPath: 'C:/work/app/rpx.config.ts' })).toBe(
-      'C:/work/app/rpx.config.ts',
-    )
-  })
+  it.each(['rpx.config.yaml', 'rpx.config.yml', 'rpx.config.ts'])(
+    'accepts %s for yaml and legacy ts configs',
+    (name) => {
+      const path = '/工作 区/app & #分支'
+      expect(rpxConfigPath({ path, configPath: `${path}/${name}` })).toBe(`${path}/${name}`)
+      expect(rpxConfigPath({ path: '/', configPath: `/${name}` })).toBe(`/${name}`)
+      expect(rpxConfigPath({ path: 'C:/work/app', configPath: `C:/work/app/${name}` })).toBe(`C:/work/app/${name}`)
+    },
+  )
   it.each([
     null,
     'rpx.config.ts',
@@ -48,6 +49,8 @@ describe('configPath boundary', () => {
     '/other/rpx.config.ts',
     '/repo/child/rpx.config.ts',
     '/repo/rpx.config.js',
+    '/repo/rpx.config.yaml.bak',
+    '/repo/rpx.config.yml.tmp',
     '/repo/rpx.config.ts/',
     '/repo/../repo/rpx.config.ts',
     '/repo/./rpx.config.ts',
@@ -66,9 +69,9 @@ describe('configPath boundary', () => {
   })
   it('keeps a verified candidate when the config file is missing, for RPX registry-only display', () => {
     const view = indexRpxSummary({
-      directories: [{ path: '/repo', configPath: '/repo/rpx.config.ts', hasConfig: false }],
+      directories: [{ path: '/repo', configPath: '/repo/rpx.config.yaml', hasConfig: false }],
     })
-    expect(view.byPath.get('/repo')).toMatchObject({ configPath: '/repo/rpx.config.ts', hasConfig: false })
+    expect(view.byPath.get('/repo')).toMatchObject({ configPath: '/repo/rpx.config.yaml', hasConfig: false })
   })
 })
 

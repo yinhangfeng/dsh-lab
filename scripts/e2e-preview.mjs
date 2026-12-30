@@ -1286,6 +1286,23 @@ export function cases() {
       },
     },
     {
+      id: 'D29',
+      section: 'dev-kit',
+      title: 'task directories settings describe multi-repository workspaces and GWM',
+      async run({ page }) {
+        await openSettingsSection(page, 'DevKit')
+        const group = await expandGroup(page, 'directory-menu')
+        const text = (await group.innerText()).replace(/\s+/gu, ' ')
+        if (!/(多个仓库|several repositories|multi-repository)/u.test(text))
+          throw new Error(`task directories settings do not mention multi-repository workspaces: ${text.slice(0, 160)}`)
+        if (!/\bGWM\b/u.test(text))
+          throw new Error(`task directories settings do not mention GWM: ${text.slice(0, 160)}`)
+        if (!/(最近使用过|used recently)/u.test(text))
+          throw new Error(`task directories settings do not say the directories are recent: ${text.slice(0, 160)}`)
+        return 'multi-repository description names recent directories and GWM'
+      },
+    },
+    {
       id: 'D6',
       section: 'dev-kit',
       title: 'settings header owns the only save and the index opens its group',

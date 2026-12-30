@@ -19,7 +19,7 @@ function reader(overrides: Partial<RpxSummaryDeps> = {}) {
     getConfig: () => ENABLED,
     readCheckouts: async () => ({ roots: ['/repo'], workspaceRoot: null }),
     canonicalDirectory: async (path) => path,
-    hasConfig: async () => false,
+    findConfig: async () => null,
     readState: async () => state(),
     ...overrides,
   })
@@ -30,7 +30,7 @@ describe('createRpxSummaryReader', () => {
     const readCheckouts = vi.fn(),
       readState = vi.fn(),
       canonicalDirectory = vi.fn(),
-      hasConfig = vi.fn()
+      findConfig = vi.fn()
     await expect(
       reader({
         getConfig: () => ({
@@ -42,7 +42,7 @@ describe('createRpxSummaryReader', () => {
         readCheckouts,
         readState,
         canonicalDirectory,
-        hasConfig,
+        findConfig,
       })('session'),
     ).resolves.toEqual({
       schemaVersion: 1,
@@ -50,7 +50,7 @@ describe('createRpxSummaryReader', () => {
       panelUrl: null,
       directories: [],
     })
-    for (const probe of [readCheckouts, readState, canonicalDirectory, hasConfig]) expect(probe).not.toHaveBeenCalled()
+    for (const probe of [readCheckouts, readState, canonicalDirectory, findConfig]) expect(probe).not.toHaveBeenCalled()
   })
 
   it('keeps the remaining directories when one admitted root no longer exists', async () => {
@@ -62,7 +62,7 @@ describe('createRpxSummaryReader', () => {
         if (path === '/alias/gone') throw new Error('RPX directory is unavailable')
         return path.replace('/alias', '/real')
       },
-      hasConfig: async (path) => path === '/real/repo',
+      findConfig: async (path) => (path === '/real/repo' ? 'rpx.config.yaml' : null),
       readState: async () => state({ records: [record('/alias/gone'), record('/alias/repo')] }),
     })('session')
     expect(summary.state).toBe('ready')
@@ -72,40 +72,42 @@ describe('createRpxSummaryReader', () => {
   })
 
   it('publishes only fixed config paths beneath admitted canonical configured directories', async () => {
-    const hasConfig = vi.fn(async (path: string) => path === '/real/repo' || path === '/real/repo/apps/web')
+    const findConfig = vi.fn(async (path: string) =>
+      path === '/real/repo' || path === '/real/repo/apps/web' ? 'rpx.config.yaml' : null,
+    )
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/alias/repo'], workspaceRoot: null }),
       canonicalDirectory: async (path) => path.replace('/alias', '/real'),
-      hasConfig,
+      findConfig,
       readState: async () => state({ records: [record('/alias/repo/apps/web')] }),
     })('session')
     expect(summary.directories).toMatchObject([
       {
         path: '/real/repo',
         hasConfig: true,
-        configPath: '/real/repo/rpx.config.ts',
+        configPath: '/real/repo/rpx.config.yaml',
         checkoutRoot: '/real/repo',
         services: [],
       },
       {
         path: '/real/repo/apps/web',
         hasConfig: true,
-        configPath: '/real/repo/apps/web/rpx.config.ts',
+        configPath: '/real/repo/apps/web/rpx.config.yaml',
         checkoutRoot: '/real/repo',
         services: [{ cwd: '/real/repo/apps/web' }],
       },
     ])
     expect(summary.partial).toBeUndefined()
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/real/repo', '/real/repo/apps/web'])
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/real/repo', '/real/repo/apps/web'])
     expect(JSON.stringify(summary)).not.toContain('/alias')
   })
 
   it('keeps a legal missing-config candidate for registry-only checkout and workspace cwd directories', async () => {
-    const hasConfig = vi.fn(async (_path: string) => false)
+    const findConfig = vi.fn(async (_path: string) => null)
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/alias/repo'], workspaceRoot: '/real' }),
       canonicalDirectory: async (path) => path.replace('/alias', '/real'),
-      hasConfig,
+      findConfig,
       readState: async () =>
         state({ records: [record('/alias/repo/apps/web'), record('/real/other/app', 'b'.repeat(32))] }),
     })('session')
@@ -113,20 +115,20 @@ describe('createRpxSummaryReader', () => {
       {
         path: '/real/repo',
         hasConfig: false,
-        configPath: '/real/repo/rpx.config.ts',
+        configPath: '/real/repo/rpx.config.yaml',
         checkoutRoot: '/real/repo',
         services: [{ cwd: '/real/repo/apps/web' }],
       },
       {
         path: '/real/other/app',
         hasConfig: false,
-        configPath: '/real/other/app/rpx.config.ts',
+        configPath: '/real/other/app/rpx.config.yaml',
         checkoutRoot: null,
         services: [{ cwd: '/real/other/app' }],
       },
     ])
     expect(summary.partial).toBeUndefined()
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual([
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual([
       '/real/repo',
       '/real',
       '/real/repo/apps/web',
@@ -139,10 +141,10 @@ describe('createRpxSummaryReader', () => {
       async () => {
         throw new Error('PRIVATE config path or credential')
       },
-      ...[undefined, null, 'yes', 1, {}].map((result) => async () => result as never),
+      ...[undefined, 'yes', 1, {}, 'rpx.config.json'].map((result) => async () => result as never),
     ]) {
-      const hasConfig = vi.fn(probe)
-      const summary = await reader({ hasConfig, readState: async () => state({ records: [record('/repo')] }) })(
+      const findConfig = vi.fn(probe)
+      const summary = await reader({ findConfig, readState: async () => state({ records: [record('/repo')] }) })(
         'session',
       )
       expect(summary).toMatchObject({
@@ -160,19 +162,19 @@ describe('createRpxSummaryReader', () => {
         ],
       })
       expect(summary.reason).toBeUndefined()
-      expect(hasConfig).toHaveBeenCalledExactlyOnceWith('/repo')
+      expect(findConfig).toHaveBeenCalledExactlyOnceWith('/repo')
       expect(JSON.stringify(summary)).not.toContain('PRIVATE')
     }
   })
 
   it('tracks config probe failure per directory, without suppressing healthy configured or missing candidates', async () => {
-    const hasConfig = vi.fn(async (path: string) => {
+    const findConfig = vi.fn(async (path: string) => {
       if (path === '/repo') throw new Error('PRIVATE EACCES')
-      return path === '/repo/configured'
+      return path === '/repo/configured' ? 'rpx.config.yaml' : null
     })
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/repo'], workspaceRoot: '/ws' }),
-      hasConfig,
+      findConfig,
       readState: async () =>
         state({
           records: [
@@ -196,19 +198,19 @@ describe('createRpxSummaryReader', () => {
       {
         path: '/repo/configured',
         hasConfig: true,
-        configPath: '/repo/configured/rpx.config.ts',
+        configPath: '/repo/configured/rpx.config.yaml',
         checkoutRoot: '/repo',
         cwds: ['/repo/configured'],
       },
       {
         path: '/ws/registry-only',
         hasConfig: false,
-        configPath: '/ws/registry-only/rpx.config.ts',
+        configPath: '/ws/registry-only/rpx.config.yaml',
         checkoutRoot: null,
         cwds: ['/ws/registry-only'],
       },
     ])
-    expect(hasConfig.mock.calls.filter(([path]) => path === '/repo')).toHaveLength(1)
+    expect(findConfig.mock.calls.filter(([path]) => path === '/repo')).toHaveLength(1)
     expect(JSON.stringify(summary)).not.toContain('PRIVATE')
   })
 
@@ -234,12 +236,12 @@ describe('createRpxSummaryReader', () => {
   it('does not attribute legal missing cwd records to configured roots or describe the registry as empty', async () => {
     for (const raw of [record(null), { uid: UID, to: 'web.localhost' }]) {
       const summary = await reader({
-        hasConfig: async () => true,
+        findConfig: async () => 'rpx.config.yaml',
         readState: async () => state({ records: [raw as RpxRecord] }),
       })('session')
       expect(summary).toMatchObject({
         state: 'ready',
-        directories: [{ path: '/repo', hasConfig: true, configPath: '/repo/rpx.config.ts', services: [] }],
+        directories: [{ path: '/repo', hasConfig: true, configPath: '/repo/rpx.config.yaml', services: [] }],
       })
       expect(summary.partial).toBeUndefined()
       expect(summary.reason).toBeUndefined()
@@ -257,7 +259,7 @@ describe('createRpxSummaryReader', () => {
       { ...record('/repo'), cwd: '/repo\u0085secret' },
     ]) {
       const summary = await reader({
-        hasConfig: async () => true,
+        findConfig: async () => 'rpx.config.yaml',
         readState: async () => state({ records: [raw as RpxRecord] }),
       })('session')
       expect(summary).toMatchObject({
@@ -321,7 +323,7 @@ describe('createRpxSummaryReader', () => {
 
   it('sanitizes injected URL/metadata and reports unknown config presence', async () => {
     const summary = await reader({
-      hasConfig: async () => 'yes' as never,
+      findConfig: async () => 'yes' as never,
       readState: async () =>
         state({
           panelUrl: 'https://user:secret@box',
@@ -342,13 +344,14 @@ describe('createRpxSummaryReader', () => {
   })
 
   it('keeps configured directories when state is missing', async () => {
-    const summary = await reader({ hasConfig: async () => true, readState: async () => state({ present: false }) })(
-      'session',
-    )
+    const summary = await reader({
+      findConfig: async () => 'rpx.config.yaml',
+      readState: async () => state({ present: false }),
+    })('session')
     expect(summary).toMatchObject({
       state: 'unavailable',
       reason: 'state-dir-missing',
-      directories: [{ path: '/repo', hasConfig: true, configPath: '/repo/rpx.config.ts', services: [] }],
+      directories: [{ path: '/repo', hasConfig: true, configPath: '/repo/rpx.config.yaml', services: [] }],
     })
   })
 
@@ -397,7 +400,9 @@ describe('createRpxSummaryReader', () => {
     })('session')
     expect(summary.directories.map((entry) => entry.path)).toEqual(cwds)
     expect(summary.directories.every((entry) => entry.checkoutRoot === null && !entry.hasConfig)).toBe(true)
-    expect(summary.directories.map((entry) => entry.configPath)).toEqual(cwds.map((cwd) => join(cwd, 'rpx.config.ts')))
+    expect(summary.directories.map((entry) => entry.configPath)).toEqual(
+      cwds.map((cwd) => join(cwd, 'rpx.config.yaml')),
+    )
   })
 
   it('does not treat a canonical alias of the workspace as a project owner', async () => {
@@ -460,7 +465,7 @@ describe('createRpxSummaryReader', () => {
   })
 
   it('keeps canonical-string admission fenced against cross-checkout and outside-scope retargeting', async () => {
-    const hasConfig = vi.fn(async (_path: string) => false)
+    const findConfig = vi.fn(async (_path: string) => null)
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/alias/a', '/alias/b'], workspaceRoot: '/real' }),
       canonicalDirectory: async (path) =>
@@ -469,26 +474,26 @@ describe('createRpxSummaryReader', () => {
           : path === '/real/a/escape'
             ? '/outside'
             : path.replace('/alias', '/real'),
-      hasConfig,
+      findConfig,
       readState: async () => state({ records: [record('/real/a/link'), record('/real/a/escape', 'b'.repeat(32))] }),
     })('session')
     expect(summary).toMatchObject({ directories: [], partial: true, issues: ['cwd-outside-scope'] })
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/real/a', '/real/b', '/real'])
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/real/a', '/real/b', '/real'])
   })
 
   it('does not probe unknown reverse aliases outside both admitted lexical and canonical strings', async () => {
     const canonicalDirectory = vi.fn(async (path: string) => path.replace('/unknown-alias', '/real'))
-    const hasConfig = vi.fn(async (_path: string) => false)
+    const findConfig = vi.fn(async (_path: string) => null)
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/real/project'], workspaceRoot: '/real' }),
       canonicalDirectory,
-      hasConfig,
+      findConfig,
       readState: async () => state({ records: [record('/unknown-alias/project/app')] }),
     })('session')
     expect(summary.directories).toEqual([])
     expect(summary.reason).toBeUndefined()
     expect(canonicalDirectory.mock.calls.map(([path]) => path)).toEqual(['/real/project', '/real'])
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/real/project', '/real'])
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/real/project', '/real'])
   })
 
   it('reports unavailable admitted canonical cwd probes as partial, not complete empty registration', async () => {
@@ -499,7 +504,7 @@ describe('createRpxSummaryReader', () => {
           if (path === '/real/project/app') throw Object.assign(new Error('PRIVATE'), { code })
           return path.replace('/alias', '/real')
         },
-        hasConfig: async () => true,
+        findConfig: async () => 'rpx.config.yaml',
         readState: async () => state({ records: [record('/real/project/app')] }),
       })('session')
       expect(summary).toMatchObject({
@@ -524,12 +529,12 @@ describe('createRpxSummaryReader', () => {
   })
 
   it('deduplicates roots, paths and uid while keeping multiple services in the same repo', async () => {
-    const hasConfig = vi.fn(async () => false),
+    const findConfig = vi.fn(async () => null),
       canonicalDirectory = vi.fn(async (path: string) => path)
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/repo', '/repo/', '/repo'], workspaceRoot: null }),
       canonicalDirectory,
-      hasConfig,
+      findConfig,
       readState: async () =>
         state({
           records: [
@@ -543,7 +548,7 @@ describe('createRpxSummaryReader', () => {
     expect(summary.directories).toHaveLength(1)
     expect(summary.directories[0]?.services).toHaveLength(3)
     expect(canonicalDirectory.mock.calls.map(([path]) => path)).toEqual(['/repo', '/repo/app', '/repo/api'])
-    expect(hasConfig.mock.calls).toHaveLength(3)
+    expect(findConfig.mock.calls).toHaveLength(3)
   })
 
   it('reuses a root probe when service cwd is that exact canonical directory', async () => {
@@ -556,8 +561,10 @@ describe('createRpxSummaryReader', () => {
   })
 
   it('checks only recognized roots and candidate cwd configs; never infers configuration provenance', async () => {
-    const hasConfig = vi.fn(async (path: string) => path === '/repo' || path === '/repo/apps/web')
-    const summary = await reader({ hasConfig, readState: async () => state({ records: [record('/repo/apps/web')] }) })(
+    const findConfig = vi.fn(async (path: string) =>
+      path === '/repo' || path === '/repo/apps/web' ? 'rpx.config.yaml' : null,
+    )
+    const summary = await reader({ findConfig, readState: async () => state({ records: [record('/repo/apps/web')] }) })(
       'session',
     )
     expect(summary.directories.find((entry) => entry.path === '/repo')?.services).toEqual([])
@@ -567,13 +574,13 @@ describe('createRpxSummaryReader', () => {
       checkoutRoot: '/repo',
       services: [{ cwd: '/repo/apps/web' }],
     })
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/repo', '/repo/apps/web'])
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/repo', '/repo/apps/web'])
   })
 
   it('keeps a workspace config separate from child service cwd association', async () => {
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/ws'], workspaceRoot: '/ws' }),
-      hasConfig: async (path) => path === '/ws',
+      findConfig: async (path) => (path === '/ws' ? 'rpx.config.yaml' : null),
       readState: async () => state({ records: [record('/ws/project/app')] }),
     })('session')
     expect(summary.directories.map((entry) => [entry.path, entry.hasConfig, entry.services.length])).toEqual([
@@ -584,10 +591,10 @@ describe('createRpxSummaryReader', () => {
 
   it('rejects outside cwd and prefix-neighbours before any filesystem probe', async () => {
     const canonicalDirectory = vi.fn(async (path: string) => path)
-    const hasConfig = vi.fn(async (_path: string) => false)
+    const findConfig = vi.fn(async (_path: string) => null)
     const summary = await reader({
       canonicalDirectory,
-      hasConfig,
+      findConfig,
       readState: async () =>
         state({
           records: [record('/repo-other/app'), record('/outside'), record('/repo/../../outside'), record(null)],
@@ -595,27 +602,27 @@ describe('createRpxSummaryReader', () => {
     })('session')
     expect(summary.directories).toEqual([])
     expect(canonicalDirectory.mock.calls.map(([path]) => path)).toEqual(['/repo'])
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/repo'])
-    expect(JSON.stringify(summary)).not.toContain('rpx.config.ts')
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/repo'])
+    expect(JSON.stringify(summary)).not.toContain('rpx.config')
   })
 
   it('rejects canonical escapes and intra-workspace nested-repo retargeting', async () => {
-    const hasConfig = vi.fn(async (_path: string) => false)
+    const findConfig = vi.fn(async (_path: string) => null)
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/ws/a', '/ws/b'], workspaceRoot: '/ws' }),
       canonicalDirectory: async (path) =>
         path === '/ws/a/escape' ? '/outside' : path === '/ws/a/link' ? '/ws/b/app' : path,
-      hasConfig,
+      findConfig,
       readState: async () => state({ records: [record('/ws/a/escape'), record('/ws/a/link', 'b'.repeat(32))] }),
     })('session')
     expect(summary.directories).toEqual([])
     expect(summary).toMatchObject({ partial: true, issues: ['cwd-outside-scope'] })
-    expect(hasConfig.mock.calls.map(([path]) => path)).toEqual(['/ws/a', '/ws/b', '/ws'])
+    expect(findConfig.mock.calls.map(([path]) => path)).toEqual(['/ws/a', '/ws/b', '/ws'])
   })
 
   it('exposes config/cwd probe failures instead of reporting empty success', async () => {
     const summary = await reader({
-      hasConfig: async () => {
+      findConfig: async () => {
         throw new Error('EACCES')
       },
       canonicalDirectory: async (path) => {
@@ -653,14 +660,14 @@ describe('createRpxSummaryReader', () => {
     ).rejects.toThrow('root input exceeds budget')
     // An unresolvable root must not remove the whole badge list, but its records may
     // never be re-attributed to the surviving parent root.
-    const hasConfig = vi.fn(async (path: string) => path === '/repo')
+    const findConfig = vi.fn(async (path: string) => (path === '/repo' ? 'rpx.config.yaml' : null))
     const summary = await reader({
       readCheckouts: async () => ({ roots: ['/repo', '/repo/nested'], workspaceRoot: null }),
       canonicalDirectory: async (path) => {
         if (path.endsWith('/nested')) throw new Error('EACCES')
         return path
       },
-      hasConfig,
+      findConfig,
       readState: async () => state({ records: [record('/repo/nested/apps/web'), record('/repo')] }),
     })('session')
     expect(summary.state).toBe('ready')
@@ -681,11 +688,11 @@ describe('createRpxSummaryReader', () => {
         throw new Error('PRIVATE root unavailable')
       },
     ]) {
-      const hasConfig = vi.fn(async () => true)
+      const findConfig = vi.fn(async () => 'rpx.config.yaml' as const)
       const readState = vi.fn(async () => state({ records: [record('/repo')] }))
       // No directory, no config candidate, no error text: an unusable root contributes
       // nothing to the wire beyond the fixed partial reason.
-      const summary = await reader({ canonicalDirectory, hasConfig, readState })('session')
+      const summary = await reader({ canonicalDirectory, findConfig, readState })('session')
       expect(summary.directories).toEqual([])
       expect(summary.issues).toContain('cwd-unavailable')
       expect(JSON.stringify(summary)).not.toContain('/repo')
@@ -753,13 +760,15 @@ function diskReader(project: string, stateDirectory: string) {
       if (!(await stat(canonical)).isDirectory()) throw new Error('not a directory')
       return canonical
     },
-    hasConfig: async (path) => {
-      try {
-        return (await stat(join(path, 'rpx.config.ts'))).isFile()
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw error
+    findConfig: async (path) => {
+      for (const filename of ['rpx.config.yaml', 'rpx.config.yml', 'rpx.config.ts'] as const) {
+        try {
+          if ((await stat(join(path, filename))).isFile()) return filename
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
       }
+      return null
     },
   })
 }
@@ -767,7 +776,7 @@ function diskReader(project: string, stateDirectory: string) {
 describe('real temporary RPX registry boundary', () => {
   it('reports partial for numeric/relative/control cwd, without executing config or modifying records', async () => {
     await withRegistry(async ({ project, stateDirectory, registry }) => {
-      await writeFile(join(project, 'rpx.config.ts'), 'throw new Error("must never execute or import")')
+      await writeFile(join(project, 'rpx.config.yaml'), 'must never be read or executed')
       const file = join(registry, 'invalid.json')
       for (const cwd of [42, 'app', `${project}\0secret`, `${project}\nsecret`, `${project}\u0085secret`]) {
         const text = JSON.stringify({ uid: UID, cwd, command: 'PRIVATE COMMAND', env: { SECRET: 'PRIVATE' } })
@@ -777,7 +786,7 @@ describe('real temporary RPX registry boundary', () => {
           state: 'ready',
           partial: true,
           issues: ['registry-entry-invalid'],
-          directories: [{ path: project, hasConfig: true, configPath: join(project, 'rpx.config.ts'), services: [] }],
+          directories: [{ path: project, hasConfig: true, configPath: join(project, 'rpx.config.yaml'), services: [] }],
         })
         expect(summary.reason).toBeUndefined()
         expect(JSON.stringify(summary)).not.toContain('PRIVATE')
@@ -798,7 +807,7 @@ describe('real temporary RPX registry boundary', () => {
           {
             path: project,
             hasConfig: false,
-            configPath: join(project, 'rpx.config.ts'),
+            configPath: join(project, 'rpx.config.yaml'),
             checkoutRoot: project,
             services: [{ uid: UID, cwd: project }],
           },
@@ -807,13 +816,13 @@ describe('real temporary RPX registry boundary', () => {
       expect(summary.partial).toBeUndefined()
       expect(await readFile(file, 'utf8')).toBe(text)
       expect(JSON.stringify(summary)).not.toContain('PRIVATE')
-      await expect(stat(join(project, 'rpx.config.ts'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(stat(join(project, 'rpx.config.yaml'))).rejects.toMatchObject({ code: 'ENOENT' })
     })
   })
 
   it('preserves a valid legacy definition without cwd but never assigns it to the configured project', async () => {
     await withRegistry(async ({ project, stateDirectory, registry }) => {
-      await writeFile(join(project, 'rpx.config.ts'), 'throw new Error("must never execute or import")')
+      await writeFile(join(project, 'rpx.config.yaml'), 'must never be read or executed')
       await writeFile(
         join(registry, 'legacy.json'),
         JSON.stringify({ uid: UID, to: 'legacy.localhost', mode: 'static' }),
@@ -826,7 +835,7 @@ describe('real temporary RPX registry boundary', () => {
       const summary = await diskReader(project, stateDirectory)('session')
       expect(summary).toMatchObject({
         state: 'ready',
-        directories: [{ path: project, hasConfig: true, configPath: join(project, 'rpx.config.ts'), services: [] }],
+        directories: [{ path: project, hasConfig: true, configPath: join(project, 'rpx.config.yaml'), services: [] }],
       })
       expect(summary.partial).toBeUndefined()
       expect(summary.reason).toBeUndefined()
@@ -845,7 +854,7 @@ describe('real temporary RPX registry boundary', () => {
       expect(summary.directories[0]).toMatchObject({
         path: project,
         hasConfig: false,
-        configPath: join(project, 'rpx.config.ts'),
+        configPath: join(project, 'rpx.config.yaml'),
         checkoutRoot: project,
         services: [{ cwd: join(project, 'app') }, { cwd: join(project, 'app') }],
       })
@@ -862,7 +871,7 @@ describe('real temporary RPX registry boundary', () => {
       await writeFile(join(registry, 'escape.json'), JSON.stringify({ uid: UID, cwd }))
       const summary = await diskReader(project, stateDirectory)('session')
       expect(summary).toMatchObject({ state: 'ready', partial: true, issues: ['cwd-outside-scope'], directories: [] })
-      expect(JSON.stringify(summary)).not.toContain('rpx.config.ts')
+      expect(JSON.stringify(summary)).not.toContain('rpx.config')
       expect(JSON.stringify(summary)).not.toContain(outside)
     })
   })

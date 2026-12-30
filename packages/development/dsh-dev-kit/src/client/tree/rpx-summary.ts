@@ -68,12 +68,16 @@ function absolutePath(raw: unknown): string | null {
   return normalized
 }
 
+/** rpx config candidates in the plugin's discovery order; the legacy TS file stays valid. */
+const CONFIG_FILES = new Set(['rpx.config.yaml', 'rpx.config.yml', 'rpx.config.ts'])
+
 /** Only the exact config filename inside this admitted directory can be embedded. */
 export function rpxConfigPath(directory: Pick<RpxDirectoryView, 'path' | 'configPath'>): string | null {
   const path = absolutePath(directory.path)
   const configPath = absolutePath(directory.configPath)
   if (path === null || configPath === null || configPath !== directory.configPath) return null
-  return configPath === `${path.endsWith('/') ? path : `${path}/`}rpx.config.ts` ? configPath : null
+  const prefix = path.endsWith('/') ? path : `${path}/`
+  return configPath.startsWith(prefix) && CONFIG_FILES.has(configPath.slice(prefix.length)) ? configPath : null
 }
 
 function asService(raw: unknown): RpxServiceView | undefined {
