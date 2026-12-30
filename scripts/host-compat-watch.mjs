@@ -16,6 +16,9 @@ import { createRequire } from 'node:module'
 import { readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HOST_BRANCH_PREFIX, branchForTarget, isHostCompatBranch } from './host-compat-branch.mjs'
+
+export { HOST_BRANCH_PREFIX, branchForTarget, isHostCompatBranch }
 
 const require = createRequire(import.meta.url)
 const { satisfies, valid, validRange, rcompare, compare, lte } = require('semver')
@@ -42,14 +45,6 @@ export const SUPPORTED_FILE = 'host-compat.json'
 export const EXIT = { none: 0, adapt: 10, report: 11, pending: 12, error: 2 }
 const FETCH_TIMEOUT_MS = 30_000
 
-/** Prefix every adaptation branch shares, so a leftover one can be told apart from `main`. */
-export const HOST_BRANCH_PREFIX = 'chore/host-'
-
-/** Branch a target version adapts on, so an existing one means work is already in flight. */
-export function branchForTarget(version) {
-  return `${HOST_BRANCH_PREFIX}${version}`
-}
-
 /**
  * Which of the given branches are already contained in `origin/main`.
  *
@@ -64,7 +59,7 @@ export function readMergedBranches(root, branches) {
   const merged = []
   for (const branch of branches) {
     // Only adaptation branches matter; probing every ref would run git per branch.
-    if (!branch.startsWith(HOST_BRANCH_PREFIX)) continue
+    if (!isHostCompatBranch(branch)) continue
     // A branch that only exists as a remote-tracking ref is reachable as `origin/<name>`.
     for (const ref of [branch, `origin/${branch}`]) {
       try {
@@ -287,7 +282,7 @@ export function analyze({
   const blockingVersions = new Set(reasons.map((reason) => reason.version))
   // A merged branch is finished work whose ref was left behind, so it is not in flight:
   // counting it would park a target that genuinely still needs adapting.
-  const openHostBranches = [...new Set(branches.filter((name) => name.startsWith(HOST_BRANCH_PREFIX)))].filter(
+  const openHostBranches = [...new Set(branches.filter((name) => isHostCompatBranch(name)))].filter(
     (name) => !mergedBranches.includes(name),
   )
   const inFlight = targets
@@ -307,7 +302,7 @@ export function analyze({
     baseline: baseline.workspace,
     inFlight,
     openHostBranches,
-    mergedBranches: mergedBranches.filter((name) => name.startsWith(HOST_BRANCH_PREFIX)),
+    mergedBranches: mergedBranches.filter((name) => isHostCompatBranch(name)),
     packages: rows,
     reasons,
     reports,

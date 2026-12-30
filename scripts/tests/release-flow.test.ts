@@ -12,6 +12,7 @@ const manifestPaths = [
 
 function verify(overrides: Record<string, unknown> = {}) {
   return verifyReleasePr({
+    headRef: 'chore/host-0.4.0-rc.2',
     lastSubject: 'chore(release): v0.4.8',
     lastFiles: manifestPaths,
     changedPaths: ['packages/development/dsh-dev-kit/src/index.ts'],
@@ -112,6 +113,53 @@ describe('release PR contract', () => {
     expect(verify({ labels: [SKIP_RELEASE_LABEL] })).toMatchObject({
       ok: false,
       message: expect.stringContaining(SKIP_RELEASE_LABEL),
+    })
+  })
+
+  it('does not require a release commit from ordinary PRs', () => {
+    expect(
+      verify({
+        headRef: 'fix/dev-kit-something',
+        lastSubject: 'fix: tweak package code',
+        lastFiles: ['packages/development/dsh-dev-kit/src/index.ts'],
+        headVersion: '0.4.7',
+      }),
+    ).toMatchObject({ ok: true, mode: 'ordinary' })
+  })
+
+  it('only treats chore/host-<semver> branches as host-compat adaptation PRs', () => {
+    expect(
+      verify({
+        headRef: 'chore/host-compat-ranges',
+        lastSubject: 'fix: tweak package code',
+        lastFiles: ['packages/development/dsh-dev-kit/src/index.ts'],
+        headVersion: '0.4.7',
+      }),
+    ).toMatchObject({ ok: true, mode: 'ordinary' })
+  })
+
+  it('rejects version bumps and release commits on ordinary PRs', () => {
+    expect(verify({ headRef: 'fix/dev-kit-something' })).toMatchObject({
+      ok: false,
+      mode: 'ordinary',
+      message: expect.stringContaining('chore/host-'),
+    })
+    expect(
+      verify({
+        headRef: 'fix/dev-kit-something',
+        lastSubject: 'fix: tweak package code',
+        lastFiles: ['packages/development/dsh-dev-kit/src/index.ts'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('Keep publishable package versions at 0.4.7'),
+    })
+  })
+
+  it('fails when the head branch is missing', () => {
+    expect(verify({ headRef: undefined })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('RELEASE_PR_HEAD_REF'),
     })
   })
 })

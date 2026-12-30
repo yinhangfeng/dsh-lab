@@ -24,8 +24,9 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run format:check
       - run: pnpm run lint
-  # PR release contract: changes to release-relevant paths need a final
-  # `chore(release): vX.Y.Z` commit, or the `skip-release` label with unchanged versions.
+  # PR release contract: only host-compat adaptation PRs (`chore/host-*`) carry a
+  # final `chore(release): vX.Y.Z` commit (or the `skip-release` label with unchanged
+  # versions); ordinary PRs must leave publishable package versions unchanged.
   release-pr:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -41,6 +42,7 @@ jobs:
         env:
           RELEASE_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RELEASE_PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           RELEASE_PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: node scripts/release-pr-check.mjs
   # Build once, then reuse the artifacts for coverage and packing.
