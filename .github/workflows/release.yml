@@ -32,11 +32,11 @@ jobs:
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
       source: ${{ steps.plan.outputs.source }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # main 推送需要读取父提交版本并比较完整推送范围。
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - id: plan
@@ -60,14 +60,14 @@ jobs:
     steps:
       # 用事件里的不可变 SHA 而不是 ref 名：tag 在排队期间被移动时，
       # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
