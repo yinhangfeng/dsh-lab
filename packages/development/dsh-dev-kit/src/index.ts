@@ -46,12 +46,7 @@ import {
 } from './sidebar-default/config.js'
 import { RPX_ROUTE } from './rpx/types.js'
 import { rpxRoute } from './rpx/routes.js'
-import {
-  CONFIG_FILE as RPX_CONFIG_FILE,
-  createRpxSummaryReader,
-  rpxConfigReader,
-  type RpxSessionScope,
-} from './rpx/service.js'
+import { RPX_CONFIG_FILES, createRpxSummaryReader, rpxConfigReader, type RpxSessionScope } from './rpx/service.js'
 import { registerSessionOrganizationData } from './session-organization/module.js'
 import { createOrganizationReadiness } from './session-organization/lifecycle.js'
 import { registerOrganizationModelModule } from './session-organization/model-module.js'
@@ -593,17 +588,21 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         getConfig: readRpxConfig,
         readCheckouts: readRpxScope,
         canonicalDirectory: canonicalRpxDirectory,
-        // 只判断存在，拒绝最终 symlink；加载会执行 TypeScript，不属于只读探测。
+        // 只判断存在，拒绝最终 symlink；读取/执行配置不属于只读探测。
+        // 按 rpx 的发现顺序探测 rpx.config.yaml、rpx.config.yml 与旧版 rpx.config.ts。
         // 不吞掉权限/I/O 失败，reader 会把它标为 partial/config-unavailable。
-        hasConfig: async (path) => {
-          const filename = join(path, RPX_CONFIG_FILE)
-          const info = await ctx.fs.lstat(filename)
-          if (info === undefined) return false
-          if (info.type === 'symlink') throw new Error('RPX config symlink is unavailable')
+        findConfig: async (path) => {
           const directory = await ctx.fs.resolve(path)
-          const file = await ctx.fs.resolve(filename)
-          if (!ctx.fs.contains(directory, file)) throw new Error('RPX config is outside its directory')
-          return info.type === 'file'
+          for (const filename of RPX_CONFIG_FILES) {
+            const candidate = join(path, filename)
+            const info = await ctx.fs.lstat(candidate)
+            if (info === undefined) continue
+            if (info.type === 'symlink') throw new Error('RPX config symlink is unavailable')
+            const file = await ctx.fs.resolve(candidate)
+            if (!ctx.fs.contains(directory, file)) throw new Error('RPX config is outside its directory')
+            if (info.type === 'file') return filename
+          }
+          return null
         },
       })
       // 只读发现一条路由：配置解析、轮询与启停完全由嵌入的 rpx 页面拥有。

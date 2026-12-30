@@ -1,8 +1,9 @@
 /**
  * 把「本 Session 用过的 checkout」与「RPX 状态目录里的登记」合成一份只读摘要。
  *
- * 只有同时满足「与 RPX 有关」的目录才进入结果：要么目录里有 `rpx.config.ts`，
- * 要么该目录下确实登记过服务。其余目录与这个模块无关，不该出现在返回值里。
+ * 只有同时满足「与 RPX 有关」的目录才进入结果：要么目录里有 rpx 配置文件
+ * （`rpx.config.yaml`/`.yml`，或旧版 `rpx.config.ts`），要么该目录下确实登记过服务。
+ * 其余目录与这个模块无关，不该出现在返回值里。
  */
 import { posix, win32 } from 'node:path'
 import { normalizeRpxConfig, type NormalizedRpxConfig, type RpxConfig } from './config.js'
@@ -28,13 +29,20 @@ export interface RpxSummaryDeps {
   readCheckouts: (sessionId: string) => Promise<RpxSessionScope>
   /** canonical 且确实存在的目录；只读 resolve/stat，不扫描目录。失败必须抛出。 */
   canonicalDirectory: (path: string) => Promise<string>
-  /** 目录里是否有 `rpx.config.ts`；只判断存在，不读取内容。 */
-  hasConfig: (path: string) => Promise<boolean>
+  /** 目录里按发现顺序找到的 rpx 配置文件；只判断存在，不读取内容。 */
+  findConfig: (path: string) => Promise<RpxConfigFile | null>
   /** 测试缝：替换状态目录读取。 */
   readState?: (stateDirectory: string) => Promise<RpxState>
 }
 
-const CONFIG_FILE = 'rpx.config.ts'
+/**
+ * rpx 的项目配置候选，按 rpx 的发现顺序排列：`rpx.config.yaml` 优先，其次
+ * `rpx.config.yml`，旧版 `rpx.config.ts` 仍被支持。
+ */
+export const RPX_CONFIG_FILES = ['rpx.config.yaml', 'rpx.config.yml', 'rpx.config.ts'] as const
+export type RpxConfigFile = (typeof RPX_CONFIG_FILES)[number]
+/** 目录里没有配置文件时给 iframe 的固定候选，对应 rpx 的 registry-only 视图。 */
+export const DEFAULT_RPX_CONFIG_FILE: RpxConfigFile = 'rpx.config.yaml'
 
 export type RpxSummaryReader = (sessionId: string) => Promise<RpxSummary>
 
@@ -159,23 +167,24 @@ export function createRpxSummaryReader(deps: RpxSummaryDeps): RpxSummaryReader {
     const panelUrl = rpxUrl(state.panelUrl)
     if (state.panelUrl !== null && panelUrl === null) issues.add('dashboard-invalid')
     const byPath = new Map<string, RpxDirectory>()
-    const configChecks = new Map<string, boolean>()
+    const configChecks = new Map<string, RpxConfigFile | null>()
     const configFailures = new Set<string>()
-    const hasConfig = async (path: string): Promise<boolean> => {
+    const findConfig = async (path: string): Promise<RpxConfigFile | null> => {
       if (configChecks.has(path)) return configChecks.get(path)!
-      let present = false
+      let file: RpxConfigFile | null = null
       try {
-        const result = await deps.hasConfig(path)
-        if (typeof result !== 'boolean') throw new Error('Invalid RPX config presence')
-        present = result
+        const result = await deps.findConfig(path)
+        if (result !== null && !(RPX_CONFIG_FILES as readonly unknown[]).includes(result))
+          throw new Error('Invalid RPX config presence')
+        file = result
       } catch {
         configFailures.add(path)
         issues.add('config-unavailable')
       }
-      configChecks.set(path, present)
-      return present
+      configChecks.set(path, file)
+      return file
     }
-    const put = (path: string, configured: boolean, checkoutRoot: string | null): RpxDirectory | undefined => {
+    const put = (path: string, file: RpxConfigFile | null, checkoutRoot: string | null): RpxDirectory | undefined => {
       const existing = byPath.get(path)
       if (existing) return existing
       if (byPath.size >= RPX_LIMITS.directories) {
@@ -184,10 +193,10 @@ export function createRpxSummaryReader(deps: RpxSummaryDeps): RpxSummaryReader {
       }
       const configPath = configFailures.has(path)
         ? null
-        : (path.startsWith('/') ? posix : win32).join(path, CONFIG_FILE)
+        : (path.startsWith('/') ? posix : win32).join(path, file ?? DEFAULT_RPX_CONFIG_FILE)
       const entry: RpxDirectory = {
         path,
-        hasConfig: configured,
+        hasConfig: file !== null,
         configPath,
         attribution: 'cwd',
         checkoutRoot,
@@ -197,10 +206,10 @@ export function createRpxSummaryReader(deps: RpxSummaryDeps): RpxSummaryReader {
       return entry
     }
 
-    // 只检查认可根以及登记 cwd；不沿任意父目录寻找/执行 TS 配置。
+    // 只检查认可根以及登记 cwd；不沿任意父目录寻找/执行 rpx 配置。
     for (const root of roots) {
-      const configured = await hasConfig(root.canonical)
-      if (configured) put(root.canonical, true, root.canonical === workspace?.canonical ? null : root.canonical)
+      const file = await findConfig(root.canonical)
+      if (file !== null) put(root.canonical, file, root.canonical === workspace?.canonical ? null : root.canonical)
     }
     const candidates = new Map<string, { cwd: string; owner: (typeof roots)[number] } | null>()
     const seen = new Set<string>()
@@ -247,10 +256,10 @@ export function createRpxSummaryReader(deps: RpxSummaryDeps): RpxSummaryReader {
       if (!candidate) continue
       const { cwd } = candidate
       const checkoutRoot = owner.canonical === workspace?.canonical ? null : owner.canonical
-      const configured = await hasConfig(cwd)
+      const configFile = await findConfig(cwd)
       // workspace 不是项目：缺少更具体 checkout 时始终保留真实服务 cwd。
-      const target = configured || checkoutRoot === null ? cwd : checkoutRoot
-      const directory = put(target, await hasConfig(target), checkoutRoot)
+      const target = configFile !== null || checkoutRoot === null ? cwd : checkoutRoot
+      const directory = put(target, await findConfig(target), checkoutRoot)
       if (!directory) continue
       if (directory.services.length >= RPX_LIMITS.servicesPerDirectory) {
         issues.add('services-limit')
@@ -292,5 +301,3 @@ export function rpxConfigReader(source: RpxConfig | undefined | { get?: () => Rp
     return normalizeRpxConfig(value)
   }
 }
-
-export { CONFIG_FILE }

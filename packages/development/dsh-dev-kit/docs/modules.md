@@ -407,15 +407,18 @@ the whole width instead of a dialog's inset.
 The page URL is derived from data rpx itself published, never from a hardcoded port:
 
 ```text
-<published management URL>/config?path=<encoded absolute rpx.config.ts>&embed=1&theme=…&lang=…
+<published management URL>/config?path=<encoded absolute rpx config path>&embed=1&theme=…&lang=…
 ```
 
 The path comes from the Host summary: only a canonical directory already admitted for
-this Session contributes `<directory>/rpx.config.ts`. The client re-checks that the
-value is absolute, control-free, and that its parent is exactly the directory it was
-reported for; it never turns a URL or an arbitrary path into a page source. A failed
-config probe yields `null`, and the tab then explains that no verified configuration
-path is available instead of guessing.
+this Session contributes one of its fixed config candidates — `rpx.config.yaml`,
+`rpx.config.yml`, or the legacy `rpx.config.ts` — picked in rpx's discovery order
+(YAML before TS; a directory with no config keeps `rpx.config.yaml` as the candidate
+for rpx's registry-only view). The client re-checks that the value is absolute,
+control-free, and that its parent is exactly the directory it was reported for; it
+never turns a URL or an arbitrary path into a page source. A failed config probe
+yields `null`, and the tab then explains that no verified configuration path is
+available instead of guessing.
 
 `embed=1` strips rpx's own page heading and navigation, so the tab shows one compact
 table rather than a page inside a page. `theme` follows the Host's public
@@ -435,8 +438,9 @@ code-server tab uses: the tab header shows the current project's absolute path a
 shared workspace tree Modal, so one tab renders one frame at a time and switching projects
 destroys the previous one. That tree marks RPX directories with the same badge as the task tree.
 Only a directory the Host reports with a verified RPX config candidate can be confirmed
-(a real `rpx.config.ts`, or a registry-only directory with registered services whose missing
-file still opens RPX's registry-only view); any other row is refused with a message instead
+(a real `rpx.config.yaml`, `rpx.config.yml`, or legacy `rpx.config.ts` config, or a
+registry-only directory with registered services whose missing file still opens RPX's
+registry-only view); any other row is refused with a message instead
 of loading a different project. The badge
 click seeds the selection, each Session remembers its last project, and a project that
 disappears falls back to the first available one. Switching across Sessions is deliberately
@@ -462,9 +466,9 @@ leaves and apply to every Session in this profile; saved disabling hides the cur
 immediately and unregisters the route.
 
 The rpx management listener has no login and the `/config` page loads the selected local
-TypeScript configuration, so both share one trust boundary: open them only on trusted
-networks. DevKit itself never adds that reachability — it only embeds the page the user
-already chose to expose.
+rpx configuration (YAML, or legacy TypeScript through system Node), so both share one
+trust boundary: open them only on trusted networks. DevKit itself never adds that
+reachability — it only embeds the page the user already chose to expose.
 
 ## Session organization
 
@@ -1494,7 +1498,8 @@ editor tab, while **New browser tab** stays external.
 The editor's compact **Switch directory** bar shows the active absolute path and opens a Modal
 containing the existing **AgentTreeView / better-sidebar TreePanel**, not a flat directory menu or
 a second tree implementation. The RPX tab's project switcher is this same component and dialog;
-it only accepts directories that carry a verified `rpx.config.ts`. Each fresh dialog starts with **task directories only** enabled;
+it only accepts directories that carry a verified RPX config path (`rpx.config.yaml`,
+`rpx.config.yml`, or legacy `rpx.config.ts`). Each fresh dialog starts with **task directories only** enabled;
 turning that filter off browses all workspace directories. The picker uses a visible **Task
 directories / All directories** toggle, not an icon-only control hidden beside the search field.
 Search occupies its own row; filter, refresh and sort remain reachable below it on narrow screens.

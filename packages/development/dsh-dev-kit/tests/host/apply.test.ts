@@ -664,12 +664,15 @@ describe('RPX Host registration and filesystem seams', () => {
         },
       ],
     } as never)
-    let mode: 'file' | 'missing' | 'symlink' | 'outside' | 'unavailable' = 'file'
+    let mode: 'file' | 'ts-only' | 'missing' | 'symlink' | 'outside' | 'unavailable' = 'file'
     ctx.set('fs', {
       resolve: async (value: string) => ({ targetKey: value, displayPath: value }),
       processPath: (target: { targetKey: string }) => target.targetKey,
       stat: async () => (mode === 'unavailable' ? undefined : { type: 'directory' }),
-      lstat: async () => (mode === 'missing' ? undefined : { type: mode === 'symlink' ? 'symlink' : 'file' }),
+      lstat: async (value: string) =>
+        mode === 'missing' || (mode === 'ts-only' && !value.endsWith('rpx.config.ts'))
+          ? undefined
+          : { type: mode === 'symlink' ? 'symlink' : 'file' },
       contains: () => mode !== 'outside',
     })
     try {
@@ -692,6 +695,13 @@ describe('RPX Host registration and filesystem seams', () => {
       expect(initial.body.directories.every((d: { hasConfig: boolean }) => d.hasConfig)).toBe(true)
       expect(
         initial.body.directories.every(
+          (d: { path: string; configPath: string | null }) => d.configPath === join(d.path, 'rpx.config.yaml'),
+        ),
+      ).toBe(true)
+      // A project that only keeps the legacy TypeScript config still gets its real path.
+      mode = 'ts-only'
+      expect(
+        (await request()).body.directories.every(
           (d: { path: string; configPath: string | null }) => d.configPath === join(d.path, 'rpx.config.ts'),
         ),
       ).toBe(true)

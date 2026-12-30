@@ -94,7 +94,7 @@ export const text = {
     agentTreeRpxTabDescription: "Configure and control this project's services through rpx.",
     agentTreeRpxNotRegistered: 'This directory has an RPX config but no registered service yet.',
     agentTreeRpxConfigEmpty: 'The config defines no services.',
-    agentTreeRpxConfigUnavailable: "Could not read this directory's rpx.config.ts.",
+    agentTreeRpxConfigUnavailable: "Could not read this directory's rpx config.",
     agentTreeRpxUnregistered: 'Not registered',
     agentTreeRpxRemoved: 'Removed from config',
     agentTreeRpxUnavailable: 'The RPX state directory could not be read, so registered services are unknown.',
@@ -128,7 +128,7 @@ export const text = {
     invalidRpxStateDirectory:
       'Use an absolute path of at most 4096 characters without control characters, or leave empty for ~/.stacks/rpx.',
     moduleTaskDirectoriesHelp:
-      'Everything that shows this task’s directories: a menu with three seats — the conversation header, the Session “More” menu and the strip under the composer — that opens the folder, starts a terminal there or opens it in code-server, plus a sidebar file tree tab that opens on the same directories with the full explorer behind it. The tab requires the better-sidebar plugin; without it the tab stays absent and the menu keeps working.',
+      'For workspaces that contain several repositories: this shows the repository directories this task has used recently. A menu with three seats — the conversation header, the Session “More” menu and the strip under the composer — opens the folder, starts a terminal there or opens it in code-server, plus a sidebar file tree tab that opens on the same directories with the full explorer behind it. The tab requires the better-sidebar plugin; without it the tab stays absent and the menu keeps working. For a multi-repository workspace, consider managing it with GWM.',
     gitStatusLabel: 'Show Git changes and tracking',
     agentMarkersLabel: 'Show Agent ownership tags',
     moduleCodeServer: 'code-server',
@@ -997,7 +997,7 @@ export const text = {
     agentTreeRpxTabDescription: '通过 rpx 查看并操作本项目的服务。',
     agentTreeRpxNotRegistered: '该目录有 RPX 配置，但还没有登记服务。',
     agentTreeRpxConfigEmpty: '配置里没有定义服务。',
-    agentTreeRpxConfigUnavailable: '读不到该目录的 rpx.config.ts。',
+    agentTreeRpxConfigUnavailable: '读不到该目录的 rpx 配置。',
     agentTreeRpxUnregistered: '未登记',
     agentTreeRpxRemoved: '配置中已移除',
     agentTreeRpxUnavailable: '读不到 RPX 状态目录，暂时无法确定已登记服务。',
@@ -1029,7 +1029,7 @@ export const text = {
       '留空使用 ~/.stacks/rpx；否则输入此 Host 上的绝对路径（最长 4096 字符，不含控制字符）。对当前 profile 的全部 Session 生效；DevKit 只读，不启动 RPX 或管理凭据。',
     invalidRpxStateDirectory: '请输入最长 4096 字符且不含控制字符的绝对路径，或留空使用 ~/.stacks/rpx。',
     moduleTaskDirectoriesHelp:
-      '这个任务用过的目录都在这里：三个入口——会话右上角、会话「更多」菜单、输入框下方的条目——可打开文件夹、开一个终端或在 code-server 里打开；侧边栏还有一个文件树标签页，默认打开同一批目录，能力与原版 explorer 一致。标签页依赖 better-sidebar 插件，未安装时它不会出现，菜单照常可用。',
+      '面向工作区里包含多个仓库的场景：这里展示的是这个任务最近使用过的仓库目录。三个入口——会话右上角、会话「更多」菜单、输入框下方的条目——可打开文件夹、开一个终端或在 code-server 里打开；侧边栏还有一个文件树标签页，默认打开同一批目录，能力与原版 explorer 一致。标签页依赖 better-sidebar 插件，未安装时它不会出现，菜单照常可用。多仓库的工作区可以考虑用 GWM 来管理。',
     gitStatusLabel: '显示 Git 改动与跟踪状态',
     agentMarkersLabel: '显示 Agent 归属标签',
     moduleCodeServer: 'code-server',
