@@ -1725,6 +1725,11 @@ export function cases() {
       title: 'category and attention rows expose the native archive and pin actions on hover',
       async run({ page }) {
         await openSession(page)
+        // openSession clicks a native Workspace row and leaves the pointer over it; the Host's
+        // HoverCard opens after its dwell and its fixed portal still intercepts the sidebar after
+        // the view switches. Park the pointer in the main pane so the card closes first.
+        await page.mouse.move(900, 400)
+        await page.waitForTimeout(400)
         const checks = []
         for (const [label, name] of [
           ['categories', /^(分类|Categories)$/u],
@@ -1733,6 +1738,12 @@ export function cases() {
           const tab = page.getByRole('tab', { name }).first()
           if ((await tab.count()) === 0) throw new Error(`the sidebar offers no ${label} tab`)
           await tab.click({ timeout: 10_000 })
+          // Wait for the presentation to swap before probing rows: the outgoing view's rows are
+          // still visible during the transition and would unmount under the hover.
+          await page
+            .locator(`[data-organization-presentation="${label === 'attention' ? 'attention' : 'categories'}"]`)
+            .first()
+            .waitFor({ state: 'visible', timeout: 10_000 })
           // The classified view swaps asynchronously after the tab click.
           const rows = page.locator('[role=treeitem][data-session-id]:visible')
           let visible = 0
