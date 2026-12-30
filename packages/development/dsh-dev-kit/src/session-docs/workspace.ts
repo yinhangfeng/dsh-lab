@@ -26,14 +26,37 @@ export interface WorkspaceRegistryLike {
   environments?: { mainDirectory(id: string): string }
 }
 
-function workspaceDirectory(registry: WorkspaceRegistryLike | undefined, workspace: WorkspaceLike): string | undefined {
-  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path
+export interface WorkspaceResolveOptions {
+  /** Reports a failed default-environment lookup instead of swallowing it silently. */
+  readonly warn?: (message: string) => void
+}
+
+const MAX_WORKSPACE_PATH = 4096
+
+/**
+ * Same absolute-path guard as the network workspace resolver. Keeping a local
+ * copy preserves this module's independence from `network/config`.
+ */
+function isAbsoluteWorkspacePath(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > MAX_WORKSPACE_PATH || value.includes('\0')) return false
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+}
+
+function workspaceDirectory(
+  registry: WorkspaceRegistryLike | undefined,
+  workspace: WorkspaceLike,
+  warn?: (message: string) => void,
+): string | undefined {
+  if (isAbsoluteWorkspacePath(workspace.path)) return workspace.path
   const environmentId = workspace.defaultEnvironmentId
   if (typeof environmentId !== 'string' || environmentId === '') return undefined
   try {
     const directory = registry?.environments?.mainDirectory(environmentId)
-    return typeof directory === 'string' && directory !== '' ? directory : undefined
-  } catch {
+    return isAbsoluteWorkspacePath(directory) ? directory : undefined
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    warn?.(`dev-kit: session docs could not resolve default environment ${environmentId}: ${reason}`)
     return undefined
   }
 }
@@ -52,17 +75,19 @@ export interface SessionsLike {
  * @param registry - the workspace registry, when the Host provides one.
  * @param sessions - the live Session registry, when the Host provides one.
  * @param sessionId - the Session whose workspace is wanted.
+ * @param options - optional diagnostics for failed environment lookups.
  * @returns the workspace root, or `undefined` when neither source answers.
  */
 export function workspaceForSession(
   registry: WorkspaceRegistryLike | undefined,
   sessions: SessionsLike | undefined,
   sessionId: string,
+  options?: WorkspaceResolveOptions,
 ): string | undefined {
   try {
     for (const workspace of registry?.list() ?? []) {
       if (!workspace.sessionIds?.includes(sessionId)) continue
-      const directory = workspaceDirectory(registry, workspace)
+      const directory = workspaceDirectory(registry, workspace, options?.warn)
       if (directory !== undefined) return directory
     }
   } catch {

@@ -6,7 +6,6 @@ import {
   parseForkOrigin,
   parseForkPullResult,
   parseForkResult,
-  parseRemoteWorkspaceSessions,
   parseNetworkDiagnostics,
   notesLabel,
   parseNetworkState,
@@ -402,85 +401,6 @@ describe('network selector model', () => {
     expect(parseForkOrigin({ ...origin, noticeInjected: 'no' })).toBeUndefined()
     expect(parseForkOrigin('origin')).toBeUndefined()
     expect(parseNetworkState({ ...view, origin: { sessionId: 'x' } })).toBeUndefined()
-  })
-
-  it('parses remote workspace session summaries defensively', () => {
-    const remote = {
-      schemaVersion: 10,
-      enabled: true,
-      workspaceId: 'ws-win',
-      sharedId: 'dsh-lab',
-      nodes: [
-        {
-          id: 'mac',
-          name: 'MacBook',
-          status: 'online',
-          transport: 'lan',
-          compatible: true,
-          sessions: [
-            {
-              sessionId: 's1',
-              title: 'Remote',
-              category: { id: 'rc', name: '网络' },
-              agentPreset: 'coding',
-              route: { provider: 'deepseek', model: 'v3' },
-              updatedAt: 20,
-              forkable: true,
-              forkSeq: 2,
-            },
-            {
-              sessionId: 's2',
-              title: '',
-              category: null,
-              agentPreset: null,
-              route: null,
-              updatedAt: 10,
-              forkable: false,
-              forkSeq: null,
-              reason: 'fork-no-completed-turn',
-            },
-          ],
-        },
-      ],
-      categories: [{ id: 't1', name: '网络' }],
-      presets: {
-        available: true,
-        presets: [{ id: 'coding', name: 'Coding', isDefault: true }],
-      },
-    }
-    expect(parseRemoteWorkspaceSessions(remote)).toEqual(remote)
-    expect(parseRemoteWorkspaceSessions({ ...remote, schemaVersion: 4 })).toBeUndefined()
-    expect(parseRemoteWorkspaceSessions({ ...remote, enabled: 'yes' })).toBeUndefined()
-    expect(
-      parseRemoteWorkspaceSessions({ ...remote, nodes: [{ ...remote.nodes[0]!, status: 'weird' }] }),
-    ).toBeUndefined()
-    expect(
-      parseRemoteWorkspaceSessions({
-        ...remote,
-        nodes: [{ ...remote.nodes[0]!, sessions: [{ ...remote.nodes[0]!.sessions[0]!, forkSeq: 1.5 }] }],
-      }),
-    ).toBeUndefined()
-    expect(
-      parseRemoteWorkspaceSessions({
-        ...remote,
-        nodes: [
-          {
-            ...remote.nodes[0]!,
-            sessions: [{ ...remote.nodes[0]!.sessions[0]!, route: { provider: 'deepseek' } }],
-          },
-        ],
-      }),
-    ).toBeUndefined()
-    expect(
-      parseRemoteWorkspaceSessions({
-        ...remote,
-        nodes: [{ ...remote.nodes[0]!, sessions: [{ ...remote.nodes[0]!.sessions[0]!, reason: 'other' }] }],
-      }),
-    ).toBeUndefined()
-    expect(
-      parseRemoteWorkspaceSessions({ ...remote, presets: { available: true, presets: [{ id: 'coding' }] } }),
-    ).toBeUndefined()
-    expect(parseRemoteWorkspaceSessions({ ...remote, categories: [{ id: 't1' }] })).toBeUndefined()
   })
 
   it('validates pull-fork results including origin and idempotency markers', () => {

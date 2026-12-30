@@ -93,6 +93,33 @@ describe('registerDocsSessionEnv', () => {
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
+  it('warns once when the default environment lookup fails but still publishes the cwd fallback', () => {
+    const warn = vi.fn()
+    const shellEnv = registry()
+    registerDocsSessionEnv({
+      ...options({ shellEnv }),
+      registry: () =>
+        ({
+          list: () => [{ id: 'ws', defaultEnvironmentId: 'gone', sessionIds: ['root'] }],
+          environments: {
+            mainDirectory: () => {
+              throw new Error('unknown environment')
+            },
+          },
+        }) as never,
+      sessions: () => ({ get: () => ({ header: { cwd: '/fallback' } }) }) as never,
+      warn,
+    })
+    const contributor = contributorOf(shellEnv)
+    expect(contributor.resolve({ agent: agent('a') })).toEqual({
+      [DOCS_DIR_ENV]: join('/fallback', SESSION_ROOT, 'root', DOCS_DIR),
+    })
+    expect(contributor.resolve({ agent: agent('b') })).toEqual({
+      [DOCS_DIR_ENV]: join('/fallback', SESSION_ROOT, 'root', DOCS_DIR),
+    })
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
   it('does nothing when disabled', () => {
     const shellEnv = registry()
     expect(registerDocsSessionEnv({ ...options({ shellEnv }), enabled: false })).toEqual({ reason: 'disabled' })

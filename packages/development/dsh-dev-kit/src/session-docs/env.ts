@@ -61,11 +61,16 @@ export interface DocsSessionEnvOptions {
  * @returns the absolute docs directory, or `undefined` when no workspace resolves.
  */
 export function docsDirectoryFor(
-  options: Pick<DocsSessionEnvOptions, 'subagents' | 'registry' | 'sessions'>,
+  options: Pick<DocsSessionEnvOptions, 'subagents' | 'registry' | 'sessions' | 'warn'>,
   agent: AgentLike,
 ): string | undefined {
   const root = rootOfAgent(options.subagents(), agent)
-  const workspace = workspaceForSession(options.registry(), options.sessions(), root)
+  const workspace = workspaceForSession(
+    options.registry(),
+    options.sessions(),
+    root,
+    options.warn === undefined ? undefined : { warn: options.warn },
+  )
   if (workspace === undefined) return undefined
   return docsPath(workspace, root)
 }
@@ -81,6 +86,7 @@ export function registerDocsSessionEnv(options: DocsSessionEnvOptions): DocsSess
   if (!shellEnv || typeof shellEnv.register !== 'function') return { reason: 'unavailable' }
   // One warning per registration: a read path must not log on every shell call.
   let warned = false
+  let warnedEnvironment = false
   try {
     const release = shellEnv.register({
       name: CONTRIBUTOR,
@@ -92,7 +98,23 @@ export function registerDocsSessionEnv(options: DocsSessionEnvOptions): DocsSess
       resolve: (execution) => {
         // A shell call outside any Agent has no conversation to name.
         if (execution.agent === undefined) return {}
-        const directory = docsDirectoryFor(options, execution.agent)
+        const directory = docsDirectoryFor(
+          {
+            subagents: options.subagents,
+            registry: options.registry,
+            sessions: options.sessions,
+            ...(options.warn === undefined
+              ? {}
+              : {
+                  warn: (message: string) => {
+                    if (warnedEnvironment) return
+                    warnedEnvironment = true
+                    options.warn?.(message)
+                  },
+                }),
+          },
+          execution.agent,
+        )
         if (directory === undefined) {
           if (!warned) {
             warned = true

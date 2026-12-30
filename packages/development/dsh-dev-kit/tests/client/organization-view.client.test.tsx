@@ -3916,7 +3916,9 @@ describe('classified node scope switcher', () => {
     expect(peerItem.textContent).toContain(ORGANIZATION_COPY.en.remoteScopeOnline)
     expect(peerItem.textContent).toContain('1 shared workspaces')
     expect(screen.getByRole('menuitem', { name: /Offline box/ }).textContent).toContain('Offline')
-    expect(screen.getByRole('menuitem', { name: /Old box/ }).textContent).toContain('Unavailable')
+    const oldItem = screen.getByRole('menuitem', { name: /Old box/ })
+    expect(oldItem.textContent).toContain('Unavailable')
+    expect(oldItem.querySelector('[title="protocol-mismatch"]')).toBeTruthy()
     expect(calls[0]).toContain('remote-scope')
 
     fireEvent.click(peerItem)
@@ -3946,6 +3948,36 @@ describe('classified node scope switcher', () => {
     expect(screen.queryByText('Remote session')).toBeNull()
     expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeTruthy()
     expect((screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }) as HTMLInputElement).value).toBe('')
+  })
+
+  it('shows the disabled notice instead of peer nodes when the node network is off', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('/dev-kit/api/network/remote-scope'))
+        return jsonResponse({ schemaVersion: 10, enabled: false, nodes: [] })
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const h = harness()
+    mount(h.props)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch node (current: This node)' }))
+    expect(await screen.findByText(ORGANIZATION_COPY.en.remoteSessionsDisabled)).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /MacBook Pro/ })).toBeNull()
+  })
+
+  it('reports a failed remote scope lookup without dropping the local view', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('/dev-kit/api/network/remote-scope')) throw new Error('network down')
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const h = harness()
+    mount(h.props)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch node (current: This node)' }))
+    expect(await screen.findByText(ORGANIZATION_COPY.en.remoteScopeLoadFailed)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Switch node (current: This node)' })).toBeTruthy()
+    expect(screen.getByText('Category')).toBeTruthy()
   })
 
   it('keeps the attention tab local with no node switcher', () => {

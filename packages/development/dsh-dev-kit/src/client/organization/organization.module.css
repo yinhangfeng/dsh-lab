@@ -264,6 +264,9 @@
 .scopeDot[data-status='unavailable'] {
   background: var(--dsw-alias-state-warn-primary, #d99a2b);
 }
+.scopeDot[data-status='offline'] {
+  background: var(--dsw-alias-label-secondary, #8c8c8c);
+}
 /* Collapsed the slot is exactly one icon wide and sits at the row's end;
    expanded it takes the room the workspace pill and action cluster vacate. */
 .searchSlot {
