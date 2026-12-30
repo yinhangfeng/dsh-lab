@@ -317,7 +317,7 @@ describe('surface drag installer', () => {
     dispose()
   })
 
-  it('still settles the gesture when the Host offers no element to move', () => {
+  it('still settles the gesture when the Host offers no element to move', async () => {
     // A renamed DOM hook must cost the following, never the gesture: the release still
     // toggles the surface, and the sequence is still consumed so the page cannot leave.
     stubMedia(true)
@@ -333,6 +333,10 @@ describe('surface drag installer', () => {
     document.body.dispatchEvent(move)
     expect(move.defaultPrevented).toBe(true)
     expect(document.documentElement.getAttribute(DRAG_ATTRIBUTE)).toBe('sessions')
+    // With no element to measure, width falls back to the viewport and the 200px travel is
+    // past the flick threshold only if time actually passes; wait a frame so the settle
+    // does not depend on how fast the test machine is.
+    await frames()
     window.dispatchEvent(touch('touchend', 300, 402))
     expect(onCommit).toHaveBeenCalledWith('sessions', false)
     expect(sessions.state.open).toBe(true)
