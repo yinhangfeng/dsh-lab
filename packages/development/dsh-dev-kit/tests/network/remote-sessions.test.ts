@@ -756,18 +756,30 @@ describe('remote workspace session listing and pull-fork', () => {
         return () => undefined
       },
       sessions: { get: () => ({ header: { cwd: root } }) },
+      sessionData: {
+        create: vi.fn(async (id: string, meta: Record<string, unknown>) => ({
+          header: { id, ...meta },
+          close: vi.fn(async () => undefined),
+        })),
+      },
       agents: {
-        create: vi.fn(async (options: { sessionId: string; meta: Record<string, unknown> }) => {
-          const id = `child-${created.length + 1}`
-          created.push({ sessionId: options.sessionId, meta: options.meta })
-          return {
-            agent: {
-              session: { id, readEvents: async () => [] },
-              inject: (message: unknown) => injected.push({ sessionId: id, message }),
-            },
-            dispose: async () => undefined,
-          }
-        }),
+        createFromData: vi.fn(
+          async (
+            data: { header: { id: string; cwd?: string; agentPreset?: string } },
+            creation?: { setup?: (agentCtx: unknown) => Promise<void> },
+          ) => {
+            await creation?.setup?.({ on: vi.fn(() => () => undefined) })
+            const id = `child-${created.length + 1}`
+            created.push({ sessionId: String(data.header.id), meta: data.header })
+            return {
+              agent: {
+                session: { id, readEvents: async () => [] },
+                inject: (message: unknown) => injected.push({ sessionId: id, message }),
+              },
+              dispose: async () => undefined,
+            }
+          },
+        ),
       },
       tools: { getAll: () => [] },
     } as unknown as Context

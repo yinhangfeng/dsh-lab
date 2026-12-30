@@ -69,6 +69,7 @@ function nodeContext(options: {
   environments?: Record<string, string>
   cwd: string
   agents?: unknown
+  sessionData?: unknown
   sessionQuery?: unknown
 }) {
   const registry = {
@@ -85,11 +86,22 @@ function nodeContext(options: {
           },
         }),
   }
+  const sessionData = options.sessionData ?? {
+    create: async (id: string, meta: Record<string, unknown>) => ({
+      header: { id, ...meta },
+      close: async () => undefined,
+    }),
+  }
   return {
-    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
+    get: (name: string) => {
+      if (name === 'workspaceRegistry') return registry
+      if (name === 'sessionData') return sessionData
+      return undefined
+    },
     workspaceRegistry: registry,
     sessions: { get: () => ({ header: { cwd: options.cwd } }) },
     sessionQuery: options.sessionQuery,
+    sessionData,
     agents: options.agents,
     tools: { getAll: () => [{ name: 'bash', description: 'shell', parameters: { type: 'object' } }] },
     logger: { warn: () => undefined },
@@ -140,7 +152,7 @@ describe('two-node encrypted network flow through the gateway', () => {
     ] as never[]
     const created: Array<{
       sessionId: string
-      meta: { cwd: string; isSeeded?: boolean }
+      meta: { cwd: string; isSeeded?: boolean; agentPreset?: string }
       inheritedEventCount: number
       seed: unknown[]
     }> = []
@@ -149,11 +161,23 @@ describe('two-node encrypted network flow through the gateway', () => {
       workspaces: [{ id: 'ws-b', defaultEnvironmentId: 'env-b', title: 'dsh-lab' }],
       environments: { 'env-b': rootB },
       cwd: rootB,
+      sessionData: {
+        create: async (
+          sessionId: string,
+          meta: { cwd: string; isSeeded?: boolean; agentPreset?: string },
+          options: { inheritedEventCount: number; seed: unknown[] },
+        ) => {
+          created.push({ sessionId, meta, ...options })
+          return { header: { id: sessionId, ...meta }, close: async () => undefined }
+        },
+      },
       agents: {
-        create: vi.fn(async (options: (typeof created)[number]) => {
-          created.push(options)
-          return { agent: { session: { id: 'child-session' } }, dispose }
-        }),
+        createFromData: vi.fn(
+          async (data: { header: { id: string } }, creation?: { setup?: (ctx: unknown) => Promise<void> }) => {
+            await creation?.setup?.({ on: vi.fn(() => () => undefined) })
+            return { agent: { session: { id: 'child-session', header: data.header } }, dispose }
+          },
+        ),
       },
     })
     const aCtx = nodeContext({

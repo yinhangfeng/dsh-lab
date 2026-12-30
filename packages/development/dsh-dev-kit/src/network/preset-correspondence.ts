@@ -28,6 +28,7 @@ export interface LocalPresetRegistryFace {
   compositionInventory?: () => Promise<readonly PresetCompositionShape[]>
   remoteExportList?: () => Promise<{ presets?: readonly PresetCompositionShape[] }>
   presetForSession?: (session: unknown) => string | null
+  resolve?: (id?: string) => Promise<{ id?: string }>
   mount?: (ctx: unknown, id?: string) => Promise<{ id?: string }>
 }
 

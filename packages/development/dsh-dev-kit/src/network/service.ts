@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { hostname as osHostname } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
+import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { buildForkSeed, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -223,6 +224,37 @@ interface PresetScopeRegistryFace {
 
 interface CapabilityPromptContextFace {
   context?: (input: { name: string; order: number; text: string | (() => string); interpolate?: boolean }) => () => void
+}
+
+interface ForkSessionDataFace {
+  readonly header: { readonly id: SessionId }
+  close?: () => Promise<void>
+}
+
+interface ForkSessionDataServiceFace {
+  create?: (
+    id: SessionId,
+    meta: { cwd: string; isSeeded: boolean; agentPreset?: string },
+    options: { inheritedEventCount: SessionLogOffset; seed: readonly SessionEvent[] },
+  ) => Promise<ForkSessionDataFace>
+}
+
+interface ForkAgentHandleFace {
+  readonly agent: {
+    readonly session: {
+      readonly id: SessionId
+      readEvents?: () => Promise<readonly unknown[]>
+    }
+    inject?: (message: unknown) => void
+  }
+  dispose(): Promise<void>
+}
+
+interface ForkAgentsFace {
+  createFromData?: (
+    data: ForkSessionDataFace,
+    options: { mode?: 'create'; setup?: (agentCtx: unknown) => Promise<void> },
+  ) => Promise<ForkAgentHandleFace>
 }
 
 interface CapabilityAgentFace {
@@ -2108,51 +2140,62 @@ export class NetworkService {
     } catch {
       throw new NetworkError('workspace-share-missing')
     }
-    const agents = (
-      this.ctx as unknown as {
-        agents?: {
-          create(options: {
-            sessionId: SessionId
-            meta: { cwd: string; isSeeded: boolean; agentPreset?: string }
-            inheritedEventCount: SessionLogOffset
-            seed: readonly SessionEvent[]
-          }): Promise<{
-            agent: {
-              session: {
-                id: SessionId
-                readEvents?: () => Promise<readonly unknown[]>
-              }
-              inject?: (message: unknown) => void
-            }
-            dispose(): Promise<void>
-          }>
-        }
-      }
-    ).agents
-    if (!agents) throw new NetworkError('unavailable')
-    const childId = SessionId(randomUUID())
-    const targetPreset = options?.agentPreset !== undefined ? options.agentPreset : payload.agentPreset
-    let handle: {
-      agent: {
-        session: { id: SessionId; readEvents?: () => Promise<readonly unknown[]> }
-        inject?: (message: unknown) => void
-      }
-      dispose(): Promise<void>
+    const holder = this.ctx as unknown as {
+      get?: (name: string) => unknown
+      agents?: ForkAgentsFace
+      sessionData?: ForkSessionDataServiceFace
     }
+    const lookup = (name: string): unknown => {
+      try {
+        return holder.get?.(name)
+      } catch {
+        return undefined
+      }
+    }
+    const agents = (lookup('agents') ?? holder.agents) as ForkAgentsFace | undefined
+    const sessionData = (lookup('sessionData') ?? holder.sessionData) as ForkSessionDataServiceFace | undefined
+    if (typeof agents?.createFromData !== 'function' || typeof sessionData?.create !== 'function') {
+      throw new NetworkError('unavailable')
+    }
+    const childId = SessionId(randomUUID())
+    const requestedPreset = options?.agentPreset !== undefined ? options.agentPreset : payload.agentPreset
+    let targetPreset =
+      requestedPreset === undefined || requestedPreset === null || requestedPreset === '' ? undefined : requestedPreset
+    const presets = this.presetRegistry()
+    if (targetPreset !== undefined && typeof presets?.resolve === 'function') {
+      try {
+        const resolved = await presets.resolve(targetPreset)
+        if (typeof resolved?.id !== 'string' || resolved.id === '') throw new Error('preset resolve returned no id')
+        targetPreset = resolved.id
+      } catch (error) {
+        this.log(`network fork import could not resolve preset: ${errorMessageOf(error)}`)
+        throw new NetworkError('unavailable')
+      }
+    }
+    let handle: ForkAgentHandleFace
+    let data: ForkSessionDataFace | undefined
     try {
-      handle = await agents.create({
-        sessionId: childId,
-        meta: {
+      data = await sessionData.create(
+        childId,
+        {
           cwd,
           isSeeded: true,
-          ...(targetPreset === undefined || targetPreset === null || targetPreset === ''
-            ? {}
-            : { agentPreset: targetPreset }),
+          ...(targetPreset === undefined ? {} : { agentPreset: targetPreset }),
         },
-        inheritedEventCount: SessionLogOffset(payload.inheritedEventCount),
-        seed: seed as SessionEvent[],
+        {
+          inheritedEventCount: SessionLogOffset(payload.inheritedEventCount),
+          seed: seed as SessionEvent[],
+        },
+      )
+      handle = await agents.createFromData(data, {
+        mode: 'create',
+        setup: async (agentCtx) => {
+          installModelSelection(agentCtx as Context)
+          if (typeof presets?.mount === 'function') await presets.mount(agentCtx, targetPreset)
+        },
       })
     } catch (error) {
+      if (data?.close !== undefined) await data.close().catch(() => undefined)
       this.log(`network fork import could not create session: ${errorMessageOf(error)}`)
       throw new NetworkError('unavailable')
     }

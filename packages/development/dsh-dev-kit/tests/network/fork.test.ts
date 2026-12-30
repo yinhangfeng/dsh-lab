@@ -163,6 +163,8 @@ function setup(
     workspaces?: WorkspaceRegistryEntry[]
     environments?: { mainDirectory: (id: string) => string }
     agents?: unknown
+    sessionData?: unknown
+    presets?: unknown
     readSession?: unknown
     store?: ReturnType<typeof makeStore>
     config?: Partial<NetworkConfig>
@@ -177,14 +179,34 @@ function setup(
     get: () => entity,
     ...(options.environments === undefined ? {} : { environments: options.environments }),
   }
+  const sessionData = options.sessionData ?? {
+    create: vi.fn(async (id: string, meta: Record<string, unknown>, createOptions: unknown) => ({
+      header: { id, ...meta },
+      createOptions,
+      close: vi.fn(async () => undefined),
+    })),
+  }
+  const defaultAgents = {
+    createFromData: vi.fn(
+      async (data: { header: { id: string } }, creation?: { setup?: (ctx: unknown) => Promise<void> }) => {
+        await creation?.setup?.({ on: vi.fn(() => () => undefined) })
+        return { agent: { session: { id: data.header.id } }, dispose: async () => undefined }
+      },
+    ),
+  }
   const ctx: Record<string, unknown> = {
-    get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
+    get: (name: string) => {
+      if (name === 'workspaceRegistry') return registry
+      if (name === 'agentPresets') return options.presets
+      return undefined
+    },
     workspaceRegistry: registry,
     sessions: { get: (id: string) => (id === 's1' ? { header: { cwd: root } } : undefined) },
     sessionQuery: {
       readSession: options.readSession ?? vi.fn(async () => ({ events: events(), session: { agentPreset: 'coding' } })),
     },
-    agents: options.agents,
+    sessionData,
+    agents: options.agents === undefined ? defaultAgents : options.agents,
     tools: { getAll: () => [] },
   }
   if (options.ctxOn !== undefined) ctx.on = options.ctxOn
@@ -373,7 +395,7 @@ describe('NetworkService.forkToNode', () => {
 
 describe('NetworkService.importFork', () => {
   it('rejects malformed payloads strictly', async () => {
-    const { service } = setup({ agents: { create: vi.fn() } })
+    const { service } = setup()
     const invalid: unknown[] = [
       null,
       [],
@@ -421,7 +443,6 @@ describe('NetworkService.importFork', () => {
       root,
       workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
       shares: { 'ws-win': 'dsh-lab' },
-      agents: { create: vi.fn() },
     })
     await expect(service.importFork(payload(), MAC_ID)).rejects.toMatchObject({ code: 'invalid-request' })
   })
@@ -435,7 +456,6 @@ describe('NetworkService.importFork', () => {
       root,
       workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
       shares: { 'ws-win': 'dsh-lab' },
-      agents: { create: vi.fn() },
     })
     await expect(relative.service.importFork({ ...payload(), sharedId: 'other' })).rejects.toMatchObject({
       code: 'workspace-share-missing',
@@ -444,7 +464,6 @@ describe('NetworkService.importFork', () => {
       root,
       workspaces: [{ id: 'ws-win', path: missing, sessionIds: ['s1'] }],
       shares: { 'ws-win': 'dsh-lab' },
-      agents: { create: vi.fn() },
     })
     await expect(missingService.service.importFork(payload())).rejects.toMatchObject({
       code: 'workspace-share-missing',
@@ -453,60 +472,125 @@ describe('NetworkService.importFork', () => {
       root,
       workspaces: [{ id: 'ws-win', path: file, sessionIds: ['s1'] }],
       shares: { 'ws-win': 'dsh-lab' },
-      agents: { create: vi.fn() },
     })
     await expect(fileService.service.importFork(payload())).rejects.toMatchObject({ code: 'workspace-share-missing' })
-    const noAgents = setup({ root, agents: undefined, workspaces: [{ id: 'ws-win', path: root }] })
+    const noAgents = setup({ root, agents: {}, workspaces: [{ id: 'ws-win', path: root }] })
     await expect(noAgents.service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
+    const noSessionData = setup({ root, sessionData: {}, workspaces: [{ id: 'ws-win', path: root }] })
+    await expect(noSessionData.service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
   })
 
-  it('creates a seeded Session, attaches it to the workspace, persists the import and is idempotent', async () => {
+  it('creates a seeded Session through createFromData, attaches it to the workspace, persists the import and is idempotent', async () => {
     const root = await tempDir()
     const dispose = vi.fn(async () => undefined)
-    const create = vi.fn(
-      async (options: { sessionId: string; meta: unknown; inheritedEventCount: number; seed: unknown[] }) => ({
-        agent: { session: { id: 'child-1' } },
-        dispose,
-        options,
-      }),
+    const sessionData = {
+      create: vi.fn(async (id: string, meta: Record<string, unknown>, options: unknown) => ({
+        header: { id, ...meta },
+        createOptions: options,
+        close: vi.fn(async () => undefined),
+      })),
+    }
+    const agentCtx = { on: vi.fn(() => () => undefined) }
+    const createFromData = vi.fn(
+      async (data: { header: { id: string } }, creation?: { setup?: (ctx: unknown) => Promise<void> }) => {
+        await creation?.setup?.(agentCtx)
+        return { agent: { session: { id: data.header.id } }, dispose }
+      },
     )
+    const presets = {
+      resolve: vi.fn(async (id?: string) => ({ id: id ?? 'standard' })),
+      mount: vi.fn(async () => ({ id: 'coding' })),
+    }
     const { service, store, entity } = setup({
       root,
       workspaces: [{ id: 'ws-win', path: `${root}/`, title: 'lab', sessionIds: ['s1'] }],
-      agents: { create },
+      agents: { createFromData },
+      sessionData,
+      presets,
     })
     const first = await service.importFork(payload())
-    expect(first).toEqual({ nodeId: identity.nodeId, sessionId: 'child-1', cwd: root })
-    expect(create).toHaveBeenCalledWith({
-      sessionId: expect.any(String),
-      meta: { cwd: root, isSeeded: true, agentPreset: 'coding' },
-      inheritedEventCount: 3,
-      seed: payload().seed,
+    const childId = String(sessionData.create.mock.calls[0]![0])
+    expect(first).toEqual({ nodeId: identity.nodeId, sessionId: childId, cwd: root })
+    expect(sessionData.create).toHaveBeenCalledWith(
+      expect.any(String),
+      { cwd: root, isSeeded: true, agentPreset: 'coding' },
+      { inheritedEventCount: 3, seed: payload().seed },
+    )
+    expect(createFromData).toHaveBeenCalledTimes(1)
+    expect(createFromData.mock.calls[0]![0]).toMatchObject({
+      header: { id: childId, cwd: root, agentPreset: 'coding' },
     })
-    expect(entity.attachSession).toHaveBeenCalledWith('child-1')
+    expect(createFromData.mock.calls[0]![1]).toMatchObject({ mode: 'create' })
+    expect(presets.resolve).toHaveBeenCalledWith('coding')
+    expect(presets.mount).toHaveBeenCalledWith(agentCtx, 'coding')
+    expect(agentCtx.on).toHaveBeenCalledWith('agent/pre-step', expect.any(Function), { prepend: true })
+    expect(entity.attachSession).toHaveBeenCalledWith(childId)
     expect(store.recordForkImport).toHaveBeenCalledWith({
       sourceNode: SOURCE_ID,
       sourceSession: 's1',
       atSeq: 2,
       sharedId: 'dsh-lab',
       nodeId: identity.nodeId,
-      sessionId: 'child-1',
+      sessionId: childId,
       cwd: root,
       createdAt: 500,
     })
     const second = await service.importFork(payload())
     expect(second).toEqual({ ...first, alreadyExisted: true })
-    expect(create).toHaveBeenCalledTimes(1)
+    expect(sessionData.create).toHaveBeenCalledTimes(1)
+    expect(createFromData).toHaveBeenCalledTimes(1)
     await expect(service.handleRpcRequest({ method: 'fork.import', payload: payload() })).resolves.toEqual({
       ok: true,
       result: { ...first, alreadyExisted: true },
     })
   })
 
+  it('uses createFromData instead of the Host 0.4-rejected seeded agents.create path', async () => {
+    const root = await tempDir()
+    const create = vi.fn(() => {
+      throw new Error(
+        'ctx.agents.create() starts an empty Session. Use ctx.agents.createFromData() to import or fork history.',
+      )
+    })
+    const createFromData = vi.fn(async (data: { header: { id: string } }) => ({
+      agent: { session: { id: data.header.id } },
+      dispose: async () => undefined,
+    }))
+    const sessionData = {
+      create: vi.fn(async (id: string, meta: Record<string, unknown>) => ({
+        header: { id, ...meta },
+        close: vi.fn(async () => undefined),
+      })),
+    }
+    const { service } = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
+      agents: { create, createFromData },
+      sessionData,
+    })
+    await expect(service.importFork(payload())).resolves.toMatchObject({ cwd: root })
+    expect(create).not.toHaveBeenCalled()
+    expect(createFromData).toHaveBeenCalledTimes(1)
+    expect(sessionData.create).toHaveBeenCalledWith(
+      expect.any(String),
+      { cwd: root, isSeeded: true, agentPreset: 'coding' },
+      { inheritedEventCount: 3, seed: payload().seed },
+    )
+  })
+
   it('resolves the shared workspace directory from the default environment on Host 0.4 records', async () => {
     const root = await tempDir()
     const dispose = vi.fn(async () => undefined)
-    const create = vi.fn(async () => ({ agent: { session: { id: 'child-1' } }, dispose }))
+    const sessionData = {
+      create: vi.fn(async (id: string, meta: Record<string, unknown>) => ({
+        header: { id, ...meta },
+        close: vi.fn(async () => undefined),
+      })),
+    }
+    const createFromData = vi.fn(async (data: { header: { id: string } }) => ({
+      agent: { session: { id: data.header.id } },
+      dispose,
+    }))
     const mainDirectory = vi.fn((id: string) => {
       if (id === 'env-win') return root
       throw new Error('unknown environment')
@@ -515,14 +599,17 @@ describe('NetworkService.importFork', () => {
       root,
       workspaces: [{ id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'win', sessionIds: ['s1'] }],
       environments: { mainDirectory },
-      agents: { create },
+      agents: { createFromData },
+      sessionData,
     })
     const imported = await service.importFork(payload())
-    expect(imported).toEqual({ nodeId: identity.nodeId, sessionId: 'child-1', cwd: root })
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ meta: { cwd: root, isSeeded: true, agentPreset: 'coding' } }),
+    expect(imported).toEqual({ nodeId: identity.nodeId, sessionId: expect.any(String), cwd: root })
+    expect(sessionData.create).toHaveBeenCalledWith(
+      expect.any(String),
+      { cwd: root, isSeeded: true, agentPreset: 'coding' },
+      { inheritedEventCount: 3, seed: payload().seed },
     )
-    expect(entity.attachSession).toHaveBeenCalledWith('child-1')
+    expect(entity.attachSession).toHaveBeenCalledWith(imported.sessionId)
 
     const pushed = await service.forkToNode('s1', MAC_ID)
     expect(pushed).toMatchObject({ targetNode: MAC_ID, targetSessionId: 'child-session', atSeq: 2 })
@@ -538,10 +625,17 @@ describe('NetworkService.importFork', () => {
     await service.dispose()
   })
 
-  it('handles handles without preset, missing workspace get, empty session id fallback and persist failures', async () => {
+  it('handles missing preset, missing workspace get, empty session id fallback and persist failures', async () => {
     const root = await tempDir()
-    const create = vi.fn(async (options: { sessionId: string }) => ({
-      agent: { session: { id: options.sessionId } },
+    const createdMeta: Array<Record<string, unknown>> = []
+    const sessionData = {
+      create: vi.fn(async (id: string, meta: Record<string, unknown>) => {
+        createdMeta.push(meta)
+        return { header: { id, ...meta }, close: vi.fn(async () => undefined) }
+      }),
+    }
+    const createFromData = vi.fn(async (data: { header: { id: string } }) => ({
+      agent: { session: { id: data.header.id } },
       dispose: async () => undefined,
     }))
     const store = makeStore()
@@ -550,20 +644,32 @@ describe('NetworkService.importFork', () => {
       root,
       store,
       workspaces: [{ id: 'ws-win', path: root }],
-      agents: { create },
+      agents: { createFromData },
+      sessionData,
     })
     delete (service.workspaceRegistry() as unknown as { get?: () => unknown }).get
     const { agentPreset: _preset, ...withoutPreset } = payload()
     const result = await service.importFork(withoutPreset)
     expect(result.cwd).toBe(root)
-    expect(create.mock.calls[0]![0]).toMatchObject({ meta: { cwd: root, isSeeded: true } })
+    expect(createdMeta[0]).toEqual({ cwd: root, isSeeded: true })
     expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be persisted: storage down'))
 
-    const fallbackCreate = vi.fn(async (_options: { sessionId: string; agent: unknown }) => ({
+    const fallbackSessionData = {
+      create: vi.fn(async (id: string, meta: Record<string, unknown>) => ({
+        header: { id, ...meta },
+        close: vi.fn(async () => undefined),
+      })),
+    }
+    const fallbackCreate = vi.fn(async () => ({
       agent: { session: { id: undefined } },
       dispose: async () => undefined,
     }))
-    const fallback = setup({ root, workspaces: [{ id: 'ws-win', path: root }], agents: { create: fallbackCreate } })
+    const fallback = setup({
+      root,
+      workspaces: [{ id: 'ws-win', path: root }],
+      agents: { createFromData: fallbackCreate },
+      sessionData: fallbackSessionData,
+    })
     const r = await fallback.service.importFork(payload({ sourceSession: 'other' }))
     expect(r.sessionId).toMatch(/^[0-9a-f-]{36}$/)
   })
@@ -571,8 +677,8 @@ describe('NetworkService.importFork', () => {
   it('disposes the handle when attaching to the workspace fails', async () => {
     const root = await tempDir()
     const dispose = vi.fn(async () => undefined)
-    const create = vi.fn(async () => ({ agent: { session: { id: 'child-fail' } }, dispose }))
-    const { service, log, entity } = setup({ root, agents: { create } })
+    const createFromData = vi.fn(async () => ({ agent: { session: { id: 'child-fail' } }, dispose }))
+    const { service, log, entity } = setup({ root, agents: { createFromData } })
     entity.attachSession.mockRejectedValueOnce(new Error('attach failed'))
     await expect(service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
     expect(dispose).toHaveBeenCalledOnce()
@@ -593,12 +699,15 @@ describe('NetworkService.importFork', () => {
       cwd: root,
       createdAt: 1,
     })
-    const create = vi.fn(async () => ({ agent: { session: { id: 'new-child' } }, dispose: async () => undefined }))
+    const createFromData = vi.fn(async () => ({
+      agent: { session: { id: 'new-child' } },
+      dispose: async () => undefined,
+    }))
     const attached = setup({
       root,
       store,
       workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1', 'persisted-child'] }],
-      agents: { create },
+      agents: { createFromData },
     })
     await expect(attached.service.importFork(payload())).resolves.toEqual({
       nodeId: identity.nodeId,
@@ -606,13 +715,13 @@ describe('NetworkService.importFork', () => {
       cwd: root,
       alreadyExisted: true,
     })
-    expect(create).not.toHaveBeenCalled()
+    expect(createFromData).not.toHaveBeenCalled()
 
     const stale = setup({
       root,
       store: makeStore(),
       workspaces: [{ id: 'ws-win', path: root, sessionIds: ['s1'] }],
-      agents: { create },
+      agents: { createFromData },
     })
     stale.store.imports.set(key, {
       sourceNode: SOURCE_ID,
@@ -638,11 +747,11 @@ describe('NetworkService.importFork', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const create = vi.fn(async () => {
+    const createFromData = vi.fn(async () => {
       await gate
       return { agent: { session: { id: 'child-concurrent' } }, dispose: async () => undefined }
     })
-    const { service } = setup({ root, agents: { create } })
+    const { service } = setup({ root, agents: { createFromData } })
     const first = service.importFork(payload())
     const second = service.importFork(payload())
     release()
@@ -650,13 +759,13 @@ describe('NetworkService.importFork', () => {
       { nodeId: identity.nodeId, sessionId: 'child-concurrent', cwd: root },
       { nodeId: identity.nodeId, sessionId: 'child-concurrent', cwd: root },
     ])
-    expect(create).toHaveBeenCalledTimes(1)
+    expect(createFromData).toHaveBeenCalledTimes(1)
 
     const failingCreate = vi
       .fn()
       .mockRejectedValueOnce(new Error('agent down'))
       .mockResolvedValueOnce({ agent: { session: { id: 'child-retry' } }, dispose: async () => undefined })
-    const retry = setup({ root, agents: { create: failingCreate } })
+    const retry = setup({ root, agents: { createFromData: failingCreate } })
     await expect(retry.service.importFork(payload())).rejects.toMatchObject({ code: 'unavailable' })
     await expect(retry.service.importFork(payload())).resolves.toMatchObject({ sessionId: 'child-retry' })
     expect(failingCreate).toHaveBeenCalledTimes(2)
@@ -666,10 +775,10 @@ describe('NetworkService.importFork', () => {
     const root = await tempDir()
     const dispose = vi.fn(async () => undefined)
     const listeners: Record<string, (...args: unknown[]) => void> = {}
-    const create = vi.fn(async () => ({ agent: { session: { id: 'child-1' } }, dispose }))
+    const createFromData = vi.fn(async () => ({ agent: { session: { id: 'child-1' } }, dispose }))
     const { service, ctx } = setup({
       root,
-      agents: { create },
+      agents: { createFromData },
       ctxOn: (name, handler) => {
         listeners[name] = handler
         return () => undefined
@@ -696,15 +805,15 @@ describe('NetworkService.importFork', () => {
   it('evicts the oldest in-memory import once the cache reaches its limit', async () => {
     const root = await tempDir()
     let index = 0
-    const create = vi.fn(async () => ({
+    const createFromData = vi.fn(async () => ({
       agent: { session: { id: `child-${index}` } },
       dispose: async () => undefined,
     }))
-    const { service } = setup({ root, agents: { create }, workspaces: [{ id: 'ws-win', path: root }] })
+    const { service } = setup({ root, agents: { createFromData }, workspaces: [{ id: 'ws-win', path: root }] })
     for (let i = 0; i < 257; i += 1) {
       index += 1
       await service.importFork(payload({ sourceSession: `s-${i}`, sharedId: 'dsh-lab' }))
     }
-    expect(create).toHaveBeenCalledTimes(257)
+    expect(createFromData).toHaveBeenCalledTimes(257)
   })
 })
