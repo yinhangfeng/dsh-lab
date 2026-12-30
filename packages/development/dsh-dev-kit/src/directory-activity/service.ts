@@ -356,6 +356,7 @@ export class DirectoryActivityService extends Service {
     })
   }
   async start(): Promise<void> {
+    if (this.closing) throw new ActivityUnavailable('Directory observer is closing')
     if (this.readyFailed) {
       this.readyFailed = false
       this.ready = this.initialize()
@@ -406,6 +407,7 @@ export class DirectoryActivityService extends Service {
     return this.observing
   }
   private async initialize(): Promise<void> {
+    if (this.closing) throw new ActivityUnavailable('Directory observer is closing')
     const backend = this.ctx.storage.backend.get(this.config.storageBackend)
     if (!backend.kv) throw new ActivityUnavailable('Storage backend lacks KV support')
     const unit = await backend.kv.open({
@@ -415,8 +417,24 @@ export class DirectoryActivityService extends Service {
       hasGlobal: false,
       layout: 'per-record',
     })
-    this.store = new ActivityStore(unit, this.config.maxSessions)
-    await this.store.load()
+    if (this.closing) {
+      await unit.close().catch(() => {})
+      throw new ActivityUnavailable('Directory observer is closing')
+    }
+    const store = new ActivityStore(unit, this.config.maxSessions)
+    try {
+      await store.load()
+    } catch (error) {
+      // Same-name units may not be reopened while the prior one is open. Closing the
+      // unit here keeps a failed load retryable instead of leaking it across retries.
+      await unit.close().catch(() => {})
+      throw error
+    }
+    if (this.closing) {
+      await unit.close().catch(() => {})
+      throw new ActivityUnavailable('Directory observer is closing')
+    }
+    this.store = store
     // Reconciliation is demand-driven header/stat work, not a startup scan of every log.
     this.initialized = true
     for (const pending of this.earlyReceipts.splice(0)) {
