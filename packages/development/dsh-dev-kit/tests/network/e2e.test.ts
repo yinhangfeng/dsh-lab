@@ -60,13 +60,31 @@ function shareProvider(entries: Record<string, string>): WorkspaceShareProvider 
   }
 }
 
+/**
+ * Build a Host 0.4 workspace registry: workspace records carry no legacy
+ * `path`; their directory lives on the default environment instead.
+ */
 function nodeContext(options: {
   workspaces: WorkspaceRegistryEntry[]
+  environments?: Record<string, string>
   cwd: string
   agents?: unknown
   sessionQuery?: unknown
 }) {
-  const registry = { list: () => options.workspaces }
+  const registry = {
+    list: () => options.workspaces,
+    ...(options.environments === undefined
+      ? {}
+      : {
+          environments: {
+            mainDirectory: (id: string) => {
+              const directory = options.environments?.[id]
+              if (directory === undefined) throw new Error(`unknown environment: ${id}`)
+              return directory
+            },
+          },
+        }),
+  }
   return {
     get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
     workspaceRegistry: registry,
@@ -128,7 +146,8 @@ describe('two-node encrypted network flow through the gateway', () => {
     }> = []
     const dispose = vi.fn(async () => {})
     const bCtx = nodeContext({
-      workspaces: [{ id: 'ws-b', path: rootB, title: 'dsh-lab' }],
+      workspaces: [{ id: 'ws-b', defaultEnvironmentId: 'env-b', title: 'dsh-lab' }],
+      environments: { 'env-b': rootB },
       cwd: rootB,
       agents: {
         create: vi.fn(async (options: (typeof created)[number]) => {
@@ -138,7 +157,8 @@ describe('two-node encrypted network flow through the gateway', () => {
       },
     })
     const aCtx = nodeContext({
-      workspaces: [{ id: 'ws-a', path: rootA, title: 'dsh-lab', sessionIds: ['s1'] }],
+      workspaces: [{ id: 'ws-a', defaultEnvironmentId: 'env-a', title: 'dsh-lab', sessionIds: ['s1'] }],
+      environments: { 'env-a': rootA },
       cwd: rootA,
       sessionQuery: { readSession: async () => ({ events, session: { agentPreset: 'coding' } }) },
     })
@@ -189,6 +209,9 @@ describe('two-node encrypted network flow through the gateway', () => {
       hostname: () => 'mac',
       log: () => undefined,
     })
+
+    expect(serviceA.sharedWorkspaces()).toEqual([{ sharedId: 'dsh-lab', path: rootA, title: 'dsh-lab' }])
+    expect(serviceB.sharedWorkspaces()).toEqual([{ sharedId: 'dsh-lab', path: rootB, title: 'dsh-lab' }])
 
     const gateway = new GatewayServer({
       networkId,
@@ -305,7 +328,8 @@ describe('two-node encrypted network flow through the gateway', () => {
     let savedFile: { data: Uint8Array; name?: string } | undefined
 
     const bCtxBase = nodeContext({
-      workspaces: [{ id: 'ws-b', path: rootB, title: 'dsh-lab' }],
+      workspaces: [{ id: 'ws-b', defaultEnvironmentId: 'env-b', title: 'dsh-lab' }],
+      environments: { 'env-b': rootB },
       cwd: rootB,
     }) as unknown as Record<string, unknown>
     Object.assign(bCtxBase, {
@@ -345,7 +369,8 @@ describe('two-node encrypted network flow through the gateway', () => {
       },
     })
     const aCtxBase = nodeContext({
-      workspaces: [{ id: 'ws-a', path: rootA, title: 'dsh-lab', sessionIds: ['s1'] }],
+      workspaces: [{ id: 'ws-a', defaultEnvironmentId: 'env-a', title: 'dsh-lab', sessionIds: ['s1'] }],
+      environments: { 'env-a': rootA },
       cwd: rootA,
       sessionQuery: { readSession: async () => ({ events: [], session: { agentPreset: 'coding' } }) },
     }) as unknown as Record<string, unknown>

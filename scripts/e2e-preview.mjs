@@ -26,14 +26,29 @@ const ROOT = resolve(import.meta.dirname, '..')
 const PREVIEW = resolveConfig(process.env)
 const PREVIEW_HOME = PREVIEW.home
 const PREVIEW_PROFILE = PREVIEW.profile
+/**
+ * Resolve the Workspace root from the Host storage projection.
+ * Host 0.3 stored it directly as `workspace.path`; Host 0.4 keeps it on the
+ * default environment's first directory resource instead.
+ */
+export function workspaceRootFromStorage(data) {
+  const id = data?.global?.defaultWorkspaceId
+  const workspace = id === undefined ? undefined : data?.tables?.workspaces?.[id]
+  if (typeof workspace?.path === 'string' && workspace.path.length > 0) return workspace.path
+  const environmentId = workspace?.defaultEnvironmentId
+  if (typeof environmentId !== 'string' || environmentId.length === 0) return undefined
+  const resources = data?.tables?.environments?.[environmentId]?.resources
+  const path = Array.isArray(resources) ? resources[0]?.path : undefined
+  return typeof path === 'string' && path.length > 0 ? path : undefined
+}
+
 /** Workspace the preview's Sessions run in; override with DSH_E2E_WORKSPACE. */
 function previewWorkspace() {
   if (process.env.DSH_E2E_WORKSPACE) return process.env.DSH_E2E_WORKSPACE
   try {
     const data = JSON.parse(readFileSync(join(PREVIEW_HOME, 'storages', 'workspace.json'), 'utf8'))
-    const id = data?.global?.defaultWorkspaceId
-    const path = data?.tables?.workspaces?.[id]?.path
-    if (typeof path === 'string' && path.length > 0) return path
+    const path = workspaceRootFromStorage(data)
+    if (path !== undefined) return path
   } catch {}
   return join(PREVIEW_HOME, '..', 'e2e-workspace')
 }
