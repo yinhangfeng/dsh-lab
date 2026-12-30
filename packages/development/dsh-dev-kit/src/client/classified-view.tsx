@@ -129,7 +129,7 @@ const registrations = new WeakMap<Context, { form: ReadableForm | undefined; dis
 interface SessionRenameRuntime {
   using: ISessions['using']
   /** The Host's own result bound for one content search. */
-  readonly searchResultLimit: number
+  readonly searchResultLimit: ISessions['searchResultLimit']
   searchStream?: ISessions['searchStream'] | undefined
 }
 /**
