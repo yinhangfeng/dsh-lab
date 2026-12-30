@@ -7,9 +7,35 @@
  * on the other.
  */
 
+/**
+ * One workspace record as the viewer reads it.
+ *
+ * Host 0.3 exposes the workspace root as `path`; Host 0.4 moved it to the
+ * workspace's default environment, read through `environments.mainDirectory`.
+ */
+export interface WorkspaceLike {
+  id: string
+  path?: string
+  defaultEnvironmentId?: string
+  sessionIds?: readonly string[]
+}
+
 /** Minimal shape of the workspace registry. */
 export interface WorkspaceRegistryLike {
-  list: () => readonly { id: string; path: string; sessionIds?: readonly string[] }[]
+  list: () => readonly WorkspaceLike[]
+  environments?: { mainDirectory(id: string): string }
+}
+
+function workspaceDirectory(registry: WorkspaceRegistryLike | undefined, workspace: WorkspaceLike): string | undefined {
+  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path
+  const environmentId = workspace.defaultEnvironmentId
+  if (typeof environmentId !== 'string' || environmentId === '') return undefined
+  try {
+    const directory = registry?.environments?.mainDirectory(environmentId)
+    return typeof directory === 'string' && directory !== '' ? directory : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Minimal shape of the live Session registry. */
@@ -35,7 +61,9 @@ export function workspaceForSession(
 ): string | undefined {
   try {
     for (const workspace of registry?.list() ?? []) {
-      if (workspace.sessionIds?.includes(sessionId)) return workspace.path
+      if (!workspace.sessionIds?.includes(sessionId)) continue
+      const directory = workspaceDirectory(registry, workspace)
+      if (directory !== undefined) return directory
     }
   } catch {
     // A registry fault falls through to the Session header.

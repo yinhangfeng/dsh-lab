@@ -268,11 +268,15 @@ function context(
     attachments?: unknown
     agents?: Map<string, unknown>
     workspaces?: WorkspaceRegistryEntry[]
+    environments?: { mainDirectory: (id: string) => string }
     registry?: boolean
   } = {},
 ) {
   const workspaces = options.workspaces ?? [{ id: 'ws-win', path: WIN_CWD, title: 'dsh-lab', sessionIds: ['s1'] }]
-  const registry = { list: () => workspaces }
+  const registry = {
+    list: () => workspaces,
+    ...(options.environments === undefined ? {} : { environments: options.environments }),
+  }
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
   const ctx: Record<string, unknown> = {
     sessions: {
@@ -523,6 +527,54 @@ describe('NetworkService workspaces, nodes and selection', () => {
       }),
     })
     expect(throwing.localWorkspace('s1')).toBeUndefined()
+  })
+
+  it('resolves Host 0.4 workspaces through environments.mainDirectory when path is absent', () => {
+    const mainDirectory = vi.fn((id: string) => {
+      if (id === 'env-win') return WIN_CWD
+      throw new Error('unknown environment')
+    })
+    const ctx = context({
+      workspaces: [
+        { id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'dsh-lab', sessionIds: ['s1'] },
+        { id: 'ws-missing', defaultEnvironmentId: 'env-missing', title: 'missing' },
+        { id: 'ws-no-env', title: 'no-env' },
+      ],
+      environments: { mainDirectory },
+    })
+    const { service } = make({
+      ctx,
+      shares: shares({ 'ws-win': 'dsh-lab', 'ws-missing': 'missing', 'ws-no-env': 'no-env' }),
+    })
+    expect(service.sharedWorkspaces()).toEqual([{ sharedId: 'dsh-lab', path: WIN_CWD, title: 'dsh-lab' }])
+    expect(service.resolveSharedWorkspace('dsh-lab')).toBe(WIN_CWD)
+    expect(service.localWorkspace('s1')?.id).toBe('ws-win')
+    expect(service.sessionSharedId('s1')).toBe('dsh-lab')
+    expect(mainDirectory).toHaveBeenCalledWith('env-win')
+    expect(mainDirectory).toHaveBeenCalledWith('env-missing')
+
+    // The cwd fallback also matches a workspace resolved from its default environment.
+    const byCwd = make({
+      ctx: context({
+        workspaces: [{ id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'dsh-lab' }],
+        environments: { mainDirectory: () => WIN_CWD },
+      }),
+      shares: shares({ 'ws-win': 'dsh-lab' }),
+    }).service
+    expect(byCwd.localWorkspace('s1')?.id).toBe('ws-win')
+    expect(byCwd.sessionSharedId('s1')).toBe('dsh-lab')
+
+    // A legacy `path` still wins over the environment lookup.
+    const envLookup = vi.fn(() => '/from-env')
+    const legacy = make({
+      ctx: context({
+        workspaces: [{ id: 'ws-legacy', path: '/legacy', defaultEnvironmentId: 'env-win' }],
+        environments: { mainDirectory: envLookup },
+      }),
+      shares: shares({ 'ws-legacy': 'legacy' }),
+    }).service
+    expect(legacy.sharedWorkspaces()).toEqual([{ sharedId: 'legacy', path: '/legacy' }])
+    expect(envLookup).not.toHaveBeenCalled()
   })
 
   it('builds node views from self and trusted compatible runtime peers', () => {

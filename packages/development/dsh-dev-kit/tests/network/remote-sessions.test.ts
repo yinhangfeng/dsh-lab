@@ -501,8 +501,17 @@ describe('remote workspace session listing and pull-fork', () => {
     const injected: Array<{ sessionId: string; message: unknown }> = []
     const store = ledger()
     const handlers: Record<string, (...args: unknown[]) => void> = {}
-    const workspaces = [{ id: 'ws-win', path: root, title: 'win', sessionIds: ['local-1'] }]
-    const registry = { list: () => workspaces, get: () => workspaces[0] }
+    const workspaces = [{ id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'win', sessionIds: ['local-1'] }]
+    const registry = {
+      list: () => workspaces,
+      get: () => workspaces[0],
+      environments: {
+        mainDirectory: (id: string) => {
+          if (id !== 'env-win') throw new Error('unknown environment')
+          return root
+        },
+      },
+    }
     const ctx = {
       get: (name: string) => {
         if (name === 'workspaceRegistry') return registry
