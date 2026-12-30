@@ -3,10 +3,9 @@
  * Plan a release from a push event.
  *
  * A merge to `main` publishes `latest` only when the publishable packages'
- * lockstep version advances over its parent. Otherwise a release-relevant
- * change on `main` requests an automatically numbered `next` prerelease; CI
- * prepares that version on a temporary release commit/tag and publishes it
- * without touching `main`.
+ * lockstep version advances over its parent. Non-version merges do not
+ * publish anything; `next` candidates are published from a tag before the PR
+ * is merged (see `scripts/release.mjs`).
  *
  * A pushed `v*` tag publishes the tag's version on its channel. Prerelease
  * tags point at temporary release commits whose package versions match the
@@ -290,7 +289,7 @@ export function readChangedPaths(root, before, exec = execFileSync) {
   }
 }
 
-/** Paths that do not affect any published package skip automatic `next` releases. */
+/** Paths that do not affect any published package are exempt from the PR release contract. */
 export function isReleaseRelevantPath(path) {
   if (path.startsWith('packages/') || path.startsWith('scripts/') || path.startsWith('patches/')) return true
   if (path.startsWith('docs/') || path.startsWith('.github/') || path.startsWith('.agents/')) return false
@@ -385,8 +384,6 @@ export async function planRelease({
   before = process.env.GITHUB_EVENT_BEFORE,
   packages,
   readParent = readParentVersion,
-  changedPaths,
-  readState = readReleaseState,
 } = {}) {
   const entries = packages ?? (await readPublishablePackages(root))
   const version = lockstepVersion(entries)
@@ -412,30 +409,13 @@ export async function planRelease({
         previousVersion,
       }
     }
-    const paths = changedPaths ?? readChangedPaths(root, before)
-    if (!hasReleaseRelevantChanges(paths)) {
-      return {
-        source: 'main',
-        publish: false,
-        version,
-        distTag: '',
-        reason: 'no-release-changes',
-        previousVersion,
-      }
-    }
-    const state = await readState(entries, root)
-    const prerelease = planPrereleaseVersion({
-      channel: 'next',
-      knownVersions: [...state.versions, ...state.tags],
-      latestStable: state.latestStable,
-    })
     return {
-      source: 'next',
-      publish: true,
-      version: prerelease.version,
-      distTag: 'next',
+      source: 'main',
+      publish: false,
+      version,
+      distTag: '',
+      reason: plan.reason ?? 'unchanged',
       previousVersion,
-      sequence: prerelease.sequence,
     }
   }
   throw new Error(`Unsupported release ref ${JSON.stringify(`${refType}:${refName}`)}`)

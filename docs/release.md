@@ -9,7 +9,7 @@ dsh plugin add @vuact/dsh-dev-kit
 
 发布分两类：
 
-- **正式版（`latest`）**：版本提升提交随 MR 合入 `main`，合入后由 GitHub Actions 自动发布。
+- **正式版（`latest`）**：PR 的最后一个 commit 是正式发版 commit（`chore(release): v<version>`，只改可发布包版本），随 PR 合入 `main` 后由 GitHub Actions 自动发布。
 - **预发布版（`alpha` / `beta` / `rc` / `next`）**：版本提交不进入 `main` 或开发分支；在临时 release 分支里提交版本号并打 `v*` tag，由 tag 触发 CI 发布。临时分支在推送后删除，tag 保留并指向完整的发布提交。
 
 所有 npm 发布都由 GitHub Actions 完成，不在开发机直接 `npm publish`。
@@ -55,31 +55,49 @@ dsh plugin add @vuact/dsh-dev-kit
 
 ## 正式版 `latest`
 
-1. 把所有可发布包的 `version` 改成同一个正式版本号。
-2. 跑完整门禁：
+正式发版 commit 必须是 PR 的最后一个 commit。推荐用脚本生成：
 
 ```sh
-pnpm check
-pnpm run pack
+pnpm release:prepare                 # 默认 patch：0.4.7 -> 0.4.8
+pnpm release:prepare --bump minor    # 0.4.7 -> 0.5.0
+pnpm release:prepare --version 0.5.0 # 显式指定正式版本号
+pnpm release:prepare --dry-run       # 只打印目标版本，不修改文件
 ```
 
-3. 提交版本提升，走 MR 合入 `main`（不需要手工打 tag）：
+`release:prepare` 会：
 
-```sh
-git commit -am "chore(release): v0.4.4"
-git push origin <branch>
-```
+1. 检查工作区干净、当前在功能分支（不在 `main`），且当前可发布包版本是稳定的 lockstep 版本。
+2. 把所有可发布包的 `version` 改成目标正式版本。
+3. 只提交这些 `package.json`，提交信息为 `chore(release): v<version>`。
 
-合入后 CI 比较 `main` 与父提交的可发布包版本，只有版本推进且版本映射到 `latest` 时自动发布；其它 `main` 推送不会发布 `latest`。
+操作顺序：
+
+1. 完成全部代码、文档改动并跑完整门禁（`pnpm check` / 打包验证）。
+2. 在分支上运行 `pnpm release:prepare`；确认 `git log -1` 是刚刚的 `chore(release): v<version>`，且 `git show --stat HEAD` 只包含可发布包 `package.json`。
+3. push 分支并开 PR。PR 检查会校验发布契约：改动涉及发布相关路径时，PR 最后一个 commit 必须是 `chore(release): v<version>`，只能改可发布包 `package.json`，且版本高于 `main` 基线；纯文档、`.github/`、`.agents/` 等非产物路径的 PR 不需要发版 commit。
+4. 合入 `main` 后，CI 比较 `main` 与父提交的可发布包版本。版本推进时发布 `latest`；版本未推进时直接跳过，不会自动发布 `next`。
+
+如果在 `release:prepare` 之后又改了代码，必须把发版 commit 移到最后：先 `git reset --hard HEAD~1` 去掉旧发版 commit，提交新的代码改动后再重新运行 `pnpm release:prepare`（基于最新 `main` rebase 后同样要重做）。不要出现发版 commit 后面还有普通提交的 PR。
 
 需要绕过合入路径或补发时，也可以手工打 tag（tag 名必须与 tag 所指提交里的包版本一致）：
 
 ```sh
-git tag v0.4.4
-git push origin v0.4.4
+git tag v0.4.8
+git push origin v0.4.8
 ```
 
-## 预发布版 `alpha` / `beta` / `rc`
+### 取消正式发版（仅合入前）
+
+取消只在 PR 合入前有效：
+
+- 在对话中要求 agent 取消，或自己删掉最后一个发版 commit（例如 `git reset --hard HEAD~1`），保留功能改动后 push 分支（必要时 force push）。
+- 给 PR 加 `skip-release` label。
+- PR 检查会要求 package 版本与 `main` 基线一致；如果仍带着改过版本的 commit，检查会失败并提示先去掉。
+- 合入后版本未推进，release workflow 跳过 `latest`；已经发布过的 `next` 预发布保留，不受影响。
+
+合入后不能可靠撤回：npm 已发布的版本不能删除或改内容，只能回退 dist-tag、deprecate，或取消尚未执行到发布步骤的 workflow。
+
+## 预发布版 `alpha` / `beta` / `rc` / `next`
 
 在干净的仓库检出中执行 release 命令，例如：
 
@@ -88,6 +106,7 @@ pnpm release:alpha
 pnpm release:alpha --base 0.5.0
 pnpm release:beta --bump minor
 pnpm release:rc --dry-run
+pnpm release:next --from <branch>
 ```
 
 通用入口是 `pnpm run release:pre -- <channel>`，支持 `--base <X.Y.Z>`、`--bump patch|minor|major`、`--from <git-ref>`（默认 `HEAD`）和 `--dry-run`。`--base` 与 `--bump` 不能同时使用。
@@ -102,22 +121,29 @@ pnpm release:rc --dry-run
 
 预发布命令不需要 npm token，只需要能 `git push` 到 `origin` 的权限。工作区不干净时脚本会拒绝执行。
 
-`next` 也可以按同样方式手工补发（`pnpm release:next`），但正常流程会自动发布，见下一节。
+## 在 PR 前发布 `next`
 
-## `next` 自动发布
+`next` 是给待合入 PR 用的预发布候选，合入 `main` 后不会再自动发 `next`：
 
-`main` 收到推送时：
+- 适配分支完成并通过本地门禁后、开 PR 之前，从分支头发布 `next`：
 
-- 如果可发布包版本相对父提交推进，按正式版流程只发布 `latest`，不会在同一次推送再发 `next`。
-- 版本未推进时，只有 release 相关路径发生变化才发布 `next`（例如 `packages/`、`scripts/`、`patches/` 或根配置文件）。纯文档、`.github/`、`.agents/` 和根目录 Markdown 变更会跳过。
-- 计算下一个 `next` 版本号后，CI 在运行器内创建临时 release 分支，写入版本提交并打 tag；完成全部门禁后推送 tag 和临时分支，发布 `next`，最后删除临时分支。`main` 提交历史不会出现版本提交。
+  ```sh
+  pnpm release:next --from <branch>
+  ```
+
+- 脚本按预发布规则计算下一个 `x.y.z-next.N`，打 `v<version>` tag；`release.yml` 在 tag 上跑完整门禁并发布到 `next` dist-tag。
+- 这一步不会改动当前分支或 `main` 的 `package.json` 版本号。
+- 随后再运行 `pnpm release:prepare` 生成正式发版 commit，作为 PR 的最后一个 commit；PR 正文注明已发布的 `next` 版本、目标正式版本与验证证据。
+- 如果 PR 最终取消正式发版，已经发布的 `next` 版本保留。
 
 ## CI 做什么
 
 `.github/workflows/release.yml` 在两种事件上运行：
 
-- **push 到 `main`**：比较 `main` 与推送前提交的可发布包版本。版本推进时走 `latest` 发布；未推进且存在产物相关变更时计算 `next` 版本并在临时 release 提交/分支/tag 上发布；其余情况跳过。
+- **push 到 `main`**：比较 `main` 与推送前提交的可发布包版本。版本推进时走 `latest` 发布；版本未推进时直接跳过。`next` 不在此自动发布。
 - **push `v*` tag**：校验 tag 去掉 `v` 后与 tag 所指提交里每个可发布包的 `version` 完全一致；预发布版本按版本后缀落到同名 dist-tag（`alpha` / `beta` / `rc` / `next`），正式版落 `latest`。
+
+`.github/workflows/check.yml` 还包含 `release-pr` job（仅 PR 事件）：校验发布契约（PR 末尾发版 commit、版本只改包清单、基线版本推进），`skip-release` label 用于取消正式发版并校验版本未变。
 
 发布任务都会：
 
@@ -125,7 +151,7 @@ pnpm release:rc --dry-run
 2. `pnpm install --frozen-lockfile` → `pnpm check` → `pnpm run pack:verify`
 3. 校验计划版本与每个可发布包的 `version` 完全一致，不一致直接失败
 4. 用 **npm Trusted Publishing（OIDC）** 发布，不依赖任何长期 token
-5. 已发布过的同名版本跳过而不是报错，重跑 CI 是安全的；`next` 自动发布失败后保留 tag，可重跑工作流，重试成功后清理临时分支
+5. 已发布过的同名版本跳过而不是报错，重跑 CI 是安全的；预发布 tag 已推送但发布失败时保留 tag，修复后重跑同一工作流即可
 
 ## 一次性配置：Trusted Publisher
 

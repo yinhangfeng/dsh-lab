@@ -169,7 +169,7 @@ describe('workspace discovery and plans', () => {
     expect(plan).toMatchObject({ source: 'main', publish: true, version: '0.4.4', distTag: 'latest' })
   })
 
-  it('plans an automatic next release for release-relevant main pushes', async () => {
+  it('skips non-version main pushes without planning an automatic next release', async () => {
     const root = workspace('0.4.4')
     const packages = await readPublishablePackages(root)
     const plan = await planRelease({
@@ -178,23 +178,21 @@ describe('workspace discovery and plans', () => {
       refName: 'main',
       packages,
       readParent: () => '0.4.4',
-      changedPaths: ['packages/development/dsh-dev-kit/src/index.ts'],
-      readState: async () => ({
-        versions: ['0.4.4-alpha.2'],
-        tags: ['0.4.4-alpha.2'],
-        latestStable: '0.4.3',
-      }),
+      readState: async () => {
+        throw new Error('main pushes without a version bump must not query release state')
+      },
     })
-    expect(plan).toMatchObject({
-      source: 'next',
-      publish: true,
-      version: '0.4.4-next.0',
-      distTag: 'next',
+    expect(plan).toEqual({
+      source: 'main',
+      publish: false,
+      version: '0.4.4',
+      distTag: '',
+      reason: 'unchanged',
       previousVersion: '0.4.4',
     })
   })
 
-  it('skips next for docs-only main pushes', async () => {
+  it('skips docs-only main pushes without querying release state', async () => {
     const root = workspace('0.4.4')
     const packages = await readPublishablePackages(root)
     const plan = await planRelease({
@@ -212,7 +210,7 @@ describe('workspace discovery and plans', () => {
       source: 'main',
       publish: false,
       version: '0.4.4',
-      reason: 'no-release-changes',
+      reason: 'unchanged',
     })
   })
 
