@@ -341,6 +341,10 @@ async function hostChild(directory, installDirectory, root) {
     // `session-store` already arrived through `load()` above; only the data service is new.
     // The base `SessionDataService` has no `createData`; the persisted subclass supplies it.
     await load('session-data-persisted')
+    // Real AgentLoop and LLM runtime: no model adapter or turn is run, but the
+    // registry gets its real createFromData factory and projections.
+    await load('llm')
+    await load('agent-loop')
     const session = await newSession('dev-kit-host-fixture', { cwd: workspace })
     const registeredWorkspace = await ctx.workspaceRegistry.create(docsWorkspace, 'Docs workspace')
     const docsSession = await newSession('dev-kit-host-docs', { cwd: repoA })
@@ -383,6 +387,12 @@ async function hostChild(directory, installDirectory, root) {
     ])
       assert.ok(ctx.get(key), 'Verifier public service missing: ' + key)
     await ctx.plugin(Loader, { baseUrl: pathToFileURL(profileAnchor).href })
+    await load('agent-preset-registry', { default: 'fixture-preset' })
+    const unregisterPreset = await ctx.agentPresets.register({
+      id: 'fixture-preset',
+      name: 'Fixture preset',
+      plugins: [],
+    })
     const entries = boot.composeEntries(profile.layers.map((layer) => layer.patches))
     assert.ok(entries.length, 'Candidate bundle must supply Loader entries')
     await ctx.loader.root.update(entries)
@@ -425,6 +435,110 @@ async function hostChild(directory, installDirectory, root) {
     console.log(
       'PASS: real Host 0.4 workspace record (no path; default environment) feeds session docs beside the Session cwd',
     )
+    // Fork import through the candidate NetworkService against the real Host:
+    // real SessionData seeds, real AgentRegistry.createFromData/AgentLoop, real
+    // preset registry mount, and real workspace attachment.
+    const forkWorkspace = join(root, 'fork-workspace')
+    await mkdir(forkWorkspace, { recursive: true })
+    const forkWorkspaceEntity = await ctx.workspaceRegistry.create(forkWorkspace, 'Fork workspace')
+    const forkSource = await newSession('dev-kit-host-fork-source', {
+      cwd: forkWorkspace,
+      agentPreset: 'fixture-preset',
+    })
+    forkSource.append('turn/start', { turn: 0 })
+    forkSource.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+    await ctx.sessions.flush(forkSource)
+    await forkWorkspaceEntity.attachSession(forkSource.id)
+    const backend = ctx.storage.backend.get('json')
+    assert.ok(backend?.kv, 'JSON storage backend must expose kv')
+    const networkUnit = await backend.kv.open({
+      name: 'dev_kit_network_verify',
+      version: 3,
+      tables: ['sessions', 'calls', 'forks', 'identity', 'gateway', 'trust'],
+      hasGlobal: false,
+      layout: 'per-record',
+    })
+    const shareUnit = await backend.kv.open({
+      name: 'dev_kit_network_workspaces_verify',
+      version: 1,
+      tables: ['shares'],
+      hasGlobal: false,
+      layout: 'per-record',
+    })
+    const candidateModule = await import(pathToFileURL(join(destination, 'lib/index.js')).href)
+    const networkStore = new candidateModule.NetworkStore(networkUnit)
+    const shares = new candidateModule.WorkspaceShareStore(shareUnit)
+    let network
+    try {
+      await networkStore.load()
+      const identity = await networkStore.ensureIdentity()
+      await shares.load()
+      await shares.set(forkWorkspaceEntity.id, 'fixture-fork')
+      network = new candidateModule.NetworkService(ctx, {
+        readConfig: () => ({
+          enabled: false,
+          displayName: 'Fixture verifier',
+          description: '',
+          role: 'member',
+          gatewayUrl: '',
+          networkId: '',
+          joinKey: '',
+          gatewayBindHost: '127.0.0.1',
+          gatewayPort: 0,
+          pendingApproval: false,
+        }),
+        store: networkStore,
+        identity,
+        pluginVersion: 'fixture',
+        workspaceShares: shares,
+        log: (message) => console.log(`NETWORK: ${message}`),
+      })
+      const payload = await network.exportSharedFork('fixture-fork', forkSource.id)
+      assert.equal(payload.atSeq, 1)
+      assert.equal(payload.inheritedEventCount, 2)
+      assert.equal(payload.agentPreset, 'fixture-preset')
+      const imported = await network.importFork(payload)
+      assert.equal(imported.nodeId, network.localNodeId)
+      assert.equal(imported.cwd, forkWorkspace)
+      assert.notEqual(imported.sessionId, forkSource.id)
+      const liveAgent = ctx.agents.get(SessionId(imported.sessionId))
+      assert.ok(liveAgent, 'Real AgentLoop must publish the imported Agent')
+      assert.equal(
+        ctx.agentPresets.composedPreset(liveAgent.ctx),
+        'fixture-preset',
+        'Fork import must mount the requested preset in setup',
+      )
+      const importedRead = await ctx.sessionQuery.readSession(SessionId(imported.sessionId))
+      assert.equal(importedRead.session?.isSeeded, true)
+      assert.equal(importedRead.session?.agentPreset, 'fixture-preset')
+      assert.equal(importedRead.session?.cwd, forkWorkspace)
+      assert.equal(importedRead.inheritedEventCount, payload.inheritedEventCount)
+      assert.deepEqual(
+        importedRead.events.slice(0, payload.inheritedEventCount).map((event) => event.type),
+        ['turn/start', 'turn/end'],
+      )
+      assert.ok(
+        importedRead.events.length > payload.inheritedEventCount,
+        'Real AgentLoop must append live lifecycle events after the inherited seed',
+      )
+      assert.ok(
+        forkWorkspaceEntity.sessionIds.includes(imported.sessionId),
+        'Imported Session must attach to the shared workspace',
+      )
+      const replay = await network.importFork(payload)
+      assert.equal(replay.alreadyExisted, true)
+      assert.equal(replay.sessionId, imported.sessionId)
+      console.log(
+        'PASS: real Host 0.4 fork import creates seeded SessionData, starts AgentLoop via createFromData, mounts fixture preset, and attaches the workspace',
+      )
+    } finally {
+      await network?.dispose()
+      await shares.close().catch(() => undefined)
+      await shareUnit.close().catch(() => undefined)
+      await networkStore.close().catch(() => undefined)
+      await networkUnit.close().catch(() => undefined)
+      await unregisterPreset()
+    }
     const summaryResponse = await request('/dev-kit/api/directory-summary?sessionId=' + session.id)
     assert.equal(summaryResponse.status, 200)
     const summary = await summaryResponse.json()
@@ -560,7 +674,7 @@ async function hostChild(directory, installDirectory, root) {
       'Every synthetic Git handle must be cleaned up',
     )
     console.log(
-      'PASS: real Loader/PluginPackages, sessions/tools/agents registries, committed cwd/query/persistence, directory snapshot and interval fold',
+      'PASS: real Loader/PluginPackages, sessions/tools/agents registries, real AgentLoop with an empty fixture preset, committed cwd/query/persistence, directory snapshot and interval fold',
     )
     console.log(
       'PASS: real HTTP route/assets registration, candidate asset bytes, anonymous/nonowner refusal, HEAD/revision/method validation',
@@ -575,10 +689,10 @@ async function hostChild(directory, installDirectory, root) {
       `PASS: selected Host ${host.manifest.version}; packed candidate ${candidate.name}@${candidate.version}; unload removes all DevKit routes`,
     )
     console.log(
-      'BOUNDARY: real Cordis, Loader/PluginPackages, sessions, tools, agent registry, session projections, working-directory, fs-local, storage/json/domain, workspace registry, JSONL persistence, exact session-query, WebServer (127.0.0.1:0).',
+      'BOUNDARY: real Cordis, Loader/PluginPackages, sessions, tools, agent registry, AgentLoop, LLM runtime, agent preset registry, session projections, working-directory, fs-local, storage/json/domain, workspace registry, JSONL persistence, exact session-query, WebServer (127.0.0.1:0).',
     )
     console.log(
-      'STUB: connection.admit uses private fixture principals (not real credentials/cookie/Origin admission); public SubprocessRuntime supplies synthetic Git metadata only (no OS process/Git/CLI). Agent is non-driving and only queues notices. SQLite full-text is disabled (openAt:never).',
+      'STUB: connection.admit uses private fixture principals (not real credentials/cookie/Origin admission); public SubprocessRuntime supplies synthetic Git metadata only (no OS process/Git/CLI). The main fixture Agent is non-driving and only queues notices; the real AgentLoop creates the forked Agent without a model adapter or turn. SQLite full-text is disabled (openAt:never).',
     )
     console.log(
       'NOT QUALIFIED: real browser rendering/authentication, native terminal/code-server, model/real CLI, real Git semantics, real 3080/3090 profile installation, remote publication. No live home/profile is read or changed.',
