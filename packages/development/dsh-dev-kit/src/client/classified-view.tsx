@@ -163,19 +163,36 @@ async function searchSessionIds(
   query: string,
   signal: AbortSignal,
   archived: SessionSearchArchived,
-): Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }> {
+): Promise<{
+  readonly ids: readonly string[]
+  readonly hasMore: boolean
+  readonly available: boolean
+  readonly limit: number
+}> {
   const searchStream = runtime.searchStream
   if (typeof searchStream !== 'function') throw new Error('Session content search is unavailable')
   const ids = new Set<string>()
-  let hasMore = false
+  let done: { readonly hasMore: boolean; readonly available: boolean } | undefined
   for await (const frame of searchStream.call(runtime, { query, archived }, signal)) {
     if (frame.type === 'matches') {
       for (const item of frame.items) ids.add(item.sessionId)
     } else if (frame.type === 'done') {
-      hasMore = frame.hasMore
+      done = { hasMore: frame.hasMore, available: frame.available }
     }
   }
-  return { ids: [...ids], hasMore, limit: runtime.searchResultLimit }
+  if (done === undefined) throw new Error('Session content search ended without a completion frame')
+  const limit =
+    typeof runtime.searchResultLimit === 'number' &&
+    Number.isFinite(runtime.searchResultLimit) &&
+    runtime.searchResultLimit > 0
+      ? runtime.searchResultLimit
+      : 0
+  return {
+    ids: [...ids],
+    hasMore: done.hasMore && ids.size > 0 && limit > 0,
+    available: done.available,
+    limit,
+  }
 }
 /**
  * Start a Session under an entry template.

@@ -285,6 +285,12 @@ export function SessionRow({
     () => ({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.title ?? '' } }),
     [summary.id, summary.title],
   )
+  // Click and keyboard activation share the archived refusal: history cannot be opened
+  // until it is unarchived, and the list says so instead of doing nothing.
+  const activate = () => {
+    if (archived && onArchivedBlocked !== undefined) onArchivedBlocked()
+    else onOpen()
+  }
   // The Host owns the marker: opening changes unviewed to unacknowledged;
   // only an explicit acknowledgement clears the finished state to idle.
   // Reuse the native loader/dot/step geometry. Both finished states are green:
@@ -351,7 +357,7 @@ export function SessionRow({
       onPointerLeave={marquee.leave}
       // An archived row is real history that cannot be opened: the official list says so
       // instead of opening nothing, and this one keeps that answer.
-      onClick={archived && onArchivedBlocked !== undefined ? onArchivedBlocked : onOpen}
+      onClick={activate}
       {...getTriggerProps(
         summary.blank ? undefined : target,
         {
@@ -364,7 +370,7 @@ export function SessionRow({
             if (event.key === 'Enter' || event.key === ' ') {
               if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
               event.preventDefault()
-              onOpen()
+              activate()
               return
             }
             if (!event.altKey) return

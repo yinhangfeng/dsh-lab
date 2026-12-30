@@ -1719,29 +1719,48 @@ export function cases() {
           if ((await tab.count()) === 0) throw new Error(`the sidebar offers no ${label} tab`)
           await tab.click({ timeout: 10_000 })
           // The classified view swaps asynchronously after the tab click.
-          await page.waitForTimeout(800)
-          const rows = page.locator('[role=treeitem][data-session-id]')
+          const rows = page.locator('[role=treeitem][data-session-id]:visible')
           let visible = 0
+          for (let waited = 0; waited < 5_000; waited += 100) {
+            visible = await rows.count()
+            if (visible > 0) break
+            await page.waitForTimeout(100)
+          }
+          if (visible === 0) {
+            if (label === 'attention') {
+              checks.push(`${label} (empty)`)
+              continue
+            }
+            skip(`this preview has no visible ${label} Session row`)
+          }
           let verified
-          for (let index = 0; index < (await rows.count()); index += 1) {
+          let uncovered = 0
+          for (let index = 0; index < visible; index += 1) {
             const row = rows.nth(index)
-            if (!(await row.isVisible())) continue
-            visible += 1
             await row.hover()
-            await page.waitForTimeout(200)
             const archive = row.getByRole('button', { name: /^(归档会话|Archive session)/u }).first()
-            const pin = row.getByRole('button', { name: /^(置顶会话|Pin session)/u }).first()
-            const archiveCount = await archive.count()
-            const pinCount = await pin.count()
-            if (archiveCount === 0) continue
-            if (!(await archive.isVisible())) throw new Error(`${label} row hover did not reveal the archive button`)
-            if (pinCount === 0 || !(await pin.isVisible()))
+            if ((await archive.count()) === 0) {
+              uncovered += 1
+              continue
+            }
+            await archive.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {
+              throw new Error(`${label} row hover did not reveal the archive button`)
+            })
+            // A pinned row's toggle is Unpin, so both directions count as the pin action.
+            const pin = row.getByRole('button', { name: /^(置顶会话|取消置顶|Pin session|Unpin session)/u }).first()
+            if ((await pin.count()) === 0) throw new Error(`${label} row exposes no pin button in the DOM`)
+            await pin.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {
               throw new Error(`${label} row hover did not reveal the pin button`)
+            })
             verified = await row.getAttribute('data-session-id')
             break
           }
-          if (visible === 0) skip(`this preview has no visible ${label} Session row`)
-          if (verified === undefined) throw new Error(`${label} row exposes no archive button in the DOM on hover`)
+          if (verified === undefined)
+            throw new Error(
+              uncovered === visible
+                ? `${label} rows expose no archive button in the DOM on hover`
+                : `${label} rows expose neither archive nor pin actions on hover`,
+            )
           checks.push(`${label} row ${verified}`)
         }
         return `archive and pin visible on ${checks.join(' and ')}`

@@ -296,6 +296,7 @@ function harness(
     searchContent = vi.fn(async (_query: string, _signal: AbortSignal) => ({
       ids: [] as string[],
       hasMore: false,
+      available: true,
       limit: 50,
     })),
     archiveSession = vi.fn(async (_sessionId: string): Promise<'archived' | 'busy' | 'failed'> => 'archived'),
@@ -1255,7 +1256,7 @@ describe('owned classified source adapter UI', () => {
   it('adds Host content matches to the list without leaving its grouping', async () => {
     const h = harness()
     // The Host matched this Session inside its messages; its title contains none of it.
-    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: false, limit: 50 })
+    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: false, available: true, limit: 50 })
     mount(h.props)
     fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
@@ -1278,7 +1279,7 @@ describe('owned classified source adapter UI', () => {
   })
   it('reports the Host result bound instead of pretending the content search is complete', async () => {
     const h = harness()
-    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: true, limit: 20 })
+    h.searchContent.mockResolvedValue({ ids: ['a'], hasMore: true, available: true, limit: 20 })
     mount(h.props)
     fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
@@ -1301,6 +1302,50 @@ describe('owned classified source adapter UI', () => {
       { timeout: 4000 },
     )
     expect(screen.getByText('Title a')).toBeTruthy()
+  })
+  it('says content search is unavailable when the Host reports no index, keeping title matches', async () => {
+    const h = harness()
+    h.searchContent.mockResolvedValue({ ids: [], hasMore: false, available: false, limit: 50 })
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'title a' } })
+    await waitFor(
+      () => expect(document.querySelector('[data-search-status]')?.textContent).toBe(ORGANIZATION_COPY.en.searchFailed),
+      { timeout: 4000 },
+    )
+    expect(screen.getByText('Title a')).toBeTruthy()
+  })
+  it('aborts a superseded content search and ignores its late result', async () => {
+    const h = harness()
+    const calls: Array<{
+      query: string
+      signal: AbortSignal
+      resolve: (value: { ids: string[]; hasMore: boolean; available: boolean; limit: number }) => void
+    }> = []
+    h.searchContent.mockImplementation(
+      (query: string, signal: AbortSignal) =>
+        new Promise((resolve) => {
+          calls.push({ query, signal, resolve })
+        }),
+    )
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    const input = screen.getByRole('textbox', { name: 'Search sessions' })
+    fireEvent.change(input, { target: { value: 'kubectl' } })
+    await waitFor(() => expect(calls).toHaveLength(1), { timeout: 4000 })
+    expect(calls[0]!.query).toBe('kubectl')
+    fireEvent.change(input, { target: { value: 'helm' } })
+    await waitFor(() => expect(calls).toHaveLength(2), { timeout: 4000 })
+    expect(calls[0]!.signal.aborted).toBe(true)
+    await act(async () => {
+      calls[0]!.resolve({ ids: ['b'], hasMore: false, available: true, limit: 50 })
+    })
+    expect(document.querySelector('[data-row-key="session:b"]')).toBeNull()
+    await act(async () => {
+      calls[1]!.resolve({ ids: ['a'], hasMore: false, available: true, limit: 50 })
+    })
+    await waitFor(() => expect(document.querySelector('[data-row-key="session:a"]')).not.toBeNull(), { timeout: 4000 })
+    expect(document.querySelector('[data-row-key="session:b"]')).toBeNull()
   })
   it('filters by title and hides archived sessions until asked', () => {
     const h = harness()
@@ -2231,6 +2276,49 @@ describe('owned classified source adapter UI', () => {
     fireEvent.doubleClick(title)
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+  it('hides only rename when session/rename is denied', async () => {
+    const h = harness()
+    h.props.useSessionAccess = ((_id: string, action: string) => action !== 'session/rename') as never
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(within(row()).getByRole('button', { name: 'Archive session Title a' })).toBeTruthy()
+    expect(within(row()).getByRole('button', { name: 'Pin session Title a' })).toBeTruthy()
+    const title = row().querySelector('[class*="title"]') as HTMLElement
+    fireEvent.mouseDown(title, { detail: 1 })
+    fireEvent.doubleClick(title)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  it('hides only archive when workspace/archiveSession is denied', async () => {
+    const h = harness()
+    h.props.useSessionAccess = ((_id: string, action: string) => action !== 'workspace/archiveSession') as never
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(within(row()).queryByRole('button', { name: 'Archive session Title a' })).toBeNull()
+    expect(within(row()).getByRole('button', { name: 'Pin session Title a' })).toBeTruthy()
+  })
+  it('hides unpin on a pinned row when workspace/unpinSession is denied', async () => {
+    const h = harness()
+    h.workspaces.pinnedSessionIds.push('a')
+    h.props.useSessionAccess = ((_id: string, action: string) => action !== 'workspace/unpinSession') as never
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(within(row()).queryByRole('button', { name: 'Unpin session Title a' })).toBeNull()
+    expect(within(row()).getByRole('button', { name: 'Archive session Title a' })).toBeTruthy()
+  })
+  it('hides unarchive on an archived row when workspace/unarchiveSession is denied', async () => {
+    const h = harness()
+    h.workspaces.archivedSessionIds.push('a')
+    h.props.useSessionAccess = ((_id: string, action: string) => action !== 'workspace/unarchiveSession') as never
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.showArchived }))
+    const row = document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Unarchive session Title a' })).toBeNull()
+    expect(within(row).queryByRole('button', { name: /^(Un)?pin session Title a$/ })).toBeNull()
+  })
   it('keeps the unarchive action and hides pin on an archived row, like the official row', async () => {
     const h = harness()
     h.workspaces.archivedSessionIds.push('a')
@@ -2253,6 +2341,31 @@ describe('owned classified source adapter UI', () => {
     expect(screen.getByRole('treeitem', { name: /^Title a, Run failed$/ })).toBeTruthy()
     expect(document.querySelector('[data-state="error"]')).toBeTruthy()
   })
+  it('keeps a successful unread completion green and a non-unread failure out of the unread dot', () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) =>
+      select(
+        new Map([
+          ['a', { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
+          ['b', { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: true }],
+        ]),
+      )) as never
+    const first = mount(h.props)
+    expect(screen.getByRole('treeitem', { name: /^Title a, Completed, not viewed$/ })).toBeTruthy()
+    expect(document.querySelector('[data-state="done"]')).toBeTruthy()
+    expect(document.querySelector('[data-state="error"]')).toBeNull()
+    first.unmount()
+    const h2 = harness()
+    h2.props.useSessionStatus = ((select: (value: unknown) => unknown) =>
+      select(
+        new Map([
+          ['a', { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: true }],
+        ]),
+      )) as never
+    mount(h2.props)
+    expect(screen.getByRole('treeitem', { name: /^Title a, Idle$/ })).toBeTruthy()
+    expect(document.querySelector('[data-state="error"]')).toBeNull()
+  })
   it('gives unclassified direct rows the same native archive, pin and rename actions', async () => {
     const h = harness({ status: 'ready', pending: false, snapshot: { ...baseline(), classificationEnabled: false } })
     mount(h.props)
@@ -2264,6 +2377,19 @@ describe('owned classified source adapter UI', () => {
     fireEvent.mouseDown(title, { detail: 1 })
     fireEvent.doubleClick(title)
     expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+  it('refuses an archived direct row by click or keyboard when classification is disabled', () => {
+    const h = harness({ status: 'ready', pending: false, snapshot: { ...baseline(), classificationEnabled: false } })
+    h.workspaces.archivedSessionIds.push('a')
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.showArchived }))
+    const row = document.querySelector('[data-row-key="session:a"] [role="treeitem"]') as HTMLElement
+    fireEvent.click(row)
+    expect(h.open).not.toHaveBeenCalled()
+    expect(screen.getByText(ORGANIZATION_COPY.en.archivedNotOpenable)).toBeTruthy()
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(h.open).not.toHaveBeenCalled()
   })
   it('re-runs content search for the active archive filter', async () => {
     const h = harness()
