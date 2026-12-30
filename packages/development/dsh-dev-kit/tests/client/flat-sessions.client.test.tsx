@@ -167,6 +167,8 @@ function harness(
     onPinSession: pin,
     onUnpinSession: unpin,
     onRenameSession: rename,
+    useSessionAccess: () => true,
+    useContextMenuOpener: () => false,
     rememberMenu,
     useContextMenu: () => ({
       getTriggerProps: (target: unknown, handlers: React.HTMLAttributes<HTMLElement>) => ({

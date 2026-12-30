@@ -37,7 +37,7 @@ import { createWorkspaceDirectoryActions } from './organization/workspace-direct
 import { registerBlankCategoryEntry } from './organization/register-blank-category.ts'
 import { connectEntrySession } from './organization/connect-entry-session.ts'
 import { entryOutcome } from './organization/entry-template.ts'
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions, SessionSearchArchived } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionInputResolver } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ORGANIZATION_BATCH_COPY, ORGANIZATION_BATCH_NS } from './organization/batch-locale.ts'
 export type { OrganizationSecondaryOwnerProps, OrganizationToolbarOwnerProps } from './organization/contracts.ts'
@@ -121,25 +121,16 @@ const registrations = new WeakMap<Context, { form: ReadableForm | undefined; dis
 
 /** Own both declaration-aware controllers as one reversible registration transaction. */
 /**
- * The client Session runtime, narrowed to the one write this view needs. The official
- * browser reaches the same binding through `sessions.using(…)`, and a Session title is the
- * only Session mutation DevKit performs, so no wider surface is taken from the private
- * runtime than that call.
+ * The client Session runtime, narrowed to the two calls this view needs: the official
+ * browser reaches the same binding through `sessions.using(…)`, and content search streams
+ * through `sessions.searchStream(…)`. Search is optional so its absence only leaves the
+ * search matching titles; rename and archive/pin wiring remain available.
  */
 interface SessionRenameRuntime {
   using: ISessions['using']
   /** The Host's own result bound for one content search. */
   readonly searchResultLimit: number
-  search(
-    query: string,
-    signal: AbortSignal,
-  ): Promise<
-    | {
-        readonly ok: true
-        readonly value: { readonly items: readonly { readonly sessionId: string }[]; readonly hasMore: boolean }
-      }
-    | { readonly ok: false; readonly error: { readonly message: string } }
-  >
+  searchStream?: ISessions['searchStream'] | undefined
 }
 /**
  * Whether an archive failure is the Host's "this Session still has work" refusal. The class
@@ -162,9 +153,29 @@ interface ConversationInputFace {
 function sessionRenameRuntime(ctx: Context): SessionRenameRuntime | undefined {
   const holder = ctx as unknown as { get?: (name: string) => unknown }
   const candidate = holder.get?.('sessions')
-  return typeof candidate === 'object' && candidate !== null && 'using' in candidate && 'search' in candidate
+  return typeof candidate === 'object' && candidate !== null && 'using' in candidate
     ? (candidate as SessionRenameRuntime)
     : undefined
+}
+/** Collect one streamed search into the single id set the classified list needs. */
+async function searchSessionIds(
+  runtime: SessionRenameRuntime,
+  query: string,
+  signal: AbortSignal,
+  archived: SessionSearchArchived,
+): Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }> {
+  const searchStream = runtime.searchStream
+  if (typeof searchStream !== 'function') throw new Error('Session content search is unavailable')
+  const ids = new Set<string>()
+  let hasMore = false
+  for await (const frame of searchStream.call(runtime, { query, archived }, signal)) {
+    if (frame.type === 'matches') {
+      for (const item of frame.items) ids.add(item.sessionId)
+    } else if (frame.type === 'done') {
+      hasMore = frame.hasMore
+    }
+  }
+  return { ids: [...ids], hasMore, limit: runtime.searchResultLimit }
 }
 /**
  * Start a Session under an entry template.
@@ -401,7 +412,12 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
               controller,
               states,
               presets,
-              hooks: { details: detailsSource, workspaceAddAvailable, sessionStatus: sessionStatusSource },
+              hooks: {
+                details: detailsSource,
+                workspaceAddAvailable,
+                sessionStatus: sessionStatusSource,
+                contextMenuOpener: contextMenus.opener,
+              },
               workspaceDirectory,
               closeOwnedMenu,
               resolveWorkspaceMenu: (target: Parameters<typeof contextMenus.resolve>[0]) =>
@@ -435,60 +451,57 @@ function registerPair(ctx: Context, form: ReadableForm): Dispose {
                       )
                       if (!result.ok) throw new Error(result.error.message)
                     },
-                    // Session content search, the same call the official browser makes.
-                    // The classified list keeps its own grouping, so it takes the ids and
-                    // the Host's bound rather than the flat result rows.
-                    // The native row's hover actions, through the same public Workspace
-                    // service its slot entries call. A Host refusal for running work is
-                    // reported as `busy` so the view can ask before stopping anything.
-                    onArchiveSession: async (sessionId: string) => {
-                      try {
-                        await ctx.uiWorkspace.archiveSession(
-                          sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
-                        )
-                        return 'archived' as const
-                      } catch (reason) {
-                        if (archiveRefusal(reason)) return 'busy' as const
-                        console.warn('session archive rejected:', reason)
-                        return 'failed' as const
-                      }
-                    },
-                    onStopAndArchiveSession: async (sessionId: string) => {
-                      try {
-                        await ctx.uiWorkspace.archiveSession(
-                          sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
-                          { stopActivity: true },
-                        )
-                        return true
-                      } catch (reason) {
-                        console.warn('session archive rejected:', reason)
-                        return false
-                      }
-                    },
-                    onUnarchiveSession: async (sessionId: string) => {
-                      await ctx.uiWorkspace.unarchiveSession(
-                        sessionId as Parameters<typeof ctx.uiWorkspace.unarchiveSession>[0],
-                      )
-                    },
-                    onPinSession: async (sessionId: string) => {
-                      await ctx.uiWorkspace.pinSession(sessionId as Parameters<typeof ctx.uiWorkspace.pinSession>[0])
-                    },
-                    onUnpinSession: async (sessionId: string) => {
-                      await ctx.uiWorkspace.unpinSession(
-                        sessionId as Parameters<typeof ctx.uiWorkspace.unpinSession>[0],
-                      )
-                    },
-                    onSearchSessions: async (query: string, signal: AbortSignal) => {
-                      const result = await renameRuntime.search(query, signal)
-                      if (!result.ok) throw new Error(result.error.message)
-                      return {
-                        ids: result.value.items.map((item) => item.sessionId),
-                        hasMore: result.value.hasMore,
-                        limit: renameRuntime.searchResultLimit,
-                      }
-                    },
                   }
                 : {}),
+              // Session content search, the same streamed call the official browser makes.
+              // The classified list keeps its own grouping, so it takes the ids and the
+              // Host's bound rather than the flat result rows.
+              ...(typeof renameRuntime?.searchStream === 'function'
+                ? {
+                    onSearchSessions: (query: string, signal: AbortSignal, archived: SessionSearchArchived) =>
+                      searchSessionIds(renameRuntime, query, signal, archived),
+                  }
+                : {}),
+              // The native row's hover actions, through the same public Workspace service
+              // its slot entries call. They do not depend on the Session runtime: a missing
+              // `sessions` service must not silence archive/pin in the list.
+              // A Host refusal for running work is reported as `busy` so the view can ask
+              // before stopping anything.
+              onArchiveSession: async (sessionId: string) => {
+                try {
+                  await ctx.uiWorkspace.archiveSession(
+                    sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                  )
+                  return 'archived' as const
+                } catch (reason) {
+                  if (archiveRefusal(reason)) return 'busy' as const
+                  console.warn('session archive rejected:', reason)
+                  return 'failed' as const
+                }
+              },
+              onStopAndArchiveSession: async (sessionId: string) => {
+                try {
+                  await ctx.uiWorkspace.archiveSession(
+                    sessionId as Parameters<typeof ctx.uiWorkspace.archiveSession>[0],
+                    { stopActivity: true },
+                  )
+                  return true
+                } catch (reason) {
+                  console.warn('session archive rejected:', reason)
+                  return false
+                }
+              },
+              onUnarchiveSession: async (sessionId: string) => {
+                await ctx.uiWorkspace.unarchiveSession(
+                  sessionId as Parameters<typeof ctx.uiWorkspace.unarchiveSession>[0],
+                )
+              },
+              onPinSession: async (sessionId: string) => {
+                await ctx.uiWorkspace.pinSession(sessionId as Parameters<typeof ctx.uiWorkspace.pinSession>[0])
+              },
+              onUnpinSession: async (sessionId: string) => {
+                await ctx.uiWorkspace.unpinSession(sessionId as Parameters<typeof ctx.uiWorkspace.unpinSession>[0])
+              },
               onStartSession: (workspaceId: string, template?: EntryTemplate, signal?: AbortSignal) =>
                 runCreation(signal, (intent) =>
                   startSessionWithTemplate(ctx, renameRuntime, workspaceId, template, intent),

@@ -133,6 +133,7 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
     },
     contextMenus: {
       active: { getSnapshot: () => null },
+      opener: { getSnapshot: () => null },
       // The published service registers contributions and hands back their disposer.
       register: vi.fn(() => () => undefined),
       close: vi.fn(),
@@ -602,6 +603,66 @@ describe('classified view registration lifetime', () => {
     host.publish(snapshot({ sessionOrganization: false }))
     host.publish(snapshot({ sessionOrganization: true }))
     expect(mount.entries.size).toBe(6)
+    mount.unload()
+  })
+
+  it('wires row actions and content search on a 0.4 sessions runtime without the removed search method', async () => {
+    const mount = harness()
+    const using = vi.fn()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'matches' as const, items: [{ sessionId: 'a' }, { sessionId: 'b' }] }
+        yield { type: 'done' as const, hasMore: true, available: true, complete: true }
+      })(),
+    )
+    const sessions = { using, searchResultLimit: 20, searchStream }
+    expect('search' in sessions).toBe(false)
+    const archiveSession = vi.fn(async () => undefined)
+    const unarchiveSession = vi.fn(async () => undefined)
+    const pinSession = vi.fn(async () => undefined)
+    const unpinSession = vi.fn(async () => undefined)
+    Object.assign(mount.ctx as unknown as Record<string, unknown>, {
+      get: (name: string) => (name === 'sessions' ? sessions : undefined),
+      uiWorkspace: { archiveSession, unarchiveSession, pinSession, unpinSession },
+    })
+    const host = createForm(snapshot({ sessionOrganization: true }))
+    registerClassifiedView(mount.ctx, host.form)
+    const body = mount.entries.get(BODY)!.descriptor.inject!() as Record<string, unknown> & {
+      hooks: { contextMenuOpener: unknown }
+    }
+    expect(body.hooks.contextMenuOpener).toBe(mount.ctx.contextMenus.opener)
+    expect(typeof body.onRenameSession).toBe('function')
+    expect(typeof body.onArchiveSession).toBe('function')
+    expect(typeof body.onStopAndArchiveSession).toBe('function')
+    expect(typeof body.onUnarchiveSession).toBe('function')
+    expect(typeof body.onPinSession).toBe('function')
+    expect(typeof body.onUnpinSession).toBe('function')
+    expect(typeof body.onSearchSessions).toBe('function')
+    await expect((body.onArchiveSession as (id: string) => Promise<string>)('a')).resolves.toBe('archived')
+    expect(archiveSession).toHaveBeenCalledWith('a')
+    const signal = new AbortController().signal
+    await expect(
+      (
+        body.onSearchSessions as (
+          query: string,
+          signal: AbortSignal,
+          archived: string,
+        ) => Promise<{ ids: readonly string[]; hasMore: boolean; limit: number }>
+      )('needle', signal, 'only'),
+    ).resolves.toEqual({ ids: ['a', 'b'], hasMore: true, limit: 20 })
+    expect(searchStream).toHaveBeenCalledWith({ query: 'needle', archived: 'only' }, signal)
+    mount.unload()
+  })
+
+  it('keeps archive and pin callbacks even when the sessions service is absent', () => {
+    const mount = harness()
+    const host = createForm(snapshot({ sessionOrganization: true }))
+    registerClassifiedView(mount.ctx, host.form)
+    const body = mount.entries.get(BODY)!.descriptor.inject!() as Record<string, unknown>
+    expect(typeof body.onArchiveSession).toBe('function')
+    expect(typeof body.onPinSession).toBe('function')
+    expect(body.onRenameSession).toBeUndefined()
+    expect(body.onSearchSessions).toBeUndefined()
     mount.unload()
   })
 })

@@ -382,6 +382,8 @@ function harness(
     useWorkspaces: (select: (value: unknown) => unknown) => select(workspaces),
     useSessionStatus: (select: (value: unknown) => unknown) =>
       select(new Map([['a', { running: true, pendingInteraction: undefined, completionUnread: false }]])),
+    useSessionAccess: () => true,
+    useContextMenuOpener: () => false,
     useContextMenu: () => ({
       getTriggerProps: (target: unknown, handlers: React.HTMLAttributes<HTMLElement>) => ({
         tabIndex: 0,
@@ -1258,7 +1260,7 @@ describe('owned classified source adapter UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
     await waitFor(() => expect(document.querySelector('[data-row-key="session:a"]')).not.toBeNull(), { timeout: 4000 })
-    expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything())
+    expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything(), 'exclude')
     // A content hit keeps the row where it was filed: the category header and its section
     // are still the ones the list always renders.
     expect(
@@ -2215,6 +2217,88 @@ describe('owned classified source adapter UI', () => {
     await waitFor(() => expect(row()).not.toBeNull())
     fireEvent.click(within(row() as HTMLElement).getByRole('button', { name: 'Pin session Title a' }))
     await waitFor(() => expect(h.pinSession).toHaveBeenCalledWith('a'))
+  })
+  it('hides archive, pin and rename when the Host access hook denies them', async () => {
+    const h = harness()
+    h.props.useSessionAccess = ((_id: string, action: string) => action === 'workspace/pinSession') as never
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(within(row()).queryByRole('button', { name: 'Archive session Title a' })).toBeNull()
+    expect(within(row()).getByRole('button', { name: 'Pin session Title a' })).toBeTruthy()
+    const title = row().querySelector('[class*="title"]') as HTMLElement
+    fireEvent.mouseDown(title, { detail: 1 })
+    fireEvent.doubleClick(title)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  it('keeps the unarchive action and hides pin on an archived row, like the official row', async () => {
+    const h = harness()
+    h.workspaces.archivedSessionIds.push('a')
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.showArchived }))
+    const row = document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    expect(within(row).getByRole('button', { name: 'Unarchive session Title a' })).toBeTruthy()
+    expect(within(row).queryByRole('button', { name: /^(Un)?pin session Title a$/ })).toBeNull()
+  })
+  it('draws a failed unseen completion as the native error dot', () => {
+    const h = harness()
+    h.props.useSessionStatus = ((select: (value: unknown) => unknown) =>
+      select(
+        new Map([
+          ['a', { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: true }],
+        ]),
+      )) as never
+    mount(h.props)
+    expect(screen.getByRole('treeitem', { name: /^Title a, Run failed$/ })).toBeTruthy()
+    expect(document.querySelector('[data-state="error"]')).toBeTruthy()
+  })
+  it('gives unclassified direct rows the same native archive, pin and rename actions', async () => {
+    const h = harness({ status: 'ready', pending: false, snapshot: { ...baseline(), classificationEnabled: false } })
+    mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(within(row()).getByRole('button', { name: 'Archive session Title a' })).toBeTruthy()
+    expect(within(row()).getByRole('button', { name: 'Pin session Title a' })).toBeTruthy()
+    const title = row().querySelector('[class*="title"]') as HTMLElement
+    fireEvent.mouseDown(title, { detail: 1 })
+    fireEvent.doubleClick(title)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+  it('re-runs content search for the active archive filter', async () => {
+    const h = harness()
+    mount(h.props)
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'kubectl' } })
+    await waitFor(() => expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything(), 'exclude'), {
+      timeout: 4000,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.showArchived }))
+    await waitFor(() => expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything(), 'include'), {
+      timeout: 4000,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: ORGANIZATION_COPY.en.onlyArchived }))
+    await waitFor(() => expect(h.searchContent).toHaveBeenCalledWith('kubectl', expect.anything(), 'only'), {
+      timeout: 4000,
+    })
+  })
+  it('keeps hover chrome visible while the row menu is open and shares the opener id', async () => {
+    const h = harness()
+    const view = mount(h.props)
+    const row = () => document.querySelector('[data-row-key="session:a"] [role="treeitem"]') as HTMLElement
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(row().className).not.toContain(rowCss.menuOpen)
+    const owner = h.nativeMenu.mock.calls.find(
+      ([name, value]) =>
+        name === 'contextMenu.button' &&
+        (value as { target?: { value?: { sessionId?: string } } }).target?.value?.sessionId === 'a',
+    )?.[1] as { opener?: string }
+    expect(typeof owner.opener).toBe('string')
+    h.props.useContextMenuOpener = ((select: (opener: string | null) => boolean) => select(owner.opener!)) as never
+    repaint(view, h.props)
+    expect(row().className).toContain(rowCss.menuOpen)
   })
   it('renames a Session from a title double-click, with the native arming rule', async () => {
     const h = harness()

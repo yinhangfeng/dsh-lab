@@ -25,6 +25,10 @@
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
 }
+/* The row whose menu is open keeps its hover fill while the pointer is in the popup. */
+.sessionRow.menuOpen {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
 /* The row holding the Session the main view is showing, on the same token the official
    list uses, so switching views does not change which row reads as current. */
 .sessionRow.selected {
@@ -225,14 +229,17 @@
     color: var(--dsw-alias-label-primary);
   }
   .sessionRow:hover .rowActions,
+  .sessionRow.menuOpen .rowActions,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
     display: inline-flex;
   }
   .sessionRow:hover .rowResting,
+  .sessionRow.menuOpen .rowResting,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
     display: none;
   }
-  .sessionRow:hover .title {
+  .sessionRow:hover .title,
+  .sessionRow.menuOpen .title {
     text-overflow: clip;
   }
 }
@@ -243,15 +250,19 @@
   .sessionRow .rowActions {
     display: inline-flex;
   }
-  .sessionRow .time {
+  /* Only the relative timestamp is dropped on touch; a pending label still tells the row
+     why it is coloured. */
+  .sessionRow .timestamp {
     display: none;
   }
   /* Touch keeps the unpin toggle on screen, so the resting marker would draw it twice. */
   .sessionRow:has(.pinnedAction) .pinIndicator {
     display: none;
   }
-  /* Touch keeps only the pinned toggle in the quick actions, exactly like the native strip. */
-  .sessionRow .rowActions > :global([data-slot]) > :not(.pinnedAction) {
+  /* Touch keeps only the pinned toggle in the quick actions, exactly like the native strip:
+     archive stays hover-only and an unpinned pin button is hidden. */
+  .sessionRow .archiveAction,
+  .sessionRow .pinAction:not(.pinnedAction) {
     display: none;
   }
   .sessionRow .pinnedAction {
