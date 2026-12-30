@@ -157,19 +157,32 @@ interface ProxyToolsFace {
   }) => Promise<ProxyToolBatchShape>
 }
 
-/** Minimal workspace registry face used by the network service. */
+/**
+ * Minimal workspace registry face used by the network service.
+ *
+ * Host 0.3 exposed the directory directly as `path`; Host 0.4 moved it to the
+ * workspace's default environment (`environments.mainDirectory(defaultEnvironmentId)`).
+ */
 export interface WorkspaceRegistryEntry {
   readonly id: string
-  readonly path: string
+  /** Host 0.3 workspace directory; absent on Host 0.4 workspace records. */
+  readonly path?: string
+  /** Host 0.4 default environment whose main directory is the workspace root. */
+  readonly defaultEnvironmentId?: string
   readonly title?: string
   readonly sessionIds?: readonly string[]
   /** Account a newly created Session to this workspace (DSH Workspace entity method). */
   attachSession?(sessionId: SessionId): Promise<void>
 }
 
+export interface WorkspaceEnvironmentsFace {
+  mainDirectory(id: string): string
+}
+
 export interface WorkspaceRegistryFace {
   list(): readonly WorkspaceRegistryEntry[]
   get?(id: string): WorkspaceRegistryEntry | undefined
+  environments?: WorkspaceEnvironmentsFace
 }
 
 /** Runtime peer row used by the selector, native execution bridge and fork flow. */
@@ -797,6 +810,25 @@ export class NetworkService {
     return typeof cwd === 'string' && cwd !== '' ? cwd : null
   }
 
+  /**
+   * Resolve a workspace's main directory across Host versions.
+   *
+   * Host 0.3 workspace records carry `path`; Host 0.4 keeps the directory on the
+   * default environment instead. Both forms are accepted; failures in the
+   * environment lookup make the workspace unresolvable rather than throwing.
+   */
+  workspaceDirectory(workspace: WorkspaceRegistryEntry): string | undefined {
+    if (isAbsoluteWorkspacePath(workspace.path)) return workspace.path
+    const environmentId = workspace.defaultEnvironmentId
+    if (typeof environmentId !== 'string' || environmentId === '') return undefined
+    try {
+      const directory = this.workspaceRegistry()?.environments?.mainDirectory(environmentId)
+      return isAbsoluteWorkspacePath(directory) ? directory : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** Resolve the local workspace record owning this Session. */
   localWorkspace(sessionId: string): WorkspaceRegistryEntry | undefined {
     const registry = this.workspaceRegistry()
@@ -810,10 +842,14 @@ export class NetworkService {
     if (bySession !== undefined) return bySession
     const cwd = this.localCwd(sessionId)
     if (cwd === null) return undefined
-    const lexical = rows.find((workspace) => sameWorkspacePath(workspace.path, cwd))
-    if (lexical !== undefined) return lexical
+    const resolved = rows.flatMap((workspace) => {
+      const directory = this.workspaceDirectory(workspace)
+      return directory === undefined ? [] : [{ workspace, directory }]
+    })
+    const lexical = resolved.find(({ directory }) => sameWorkspacePath(directory, cwd))
+    if (lexical !== undefined) return lexical.workspace
     const resolvedCwd = realWorkspacePath(cwd)
-    return rows.find((workspace) => sameWorkspacePath(realWorkspacePath(workspace.path), resolvedCwd))
+    return resolved.find(({ directory }) => sameWorkspacePath(realWorkspacePath(directory), resolvedCwd))?.workspace
   }
 
   /** Shared id of this Session's local workspace, or null when unshared/unresolvable. */
@@ -836,7 +872,7 @@ export class NetworkService {
     const store = this.options.workspaceShares
     if (store === undefined) return undefined
     return this.workspaceRows().find(
-      (workspace) => store.sharedIdFor(workspace.id) === sharedId && isAbsoluteWorkspacePath(workspace.path),
+      (workspace) => store.sharedIdFor(workspace.id) === sharedId && this.workspaceDirectory(workspace) !== undefined,
     )
   }
 
@@ -848,11 +884,13 @@ export class NetworkService {
     const seen = new Set<string>()
     for (const workspace of this.workspaceRows()) {
       const sharedId = store.sharedIdFor(workspace.id)
-      if (sharedId === undefined || seen.has(sharedId) || !isAbsoluteWorkspacePath(workspace.path)) continue
+      if (sharedId === undefined || seen.has(sharedId)) continue
+      const directory = this.workspaceDirectory(workspace)
+      if (directory === undefined) continue
       seen.add(sharedId)
       shared.push({
         sharedId,
-        path: trimWorkspacePath(workspace.path),
+        path: trimWorkspacePath(directory),
         ...(typeof workspace.title === 'string' && workspace.title !== '' ? { title: workspace.title } : {}),
       })
     }
@@ -1732,8 +1770,16 @@ export class NetworkService {
           sessions?: { list?: () => readonly { id?: unknown; header?: { cwd?: string } }[] }
         }
       ).sessions?.list?.()
+      const directory = this.workspaceDirectory(workspace)
       for (const session of live ?? []) {
-        if (session.header?.cwd === workspace.path && typeof session.id === 'string') ids.push(session.id)
+        const cwd = session.header?.cwd
+        if (
+          directory !== undefined &&
+          typeof cwd === 'string' &&
+          sameWorkspacePath(directory, cwd) &&
+          typeof session.id === 'string'
+        )
+          ids.push(session.id)
       }
     }
     const rows: NetworkRemoteSessionSummary[] = []
@@ -1789,6 +1835,8 @@ export class NetworkService {
     sessionId: string,
     atSeq?: number,
   ): Promise<ForkImportPayload> {
+    const directory = this.workspaceDirectory(workspace)
+    if (directory === undefined) throw new NetworkError('workspace-share-missing')
     const projection = await this.readSessionProjection(sessionId)
     const at = this.forkBoundary(projection.events, atSeq)
     const seed = buildForkSeed(projection.events as SessionEvent[], SessionSeq(at))
@@ -1804,7 +1852,7 @@ export class NetworkService {
       sourceSession: sessionId,
       sourceTitle: projection.title || sessionId,
       sharedId,
-      sourceCwd: trimWorkspacePath(workspace.path),
+      sourceCwd: trimWorkspacePath(directory),
       sourceCategory: category,
       sourcePreset: preset === undefined ? null : { id: preset },
       sourceRoute: projection.route,
@@ -2046,7 +2094,8 @@ export class NetworkService {
     options?: ForkImportOptions,
   ): Promise<ForkImportResult> {
     const workspace = this.sharedWorkspaceEntry(payload.sharedId)
-    const cwd = workspace === undefined ? undefined : trimWorkspacePath(workspace.path)
+    const directory = workspace === undefined ? undefined : this.workspaceDirectory(workspace)
+    const cwd = directory === undefined ? undefined : trimWorkspacePath(directory)
     if (cwd === undefined || workspace === undefined) throw new NetworkError('workspace-share-missing')
     try {
       const info = await stat(cwd)

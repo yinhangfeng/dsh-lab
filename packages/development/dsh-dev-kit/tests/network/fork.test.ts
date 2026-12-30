@@ -161,6 +161,7 @@ function setup(
     peers?: EnginePeerSnapshot[]
     shares?: Record<string, string>
     workspaces?: WorkspaceRegistryEntry[]
+    environments?: { mainDirectory: (id: string) => string }
     agents?: unknown
     readSession?: unknown
     store?: ReturnType<typeof makeStore>
@@ -171,7 +172,11 @@ function setup(
   const root = options.root ?? '/work/win'
   const workspaces = options.workspaces ?? [{ id: 'ws-win', path: root, title: 'win', sessionIds: ['s1'] }]
   const entity = { attachSession: vi.fn(async () => undefined) }
-  const registry = { list: () => workspaces, get: () => entity }
+  const registry = {
+    list: () => workspaces,
+    get: () => entity,
+    ...(options.environments === undefined ? {} : { environments: options.environments }),
+  }
   const ctx: Record<string, unknown> = {
     get: (name: string) => (name === 'workspaceRegistry' ? registry : undefined),
     workspaceRegistry: registry,
@@ -496,6 +501,41 @@ describe('NetworkService.importFork', () => {
       ok: true,
       result: { ...first, alreadyExisted: true },
     })
+  })
+
+  it('resolves the shared workspace directory from the default environment on Host 0.4 records', async () => {
+    const root = await tempDir()
+    const dispose = vi.fn(async () => undefined)
+    const create = vi.fn(async () => ({ agent: { session: { id: 'child-1' } }, dispose }))
+    const mainDirectory = vi.fn((id: string) => {
+      if (id === 'env-win') return root
+      throw new Error('unknown environment')
+    })
+    const { service, entity, requestRpc } = setup({
+      root,
+      workspaces: [{ id: 'ws-win', defaultEnvironmentId: 'env-win', title: 'win', sessionIds: ['s1'] }],
+      environments: { mainDirectory },
+      agents: { create },
+    })
+    const imported = await service.importFork(payload())
+    expect(imported).toEqual({ nodeId: identity.nodeId, sessionId: 'child-1', cwd: root })
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ meta: { cwd: root, isSeeded: true, agentPreset: 'coding' } }),
+    )
+    expect(entity.attachSession).toHaveBeenCalledWith('child-1')
+
+    const pushed = await service.forkToNode('s1', MAC_ID)
+    expect(pushed).toMatchObject({ targetNode: MAC_ID, targetSessionId: 'child-session', atSeq: 2 })
+    expect(requestRpc).toHaveBeenCalledWith(
+      MAC_ID,
+      expect.objectContaining({
+        method: 'fork.import',
+        payload: expect.objectContaining({ sourceCwd: root }),
+      }),
+      30_000,
+    )
+    expect(mainDirectory).toHaveBeenCalledWith('env-win')
+    await service.dispose()
   })
 
   it('handles handles without preset, missing workspace get, empty session id fallback and persist failures', async () => {
