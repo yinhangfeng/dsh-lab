@@ -8,9 +8,9 @@
  * fold from a name it happens to reuse.
  */
 export interface OrganizationFolds {
-  /** Workspace key (`workspaceId` or `__ungrouped__`) → expanded. */
+  /** Workspace key (`workspaceId`, `__ungrouped__` or a remote-scoped key) → expanded. */
   readonly workspaces: Readonly<Record<string, boolean>>
-  /** Category key (`task-set:<id>` or `uncategorized`) → folded. */
+  /** Category key (`task-set:<id>`, `uncategorized` or a remote-scoped key) → folded. */
   readonly categories: Readonly<Record<string, boolean>>
 }
 export const ORGANIZATION_FOLDS_KEY = 'dev-kit.session-organization.folds.v1'
@@ -60,4 +60,12 @@ export function withWorkspaceExpanded(folds: OrganizationFolds, key: string, exp
 /** Merge one category's explicit fold into the stored set. */
 export function withCategoryFolded(folds: OrganizationFolds, key: string, folded: boolean): OrganizationFolds {
   return { workspaces: folds.workspaces, categories: { ...folds.categories, [key]: folded } }
+}
+
+/** Read, merge one explicit choice and persist it, leaving all other scopes untouched. */
+export function updateOrganizationFolds(
+  update: (folds: OrganizationFolds) => OrganizationFolds,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
+): void {
+  writeOrganizationFolds(update(readOrganizationFolds(storage)), storage)
 }

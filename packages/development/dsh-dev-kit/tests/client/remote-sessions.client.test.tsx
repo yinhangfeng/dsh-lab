@@ -12,6 +12,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteNodeView } from '../../src/client/organization/RemoteNodeView.tsx'
 import { ORGANIZATION_COPY, type OrganizationLocaleKey } from '../../src/client/organization/locale.ts'
+import { ORGANIZATION_FOLDS_KEY } from '../../src/client/organization/fold-preference.ts'
 import type { OrganizationBodyProps } from '../../src/client/organization/contracts.ts'
 
 const en = ORGANIZATION_COPY.en
@@ -125,6 +126,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  window.localStorage.removeItem(ORGANIZATION_FOLDS_KEY)
 })
 
 function renderView(props: Partial<React.ComponentProps<typeof RemoteNodeView>> = {}) {
@@ -159,6 +161,8 @@ describe('RemoteNodeView', () => {
     expect(screen.queryByText(/Read-only/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
     expect(screen.getByText('dsh-lab')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Workspace options for/ })).toBeNull()
+    expect(screen.getByLabelText('2 sessions').textContent).toBe('2')
     expect(screen.getByText('网络')).toBeTruthy()
     expect(screen.getByText('Uncategorized')).toBeTruthy()
     expect(screen.getByText('Untitled session')).toBeTruthy()
@@ -358,6 +362,59 @@ describe('RemoteNodeView', () => {
       />,
     )
     expect(screen.getByText('No sessions match this search.')).toBeTruthy()
+  })
+
+  it('folds and unfolds remote workspaces and category groups', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(nodeView())),
+    )
+    renderView()
+    await screen.findByText('Remote session')
+
+    const workspaceToggle = screen.getByRole('button', { name: 'Collapse workspace dsh-lab' })
+    expect(workspaceToggle.getAttribute('aria-expanded')).toBe('true')
+    const groupToggle = screen.getByRole('button', { name: 'Collapse 网络' })
+    fireEvent.click(groupToggle)
+    expect(screen.queryByText('Remote session')).toBeNull()
+    expect(screen.getByText('Untitled session')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Expand 网络' }).getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(workspaceToggle)
+    expect(screen.queryByText('Untitled session')).toBeNull()
+    expect(screen.queryByText('网络')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Expand workspace dsh-lab' }).getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand workspace dsh-lab' }))
+    expect(screen.getByText('网络')).toBeTruthy()
+    expect(screen.queryByText('Remote session')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 网络' }))
+    expect(screen.getByText('Remote session')).toBeTruthy()
+  })
+
+  it('shares the persisted organization fold preference with the local list', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(nodeView())),
+    )
+    const first = renderView()
+    await screen.findByText('Remote session')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse 网络' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse workspace dsh-lab' }))
+    const stored = JSON.parse(window.localStorage.getItem(ORGANIZATION_FOLDS_KEY) ?? '{}') as {
+      workspaces?: Record<string, boolean>
+      categories?: Record<string, boolean>
+    }
+    expect(stored.workspaces).toMatchObject({ 'remote:mac:workspace:ws-win': false })
+    expect(stored.categories).toMatchObject({ 'remote:mac:category:ws-win:id:remote-cat': true })
+    first.unmount()
+
+    renderView()
+    await screen.findByText('dsh-lab')
+    expect(screen.getByRole('button', { name: 'Expand workspace dsh-lab' }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand workspace dsh-lab' }))
+    expect(screen.getByRole('button', { name: 'Expand 网络' }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Remote session')).toBeNull()
   })
 
   it('renders truthful empty states for disabled network and an unshared node', async () => {

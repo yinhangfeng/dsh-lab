@@ -3905,11 +3905,11 @@ describe('classified node scope switcher', () => {
     const h = harness()
     mount(h.props)
 
-    const trigger = screen.getByRole('button', { name: 'Switch node (current: This node)' })
+    const trigger = await screen.findByRole('button', { name: 'Switch node (current: This node)' })
     expect(trigger.textContent).toContain(ORGANIZATION_COPY.en.workspacesSection)
     expect(trigger.textContent).toContain(ORGANIZATION_COPY.en.scopeLocal)
     expect(screen.getByRole('button', { name: ORGANIZATION_COPY.en.viewOptions })).toBeTruthy()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(calls.some((url) => url.includes('remote-scope'))).toBe(true)
 
     fireEvent.click(trigger)
     const peerItem = await screen.findByRole('menuitem', { name: /MacBook Pro/ })
@@ -3942,7 +3942,7 @@ describe('classified node scope switcher', () => {
 
     fireEvent.click(peerTrigger)
     await screen.findByRole('menuitem', { name: /MacBook Pro/ })
-    expect(calls.filter((url) => url.includes('remote-scope')).length).toBe(2)
+    expect(calls.filter((url) => url.includes('remote-scope')).length).toBe(3)
     fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${ORGANIZATION_COPY.en.scopeLocal}$`) }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Switch node (current: This node)' })).toBeTruthy())
     expect(screen.queryByText('Remote session')).toBeNull()
@@ -3950,7 +3950,7 @@ describe('classified node scope switcher', () => {
     expect((screen.getByRole('textbox', { name: ORGANIZATION_COPY.en.search }) as HTMLInputElement).value).toBe('')
   })
 
-  it('shows the disabled notice instead of peer nodes when the node network is off', async () => {
+  it('hides the node switcher when the node network is off', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (String(url).includes('/dev-kit/api/network/remote-scope'))
         return jsonResponse({ schemaVersion: 10, enabled: false, nodes: [] })
@@ -3960,12 +3960,16 @@ describe('classified node scope switcher', () => {
     const h = harness()
     mount(h.props)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch node (current: This node)' }))
-    expect(await screen.findByText(ORGANIZATION_COPY.en.remoteSessionsDisabled)).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: /MacBook Pro/ })).toBeNull()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await flush()
+    expect(screen.queryByRole('button', { name: /Switch node/ })).toBeNull()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.remoteScopeLoadFailed)).toBeNull()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.remoteSessionsDisabled)).toBeNull()
+    expect(screen.getByText(ORGANIZATION_COPY.en.workspacesSection)).toBeTruthy()
+    expect(screen.getByText('Category')).toBeTruthy()
   })
 
-  it('reports a failed remote scope lookup without dropping the local view', async () => {
+  it('hides the node switcher and keeps the local view when the remote scope lookup fails', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (String(url).includes('/dev-kit/api/network/remote-scope')) throw new Error('network down')
       return jsonResponse({ error: 'unexpected' }, 404)
@@ -3974,9 +3978,11 @@ describe('classified node scope switcher', () => {
     const h = harness()
     mount(h.props)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch node (current: This node)' }))
-    expect(await screen.findByText(ORGANIZATION_COPY.en.remoteScopeLoadFailed)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Switch node (current: This node)' })).toBeTruthy()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await flush()
+    expect(screen.queryByRole('button', { name: /Switch node/ })).toBeNull()
+    expect(screen.queryByText(ORGANIZATION_COPY.en.remoteScopeLoadFailed)).toBeNull()
+    expect(screen.getByText(ORGANIZATION_COPY.en.workspacesSection)).toBeTruthy()
     expect(screen.getByText('Category')).toBeTruthy()
   })
 

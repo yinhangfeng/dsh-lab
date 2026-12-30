@@ -71,9 +71,6 @@
   line-height: 17px;
   overflow-wrap: anywhere;
 }
-.groupDisclosure {
-  cursor: default;
-}
 /* Session title lands on the local title inset: rows' 6px + row border/padding + 16px slot + 4px gap. */
 .sessionRow {
   display: grid;

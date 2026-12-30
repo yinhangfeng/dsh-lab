@@ -1,13 +1,16 @@
 import * as React from 'react'
-import {
-  Button,
-  IconFolderOpenRegular,
-  IconTriangleRightFillRegular,
-  Input,
-  Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBodyProps } from './contracts.ts'
 import { fetchRemoteNodeWorkspaces, pullForkFromNode } from '../network-model.ts'
+import { browserStorage } from '../sidebar-default.ts'
+import { GroupHeader } from './GroupHeader.tsx'
+import { WorkspaceHeader } from './WorkspaceHeader.tsx'
+import {
+  readOrganizationFolds,
+  updateOrganizationFolds,
+  withCategoryFolded,
+  withWorkspaceExpanded,
+} from './fold-preference.ts'
 import type {
   ForkPresetRoster,
   ForkPullCategoryChoice,
@@ -20,7 +23,6 @@ import type {
 } from '../../network/types.js'
 import css from './remote-node.module.css'
 import orgCss from './organization.module.css'
-import wsCss from './workspace-header.module.css'
 
 export interface RemoteScopeSelection {
   readonly id: string
@@ -162,6 +164,7 @@ export function RemoteNodeView({
         readyData.workspaces.map((workspace) => (
           <RemoteWorkspace
             key={workspace.workspaceId}
+            nodeId={readyData.node.id}
             workspace={workspace}
             query={query}
             t={t}
@@ -195,11 +198,13 @@ export function RemoteNodeView({
 }
 
 function RemoteWorkspace({
+  nodeId,
   workspace,
   query,
   onFork,
   t,
 }: {
+  readonly nodeId: string
   readonly workspace: NetworkRemoteNodeWorkspace
   readonly query: string
   readonly onFork: (session: NetworkRemoteSessionSummary) => void
@@ -214,92 +219,145 @@ function RemoteWorkspace({
   }, [workspace.sessions, needle, t])
   const groups = React.useMemo(() => groupRemoteSessions(sessions, t), [sessions, t])
   const headerTitle = workspace.title || workspace.sharedId
+  // Share the local browser fold record, namespaced per peer/workspace/group so switching
+  // nodes never collides with the local list or another peer's same-named workspace.
+  const workspaceFoldKey = `remote:${nodeId}:workspace:${workspace.workspaceId}`
+  const categoryFoldPrefix = `remote:${nodeId}:category:${workspace.workspaceId}:`
+  const initialFolds = React.useRef(readOrganizationFolds(browserStorage()))
+  const [expanded, setExpanded] = React.useState(() => initialFolds.current.workspaces[workspaceFoldKey] ?? true)
+  const [foldedGroups, setFoldedGroups] = React.useState<ReadonlySet<string>>(
+    () =>
+      new Set(
+        Object.entries(initialFolds.current.categories)
+          .filter(([key, folded]) => folded && key.startsWith(categoryFoldPrefix))
+          .map(([key]) => key.slice(categoryFoldPrefix.length)),
+      ),
+  )
+  const workspaceContentId = React.useId()
+  const toggleWorkspace = (): void => {
+    const next = !expanded
+    setExpanded(next)
+    updateOrganizationFolds((folds) => withWorkspaceExpanded(folds, workspaceFoldKey, next), browserStorage())
+  }
+  const toggleGroup = (key: string): void => {
+    const folded = foldedGroups.has(key)
+    const next = !folded
+    setFoldedGroups((previous) => {
+      const updated = new Set(previous)
+      if (next) updated.add(key)
+      else updated.delete(key)
+      return updated
+    })
+    updateOrganizationFolds((folds) => withCategoryFolded(folds, `${categoryFoldPrefix}${key}`, next), browserStorage())
+  }
   return (
     <section className={css.workspace} data-remote-workspace={workspace.sharedId}>
-      <header className={wsCss.header}>
-        <div className={wsCss.row}>
-          <span className={wsCss.iconSlot} aria-hidden="true">
-            <span className={wsCss.folder}>
-              <IconFolderOpenRegular />
-            </span>
-          </span>
-          <span className={wsCss.name} title={headerTitle}>
-            {headerTitle}
-          </span>
-          <span className={wsCss.counts} aria-label={t('remoteNodeSessionCount', { n: sessions.length })}>
-            {sessions.length}
-          </span>
+      <WorkspaceHeader
+        name={headerTitle}
+        workspaceKey={workspace.workspaceId}
+        contentId={workspaceContentId}
+        expanded={expanded}
+        classificationEnabled={false}
+        counts={{ attention: 0, running: 0, total: sessions.length }}
+        countsMode="total"
+        readOnly
+        onToggle={toggleWorkspace}
+        onClassificationChange={() => {}}
+        active={false}
+        canConfigure={false}
+        configurable
+        classificationConfigurable={false}
+        labels={{
+          expand: t('expandWorkspace', { name: headerTitle }),
+          collapse: t('collapseWorkspace', { name: headerTitle }),
+          menu: t('workspaceMenu', { name: headerTitle }),
+          newSession: t('newSession'),
+          newCategory: t('create'),
+          organize: t('organizeUncategorized'),
+          classificationOn: t('enableClassification', { name: headerTitle }),
+          classificationOff: t('disableClassification', { name: headerTitle }),
+          countsDescription: t('remoteNodeSessionCount', { n: sessions.length }),
+          editDefaults: t('editWorkspace'),
+        }}
+      />
+      {expanded && (
+        <div id={workspaceContentId}>
+          {workspace.error !== undefined ? (
+            <p className={css.workspaceError} role="alert">
+              {workspaceErrorLabel(workspace.error, t)}
+            </p>
+          ) : sessions.length === 0 ? (
+            <p className={css.workspaceEmpty}>{needle !== '' ? t('noMatch') : t('remoteSessionsEmpty')}</p>
+          ) : (
+            groups.map((group, index) => {
+              const folded = foldedGroups.has(group.key)
+              const groupContentId = `${workspaceContentId}-group-${index}`
+              return (
+                <section key={group.key} data-remote-group={group.key}>
+                  <GroupHeader
+                    name={group.name}
+                    expanded={!folded}
+                    contentId={groupContentId}
+                    groupKey={group.key}
+                    counts={{ attention: 0, running: 0, total: group.sessions.length }}
+                    countsMode="total"
+                    countsDescription={t('remoteNodeSessionCount', { n: group.sessions.length })}
+                    enabled
+                    disabled={false}
+                    canMoveEarlier={false}
+                    canMoveLater={false}
+                    draggable={false}
+                    t={t}
+                    onToggle={() => toggleGroup(group.key)}
+                    onReorder={() => {}}
+                    onDragOver={() => {}}
+                    onDrop={() => {}}
+                  />
+                  {!folded && (
+                    <ul id={groupContentId} className={orgCss.rows} aria-label={group.name}>
+                      {group.sessions.map((session) => {
+                        const title = session.title || t('remoteSessionsUntitled')
+                        const updated = formatUpdated(session.updatedAt)
+                        const meta = `${t('remoteSessionsUpdated', { time: updated })}${
+                          session.forkable ? '' : ` · ${t('remoteSessionsNoTurn')}`
+                        }`
+                        return (
+                          <li
+                            key={session.sessionId}
+                            className={orgCss.rowItem}
+                            data-dev-kit="remote-session-row"
+                            data-session-id={session.sessionId}
+                          >
+                            <div className={css.sessionRow} data-forkable={session.forkable ? '' : undefined}>
+                              <span className={css.slot} aria-hidden="true">
+                                <span className={css.dot} />
+                              </span>
+                              <span className={css.sessionTitle} title={title}>
+                                {title}
+                              </span>
+                              <span className={css.sessionMeta} title={meta}>
+                                {meta}
+                              </span>
+                              <button
+                                type="button"
+                                className={css.forkButton}
+                                disabled={!session.forkable}
+                                title={!session.forkable ? t('remoteSessionsNoTurn') : t('remoteSessionsForkToLocal')}
+                                onClick={() => onFork(session)}
+                              >
+                                {t('remoteSessionsForkToLocal')}
+                              </button>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </section>
+              )
+            })
+          )}
         </div>
-      </header>
-      {workspace.error !== undefined ? (
-        <p className={css.workspaceError} role="alert">
-          {workspaceErrorLabel(workspace.error, t)}
-        </p>
-      ) : sessions.length === 0 ? (
-        <p className={css.workspaceEmpty}>{needle !== '' ? t('noMatch') : t('remoteSessionsEmpty')}</p>
-      ) : (
-        groups.map((group) => (
-          <section key={group.key} data-remote-group={group.key}>
-            <header className={orgCss.groupHeader}>
-              <div className={orgCss.groupRow}>
-                <span className={`${orgCss.disclosure} ${css.groupDisclosure}`}>
-                  <span className={orgCss.groupIconSlot} aria-hidden="true">
-                    <span className={orgCss.groupArrow} data-expanded="">
-                      <IconTriangleRightFillRegular />
-                    </span>
-                  </span>
-                  <span className={orgCss.titleText} title={group.name}>
-                    {group.name}
-                  </span>
-                </span>
-                <span
-                  className={orgCss.groupCounts}
-                  aria-label={t('remoteNodeSessionCount', { n: group.sessions.length })}
-                >
-                  {group.sessions.length}
-                </span>
-              </div>
-            </header>
-            <ul className={orgCss.rows} aria-label={group.name}>
-              {group.sessions.map((session) => {
-                const title = session.title || t('remoteSessionsUntitled')
-                const updated = formatUpdated(session.updatedAt)
-                const meta = `${t('remoteSessionsUpdated', { time: updated })}${
-                  session.forkable ? '' : ` · ${t('remoteSessionsNoTurn')}`
-                }`
-                return (
-                  <li
-                    key={session.sessionId}
-                    className={orgCss.rowItem}
-                    data-dev-kit="remote-session-row"
-                    data-session-id={session.sessionId}
-                  >
-                    <div className={css.sessionRow} data-forkable={session.forkable ? '' : undefined}>
-                      <span className={css.slot} aria-hidden="true">
-                        <span className={css.dot} />
-                      </span>
-                      <span className={css.sessionTitle} title={title}>
-                        {title}
-                      </span>
-                      <span className={css.sessionMeta} title={meta}>
-                        {meta}
-                      </span>
-                      <button
-                        type="button"
-                        className={css.forkButton}
-                        disabled={!session.forkable}
-                        title={!session.forkable ? t('remoteSessionsNoTurn') : t('remoteSessionsForkToLocal')}
-                        onClick={() => onFork(session)}
-                      >
-                        {t('remoteSessionsForkToLocal')}
-                      </button>
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        ))
       )}
     </section>
   )

@@ -30,6 +30,10 @@ export interface GroupHeaderProps {
   readonly contentId: string
   readonly groupKey: string
   readonly counts: WorkspaceHeaderCounts
+  /** Total-only rendering for read-only remote peers, which have no attention/running read. */
+  readonly countsMode?: 'triple' | 'total' | undefined
+  /** Localized description override, e.g. the remote view's session count. */
+  readonly countsDescription?: string | undefined
   readonly enabled: boolean
   readonly disabled: boolean
   readonly canMoveEarlier: boolean
@@ -59,6 +63,8 @@ export function GroupHeader({
   contentId,
   groupKey,
   counts,
+  countsMode = 'triple',
+  countsDescription,
   enabled,
   disabled,
   canMoveEarlier,
@@ -81,7 +87,7 @@ export function GroupHeader({
   useEffect(() => {
     if (!enabled) setMenuOpen(false)
   }, [enabled])
-  const summary = t('groupCounts', { ...counts })
+  const summary = countsDescription ?? t('groupCounts', { ...counts })
   return (
     <header
       className={css.groupHeader}
@@ -113,16 +119,22 @@ export function GroupHeader({
         </button>
         <Tooltip label={summary} side="bottom" delayMs={500} portal>
           <span className={css.groupCounts} aria-label={summary}>
-            {/* Same colours as the Workspace row and the Session markers: green for what needs
-                the reader, blue for what is running, grey for zero. */}
-            <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
-              {counts.attention}
-            </span>
-            /
-            <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
-              {counts.running}
-            </span>
-            /{counts.total}
+            {countsMode === 'total' ? (
+              counts.total
+            ) : (
+              <>
+                {/* Same colours as the Workspace row and the Session markers: green for what needs
+                    the reader, blue for what is running, grey for zero. */}
+                <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
+                  {counts.attention}
+                </span>
+                /
+                <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
+                  {counts.running}
+                </span>
+                /{counts.total}
+              </>
+            )}
           </span>
         </Tooltip>
         <span className={css.groupActions}>

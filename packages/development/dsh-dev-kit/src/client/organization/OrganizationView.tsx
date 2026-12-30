@@ -55,9 +55,9 @@ import {
 } from './sort-preference.ts'
 import {
   readOrganizationFolds,
+  updateOrganizationFolds,
   withCategoryFolded,
   withWorkspaceExpanded,
-  writeOrganizationFolds,
 } from './fold-preference.ts'
 import { SessionRow } from './SessionRow.tsx'
 import { RemoteNodeView, type RemoteScopeSelection } from './RemoteNodeView.tsx'
@@ -335,29 +335,50 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
   const [undoArchive, setUndoArchive] = React.useState<{ sessionId: string; title: string }>()
   const [scopeNode, setScopeNode] = React.useState<RemoteScopeSelection>()
   const [scopeNodes, setScopeNodes] = React.useState<readonly NetworkRemoteScopeNode[]>([])
-  const [scopeState, setScopeState] = React.useState<{ loading: boolean; failed: boolean; enabled: boolean }>({
+  // The switcher only exists while the node network is enabled. Until the lookup succeeds it
+  // stays hidden, so a disabled network (or an unavailable route) never leaves a dead menu.
+  const [scopeState, setScopeState] = React.useState<{ loading: boolean; enabled: boolean }>({
     loading: false,
-    failed: false,
-    enabled: true,
+    enabled: false,
   })
   const scopeRequest = React.useRef<AbortController>()
   const loadRemoteScope = React.useCallback(() => {
     scopeRequest.current?.abort()
     const controller = new AbortController()
     scopeRequest.current = controller
-    setScopeState((previous) => ({ ...previous, loading: true, failed: false }))
+    setScopeState((previous) => ({ ...previous, loading: true }))
     void fetchRemoteScope(controller.signal).then((outcome) => {
       if (controller.signal.aborted) return
-      if (outcome.ok) {
+      if (outcome.ok && outcome.data.enabled) {
         setScopeNodes(outcome.data.nodes)
-        setScopeState({ loading: false, failed: false, enabled: outcome.data.enabled })
+        setScopeState({ loading: false, enabled: true })
       } else {
-        setScopeState((previous) => ({ ...previous, loading: false, failed: true }))
+        setScopeNodes([])
+        setScopeState({ loading: false, enabled: false })
       }
     })
   }, [])
   React.useEffect(() => () => scopeRequest.current?.abort(), [])
+  React.useEffect(() => {
+    if (flat || !wide || !active || !visible) return
+    loadRemoteScope()
+    const refresh = (): void => {
+      if (document.visibilityState !== 'hidden') loadRemoteScope()
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [flat, wide, active, visible, loadRemoteScope])
   const remoteScopeActive = scopeNode !== undefined
+  React.useEffect(() => {
+    if (scopeNode === undefined || scopeState.enabled) return
+    setScopeNode(undefined)
+    setQuery('')
+    setContent(IDLE_CONTENT_SEARCH)
+  }, [scopeNode, scopeState.enabled])
   React.useEffect(() => {
     if (undoArchive === undefined) return
     const timer = window.setTimeout(() => setUndoArchive(undefined), 6000)
@@ -582,14 +603,12 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
           useWorkspaceAddAvailable={props.useWorkspaceAddAvailable}
           workspaceDirectory={props.workspaceDirectory}
           nodeScope={
-            flat
+            flat || !scopeState.enabled
               ? undefined
               : {
                   selected: scopeNode ?? null,
                   nodes: scopeNodes,
                   loading: scopeState.loading,
-                  failed: scopeState.failed,
-                  enabled: scopeState.enabled,
                   onOpen: loadRemoteScope,
                   onSelect: (next) => {
                     if ((next?.id ?? null) !== (scopeNode?.id ?? null)) {
@@ -917,8 +936,6 @@ interface NodeScopeSwitcherProps {
   readonly selected: RemoteScopeSelection | null
   readonly nodes: readonly NetworkRemoteScopeNode[]
   readonly loading: boolean
-  readonly failed: boolean
-  readonly enabled: boolean
   readonly onOpen: () => void
   readonly onSelect: (node: RemoteScopeSelection | null) => void
 }
@@ -940,8 +957,6 @@ function WorkspaceScopeSwitcher({
   selected,
   nodes,
   loading,
-  failed,
-  enabled,
   onOpen,
   onSelect,
   t,
@@ -958,13 +973,9 @@ function WorkspaceScopeSwitcher({
     ...(loading && nodes.length === 0
       ? [{ type: 'label' as const, id: 'scope-loading', text: t('remoteScopeLoading') }]
       : []),
-    ...(failed && nodes.length === 0
-      ? [{ id: 'scope-failed', label: t('remoteScopeLoadFailed'), disabled: true }]
-      : []),
-    ...(enabled && !loading && !failed && nodes.length === 0
+    ...(!loading && nodes.length === 0
       ? [{ type: 'label' as const, id: 'scope-empty', text: t('remoteScopeEmpty') }]
       : []),
-    ...(!enabled ? [{ type: 'label' as const, id: 'scope-disabled', text: t('remoteSessionsDisabled') }] : []),
     ...nodes.map((node): MenuEntry => {
       const status = scopeNodeStatus(node, t)
       return {
@@ -1427,7 +1438,7 @@ function OrganizationList({
   /** Persist one explicit choice, merging whatever another Workspace already stored. */
   const persistFolds = React.useCallback(
     (update: (folds: ReturnType<typeof readOrganizationFolds>) => ReturnType<typeof readOrganizationFolds>) => {
-      writeOrganizationFolds(update(readOrganizationFolds(browserStorage())), browserStorage())
+      updateOrganizationFolds(update, browserStorage())
     },
     [],
   )

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ORGANIZATION_FOLDS_KEY,
   readOrganizationFolds,
+  updateOrganizationFolds,
   withCategoryFolded,
   withWorkspaceExpanded,
   writeOrganizationFolds,
@@ -68,5 +69,16 @@ describe('browser-local fold preference', () => {
       }),
     ).not.toThrow()
     expect(ORGANIZATION_FOLDS_KEY).toBe('dev-kit.session-organization.folds.v1')
+  })
+
+  it('merges one scoped update without dropping another scope from storage', () => {
+    const store = storage(
+      JSON.stringify({ workspaces: { 'remote:mac:workspace:ws': false }, categories: { 'task-set:g': true } }),
+    )
+    updateOrganizationFolds((folds) => withCategoryFolded(folds, 'remote:mac:category:ws:none', true), store)
+    expect(readOrganizationFolds(store)).toEqual({
+      workspaces: { 'remote:mac:workspace:ws': false },
+      categories: { 'task-set:g': true, 'remote:mac:category:ws:none': true },
+    })
   })
 })

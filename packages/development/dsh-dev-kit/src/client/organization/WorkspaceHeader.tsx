@@ -67,6 +67,13 @@ export interface WorkspaceHeaderProps {
   /** Controlled policy value: selecting the menu emits its inverse, awaiting new props. */
   readonly classificationEnabled: boolean
   readonly counts: WorkspaceHeaderCounts
+  /**
+   * `triple` mirrors the rows' attention/running/total state. Read-only remote views only
+   * receive a truthful total, so they render the same total alone.
+   */
+  readonly countsMode?: 'triple' | 'total' | undefined
+  /** Read-only node headers reuse the disclosure chrome without workspace actions. */
+  readonly readOnly?: boolean | undefined
   readonly onToggle: () => void
   readonly onClassificationChange: (enabled: boolean) => void
   /** Native creation remains independent of category configuration availability. */
@@ -119,6 +126,8 @@ export function WorkspaceHeader({
   expanded,
   classificationEnabled,
   counts,
+  countsMode = 'triple',
+  readOnly = false,
   onToggle,
   onClassificationChange,
   onCreateSession,
@@ -146,8 +155,8 @@ export function WorkspaceHeader({
   const [officialMenu, setOfficialMenu] = useState<MenuResolution>()
   // The reserved bucket has no Workspace chrome, but its menu still owns category creation
   // and its own classification switch, so either one keeps the trigger mounted.
-  const menuOpen =
-    active && (configurable || classificationConfigurable || !!onCreateCategory) && menuWorkspace === workspaceKey
+  const showMenu = !readOnly && (configurable || classificationConfigurable || !!onCreateCategory)
+  const menuOpen = showMenu && active && menuWorkspace === workspaceKey
   useEffect(() => {
     setMenuWorkspace(null)
     setOfficialMenu(undefined)
@@ -201,22 +210,28 @@ export function WorkspaceHeader({
         </Tooltip>
         <Tooltip label={labels.countsDescription} side="bottom" delayMs={500} portal>
           <span className={css.counts} aria-label={labels.countsDescription}>
-            {/* The same state language the rows use: a non-zero attention count takes the
-                completion green, a non-zero running count the live blue, and zero keeps the
-                resting grey so a quiet scope cannot shout. The whole string is already
-                described by aria-label, so the colour is a redundant cue, never the only one. */}
-            <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
-              {counts.attention}
-            </span>
-            /
-            <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
-              {counts.running}
-            </span>
-            /{counts.total}
+            {countsMode === 'total' ? (
+              counts.total
+            ) : (
+              <>
+                {/* The same state language the rows use: a non-zero attention count takes the
+                    completion green, a non-zero running count the live blue, and zero keeps the
+                    resting grey so a quiet scope cannot shout. The whole string is already
+                    described by aria-label, so the colour is a redundant cue, never the only one. */}
+                <span data-count="attention" data-active={counts.attention > 0 ? '' : undefined}>
+                  {counts.attention}
+                </span>
+                /
+                <span data-count="running" data-active={counts.running > 0 ? '' : undefined}>
+                  {counts.running}
+                </span>
+                /{counts.total}
+              </>
+            )}
           </span>
         </Tooltip>
         <span className={css.actions}>
-          {(configurable || classificationConfigurable || onCreateCategory) && (
+          {showMenu && (
             <Menu
               open={menuOpen}
               onClose={closeMenu}
@@ -317,8 +332,8 @@ export function WorkspaceHeader({
           )}
           {/* Native trailing order: the shared menu trigger leads the strip and creation
               closes it, with this row's own extra controls between the two. */}
-          {extraActions && <span className={css.extraActions}>{extraActions}</span>}
-          {onCreateSession && (
+          {!readOnly && extraActions && <span className={css.extraActions}>{extraActions}</span>}
+          {!readOnly && onCreateSession && (
             <Tooltip label={labels.newSession} side="bottom" delayMs={500} portal>
               <button type="button" className={css.iconButton} aria-label={labels.newSession} onClick={onCreateSession}>
                 <IconNewChatOutlineRegular size={14} />
