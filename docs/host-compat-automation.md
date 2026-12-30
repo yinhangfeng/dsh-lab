@@ -16,7 +16,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 | 检查渠道 | `next` 自动适配，`alpha` 仅报告，`latest` 只作参考 | `latest` 线的 Client 包不发布 `/client` 子路径；试验版不为它改基线 |
 | 覆盖范围 | 全部非 private 包 | 当前是 `@vuact/dsh-dev-kit`、`@vuact/dsh-preset-manager` |
 | 兼容窗口 | `host-compat.json` 已登记版本 + 目标版本；适配只追加新版本，不删除旧条目 | 删除旧条目会让老用户装不上；确需收窄已登记区间时在 MR 正文说明原因并经人工确认 |
-| 发布渠道 | 跟随 DSH dist-tag | 预发布版本号按 npm/tag 计算为 `x.y.z-next.N`，合入 main 后由 release workflow 在临时 release 分支提交并打 tag 发布，不向 main 写版本提交；正式版版本提升随 MR 合入 main 发布 `latest` |
+| 发布渠道 | 跟随 DSH dist-tag | 预发布版本号按 npm/tag 计算为 `x.y.z-next.N`，PR 合入前由 `pnpm release:next --from <分支>` 在临时 release 分支提交并打 tag 发布 `next`，不向 main 写版本提交；正式发版 commit 由 `pnpm release:prepare` 生成并作为 PR 最后一个 commit，随 MR 合入 main 后发布 `latest` |
 | 失败策略 | fail-closed | 任一门禁不过就停在报告，不放宽区间、不跳过 hook、不加版本豁免 |
 
 检测脚本 `scripts/host-compat-watch.mjs`（`pnpm host:compat`）只读：读仓库基线、`host-compat.json` 与 registry 发布信息，给出 `none`（0）、`adapt`（10）、`report`（11）、`pending`（12）、`error`（2）。
@@ -35,7 +35,7 @@ DSH 每发一个版本，本仓库的可发布包（`dsh-dev-kit`、`dsh-preset-
 ## 4. 授权与边界
 
 - 定时任务应在新会话中执行；所有适配改动走 MR，**合入 `main` 由真人完成**。
-- 定时任务不直接推 `main`、不手工打 release tag；MR 合入 `main` 后由 `.github/workflows/release.yml` 根据产物相关变更自动发布 `next`（临时 release 分支 + tag，不在 main 留版本提交）；正式版由独立版本提升提交合入 main 发布 `latest`，两者都不修改已发布版本。适配 MR 正文固定注明：适配提交不含版本号 commit，合入 main 后的上述自动发布行为。
+- 定时任务不直接推 `main`；可在发 PR 前通过 `pnpm release:next --from <分支>` 发布 `next`（脚本创建临时 release 分支与 tag，不修改分支版本号），并运行 `pnpm release:prepare` 把正式发版 commit 放到 PR 最后一个 commit。MR 合入 `main` 由真人完成；合入后 `.github/workflows/release.yml` 检测到可发布包版本推进时发布 `latest`，未推进时跳过（不会再自动发布 `next`）。合入前可通过删除发版 commit 并给 PR 加 `skip-release` label 取消正式发版；已发布的 `next` 保留，两者都不修改已发布版本。适配 MR 正文固定注明：已发布的 `next` 版本、目标正式版本与上述发布行为。
 - 任一门禁失败、slot/worktree 不干净、分支已存在或 registry 查询失败时停止并报告；不绕过门禁、不放宽版本区间、不加版本豁免。
 - 预览实例的升级、重启和 E2E 必须按[本地预览实例](<preview-instance.md>)在隔离配置内执行；不要改动日常 profile 或其它实例。
 

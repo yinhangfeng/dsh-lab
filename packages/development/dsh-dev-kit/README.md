@@ -52,10 +52,10 @@ dsh plugin remove @vuact/dsh-dev-kit
 | dist-tag | 版本线 |
 | --- | --- |
 | `latest` | 正式版，默认安装这条 |
-| `next` | 主线预发布，主线每推进一次自动出一条 |
+| `next` | PR 合入前发布的预发布候选 |
 | `alpha` | 上一轮预发布 |
 
-`next` 与 `latest` 支持同一批宿主：`next` 是每轮预发布的落点，`latest` 是正式版。
+`next` 与 `latest` 支持同一批宿主：`next` 是 PR 合入前的预发布候选，`latest` 是正式版。
 刚发出去的版本如果装不上，写完整版本号——pnpm 对 24 小时内的新版本有冷静期。
 
 ## 十七个模块，各自一个开关

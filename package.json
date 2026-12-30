@@ -27,6 +27,8 @@
     "release:beta": "node scripts/release.mjs beta",
     "release:rc": "node scripts/release.mjs rc",
     "release:next": "node scripts/release.mjs next",
+    "release:prepare": "node scripts/release-prepare.mjs",
+    "release:check-pr": "node scripts/release-pr-check.mjs",
     "host:compat": "node scripts/host-compat-watch.mjs",
     "verify:packed": "node scripts/verify-packed.mjs",
     "pack": "pnpm run check && node scripts/pack.mjs",

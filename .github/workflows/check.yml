@@ -1,6 +1,9 @@
 name: Static and unit checks
 # 仓库的唯一 CI 门禁；发布 workflow 复用同一套命令，避免两边给出不同的绿灯。
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 permissions:
   contents: read
 # Superseded runs on the same ref are cancelled instead of queueing.
@@ -21,6 +24,25 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run format:check
       - run: pnpm run lint
+  # PR release contract: changes to release-relevant paths need a final
+  # `chore(release): vX.Y.Z` commit, or the `skip-release` label with unchanged versions.
+  release-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check PR release contract
+        env:
+          RELEASE_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RELEASE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RELEASE_PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: node scripts/release-pr-check.mjs
   # Build once, then reuse the artifacts for coverage and packing.
   verify:
     runs-on: ubuntu-latest

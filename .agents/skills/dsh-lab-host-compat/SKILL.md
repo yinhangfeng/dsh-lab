@@ -34,7 +34,7 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
 
 3. **适配。** 把根 `devDependencies` 的 `@deepseek-ai/dsh-*` 升到 `trigger.version`；逐包让 `engines.dsh` 与 DSH peers 覆盖报告里的 `required`（`host-compat.json` 已登记版本 + 目标版本），保持 service peers external。适配成功后把目标版本追加进 `host-compat.json` 的 `supported`——只追加，不删除旧条目；确需收窄已登记区间时不要静默删除，在 MR 正文说明原因并等真人确认。随后 `pnpm install`（更新 lockfile）、`pnpm check`、`pnpm test:coverage`。门禁全绿后提交适配。
    - 目标版本还要同步进 `pnpm-workspace.yaml` 的 `@deepseek-ai/dsh-*` overrides。
-   - 适配提交不改包版本号；预发布 `next` 由合入 `main` 后 release workflow 自动计算版本并在临时 release 分支提交/tag 发布。正式版才按发布契约另开独立版本提升提交合入 main。
+   - 适配提交不改包版本号；预发布 `next` 在第 6 步发 PR 前从分支头发布，正式发版 commit 由 `pnpm release:prepare` 生成并放在 PR 最后一个 commit。
    - `pnpm install` 可能被 pnpm 12 的 release-age 策略自动填入逐包 `minimumReleaseAgeExclude`；只保留一条版本化通配 `'@deepseek-ai/dsh-*@<目标版本>'`（例如 `'@deepseek-ai/dsh-*@0.4.0-rc.2'`），删掉自动生成的逐包条目再提交。
    - 完成条件：`pnpm host:compat` 对 `required` 全部为 yes；每条失败都归到具体包与契约依据；修复只针对目标版本适配。
 
@@ -45,10 +45,13 @@ description: "在 dsh-lab 中处理「DSH 发布新版本 → 逐包兼容结论
    - 完成条件：实例版本等于目标版本、lease 已释放、E2E 结果逐项记录。
 
 6. **合入与发布。** 所有适配改动走 MR，不直接推 `main`：
-   - push 分支后用 `gh pr create --base main --head <分支> --title <标题> --body-file <正文文件>` 建 PR。正文写清检测结论、逐包结论、E2E 证据与分支头 commit。
-   - 正文固定注明：适配提交不含版本号 commit（不改包版本号）；合入 `main` 后由 `.github/workflows/release.yml` 检测产物相关变更并在临时 release 分支自动提交/tag 发布 `next`（例如 `0.4.5-next.0`），`main` 不留 release 提交，不需要手工打 tag。合入由真人完成。
-   - 定时会话不自己合入、不自己打 tag。
-   - 完成条件：MR 已建并说明证据；合入后用 registry 查询确认该版本已上架。
+   - 门禁与真机验证通过后，先从分支头发布 `next` 预发布：在仓库根运行 `pnpm release:next --from <分支>`（脚本在临时 release 分支提交版本并打 `v<version>` tag，由 tag 触发的 release workflow 发布到 `next`；不改当前分支版本号）。用 registry 确认 `next` 已上架并记录版本、tag 与 commit。
+   - 然后在分支上运行 `pnpm release:prepare` 生成正式发版 commit（默认 patch bump；需要跨 minor/major 时用 `--bump` 或 `--version`），确认它是 PR 的最后一个 commit 且只改可发布包 `package.json`。之后若又改代码，按 `docs/release.md` 删掉旧发版 commit、提交改动后重新运行 `pnpm release:prepare`。
+   - push 分支后用 `gh pr create --base main --head <分支> --title <标题> --body-file <正文文件>` 建 PR。正文写清检测结论、逐包结论、E2E 证据、分支头 commit、已发布的 `next` 版本和目标正式版本。
+   - 正文固定注明：PR 最后一个 commit 是正式发版 commit（`chore(release): v<version>`），合入 `main` 后由 `.github/workflows/release.yml` 检测版本推进自动发布 `latest`；合入不会自动发布 `next`（`next` 已在 PR 前发布）。合入由真人完成。
+   - 若用户在合入前要求取消正式发版：删掉最后一个发版 commit（例如 `git reset --hard HEAD~1`）并 force-push 分支，保持可发布包版本与 `main` 基线一致，再给 PR 加 `skip-release` label；PR 检查通过后合入不会发布 `latest`，已发 `next` 保留。合入后不能可靠撤回 npm 已发布版本。
+   - 定时会话不自己合入、不自己创建正式发版 tag；`next` 预发布由上面的 `pnpm release:next` 脚本创建 tag。
+   - 完成条件：MR 已建并说明证据、`next` 已上架；合入后用 registry 查询确认正式版已上架。
 
 7. **报告。** 写 `artifacts/host-compat/<日期>-<目标版本>.md`：被测源码／产物指纹、逐包结论、每层证据、发布结果、未验证场景与剩余缺口。`artifacts/` 被 gitignore，报告进不了 MR——把结论与证据摘要同时写进 MR 正文。
 

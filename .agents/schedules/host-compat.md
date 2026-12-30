@@ -44,5 +44,6 @@
 ## 边界
 
 - 授权范围见[设计与授权](<../../docs/host-compat-automation.md#4-授权与边界>)第 4 节。合入 `main` 由真人完成。
+- 发布按 runbook：发 PR 前先从分支头发布 `next`，再用 `pnpm release:prepare` 准备 PR 最后一个正式发版 commit；合入后只发布 `latest`（不再自动发 `next`）。合入前可通过删除发版 commit + `skip-release` label 取消正式发版。
 - 任一门禁失败就停在报告：不放宽版本区间、不跳过 hook、不加版本豁免。
 - 产出报告后，把结论摘要写进当天的会话结尾。
