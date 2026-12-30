@@ -971,7 +971,10 @@ function WorkspaceScopeSwitcher({
         id: node.id,
         icon: <span className={css.scopeDot} data-status={status.status} aria-hidden="true" />,
         label: (
-          <span className={css.scopeOption}>
+          <span
+            className={css.scopeOption}
+            title={!node.compatible && node.reason !== undefined && node.reason !== '' ? node.reason : undefined}
+          >
             <span className={css.scopeOptionName}>{node.name}</span>
             <span className={css.scopeOptionMeta}>
               {status.label} · {t('remoteScopeWorkspaceCount', { n: node.sharedWorkspaceCount })}

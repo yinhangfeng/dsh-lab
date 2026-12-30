@@ -28,11 +28,20 @@ export interface DocsTarget {
 
 /** Reader backed by the workspace filesystem. */
 export class SessionDocsService implements DocsReader {
+  private readonly warned = new Set<string>()
+
   constructor(
     private readonly registry: WorkspaceRegistryLike | undefined,
     private readonly sessions: SessionsLike | undefined,
     private readonly roots: RootSessions,
+    private readonly warn?: (message: string) => void,
   ) {}
+
+  private warnEnvironment(message: string): void {
+    if (this.warn === undefined || this.warned.has(message)) return
+    this.warned.add(message)
+    this.warn(message)
+  }
 
   /**
    * Documentation target for one Session.
@@ -44,7 +53,12 @@ export class SessionDocsService implements DocsReader {
    */
   async target(sessionId: string): Promise<DocsTarget | undefined> {
     const root = await this.roots.rootOf(sessionId)
-    const workspace = workspaceForSession(this.registry, this.sessions, root)
+    const workspace = workspaceForSession(
+      this.registry,
+      this.sessions,
+      root,
+      this.warn === undefined ? undefined : { warn: (message) => this.warnEnvironment(message) },
+    )
     if (workspace === undefined) return undefined
     return { workspace, session: root }
   }
@@ -93,5 +107,5 @@ export function createSessionDocsService(ctx: Context): SessionDocsService {
     () => read('sessions') as LiveSessionsLike | undefined,
     () => read('sessionPersistence') as StoredHeadersLike | undefined,
   )
-  return new SessionDocsService(registry, sessions, roots)
+  return new SessionDocsService(registry, sessions, roots, (message) => ctx.logger?.warn?.(message))
 }
