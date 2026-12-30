@@ -11,6 +11,7 @@ import type { MenuResolution } from '@deepseek-ai/dsh-client-ui-context-menu/cli
 import type { TaskStateController } from './task-state-controller.ts'
 import type { OrganizationPresetsController } from './presets-controller.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionSearchArchived } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatusSnapshot } from '../session-status.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '../sidebar-shell/contract/slots.ts'
@@ -85,6 +86,8 @@ export interface OrganizationViewInjected {
      * `useSessionStatus` from this observable instead.
      */
     readonly sessionStatus: HostObservable<SessionStatusSnapshot>
+    /** Id of the row menu currently open, so the hover chrome stays visible while it is. */
+    readonly contextMenuOpener: HostObservable<string | null>
   }
   readonly onOpenSession: (sessionId: string) => void
   /**
@@ -119,12 +122,6 @@ export interface OrganizationViewInjected {
    */
   readonly onRenameSession?: ((sessionId: string, title: string) => Promise<void>) | undefined
   /**
-   * Searches Session *content* through the Host, the same call the official browser makes.
-   * The classified list keeps its own grouping, so it only needs the matching ids plus the
-   * Host's own bound. Absent when the client Session runtime is unavailable, which leaves
-   * the search matching titles only.
-   */
-  /**
    * The row's own archive and pin buttons. They are the same public Workspace calls the
    * native row-action slot entries make; DevKit renders the buttons itself because a sibling
    * view cannot render that slot.
@@ -134,10 +131,18 @@ export interface OrganizationViewInjected {
   readonly onUnarchiveSession?: ((sessionId: string) => Promise<void>) | undefined
   readonly onPinSession?: ((sessionId: string) => Promise<void>) | undefined
   readonly onUnpinSession?: ((sessionId: string) => Promise<void>) | undefined
+  /**
+   * Searches Session *content* through the Host, the same call the official browser makes.
+   * The classified list keeps its own grouping, so it only needs the matching ids plus the
+   * Host's own bound. `archived` mirrors the view's archive filter, because the Host's
+   * search window is taken before this view filters rows. Absent when the client Session
+   * runtime cannot stream searches, which leaves the search matching titles only.
+   */
   readonly onSearchSessions?:
     | ((
         query: string,
         signal: AbortSignal,
+        archived: SessionSearchArchived,
       ) => Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }>)
     | undefined
   readonly rememberMenu: (target: ContextMenuTarget) => void
@@ -151,7 +156,7 @@ export interface OrganizationViewInjected {
 }
 export type OrganizationBodyProps = Pick<
   PropsRuntime<'sidebar.workspaces.view'>,
-  'wide' | 'active' | 'useSectionScroller' | 'useWorkspaces' | 'useSessions' | 'useContextMenu'
+  'wide' | 'active' | 'useSectionScroller' | 'useWorkspaces' | 'useSessions' | 'useSessionAccess' | 'useContextMenu'
 > &
   PropsLocale<typeof ORGANIZATION_NS> &
   PropsRenderFactories &

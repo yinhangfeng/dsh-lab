@@ -619,13 +619,15 @@ drop markers) driven by DevKit data, not DOM relocation. Rows are dragged onto a
 header to change membership, or onto another row in the same category to set the owned manual
 order; dropping on a row of a different category moves it there. Alt+Up/Down reorders and
 Alt+Left/Right changes category from the keyboard. The view adds a search, a manual/recent
-ordering selector and an archived-session filter; pin, rename, fork, copy ID, recent directories
-and archive stay in the shared Session menu. Manual order is owned data: it never rewrites the
-native browser's own ordering.
+ordering selector and an archived-session filter; pin and archive are also row hover actions, while
+fork, copy ID, recent directories and the rest stay in the shared Session menu. Manual order is
+owned data: it never rewrites the native browser's own ordering.
 
 Search covers titles **and Session content**: a local title match and the Host's own
-`sessions.search` result are merged into the same row set, and the list keeps its grouping — a
-content hit renders in the category it was filed into, never in a flat result list. The Host's
+`sessions.searchStream` result are merged into the same row set, and the list keeps its grouping — a
+content hit renders in the category it was filed into, never in a flat result list. The streamed
+request carries the active archive filter (`exclude` / `include` / `only`), so the Host's bounded
+result window matches what the view shows. The Host's
 own bound is reported rather than hidden (`会话内容命中 N 条`, plus a "narrow the search" line when
 the result was cut at that bound), a failed content search degrades to title matching with a
 notice, and every keystroke aborts the previous request after the same 250ms debounce the official
@@ -1058,6 +1060,7 @@ interaction outranks live activity, which outranks a completion reminder:
 | --- | --- |
 | amber, approval / plan review / question | live `pendingInteraction` |
 | spinner | live `running` (`status.running ?? summary.running`) |
+| solid red | live `completionUnread` with `completionFailed` (the official failed state) |
 | solid green | live `completionUnread`, or the durable `unviewed` record |
 | hollow green | durable `unacknowledged` (DevKit's own "seen, not handled" state) |
 | none | otherwise |
@@ -1094,15 +1097,18 @@ row is available here too:
 | Selected row | The row holding the Session the main view shows carries `aria-selected` and the official hover background — the same fact the Workspace folder's business colour reads. |
 | Archived row | A click reports that an archived Session cannot be opened (the view's live region) instead of opening nothing. |
 | Context menu | The shared `contextMenu.button` factory slot, so the menu is the same one the native row opens. |
-| Archive / pin buttons | The native hover strip: menu trigger, then archive (100), then pin (200). DevKit draws them itself because a sibling view cannot render the native slot, but the calls behind them are the same public Workspace service the native entries use. A pinned row keeps its unpin button without hover and drops the separate pin indicator. |
+| Archive / pin buttons | The native hover strip: menu trigger, then archive (100), then pin (200), gated by the same `useSessionAccess` permission hook the official row reads. DevKit draws them itself because a sibling view cannot render the native slot, but the calls behind them are the same public Workspace service the native entries use. They are wired straight to the Workspace service and do not depend on the Session runtime. An archived row keeps only its unarchive button (never pin), and a pinned row drops the separate pin indicator. |
 | Archive refusal | The Host refuses to archive a Session that is still working; the view asks first and offers **Stop and archive** (`archiveSession(id, { stopActivity: true })`). The native dialog names the running work; this one states it generically. |
 | Archive notice | The native toast becomes an in-list notice pinned to the bottom of the list, with an undo that unarchives the Session. It expires after 6s. |
 
 **Hover chrome follows the native rule.** A row's action strip is `display: none` until the row is
 hovered, its menu is open, keyboard focus is inside it, or the pointer is a touch one — the same four
-conditions the official rows use. The Workspace row and the category header follow that rule too, so
-their `…` and new-session controls no longer sit permanently beside the title; the header counts stay
-visible because they are this view's own read rather than an action.
+conditions the official rows use. The open-menu condition comes from the shared context menu's
+opener id, so the strip and hover fill stay put while the pointer is in the popup. On touch only the
+pinned unpin toggle remains in the quick actions (archive stays hover-only) and the relative
+timestamp is dropped while a pending label stays visible. The Workspace row and the category header
+follow the hover rule too, so their `…` and new-session controls no longer sit permanently beside the
+title; the header counts stay visible because they are this view's own read rather than an action.
 
 **Known gap: the three row-decoration seats are not available here.** `sidebar.session.row.leading`,
 `sidebar.session.row.trailing` and `sidebar.workspaces.session.row.action` are declared as children

@@ -279,6 +279,7 @@ export function FlatSessions(props: FlatSessionsProps) {
                 status={row.status}
                 pendingKind={row.pendingKind}
                 marker={marker}
+                failed={row.failed}
                 runningSubagents={row.runningSubagents}
                 pinned={row.pinned}
                 archived={row.archived}
@@ -290,7 +291,11 @@ export function FlatSessions(props: FlatSessionsProps) {
                 titlePending={!row.summary.blank && !title && !titlesSettled}
                 name={name}
                 t={t}
-                getTriggerProps={(target, handlers) => props.useContextMenu().getTriggerProps(target, handlers)}
+                useSessionAccess={props.useSessionAccess}
+                useContextMenuOpener={props.useContextMenuOpener}
+                getTriggerProps={(target, handlers, opener) =>
+                  props.useContextMenu().getTriggerProps(target, handlers, opener)
+                }
                 renderMenuTrigger={(owner) => props.renderFactorySlot('contextMenu.button', { ...owner, size: 'row' })}
                 rememberMenu={props.rememberMenu}
                 onOpen={() => {

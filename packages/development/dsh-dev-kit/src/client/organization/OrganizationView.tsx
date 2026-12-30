@@ -346,9 +346,12 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
       return
     }
     const controller = new AbortController()
+    // Match the native browser: the Host picks its bounded hit set for the active archive
+    // filter, not for hidden rows this view would then drop locally.
+    const archivedSearch = archivedFilter === 'default' ? 'exclude' : archivedFilter === 'show' ? 'include' : 'only'
     setContent({ needle, status: 'loading', ids: NO_HITS, hasMore: false, limit: 0 })
     const timer = window.setTimeout(() => {
-      void searchSessions.current?.(needle, controller.signal).then(
+      void searchSessions.current?.(needle, controller.signal, archivedSearch).then(
         (result) => {
           if (controller.signal.aborted) return
           setContent({
@@ -372,7 +375,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query, enabled])
+  }, [query, enabled, archivedFilter])
   React.useEffect(() => {
     if (!enabled) return
     return statesController.retain().dispose
@@ -421,6 +424,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
             {
               summary,
               pendingKind: pendingKindOf(status),
+              failed: status?.completionUnread === true && status?.completionFailed === true,
               runningSubagents: runningSubagentCount(catalog, statuses, summary.id),
               status: status?.pendingInteraction
                 ? 'pending'
@@ -1054,6 +1058,8 @@ function OrganizationList({
   renderSlot,
   renderFactorySlot,
   useContextMenu,
+  useSessionAccess,
+  useContextMenuOpener,
   onOpenSession,
   rememberMenu,
   onRefresh,
@@ -1837,6 +1843,7 @@ function OrganizationList({
         status={row.status}
         pendingKind={row.pendingKind}
         marker={taskStateOf(row, taskStates)}
+        failed={row.failed}
         runningSubagents={row.runningSubagents}
         pinned={row.pinned}
         archived={row.archived}
@@ -1850,12 +1857,14 @@ function OrganizationList({
         titlePending={titlePending(row)}
         name={rowLabel(row)}
         t={t}
-        getTriggerProps={(target, handlers) => useContextMenu().getTriggerProps(target, handlers)}
-        renderMenuTrigger={({ target, label }) =>
+        useSessionAccess={useSessionAccess}
+        useContextMenuOpener={useContextMenuOpener}
+        getTriggerProps={(target, handlers, opener) => useContextMenu().getTriggerProps(target, handlers, opener)}
+        renderMenuTrigger={({ target, label, opener }) =>
           // `0.3.0` replaced the trigger's `className` with a `size` token, and omitting it
           // renders an unstyled native button — a grey `buttonface` box. `row` is the list-row
           // geometry this strip already uses.
-          renderFactorySlot('contextMenu.button', { target, label, size: 'row' })
+          renderFactorySlot('contextMenu.button', { target, label, size: 'row', opener })
         }
         rememberMenu={rememberMenu}
         onOpen={() => {
@@ -1865,6 +1874,15 @@ function OrganizationList({
           engage(row.summary.id)
           onOpenSession(row.summary.id)
         }}
+        onArchivedBlocked={() => setAnnouncement(t('archivedNotOpenable'))}
+        {...(onRenameSession
+          ? {
+              onRenameRequest: (sessionId: string, currentTitle: string) =>
+                setRenameTarget({ sessionId, title: currentTitle }),
+            }
+          : {})}
+        {...(onArchiveSession ? { onToggleArchive: () => toggleArchive(row) } : {})}
+        {...(onPinSession ? { onTogglePin: () => togglePin(row) } : {})}
         onKeyMove={(direction) => keyboardMove(row, direction)}
         onAcknowledge={() => onAcknowledge(row.summary.id)}
       />
@@ -2239,6 +2257,7 @@ function OrganizationList({
                                 status={row.status}
                                 pendingKind={row.pendingKind}
                                 marker={taskStateOf(row, taskStates)}
+                                failed={row.failed}
                                 runningSubagents={row.runningSubagents}
                                 pinned={row.pinned}
                                 archived={row.archived}
@@ -2249,11 +2268,13 @@ function OrganizationList({
                                 titlePending={titlePending(row)}
                                 name={rowLabel(row)}
                                 t={t}
-                                getTriggerProps={(target, handlers) =>
-                                  useContextMenu().getTriggerProps(target, handlers)
+                                useSessionAccess={useSessionAccess}
+                                useContextMenuOpener={useContextMenuOpener}
+                                getTriggerProps={(target, handlers, opener) =>
+                                  useContextMenu().getTriggerProps(target, handlers, opener)
                                 }
-                                renderMenuTrigger={({ target, label }) =>
-                                  renderFactorySlot('contextMenu.button', { target, label, size: 'row' })
+                                renderMenuTrigger={({ target, label, opener }) =>
+                                  renderFactorySlot('contextMenu.button', { target, label, size: 'row', opener })
                                 }
                                 rememberMenu={rememberMenu}
                                 onOpen={() => {

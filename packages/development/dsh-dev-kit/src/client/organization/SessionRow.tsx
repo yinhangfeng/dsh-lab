@@ -5,7 +5,7 @@
  * time, pin marker and the shared Session-menu trigger are the official ones;
  * category data, drag payloads and mutations stay in DevKit.
  */
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useId, useMemo, useRef } from 'react'
 import type { PointerEvent, RefObject } from 'react'
 import clsx from 'clsx'
 import {
@@ -20,6 +20,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type { OrganizationBodyProps } from './contracts.ts'
 import type { OrganizationLocaleKey } from './locale.ts'
 import type { OrganizationDropEdge } from './drag.ts'
 import css from './session-row.module.css'
@@ -131,6 +132,8 @@ export interface SessionRowProps {
    * (solid green), finished, viewed and unacknowledged (hollow green ring), or nothing.
    */
   readonly marker: 'running' | 'waiting' | 'unviewed' | 'unacknowledged' | 'idle'
+  /** The finished turn failed: the official row tints the unviewed dot as an error. */
+  readonly failed?: boolean | undefined
   /**
    * Running direct children; drawn as one orbiting dot each, up to {@link MAX_CHILD_DOTS},
    * never as another loading or a visible number.
@@ -168,13 +171,23 @@ export interface SessionRowProps {
   readonly getTriggerProps: (
     target: ContextMenuTarget | undefined,
     handlers: { onContextMenu?: () => void; onKeyDown?: (event: React.KeyboardEvent) => void },
+    opener?: string,
   ) => Record<string, unknown>
+  /**
+   * Same permission hook the official row reads (GlobalStandardProps
+   * `useSessionAccess`). Missing in fixture-driven renders falls back to allowed.
+   */
+  readonly useSessionAccess?: NonNullable<OrganizationBodyProps['useSessionAccess']> | undefined
+  /** Official menu-opener hook: keeps the action strip while this row's menu is open. */
+  readonly useContextMenuOpener?: ((selector: (opener: string | null) => boolean) => boolean) | undefined
   /** Records the owned menu target so the view can dismiss its own portal on deactivate. */
   readonly rememberMenu: (target: ContextMenuTarget) => void
   readonly renderMenuTrigger: (owner: {
     target: ContextMenuTarget
     label: string
     className: string
+    /** Shared with the row's own gesture trigger so both mark the same open menu. */
+    opener: string
     /** `row` is the Host's list-row geometry; omitting it renders an unstyled native button. */
     size: 'row'
   }) => React.ReactNode
@@ -209,12 +222,17 @@ function timeLabel(updatedAt: number, now: number, t: SessionRowProps['t']): str
     ? t('timeNow')
     : t(`time${unit[0]!.toUpperCase()}${unit.slice(1)}` as OrganizationLocaleKey, { n })
 }
+const allowAllAccess: NonNullable<SessionRowProps['useSessionAccess']> = () => true
+/** Generated RemoteEndpoint unions omit workspace actions in this package's typecheck; the runtime hook takes these exact strings. */
+type SessionAccessCheck = (sessionId: SessionRowProps['summary']['id'], action: string) => boolean
+const alwaysClosedMenuOpener: NonNullable<SessionRowProps['useContextMenuOpener']> = (select) => select(null)
 
 export function SessionRow({
   summary,
   status,
   pendingKind,
   marker,
+  failed = false,
   runningSubagents = 0,
   pinned,
   archived,
@@ -228,6 +246,8 @@ export function SessionRow({
   category,
   t,
   getTriggerProps,
+  useSessionAccess,
+  useContextMenuOpener,
   renderMenuTrigger,
   rememberMenu,
   onOpen,
@@ -245,6 +265,15 @@ export function SessionRow({
 }: SessionRowProps) {
   const titleRef = useRef<HTMLSpanElement>(null)
   const marquee = useTitleMarquee(titleRef)
+  const menuOpener = useId()
+  const access = (useSessionAccess ?? allowAllAccess) as unknown as SessionAccessCheck
+  const menuOpenerHook = useContextMenuOpener ?? alwaysClosedMenuOpener
+  const menuOpen = menuOpenerHook((opener) => opener === menuOpener)
+  // Same permission gates the official row reads: a restricted Peer never sees a button
+  // whose call the Host would refuse.
+  const canRename = access(summary.id, 'session/rename')
+  const canArchive = access(summary.id, archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession')
+  const canPin = access(summary.id, pinned ? 'workspace/unpinSession' : 'workspace/pinSession')
   // The official double-click rule: only a press that started after this window last lost
   // focus may arm a rename, so the click that brought the window forward can never turn
   // into an accidental rename of the row it landed on.
@@ -272,7 +301,9 @@ export function SessionRow({
       : marker === 'waiting' || marker === 'unacknowledged'
         ? 'warning'
         : marker === 'unviewed'
-          ? 'done'
+          ? failed
+            ? 'error'
+            : 'done'
           : 'idle'
   const pendingKey =
     pendingKind === 'approval'
@@ -289,7 +320,7 @@ export function SessionRow({
       : marker === 'waiting'
         ? t(pendingKey)
         : marker === 'unviewed'
-          ? t('unviewedState')
+          ? t(failed ? 'failedState' : 'unviewedState')
           : marker === 'unacknowledged'
             ? t('unacknowledgedState')
             : t(status)
@@ -300,6 +331,7 @@ export function SessionRow({
         category !== undefined && css.withCategory,
         archived && css.archived,
         selected && css.selected,
+        menuOpen && css.menuOpen,
         dropEdge === 'before' && css.dropBefore,
         dropEdge === 'after' && css.dropAfter,
       )}
@@ -320,35 +352,39 @@ export function SessionRow({
       // An archived row is real history that cannot be opened: the official list says so
       // instead of opening nothing, and this one keeps that answer.
       onClick={archived && onArchivedBlocked !== undefined ? onArchivedBlocked : onOpen}
-      {...getTriggerProps(summary.blank ? undefined : target, {
-        // The trigger runs these before it opens the menu: record the exact target
-        // so the owning view can close only its own portal.
-        onContextMenu: () => rememberMenu(target),
-        onKeyDown: (event) => {
-          if (event.target !== event.currentTarget) return
-          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) rememberMenu(target)
-          if (event.key === 'Enter' || event.key === ' ') {
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      {...getTriggerProps(
+        summary.blank ? undefined : target,
+        {
+          // The trigger runs these before it opens the menu: record the exact target
+          // so the owning view can close only its own portal.
+          onContextMenu: () => rememberMenu(target),
+          onKeyDown: (event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) rememberMenu(target)
+            if (event.key === 'Enter' || event.key === ' ') {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+              event.preventDefault()
+              onOpen()
+              return
+            }
+            if (!event.altKey) return
+            const direction =
+              event.key === 'ArrowUp'
+                ? 'up'
+                : event.key === 'ArrowDown'
+                  ? 'down'
+                  : event.key === 'ArrowLeft'
+                    ? 'previous'
+                    : event.key === 'ArrowRight'
+                      ? 'next'
+                      : undefined
+            if (!direction) return
             event.preventDefault()
-            onOpen()
-            return
-          }
-          if (!event.altKey) return
-          const direction =
-            event.key === 'ArrowUp'
-              ? 'up'
-              : event.key === 'ArrowDown'
-                ? 'down'
-                : event.key === 'ArrowLeft'
-                  ? 'previous'
-                  : event.key === 'ArrowRight'
-                    ? 'next'
-                    : undefined
-          if (!direction) return
-          event.preventDefault()
-          onKeyMove(direction)
+            onKeyMove(direction)
+          },
         },
-      })}
+        menuOpener,
+      )}
     >
       <span className={css.slot}>
         {!archived && (dot !== 'idle' || childRunning) && (
@@ -400,7 +436,7 @@ export function SessionRow({
           window.addEventListener('blur', disarmRename, { once: true })
         }}
         onDoubleClick={
-          summary.blank || archived || onRenameRequest === undefined
+          summary.blank || archived || onRenameRequest === undefined || !canRename
             ? undefined
             : (event) => {
                 event.stopPropagation()
@@ -424,7 +460,7 @@ export function SessionRow({
           {status === 'pending' ? (
             <span className={css.time}>{t(pendingKey)}</span>
           ) : (
-            <span className={css.time}>{timeLabel(summary.updatedAt, now, t)}</span>
+            <span className={clsx(css.time, css.timestamp)}>{timeLabel(summary.updatedAt, now, t)}</span>
           )}
           {pinned && !archived && (
             <span className={css.pinIndicator} aria-hidden="true">
@@ -449,10 +485,16 @@ export function SessionRow({
             </Tooltip>
           )}
           <span className={css.menuTrigger} onClickCapture={() => rememberMenu(target)}>
-            {renderMenuTrigger({ target, label: t('actions', { name }), className: css.iconButton, size: 'row' })}
+            {renderMenuTrigger({
+              target,
+              label: t('actions', { name }),
+              className: css.iconButton,
+              size: 'row',
+              opener: menuOpener,
+            })}
           </span>
           {/* Native order: the menu trigger leads the strip, then archive, then pin. */}
-          {onToggleArchive !== undefined && (
+          {onToggleArchive !== undefined && canArchive && (
             <Tooltip
               label={t(archived ? 'unarchiveSession' : 'archiveSession')}
               side="bottom"
@@ -462,7 +504,7 @@ export function SessionRow({
             >
               <button
                 type="button"
-                className={css.iconButton}
+                className={clsx(css.iconButton, css.archiveAction)}
                 aria-label={t(archived ? 'unarchiveSession' : 'archiveSession', { name })}
                 disabled={disabled}
                 onClick={onToggleArchive}
@@ -471,11 +513,11 @@ export function SessionRow({
               </button>
             </Tooltip>
           )}
-          {onTogglePin !== undefined && (
+          {onTogglePin !== undefined && !archived && canPin && (
             <Tooltip label={t(pinned ? 'unpinSession' : 'pinSession')} side="bottom" align="end" delayMs={500} portal>
               <button
                 type="button"
-                className={clsx(css.iconButton, pinned && css.pinnedAction)}
+                className={clsx(css.iconButton, css.pinAction, pinned && css.pinnedAction)}
                 aria-label={t(pinned ? 'unpinSession' : 'pinSession', { name })}
                 disabled={disabled}
                 onClick={onTogglePin}

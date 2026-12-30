@@ -8,6 +8,8 @@ export interface OrganizationRow {
   assignment?: SessionAssignment | undefined
   status: 'pending' | 'running' | 'unread' | 'idle'
   pendingKind?: PendingKind | undefined
+  /** The live finished turn failed; only then does the unviewed dot turn into an error. */
+  failed?: boolean | undefined
   archived: boolean
   pinned: boolean
   runningSubagents: number
