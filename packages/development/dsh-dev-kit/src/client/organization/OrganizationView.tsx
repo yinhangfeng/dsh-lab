@@ -187,7 +187,7 @@ const DRAG_SPRING_OPEN_MS = 400
 const NO_HITS: ReadonlySet<string> = new Set()
 interface ContentSearchState {
   readonly needle: string
-  readonly status: 'idle' | 'loading' | 'ready' | 'failed'
+  readonly status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed'
   readonly ids: ReadonlySet<string>
   readonly hasMore: boolean
   readonly limit: number
@@ -356,7 +356,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
           if (controller.signal.aborted) return
           setContent({
             needle,
-            status: 'ready',
+            status: result.available ? 'ready' : 'unavailable',
             ids: new Set(result.ids),
             hasMore: result.hasMore,
             limit: result.limit,
@@ -424,7 +424,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
             {
               summary,
               pendingKind: pendingKindOf(status),
-              failed: status?.completionUnread === true && status?.completionFailed === true,
+              failed: status?.completionFailed === true,
               runningSubagents: runningSubagentCount(catalog, statuses, summary.id),
               status: status?.pendingInteraction
                 ? 'pending'
@@ -515,11 +515,11 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
       ? undefined
       : content.status === 'loading'
         ? t('searchPending')
-        : content.status === 'failed'
+        : content.status === 'failed' || content.status === 'unavailable'
           ? t('searchFailed')
           : contentRows === 0
             ? undefined
-            : content.hasMore
+            : content.hasMore && content.limit > 0
               ? t('searchHasMore', { n: content.limit })
               : t('searchContentHits', { n: contentRows })
   // A page load reaches here with an empty roster for a frame or two: the Client answers the

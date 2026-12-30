@@ -143,7 +143,12 @@ export interface OrganizationViewInjected {
         query: string,
         signal: AbortSignal,
         archived: SessionSearchArchived,
-      ) => Promise<{ readonly ids: readonly string[]; readonly hasMore: boolean; readonly limit: number }>)
+      ) => Promise<{
+        readonly ids: readonly string[]
+        readonly hasMore: boolean
+        readonly available: boolean
+        readonly limit: number
+      }>)
     | undefined
   readonly rememberMenu: (target: ContextMenuTarget) => void
   readonly closeOwnedMenu: (expectedTarget?: ContextMenuTarget) => void

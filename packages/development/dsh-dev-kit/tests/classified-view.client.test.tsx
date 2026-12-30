@@ -265,6 +265,22 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
   }
 }
 
+type SessionSearchResult = { ids: readonly string[]; hasMore: boolean; available: boolean; limit: number }
+type SessionSearchCall = (query: string, signal: AbortSignal, archived: string) => Promise<SessionSearchResult>
+
+/** Register the classified view against a Sessions runtime and return its content-search binding. */
+function wireSessionRuntime(mount: ReturnType<typeof harness>, sessions: Record<string, unknown>): SessionSearchCall {
+  const noop = vi.fn(async () => undefined)
+  Object.assign(mount.ctx as unknown as Record<string, unknown>, {
+    get: (name: string) => (name === 'sessions' ? sessions : undefined),
+    uiWorkspace: { archiveSession: noop, unarchiveSession: noop, pinSession: noop, unpinSession: noop },
+  })
+  const host = createForm(snapshot({ sessionOrganization: true }))
+  registerClassifiedView(mount.ctx, host.form)
+  const body = mount.entries.get(BODY)!.descriptor.inject!() as Record<string, unknown>
+  return body.onSearchSessions as SessionSearchCall
+}
+
 describe('classified view registration lifetime', () => {
   it('repulls presets and Host task states on reset and unregisters both listeners with their owner', () => {
     const makePresets = presetControllers.createOrganizationPresetsController
@@ -647,10 +663,110 @@ describe('classified view registration lifetime', () => {
           query: string,
           signal: AbortSignal,
           archived: string,
-        ) => Promise<{ ids: readonly string[]; hasMore: boolean; limit: number }>
+        ) => Promise<{ ids: readonly string[]; hasMore: boolean; available: boolean; limit: number }>
       )('needle', signal, 'only'),
-    ).resolves.toEqual({ ids: ['a', 'b'], hasMore: true, limit: 20 })
+    ).resolves.toEqual({ ids: ['a', 'b'], hasMore: true, available: true, limit: 20 })
     expect(searchStream).toHaveBeenCalledWith({ query: 'needle', archived: 'only' }, signal)
+    mount.unload()
+  })
+
+  it('merges multiple streamed match batches and deduplicates session ids', async () => {
+    const mount = harness()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'matches' as const, items: [{ sessionId: 'a' }, { sessionId: 'b' }] }
+        yield { type: 'matches' as const, items: [{ sessionId: 'b' }, { sessionId: 'c' }] }
+        yield { type: 'done' as const, hasMore: false, available: true, complete: true }
+      })(),
+    )
+    const searchSessions = wireSessionRuntime(mount, { using: vi.fn(), searchResultLimit: 20, searchStream })
+    await expect(searchSessions('needle', new AbortController().signal, 'only')).resolves.toEqual({
+      ids: ['a', 'b', 'c'],
+      hasMore: false,
+      available: true,
+      limit: 20,
+    })
+    mount.unload()
+  })
+
+  it('reports an unavailable index from the done frame', async () => {
+    const mount = harness()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'done' as const, hasMore: false, available: false, complete: true }
+      })(),
+    )
+    const searchSessions = wireSessionRuntime(mount, { using: vi.fn(), searchResultLimit: 20, searchStream })
+    await expect(searchSessions('needle', new AbortController().signal, 'only')).resolves.toEqual({
+      ids: [],
+      hasMore: false,
+      available: false,
+      limit: 20,
+    })
+    mount.unload()
+  })
+
+  it('suppresses the more-results hint for an empty window and a missing search result limit', async () => {
+    const emptyMount = harness()
+    const emptyStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'done' as const, hasMore: true, available: true, complete: true }
+      })(),
+    )
+    const emptySearch = wireSessionRuntime(emptyMount, {
+      using: vi.fn(),
+      searchResultLimit: 20,
+      searchStream: emptyStream,
+    })
+    await expect(emptySearch('needle', new AbortController().signal, 'only')).resolves.toEqual({
+      ids: [],
+      hasMore: false,
+      available: true,
+      limit: 20,
+    })
+    emptyMount.unload()
+
+    const mount = harness()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'matches' as const, items: [{ sessionId: 'a' }] }
+        yield { type: 'done' as const, hasMore: true, available: true, complete: true }
+      })(),
+    )
+    const searchSessions = wireSessionRuntime(mount, { using: vi.fn(), searchStream })
+    await expect(searchSessions('needle', new AbortController().signal, 'only')).resolves.toEqual({
+      ids: ['a'],
+      hasMore: false,
+      available: true,
+      limit: 0,
+    })
+    mount.unload()
+  })
+
+  it('rejects a stream that ends without a done frame', async () => {
+    const mount = harness()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'matches' as const, items: [{ sessionId: 'a' }] }
+      })(),
+    )
+    const searchSessions = wireSessionRuntime(mount, { using: vi.fn(), searchResultLimit: 20, searchStream })
+    await expect(searchSessions('needle', new AbortController().signal, 'only')).rejects.toThrow(
+      'Session content search ended without a completion frame',
+    )
+    mount.unload()
+  })
+
+  it('propagates a mid-stream search failure', async () => {
+    const mount = harness()
+    const searchStream = vi.fn((_request: unknown, _signal: AbortSignal) =>
+      (async function* () {
+        yield { type: 'matches' as const, items: [{ sessionId: 'a' }] }
+        throw new Error('search exploded')
+      })(),
+    )
+    const searchSessions = wireSessionRuntime(mount, { using: vi.fn(), searchResultLimit: 20, searchStream })
+    await expect(searchSessions('needle', new AbortController().signal, 'only')).rejects.toThrow('search exploded')
     mount.unload()
   })
 

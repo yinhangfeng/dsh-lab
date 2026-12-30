@@ -31,6 +31,18 @@ describe('shared activity cell stylesheet', () => {
     expect(touchBlock).toBeGreaterThan(-1)
     expect(styles.indexOf('.sessionRow:has(.pinnedAction) .pinIndicator')).toBeGreaterThan(touchBlock)
   })
+
+  it('matches the native touch strip: keeps row actions and unpin, hides archive and unpinned pin', () => {
+    const touchStart = styles.indexOf('@media (hover: none)')
+    const touch = styles.slice(touchStart, styles.indexOf('/* Insert marker', touchStart))
+    expect(touch).toMatch(/\.sessionRow \.rowActions\s*\{[^}]*display:\s*inline-flex/s)
+    expect(touch).toMatch(
+      /\.sessionRow \.archiveAction,\s*\.sessionRow \.pinAction:not\(\.pinnedAction\)\s*\{[^}]*display:\s*none/s,
+    )
+    expect(touch).toMatch(/\.sessionRow \.pinnedAction\s*\{[^}]*order:\s*-1/s)
+    expect(touch).toMatch(/\.sessionRow \.timestamp\s*\{[^}]*display:\s*none/s)
+    expect(touch).not.toMatch(/\.sessionRow \.time\s*\{[^}]*display:\s*none/)
+  })
   it('draws a quiet placeholder for a title the Host has not delivered yet', () => {
     // A pending title must not look like a name: a bar, never text.
     expect(styles).toMatch(/\.titleSkeleton\s*\{[^}]*height:\s*10px/s)
