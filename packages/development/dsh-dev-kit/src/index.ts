@@ -267,22 +267,37 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   let creating: DirectoryActivityService | undefined
   /** The start in flight, shared by callers that arrive before the first one settles. */
   let starting: Promise<DirectoryActivityService> | undefined
+  /** Failed starts back off briefly so a polling route does not retry KV on every request. */
+  const observerRetryDelayMs = 1_000
+  let lastObserverError: unknown
+  let retryObserverAt = 0
   const observer = async (): Promise<DirectoryActivityService> => {
     if (directory) return directory
     if (starting) return starting
+    if (lastObserverError !== undefined && Date.now() < retryObserverAt) throw lastObserverError
     const attempt = (async () => {
-      creating ??= new DirectoryActivityService(
-        ctx,
-        {
-          storageBackend: config.storageBackend ?? 'json',
-          maxIntervals: config.maxIntervals ?? 10_000,
-          maxSessions: config.maxSessions ?? 256,
-        },
-        { gitEnabled: on.gitStatus, observing: on.directoryMenu() },
-      )
-      await creating.start()
-      directory = creating
-      return creating
+      try {
+        creating ??= new DirectoryActivityService(
+          ctx,
+          {
+            storageBackend: config.storageBackend ?? 'json',
+            maxIntervals: config.maxIntervals ?? 10_000,
+            maxSessions: config.maxSessions ?? 256,
+          },
+          { gitEnabled: on.gitStatus, observing: on.directoryMenu() },
+        )
+        await creating.start()
+        // A toggle that lands while the service is starting wins over the constructor snapshot.
+        creating.setObserving(on.directoryMenu())
+        directory = creating
+        lastObserverError = undefined
+        retryObserverAt = 0
+        return creating
+      } catch (error) {
+        lastObserverError = error
+        retryObserverAt = Date.now() + observerRetryDelayMs
+        throw error
+      }
     })()
     starting = attempt
     try {
@@ -698,8 +713,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   ctx.on('loader/volatile-update', (paths) => {
     const touched = (key: string): boolean => paths.some((path) => path[0] === key)
     if (touched('directoryMenu')) {
-      if (on.directoryMenu()) guarded('directory menu', () => observer().then((service) => service.setObserving(true)))
-      else directory?.setObserving(false)
+      if (on.directoryMenu())
+        guarded('directory menu', () => observer().then((service) => service.setObserving(on.directoryMenu())))
+      else (directory ?? creating)?.setObserving(false)
       guarded('directory lock', () => syncDirectoryLock())
     }
     if (touched('sessionDocs')) guarded('session docs', async () => syncSessionDocs())
