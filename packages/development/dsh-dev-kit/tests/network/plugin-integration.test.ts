@@ -187,8 +187,8 @@ describe('plugin-mounted two-node network (in-process integration)', () => {
     })
     cleanups.push(disposeB, disposeA)
 
-    expect(hostA.routes.size).toBe(9)
-    expect(hostB.routes.size).toBe(9)
+    expect(hostA.routes.size).toBe(11)
+    expect(hostB.routes.size).toBe(11)
     expect(hostA.tools.size).toBe(6)
     expect(hostB.tools.size).toBe(6)
 

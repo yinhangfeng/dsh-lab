@@ -17,6 +17,13 @@ import type {
   NetworkRemoteWorkspaceSessions,
   NetworkRemoteWorkspaceNode,
   NetworkRemoteSessionSummary,
+  NetworkRemoteSessionCategory,
+  NetworkRemoteNodeInfo,
+  NetworkRemoteNodeWorkspace,
+  NetworkRemoteNodeWorkspaces,
+  NetworkRemoteScope,
+  NetworkRemoteScopeNode,
+  ForkPresetRoster,
   ForkPullRequest,
   ForkPullResult,
 } from '../network/types.js'
@@ -39,6 +46,14 @@ export function networkEventsUrl(sessionId: string): string {
 
 export function networkRemoteSessionsUrl(workspaceId: string): string {
   return `${hostUrl('dev-kit/api/network/remote-sessions')}?workspaceId=${encodeURIComponent(workspaceId)}`
+}
+
+export function networkRemoteScopeUrl(): string {
+  return hostUrl('dev-kit/api/network/remote-scope')
+}
+
+export function networkRemoteNodeUrl(nodeId: string): string {
+  return `${hostUrl('dev-kit/api/network/remote-node')}?nodeId=${encodeURIComponent(nodeId)}`
 }
 
 export function networkForkPullUrl(): string {
@@ -363,6 +378,62 @@ function parseRemoteSession(value: unknown): NetworkRemoteSessionSummary | undef
   }
 }
 
+function parseForkPresetRoster(value: unknown): ForkPresetRoster | undefined {
+  if (!isRecord(value)) return undefined
+  if (
+    typeof value.available !== 'boolean' ||
+    !Array.isArray(value.presets) ||
+    (value.error !== undefined && value.error !== 'unavailable' && value.error !== 'invalid-request')
+  )
+    return undefined
+  const error = value.error as 'unavailable' | 'invalid-request' | undefined
+  const presets: ForkPresetRoster['presets'] = []
+  for (const row of value.presets) {
+    if (!isRecord(row)) return undefined
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.isDefault !== 'boolean' ||
+      (row.name !== undefined && typeof row.name !== 'string') ||
+      (row.description !== undefined && typeof row.description !== 'string') ||
+      (row.broken !== undefined && typeof row.broken !== 'string')
+    )
+      return undefined
+    presets.push({
+      id: row.id,
+      ...(row.name === undefined ? {} : { name: row.name }),
+      ...(row.description === undefined ? {} : { description: row.description }),
+      ...(row.broken === undefined ? {} : { broken: row.broken }),
+      isDefault: row.isDefault,
+    })
+  }
+  return {
+    available: value.available,
+    presets,
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+function parseRemoteCategories(value: unknown): NetworkRemoteSessionCategory[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const categories: NetworkRemoteSessionCategory[] = []
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.id !== 'string' || typeof row.name !== 'string') return undefined
+    categories.push({ id: row.id, name: row.name })
+  }
+  return categories
+}
+
+function parseRemoteSessions(value: unknown): NetworkRemoteSessionSummary[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const sessions: NetworkRemoteSessionSummary[] = []
+  for (const row of value) {
+    const parsed = parseRemoteSession(row)
+    if (parsed === undefined) return undefined
+    sessions.push(parsed)
+  }
+  return sessions
+}
+
 export function parseRemoteWorkspaceSessions(value: unknown): NetworkRemoteWorkspaceSessions | undefined {
   if (!isRecord(value) || value.schemaVersion !== NETWORK_SCHEMA_VERSION) return undefined
   if (
@@ -383,17 +454,12 @@ export function parseRemoteWorkspaceSessions(value: unknown): NetworkRemoteWorks
       !PEER_STATUSES.includes(raw.status as (typeof PEER_STATUSES)[number]) ||
       !NODE_TRANSPORTS.includes(raw.transport as (typeof NODE_TRANSPORTS)[number]) ||
       typeof raw.compatible !== 'boolean' ||
-      !Array.isArray(raw.sessions) ||
       (raw.reason !== undefined && typeof raw.reason !== 'string') ||
       (raw.error !== undefined && typeof raw.error !== 'string')
     )
       return undefined
-    const sessions: NetworkRemoteSessionSummary[] = []
-    for (const row of raw.sessions) {
-      const parsed = parseRemoteSession(row)
-      if (parsed === undefined) return undefined
-      sessions.push(parsed)
-    }
+    const sessions = parseRemoteSessions(raw.sessions)
+    if (sessions === undefined) return undefined
     nodes.push({
       id: raw.id,
       name: raw.name,
@@ -405,38 +471,10 @@ export function parseRemoteWorkspaceSessions(value: unknown): NetworkRemoteWorks
       ...(raw.error === undefined ? {} : { error: raw.error }),
     })
   }
-  const categories: NetworkRemoteWorkspaceSessions['categories'] = []
-  for (const row of value.categories) {
-    if (!isRecord(row) || typeof row.id !== 'string' || typeof row.name !== 'string') return undefined
-    categories.push({ id: row.id, name: row.name })
-  }
-  const presetsRaw = value.presets
-  if (
-    typeof presetsRaw.available !== 'boolean' ||
-    !Array.isArray(presetsRaw.presets) ||
-    (presetsRaw.error !== undefined && presetsRaw.error !== 'unavailable' && presetsRaw.error !== 'invalid-request')
-  )
-    return undefined
-  const presetError = presetsRaw.error as 'unavailable' | 'invalid-request' | undefined
-  const presets: NetworkRemoteWorkspaceSessions['presets']['presets'] = []
-  for (const row of presetsRaw.presets) {
-    if (!isRecord(row)) return undefined
-    if (
-      typeof row.id !== 'string' ||
-      typeof row.isDefault !== 'boolean' ||
-      (row.name !== undefined && typeof row.name !== 'string') ||
-      (row.description !== undefined && typeof row.description !== 'string') ||
-      (row.broken !== undefined && typeof row.broken !== 'string')
-    )
-      return undefined
-    presets.push({
-      id: row.id,
-      ...(row.name === undefined ? {} : { name: row.name }),
-      ...(row.description === undefined ? {} : { description: row.description }),
-      ...(row.broken === undefined ? {} : { broken: row.broken }),
-      isDefault: row.isDefault,
-    })
-  }
+  const categories = parseRemoteCategories(value.categories)
+  if (categories === undefined) return undefined
+  const presets = parseForkPresetRoster(value.presets)
+  if (presets === undefined) return undefined
   return {
     schemaVersion: NETWORK_SCHEMA_VERSION,
     enabled: value.enabled,
@@ -444,11 +482,98 @@ export function parseRemoteWorkspaceSessions(value: unknown): NetworkRemoteWorks
     sharedId: value.sharedId,
     nodes,
     categories,
-    presets: {
-      available: presetsRaw.available,
-      presets,
-      ...(presetError === undefined ? {} : { error: presetError }),
-    },
+    presets,
+  }
+}
+
+/** Parse the classified scope switcher's node list strictly against the current schema. */
+export function parseRemoteScope(value: unknown): NetworkRemoteScope | undefined {
+  if (!isRecord(value) || value.schemaVersion !== NETWORK_SCHEMA_VERSION) return undefined
+  if (typeof value.enabled !== 'boolean' || !Array.isArray(value.nodes)) return undefined
+  const nodes: NetworkRemoteScopeNode[] = []
+  for (const raw of value.nodes) {
+    if (!isRecord(raw)) return undefined
+    if (
+      typeof raw.id !== 'string' ||
+      typeof raw.name !== 'string' ||
+      !PEER_STATUSES.includes(raw.status as (typeof PEER_STATUSES)[number]) ||
+      !NODE_TRANSPORTS.includes(raw.transport as (typeof NODE_TRANSPORTS)[number]) ||
+      typeof raw.compatible !== 'boolean' ||
+      !isNonNegativeInteger(raw.sharedWorkspaceCount) ||
+      (raw.reason !== undefined && typeof raw.reason !== 'string')
+    )
+      return undefined
+    nodes.push({
+      id: raw.id,
+      name: raw.name,
+      status: raw.status as NetworkRemoteScopeNode['status'],
+      transport: raw.transport as NetworkRemoteScopeNode['transport'],
+      compatible: raw.compatible,
+      ...(raw.reason === undefined ? {} : { reason: raw.reason }),
+      sharedWorkspaceCount: raw.sharedWorkspaceCount,
+    })
+  }
+  return { schemaVersion: NETWORK_SCHEMA_VERSION, enabled: value.enabled, nodes }
+}
+
+function parseRemoteNodeInfo(value: unknown): NetworkRemoteNodeInfo | undefined {
+  if (!isRecord(value)) return undefined
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.name !== 'string' ||
+    !PEER_STATUSES.includes(value.status as (typeof PEER_STATUSES)[number]) ||
+    !NODE_TRANSPORTS.includes(value.transport as (typeof NODE_TRANSPORTS)[number]) ||
+    typeof value.compatible !== 'boolean' ||
+    (value.reason !== undefined && typeof value.reason !== 'string')
+  )
+    return undefined
+  return {
+    id: value.id,
+    name: value.name,
+    status: value.status as NetworkRemoteNodeInfo['status'],
+    transport: value.transport as NetworkRemoteNodeInfo['transport'],
+    compatible: value.compatible,
+    ...(value.reason === undefined ? {} : { reason: value.reason }),
+  }
+}
+
+/** Parse one remote node's read-only workspace view strictly against the current schema. */
+export function parseRemoteNodeWorkspaces(value: unknown): NetworkRemoteNodeWorkspaces | undefined {
+  if (!isRecord(value) || value.schemaVersion !== NETWORK_SCHEMA_VERSION) return undefined
+  if (typeof value.enabled !== 'boolean' || !Array.isArray(value.workspaces)) return undefined
+  const node = parseRemoteNodeInfo(value.node)
+  if (node === undefined) return undefined
+  const presets = parseForkPresetRoster(value.presets)
+  if (presets === undefined) return undefined
+  const workspaces: NetworkRemoteNodeWorkspace[] = []
+  for (const raw of value.workspaces) {
+    if (!isRecord(raw)) return undefined
+    if (
+      typeof raw.workspaceId !== 'string' ||
+      typeof raw.sharedId !== 'string' ||
+      typeof raw.title !== 'string' ||
+      (raw.error !== undefined && typeof raw.error !== 'string')
+    )
+      return undefined
+    const categories = parseRemoteCategories(raw.categories)
+    if (categories === undefined) return undefined
+    const sessions = parseRemoteSessions(raw.sessions)
+    if (sessions === undefined) return undefined
+    workspaces.push({
+      workspaceId: raw.workspaceId,
+      sharedId: raw.sharedId,
+      title: raw.title,
+      categories,
+      sessions,
+      ...(raw.error === undefined ? {} : { error: raw.error }),
+    })
+  }
+  return {
+    schemaVersion: NETWORK_SCHEMA_VERSION,
+    enabled: value.enabled,
+    node,
+    presets,
+    workspaces,
   }
 }
 
@@ -493,6 +618,57 @@ export async function fetchRemoteWorkspaceSessions(
       }
     }
     const parsed = parseRemoteWorkspaceSessions(await response.json())
+    if (parsed === undefined) return { ok: false, error: 'invalid-response' }
+    return { ok: true, data: parsed }
+  } catch {
+    return { ok: false, error: 'unavailable' }
+  }
+}
+
+export async function fetchRemoteScope(
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: NetworkRemoteScope } | { ok: false; error: string }> {
+  try {
+    const response = await globalThis.fetch(networkRemoteScopeUrl(), {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => undefined)
+      return {
+        ok: false,
+        error: isRecord(payload) && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+      }
+    }
+    const parsed = parseRemoteScope(await response.json())
+    if (parsed === undefined) return { ok: false, error: 'invalid-response' }
+    return { ok: true, data: parsed }
+  } catch {
+    return { ok: false, error: 'unavailable' }
+  }
+}
+
+export async function fetchRemoteNodeWorkspaces(
+  nodeId: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: NetworkRemoteNodeWorkspaces } | { ok: false; error: string }> {
+  try {
+    const response = await globalThis.fetch(networkRemoteNodeUrl(nodeId), {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => undefined)
+      return {
+        ok: false,
+        error: isRecord(payload) && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+      }
+    }
+    const parsed = parseRemoteNodeWorkspaces(await response.json())
     if (parsed === undefined) return { ok: false, error: 'invalid-response' }
     return { ok: true, data: parsed }
   } catch {

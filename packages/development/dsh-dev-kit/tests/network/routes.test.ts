@@ -8,6 +8,8 @@ import {
   networkForkPullRoute,
   networkForkRoute,
   networkGatewayMembersRoute,
+  networkRemoteNodeRoute,
+  networkRemoteScopeRoute,
   networkRemoteSessionsRoute,
   networkStateRoute,
   networkTrustRoute,
@@ -20,6 +22,8 @@ import {
   NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_NODE_ROUTE,
+  NETWORK_REMOTE_SCOPE_ROUTE,
   NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_STATE_ROUTE,
   NETWORK_TRUST_ROUTE,
@@ -109,7 +113,13 @@ async function start(tools: Context = ctx()): Promise<{ base: string; service: N
                 ? networkGatewayMembersRoute(admission, service)
                 : path === NETWORK_TRUST_ROUTE
                   ? networkTrustRoute(admission, service)
-                  : undefined
+                  : path === NETWORK_REMOTE_SCOPE_ROUTE
+                    ? networkRemoteScopeRoute(admission, service)
+                    : path === NETWORK_REMOTE_NODE_ROUTE
+                      ? networkRemoteNodeRoute(admission, service)
+                      : path === NETWORK_REMOTE_SESSIONS_ROUTE
+                        ? networkRemoteSessionsRoute(admission, service)
+                        : undefined
     if (!handler) {
       response.writeHead(404)
       response.end()
@@ -185,6 +195,33 @@ describe('network routes', () => {
       })
       expect(response.status).toBe(400)
     }
+  })
+
+  it('serves the classified scope list and one node view only to the owner with strict nodeId validation', async () => {
+    const { base } = await start()
+    expect((await fetch(`${base}${NETWORK_REMOTE_SCOPE_ROUTE}`)).status).toBe(401)
+    expect((await fetch(`${base}${NETWORK_REMOTE_SCOPE_ROUTE}`, { method: 'POST', headers: owner })).status).toBe(405)
+    const scope = await fetch(`${base}${NETWORK_REMOTE_SCOPE_ROUTE}`, { headers: owner })
+    expect(scope.status).toBe(200)
+    await expect(scope.json()).resolves.toMatchObject({ schemaVersion: 10, enabled: true, nodes: [] })
+
+    expect((await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}?nodeId=${TARGET_NODE}`)).status).toBe(401)
+    expect(
+      (await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}?nodeId=${TARGET_NODE}`, { method: 'POST', headers: owner }))
+        .status,
+    ).toBe(405)
+    expect((await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}`, { headers: owner })).status).toBe(400)
+    expect(
+      (
+        await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}?nodeId=${TARGET_NODE}&nodeId=${TARGET_NODE}`, {
+          headers: owner,
+        })
+      ).status,
+    ).toBe(400)
+    expect((await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}?nodeId=not-hex`, { headers: owner })).status).toBe(400)
+    const unknown = await fetch(`${base}${NETWORK_REMOTE_NODE_ROUTE}?nodeId=${TARGET_NODE}`, { headers: owner })
+    expect(unknown.status).toBe(409)
+    await expect(unknown.json()).resolves.toEqual({ error: 'node-unknown' })
   })
 
   it('lets only the owner call the fork route and maps errors to 400/405/409/503', async () => {

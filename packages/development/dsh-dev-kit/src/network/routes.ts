@@ -11,6 +11,8 @@ import {
   NETWORK_FORK_PULL_ROUTE,
   NETWORK_FORK_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,
+  NETWORK_REMOTE_NODE_ROUTE,
+  NETWORK_REMOTE_SCOPE_ROUTE,
   NETWORK_REMOTE_SESSIONS_ROUTE,
   NETWORK_TRUST_ROUTE,
   WORKSPACE_SHARES_SCHEMA_VERSION,
@@ -290,6 +292,54 @@ export function networkRemoteSessionsRoute(connection: RequestAdmission, service
   }
 }
 
+/** Owner-only scope list for the classified view's node switcher. */
+export function networkRemoteScopeRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' })
+      response.end()
+      return
+    }
+    try {
+      json(response, 200, await service.remoteScope())
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
+/** Owner-only read-only view of one peer node's shared workspaces and sessions. */
+export function networkRemoteNodeRoute(connection: RequestAdmission, service: NetworkService) {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    headers(response)
+    if (!ownerAdmitted(connection, request)) {
+      response.writeHead(401)
+      response.end()
+      return
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' })
+      response.end()
+      return
+    }
+    try {
+      const url = new URL(request.url ?? '', 'http://route.invalid')
+      const ids = url.searchParams.getAll('nodeId')
+      if (ids.length !== 1) throw new NetworkError('invalid-request')
+      const nodeId = nodeIdOf(ids[0])
+      json(response, 200, await service.remoteNodeWorkspaces(nodeId))
+    } catch (error) {
+      json(response, failureStatus(error), { error: error instanceof NetworkError ? error.code : 'unavailable' })
+    }
+  }
+}
+
 /** Owner-only pull-fork endpoint: fetch a remote Session into the matching local workspace. */
 export function networkForkPullRoute(connection: RequestAdmission, service: NetworkService) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -418,6 +468,8 @@ export const networkRoutes = [
   NETWORK_FORK_ROUTE,
   NETWORK_FORK_PULL_ROUTE,
   NETWORK_REMOTE_SESSIONS_ROUTE,
+  NETWORK_REMOTE_SCOPE_ROUTE,
+  NETWORK_REMOTE_NODE_ROUTE,
   NETWORK_DIAGNOSTICS_ROUTE,
   NETWORK_EVENTS_ROUTE,
   NETWORK_GATEWAY_MEMBERS_ROUTE,

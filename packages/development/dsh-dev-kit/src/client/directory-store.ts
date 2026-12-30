@@ -292,6 +292,8 @@ export const ROUTES = new Set([
   'dev-kit/api/network/fork',
   'dev-kit/api/network/fork-pull',
   'dev-kit/api/network/remote-sessions',
+  'dev-kit/api/network/remote-scope',
+  'dev-kit/api/network/remote-node',
   'dev-kit/api/network/workspaces',
   'dev-kit/api/network/diagnostics',
   'dev-kit/api/network/events',

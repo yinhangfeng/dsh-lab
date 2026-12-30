@@ -1,30 +1,53 @@
 import * as React from 'react'
-import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  Button,
+  IconFolderOpenRegular,
+  IconTriangleRightFillRegular,
+  Input,
+  Modal,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { OrganizationBodyProps } from './contracts.ts'
-import { fetchRemoteWorkspaceSessions, pullForkFromNode } from '../network-model.ts'
+import { fetchRemoteNodeWorkspaces, pullForkFromNode } from '../network-model.ts'
 import type {
+  ForkPresetRoster,
   ForkPullCategoryChoice,
   ForkPullPresetChoice,
   ForkPullResult,
+  NetworkRemoteNodeWorkspace,
+  NetworkRemoteNodeWorkspaces,
+  NetworkRemoteSessionCategory,
   NetworkRemoteSessionSummary,
-  NetworkRemoteWorkspaceNode,
-  NetworkRemoteWorkspaceSessions,
 } from '../../network/types.js'
-import css from './remote-sessions.module.css'
+import css from './remote-node.module.css'
+import orgCss from './organization.module.css'
+import wsCss from './workspace-header.module.css'
 
-interface SelectedRemote {
-  readonly node: NetworkRemoteWorkspaceNode
-  readonly session: NetworkRemoteSessionSummary
-  readonly data: NetworkRemoteWorkspaceSessions
+export interface RemoteScopeSelection {
+  readonly id: string
+  readonly name: string
 }
 
-type ListState =
-  | { readonly status: 'idle' | 'loading' }
-  | { readonly status: 'ready'; readonly data: NetworkRemoteWorkspaceSessions }
+interface SelectedRemote {
+  readonly node: RemoteScopeSelection
+  readonly workspaceId: string
+  readonly session: NetworkRemoteSessionSummary
+  readonly categories: readonly NetworkRemoteSessionCategory[]
+  readonly presets: ForkPresetRoster
+}
+
+type NodeState =
+  | { readonly status: 'loading' }
+  | { readonly status: 'ready'; readonly data: NetworkRemoteNodeWorkspaces }
   | { readonly status: 'failed'; readonly error: string }
 
 type CategoryMode = 'none' | 'existing' | 'create'
 type PresetMode = 'source' | 'host-default' | 'set'
+
+interface RemoteGroup {
+  readonly key: string
+  readonly name: string
+  readonly sessions: NetworkRemoteSessionSummary[]
+}
 
 function formatUpdated(updatedAt: number): string {
   try {
@@ -39,27 +62,56 @@ function formatUpdated(updatedAt: number): string {
   }
 }
 
-function statusLabel(node: NetworkRemoteWorkspaceNode, t: OrganizationBodyProps['t']): string {
-  if (node.status === 'online' && node.compatible) return ''
-  if (!node.compatible) return t('remoteSessionsNodeUnavailable')
-  return node.status === 'online' ? '' : t('remoteSessionsNodeOffline')
+function workspaceErrorLabel(code: string, t: OrganizationBodyProps['t']): string {
+  switch (code) {
+    case 'disabled':
+      return t('remoteSessionsDisabled')
+    case 'node-offline':
+      return t('remoteSessionsNodeOffline')
+    case 'peer-incompatible':
+      return t('remoteSessionsNodeUnavailable')
+    case 'invalid-response':
+      return t('remoteSessionsNodeError', { reason: code })
+    default:
+      return t('remoteSessionsNodeError', { reason: code })
+  }
 }
 
-export function RemoteSessionsSection({
-  workspaceId,
-  workspaceName,
+function groupRemoteSessions(
+  sessions: readonly NetworkRemoteSessionSummary[],
+  t: OrganizationBodyProps['t'],
+): RemoteGroup[] {
+  const groups = new Map<string, RemoteGroup>()
+  for (const session of sessions) {
+    const key = session.category === null ? 'none' : `id:${session.category.id}`
+    const name = session.category?.name ?? t('remoteSessionsNoCategory')
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { key, name, sessions: [] }
+      groups.set(key, group)
+    }
+    group.sessions.push(session)
+  }
+  return [...groups.values()].sort((left, right) => {
+    if (left.key === 'none' || right.key === 'none') return left.key === 'none' ? 1 : -1
+    return left.name.localeCompare(right.name) || left.key.localeCompare(right.key)
+  })
+}
+
+export function RemoteNodeView({
+  node,
+  query,
   onOpenSession,
   onRefreshLocal,
   t,
 }: {
-  readonly workspaceId: string
-  readonly workspaceName: string
+  readonly node: RemoteScopeSelection
+  readonly query: string
   readonly onOpenSession: (sessionId: string) => void
   readonly onRefreshLocal: (workspaceId: string) => void
   readonly t: OrganizationBodyProps['t']
 }) {
-  const [open, setOpen] = React.useState(false)
-  const [state, setState] = React.useState<ListState>({ status: 'idle' })
+  const [state, setState] = React.useState<NodeState>({ status: 'loading' })
   const [selected, setSelected] = React.useState<SelectedRemote>()
   const requestRef = React.useRef<AbortController>()
 
@@ -68,147 +120,78 @@ export function RemoteSessionsSection({
     const controller = new AbortController()
     requestRef.current = controller
     setState({ status: 'loading' })
-    void fetchRemoteWorkspaceSessions(workspaceId, controller.signal).then((outcome) => {
+    void fetchRemoteNodeWorkspaces(node.id, controller.signal).then((outcome) => {
       if (controller.signal.aborted) return
       if (outcome.ok) setState({ status: 'ready', data: outcome.data })
       else setState({ status: 'failed', error: outcome.error })
     })
-  }, [workspaceId])
+  }, [node.id])
 
-  React.useEffect(
-    () => () => {
-      requestRef.current?.abort()
-    },
-    [],
-  )
-
-  const toggle = (): void => {
-    const next = !open
-    setOpen(next)
-    if (next && state.status !== 'ready') load()
-  }
+  React.useEffect(() => {
+    load()
+    return () => requestRef.current?.abort()
+  }, [load])
 
   const readyData = state.status === 'ready' ? state.data : undefined
-  const totalSessions =
-    readyData === undefined ? undefined : readyData.nodes.reduce((count, node) => count + node.sessions.length, 0)
+  const displayName = readyData?.node.name ?? node.name
 
   return (
-    <div className={css.section} data-dev-kit="remote-sessions" aria-label={t('remoteSessionsTitle')}>
-      <button
-        type="button"
-        className={css.toggle}
-        data-dev-kit="remote-sessions-toggle"
-        aria-expanded={open}
-        title={t('remoteSessionsHint')}
-        onClick={toggle}
-      >
-        <span className={css.chevron} data-open={open || undefined} aria-hidden="true">
-          ›
-        </span>
-        <span className={css.toggleLabel}>{t('remoteSessionsTitle')}</span>
-        {totalSessions !== undefined && totalSessions > 0 ? <span className={css.count}>{totalSessions}</span> : null}
-      </button>
-      {open ? (
-        <div className={css.panel} data-dev-kit="remote-sessions-panel">
-          <div className={css.panelHeader}>
-            <span className={css.hint}>{t('remoteSessionsHint')}</span>
-            <button type="button" className={css.refreshButton} disabled={state.status === 'loading'} onClick={load}>
-              {t('remoteSessionsRefresh')}
-            </button>
-          </div>
-          {readyData === undefined ? (
-            state.status === 'failed' ? (
-              <div className={css.errorRow} role="alert">
-                <span className={css.errorText}>{state.error}</span>
-                <button type="button" className={css.refreshButton} onClick={load}>
-                  {t('remoteSessionsRetry')}
-                </button>
-              </div>
-            ) : (
-              <p className={css.muted} role="status">
-                {t('remoteSessionsLoading')}
-              </p>
-            )
-          ) : !readyData.enabled ? (
-            <p className={css.muted}>{t('remoteSessionsDisabled')}</p>
-          ) : readyData.sharedId === null ? (
-            <p className={css.muted}>{t('remoteSessionsNotShared')}</p>
-          ) : readyData.nodes.length === 0 ? (
-            <p className={css.muted}>{t('remoteSessionsNoNodes')}</p>
-          ) : (
-            <div className={css.nodes}>
-              {readyData.nodes.map((node) => {
-                const label = statusLabel(node, t)
-                return (
-                  <section className={css.node} key={node.id} data-remote-node={node.id}>
-                    <header className={css.nodeHeader}>
-                      <span
-                        className={css.nodeDot}
-                        data-status={node.status === 'online' && node.compatible ? 'online' : 'offline'}
-                        aria-hidden="true"
-                      />
-                      <span className={css.nodeName} title={node.name}>
-                        {node.name}
-                      </span>
-                      {label ? <span className={css.nodeStatus}>{label}</span> : null}
-                    </header>
-                    {node.error ? (
-                      <p className={css.nodeNote} role="alert">
-                        {t('remoteSessionsNodeError', { reason: node.error })}
-                      </p>
-                    ) : null}
-                    {node.sessions.length === 0 ? (
-                      <p className={css.muted}>{t('remoteSessionsEmpty')}</p>
-                    ) : (
-                      <ul className={css.sessions}>
-                        {node.sessions.map((session) => (
-                          <li
-                            className={css.sessionRow}
-                            key={session.sessionId}
-                            data-dev-kit="remote-session-row"
-                            data-session-id={session.sessionId}
-                          >
-                            <div className={css.sessionMain}>
-                              <span className={css.sessionTitle} title={session.title || t('remoteSessionsUntitled')}>
-                                {session.title || t('remoteSessionsUntitled')}
-                              </span>
-                              <span className={css.sessionMeta}>
-                                {session.category?.name ?? t('remoteSessionsNoCategory')}
-                                {' · '}
-                                {formatUpdated(session.updatedAt)}
-                                {!session.forkable ? ` · ${t('remoteSessionsNoTurn')}` : ''}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className={css.forkButton}
-                              disabled={!session.forkable}
-                              title={!session.forkable ? t('remoteSessionsNoTurn') : t('remoteSessionsForkToLocal')}
-                              onClick={() => setSelected({ node, session, data: readyData })}
-                            >
-                              {t('remoteSessionsForkToLocal')}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                )
-              })}
-            </div>
-          )}
+    <div className={css.view} data-dev-kit="remote-node-view" data-remote-node={node.id}>
+      <div className={css.bannerRow}>
+        <p className={css.bannerText}>{t('remoteNodeReadOnly', { node: displayName })}</p>
+        <button type="button" className={css.refreshButton} disabled={state.status === 'loading'} onClick={load}>
+          {t('remoteSessionsRefresh')}
+        </button>
+      </div>
+      {state.status === 'loading' ? (
+        <p className={css.muted} role="status">
+          {t('remoteNodeLoading', { node: displayName })}
+        </p>
+      ) : state.status === 'failed' ? (
+        <div className={css.errorRow} role="alert">
+          <span className={css.errorText}>{workspaceErrorLabel(state.error, t)}</span>
+          <button type="button" className={css.refreshButton} onClick={load}>
+            {t('remoteSessionsRetry')}
+          </button>
         </div>
-      ) : null}
+      ) : readyData === undefined ? null : !readyData.enabled ? (
+        <p className={css.muted}>{t('remoteSessionsDisabled')}</p>
+      ) : !readyData.node.compatible ? (
+        <p className={css.muted}>{t('remoteSessionsNodeUnavailable')}</p>
+      ) : readyData.node.status !== 'online' ? (
+        <p className={css.muted} role="status">
+          {readyData.node.status === 'unconfigured' ? t('remoteScopeUnconfigured') : t('remoteSessionsNodeOffline')}
+        </p>
+      ) : readyData.workspaces.length === 0 ? (
+        <p className={css.muted}>{t('remoteNodeNoWorkspaces', { node: displayName })}</p>
+      ) : (
+        readyData.workspaces.map((workspace) => (
+          <RemoteWorkspace
+            key={workspace.workspaceId}
+            workspace={workspace}
+            query={query}
+            t={t}
+            onFork={(session) =>
+              setSelected({
+                node: { id: readyData.node.id, name: readyData.node.name },
+                workspaceId: workspace.workspaceId,
+                session,
+                categories: workspace.categories,
+                presets: readyData.presets,
+              })
+            }
+          />
+        ))
+      )}
       {selected ? (
         <RemoteForkDialog
-          key={`${selected.node.id}:${selected.session.sessionId}`}
-          workspaceId={workspaceId}
-          workspaceName={workspaceName}
+          key={`${selected.node.id}:${selected.workspaceId}:${selected.session.sessionId}`}
+          workspaceId={selected.workspaceId}
           selected={selected}
           t={t}
           close={() => setSelected(undefined)}
           onForked={(sessionId) => {
-            onRefreshLocal(workspaceId)
+            onRefreshLocal(selected.workspaceId)
             onOpenSession(sessionId)
           }}
         />
@@ -217,36 +200,145 @@ export function RemoteSessionsSection({
   )
 }
 
+function RemoteWorkspace({
+  workspace,
+  query,
+  onFork,
+  t,
+}: {
+  readonly workspace: NetworkRemoteNodeWorkspace
+  readonly query: string
+  readonly onFork: (session: NetworkRemoteSessionSummary) => void
+  readonly t: OrganizationBodyProps['t']
+}) {
+  const needle = query.trim().toLocaleLowerCase()
+  const sessions = React.useMemo(() => {
+    if (needle === '') return workspace.sessions
+    return workspace.sessions.filter((session) =>
+      (session.title || t('remoteSessionsUntitled')).toLocaleLowerCase().includes(needle),
+    )
+  }, [workspace.sessions, needle, t])
+  const groups = React.useMemo(() => groupRemoteSessions(sessions, t), [sessions, t])
+  const headerTitle = workspace.title || workspace.sharedId
+  return (
+    <section className={css.workspace} data-remote-workspace={workspace.sharedId}>
+      <header className={wsCss.header}>
+        <div className={wsCss.row}>
+          <span className={wsCss.iconSlot} aria-hidden="true">
+            <span className={wsCss.folder}>
+              <IconFolderOpenRegular />
+            </span>
+          </span>
+          <span className={wsCss.name} title={headerTitle}>
+            {headerTitle}
+          </span>
+          <span className={wsCss.counts} aria-label={t('remoteNodeSessionCount', { n: sessions.length })}>
+            {sessions.length}
+          </span>
+        </div>
+      </header>
+      {workspace.error !== undefined ? (
+        <p className={css.workspaceError} role="alert">
+          {workspaceErrorLabel(workspace.error, t)}
+        </p>
+      ) : sessions.length === 0 ? (
+        <p className={css.workspaceEmpty}>{needle !== '' ? t('noMatch') : t('remoteSessionsEmpty')}</p>
+      ) : (
+        groups.map((group) => (
+          <section key={group.key} data-remote-group={group.key}>
+            <header className={orgCss.groupHeader}>
+              <div className={orgCss.groupRow}>
+                <span className={`${orgCss.disclosure} ${css.groupDisclosure}`}>
+                  <span className={orgCss.groupIconSlot} aria-hidden="true">
+                    <span className={orgCss.groupArrow} data-expanded="">
+                      <IconTriangleRightFillRegular />
+                    </span>
+                  </span>
+                  <span className={orgCss.titleText} title={group.name}>
+                    {group.name}
+                  </span>
+                </span>
+                <span
+                  className={orgCss.groupCounts}
+                  aria-label={t('remoteNodeSessionCount', { n: group.sessions.length })}
+                >
+                  {group.sessions.length}
+                </span>
+              </div>
+            </header>
+            <ul className={orgCss.rows} aria-label={group.name}>
+              {group.sessions.map((session) => {
+                const title = session.title || t('remoteSessionsUntitled')
+                const updated = formatUpdated(session.updatedAt)
+                const meta = `${t('remoteSessionsUpdated', { time: updated })}${
+                  session.forkable ? '' : ` · ${t('remoteSessionsNoTurn')}`
+                }`
+                return (
+                  <li
+                    key={session.sessionId}
+                    className={orgCss.rowItem}
+                    data-dev-kit="remote-session-row"
+                    data-session-id={session.sessionId}
+                  >
+                    <div className={css.sessionRow} data-forkable={session.forkable ? '' : undefined}>
+                      <span className={css.slot} aria-hidden="true">
+                        <span className={css.dot} />
+                      </span>
+                      <span className={css.sessionTitle} title={title}>
+                        {title}
+                      </span>
+                      <span className={css.sessionMeta} title={meta}>
+                        {meta}
+                      </span>
+                      <button
+                        type="button"
+                        className={css.forkButton}
+                        disabled={!session.forkable}
+                        title={!session.forkable ? t('remoteSessionsNoTurn') : t('remoteSessionsForkToLocal')}
+                        onClick={() => onFork(session)}
+                      >
+                        {t('remoteSessionsForkToLocal')}
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        ))
+      )}
+    </section>
+  )
+}
+
 function RemoteForkDialog({
   workspaceId,
-  workspaceName,
   selected,
   t,
   close,
   onForked,
 }: {
   readonly workspaceId: string
-  readonly workspaceName: string
   readonly selected: SelectedRemote
   readonly t: OrganizationBodyProps['t']
   readonly close: () => void
   readonly onForked: (sessionId: string) => void
 }) {
-  const { node, session, data } = selected
+  const { node, session, categories, presets } = selected
   const idPrefix = React.useId()
   const sourcePresetId = session.agentPreset
   const localSourcePreset =
-    sourcePresetId === null ? undefined : data.presets.presets.find((preset) => preset.id === sourcePresetId)
+    sourcePresetId === null ? undefined : presets.presets.find((preset) => preset.id === sourcePresetId)
   const sourcePresetUsable =
     sourcePresetId === null ||
-    (data.presets.available && localSourcePreset !== undefined && localSourcePreset.broken === undefined)
-  const usablePresets = data.presets.presets.filter((preset) => preset.broken === undefined)
+    (presets.available && localSourcePreset !== undefined && localSourcePreset.broken === undefined)
+  const usablePresets = presets.presets.filter((preset) => preset.broken === undefined)
   const sourcePresetName =
     sourcePresetId === null ? t('remoteForkPresetDefault') : (localSourcePreset?.name ?? sourcePresetId)
   const matchingCategories =
     session.category === null
       ? []
-      : data.categories.filter(
+      : categories.filter(
           (category) => category.name.trim().toLowerCase() === session.category?.name.trim().toLowerCase(),
         )
   const matchedCategory = matchingCategories.length === 1 ? matchingCategories[0] : undefined
@@ -433,10 +525,10 @@ function RemoteForkDialog({
                   type="radio"
                   name={`${idPrefix}-category`}
                   checked={categoryMode === 'existing'}
-                  disabled={busy || data.categories.length === 0}
+                  disabled={busy || categories.length === 0}
                   onChange={() => {
                     setCategoryMode('existing')
-                    if (categoryId === '' && data.categories[0] !== undefined) setCategoryId(data.categories[0].id)
+                    if (categoryId === '' && categories[0] !== undefined) setCategoryId(categories[0].id)
                   }}
                 />
                 <span>{t('remoteForkCategoryExisting')}</span>
@@ -450,7 +542,7 @@ function RemoteForkDialog({
                   onChange={(event) => setCategoryId(event.target.value)}
                 >
                   {categoryId === '' ? <option value="">{t('remoteForkCategoryExistingPlaceholder')}</option> : null}
-                  {data.categories.map((category) => (
+                  {categories.map((category) => (
                     <option key={category.id} value={category.id}>
                       {category.name}
                     </option>
@@ -485,7 +577,7 @@ function RemoteForkDialog({
               <legend className={css.legend}>{t('remoteForkPresetTitle')}</legend>
               {sourcePresetId !== null && !sourcePresetUsable ? (
                 <p className={css.warning} role="alert">
-                  {!data.presets.available ? t('remoteForkPresetUnavailable') : t('remoteForkPresetMissing')}
+                  {!presets.available ? t('remoteForkPresetUnavailable') : t('remoteForkPresetMissing')}
                 </p>
               ) : null}
               {sourcePresetId !== null ? (
@@ -520,7 +612,7 @@ function RemoteForkDialog({
                   type="radio"
                   name={`${idPrefix}-preset`}
                   checked={presetMode === 'set'}
-                  disabled={busy || !data.presets.available || usablePresets.length === 0}
+                  disabled={busy || !presets.available || usablePresets.length === 0}
                   onChange={() => {
                     setPresetMode('set')
                     if (presetId === '' && usablePresets[0] !== undefined) setPresetId(usablePresets[0].id)
@@ -548,7 +640,7 @@ function RemoteForkDialog({
 
             <section className={css.notes}>
               <h3 className={css.notesTitle}>{t('remoteForkPathTitle')}</h3>
-              <p>{t('remoteForkPathDescription').replace('this node', workspaceName || 'this node')}</p>
+              <p>{t('remoteForkPathDescription')}</p>
               <p>{t('remoteForkModelNote')}</p>
               <p>{t('remoteForkNoticeNote')}</p>
             </section>

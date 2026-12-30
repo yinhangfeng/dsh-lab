@@ -5,6 +5,8 @@ export const NETWORK_WORKSPACES_ROUTE = '/dev-kit/api/network/workspaces'
 export const NETWORK_FORK_ROUTE = '/dev-kit/api/network/fork'
 export const NETWORK_FORK_PULL_ROUTE = '/dev-kit/api/network/fork-pull'
 export const NETWORK_REMOTE_SESSIONS_ROUTE = '/dev-kit/api/network/remote-sessions'
+export const NETWORK_REMOTE_SCOPE_ROUTE = '/dev-kit/api/network/remote-scope'
+export const NETWORK_REMOTE_NODE_ROUTE = '/dev-kit/api/network/remote-node'
 export const NETWORK_DIAGNOSTICS_ROUTE = '/dev-kit/api/network/diagnostics'
 export const NETWORK_EVENTS_ROUTE = '/dev-kit/api/network/events'
 export const NETWORK_GATEWAY_MEMBERS_ROUTE = '/dev-kit/api/network/gateway/members'
@@ -593,6 +595,51 @@ export interface NetworkRemoteWorkspaceSessions {
   nodes: NetworkRemoteWorkspaceNode[]
   categories: NetworkRemoteSessionCategory[]
   presets: ForkPresetRoster
+}
+
+export interface NetworkRemoteScopeNode {
+  id: string
+  name: string
+  status: NetworkNodeStatus
+  transport: NetworkNodeTransport
+  compatible: boolean
+  reason?: string
+  sharedWorkspaceCount: number
+}
+
+/** Owner aggregate for the classified view's node scope switcher. */
+export interface NetworkRemoteScope {
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
+  enabled: boolean
+  nodes: NetworkRemoteScopeNode[]
+}
+
+export interface NetworkRemoteNodeInfo {
+  id: string
+  name: string
+  status: NetworkNodeStatus
+  transport: NetworkNodeTransport
+  compatible: boolean
+  reason?: string
+}
+
+/** One local shared workspace as observed from a remote node. */
+export interface NetworkRemoteNodeWorkspace {
+  workspaceId: string
+  sharedId: string
+  title: string
+  categories: NetworkRemoteSessionCategory[]
+  sessions: NetworkRemoteSessionSummary[]
+  error?: string
+}
+
+/** Owner aggregate for one peer node: its shared workspaces, sessions and local fork mapping inputs. */
+export interface NetworkRemoteNodeWorkspaces {
+  schemaVersion: typeof NETWORK_SCHEMA_VERSION
+  enabled: boolean
+  node: NetworkRemoteNodeInfo
+  presets: ForkPresetRoster
+  workspaces: NetworkRemoteNodeWorkspace[]
 }
 
 export type ForkPullCategoryChoice =
