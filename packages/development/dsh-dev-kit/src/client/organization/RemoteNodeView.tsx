@@ -137,12 +137,6 @@ export function RemoteNodeView({
 
   return (
     <div className={css.view} data-dev-kit="remote-node-view" data-remote-node={node.id}>
-      <div className={css.bannerRow}>
-        <p className={css.bannerText}>{t('remoteNodeReadOnly', { node: displayName })}</p>
-        <button type="button" className={css.refreshButton} disabled={state.status === 'loading'} onClick={load}>
-          {t('remoteSessionsRefresh')}
-        </button>
-      </div>
       {state.status === 'loading' ? (
         <p className={css.muted} role="status">
           {t('remoteNodeLoading', { node: displayName })}

@@ -156,7 +156,8 @@ describe('RemoteNodeView', () => {
 
     await screen.findByText('Remote session')
     expect(String(calls[0]!.url)).toContain('remote-node?nodeId=mac')
-    expect(screen.getByText('Read-only · from MacBook Pro; fork to continue on this node')).toBeTruthy()
+    expect(screen.queryByText(/Read-only/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
     expect(screen.getByText('dsh-lab')).toBeTruthy()
     expect(screen.getByText('网络')).toBeTruthy()
     expect(screen.getByText('Uncategorized')).toBeTruthy()
