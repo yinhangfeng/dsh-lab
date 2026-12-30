@@ -95,7 +95,7 @@ function fixture() {
   })
   const mount = (id: string | undefined) => {
     current = id
-    for (const listener of [...listeners]) listener()
+    for (const listener of Array.from(listeners)) listener()
   }
   return { nav, mount, registry, listeners, openTab, openSession }
 }

@@ -11,7 +11,7 @@ const values = new Map<string, boolean>()
 const listeners = new Set<() => void>()
 
 function emit(): void {
-  for (const listener of [...listeners]) listener()
+  for (const listener of Array.from(listeners)) listener()
 }
 
 function subscribe(listener: () => void): () => void {

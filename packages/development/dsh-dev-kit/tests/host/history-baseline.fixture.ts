@@ -4,7 +4,7 @@
  * same view. Do not edit to match new behaviour — that would defeat its purpose.
  * Source: `git show 1177b29:packages/development/dsh-dev-kit/src/directory-activity/history.ts`
  */
-import type { AgentDirectories, Coverage, PathResolution } from '../../src/types.js'
+import type { AgentDirectories } from '../../src/types.js'
 import type { ActivityState } from '../../src/directory-activity/activity.js'
 import { pathApi, validWriteTime } from '../../src/directory-activity/adapters.js'
 import { coverage, enrichFacts, resolutionKey, type PathResolver } from '../../src/directory-activity/history.js'

@@ -19,7 +19,7 @@ export function OutlineRow(props: {
   onBookmark: () => void
   t: Translate
 }) {
-  const { node, active, expandLevel, query = '', onClick, onToggle, onBookmark, t } = props
+  const { node, active, query = '', onClick, onToggle, onBookmark, t } = props
   const hasChildren = node.children.length > 0
   // 没加载进窗口的轮次只有 Host 的 prompt 预览；空串表示那一轮还没有可用提问
   // （例如纯图片），这时按轮次号称呼它，而不是留一行空白。

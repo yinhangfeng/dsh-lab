@@ -41,7 +41,7 @@ function unit(seed?: {
     ['gateway', 'members', 'members', seed?.members],
     ['trust', 'pins', 'pins', seed?.pins],
   ]
-  for (const [table, key, recordKey, value] of entries) {
+  for (const [table, key, , value] of entries) {
     if (value === undefined) continue
     records.set(`${table}:${key}`, value)
     tables[table]![key] = value

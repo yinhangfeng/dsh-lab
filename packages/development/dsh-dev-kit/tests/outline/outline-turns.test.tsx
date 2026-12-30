@@ -12,7 +12,6 @@ import {
   readTurnOutline,
   turnOfSeq,
   type ChatSnapshotLike,
-  type ObservableLike,
   type SessionsLike,
   type UiConversationLike,
 } from '../../src/client/outline/dsh-contract.ts'

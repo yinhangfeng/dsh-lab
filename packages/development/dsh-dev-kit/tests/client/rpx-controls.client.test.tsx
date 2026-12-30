@@ -23,7 +23,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
     )
   },
   Tooltip: (props: Record<string, any>) => <span data-tooltip={props.label}>{props.children}</span>,
-  Button: ({ variant, size, ...props }: Record<string, any>) => <button {...props} />,
+  Button: ({ variant: _variant, size: _size, ...props }: Record<string, any>) => <button {...props} />,
   Menu: (props: Record<string, any>) => (
     <div>
       {props.anchor}
@@ -55,11 +55,10 @@ vi.mock('../../src/client/tree/filter-pref.ts', () => ({
 }))
 import * as controlsApi from '../../src/client/tree/rpx-controls.tsx'
 import { RpxBadge, RpxPanel, rpxScopeKey, useRpxAppearance, useRpxView } from '../../src/client/tree/rpx-controls.tsx'
-import { AgentTreeBody } from '../../src/client/tree/agent-tree.tsx'
 import type { AgentTreeView } from '../../src/client/tree/index.ts'
 import type { ClientSnapshot } from '../../src/client/directory-types.ts'
 import { snapshot as fixture } from './snapshot-fixture.ts'
-import { indexRpxSummary, type RpxDirectoryView, type RpxView } from '../../src/client/tree/rpx-summary.ts'
+import { type RpxDirectoryView } from '../../src/client/tree/rpx-summary.ts'
 import { requestRpxShortcut, selectRpxProject } from '../../src/client/tree/rpx-target.ts'
 
 const UID = 'a'.repeat(32)
@@ -79,7 +78,6 @@ const summary = (directories: RpxDirectoryView[] = [directory]) => ({
   panelUrl,
   directories,
 })
-const dialogProps = { directory, state: 'ready' as const, panelUrl, t, onClose: vi.fn() }
 function directorySnapshot(sessionId: string): ClientSnapshot {
   const value = fixture('one') as unknown as ClientSnapshot
   value.sessionId = sessionId
@@ -134,16 +132,6 @@ const switchTrigger = (path = '/workspace/app') => screen.getByRole('button', { 
 async function openSwitcher(path = '/workspace/app') {
   fireEvent.click(switchTrigger(path))
   await waitFor(() => expect(pickerProps?.data.status).toBe('ready'))
-}
-const prefs = { explorerExclude: [], pluginSettings: {} }
-const sidebarStore = { getSnapshot: () => ({ prefs }), subscribe: () => () => {} }
-const treeProps = {
-  scope: { sessionId: 'one', cwd: '/workspace' },
-  ctx: {},
-  t,
-  sidebarStore,
-  openFile: vi.fn(),
-  directoryData: { sessionId: 'one', status: 'ready' as const, workspaceRoot: '/workspace', checkouts: [] },
 }
 
 function configForm(value: ViewConfig): ConfigForm<ViewConfig> {
@@ -362,12 +350,6 @@ it('refuses a directory without rpx.config.ts instead of loading another project
 
 it('passes the DevKit RPX settings to the shared picker and honors rpx.enabled', async () => {
   serveSummary()
-  const value = {
-    workspaceOnly: false,
-    gitStatus: false,
-    agentMarkers: false,
-    rpx: { enabled: true, stateDirectory: '/state' },
-  }
   const config = configForm({
     workspaceOnly: false,
     gitStatus: false,

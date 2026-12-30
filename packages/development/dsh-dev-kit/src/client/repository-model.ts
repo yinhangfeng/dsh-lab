@@ -227,6 +227,7 @@ export function workspaceRelativePath(path: string, root: string | undefined): s
  * explicitly instead of producing a reference to a different path.
  */
 export function repositoryDirectoryMention(path: string, root?: string | undefined): string {
+  // eslint-disable-next-line no-control-regex
   if (!path || /[\u0000-\u001f\u007f-\u009f"]/u.test(path)) throw new Error('invalid-reference-path')
   const relative = workspaceRelativePath(path, root)
   const directory = relative.endsWith('/') ? relative : `${relative}/`

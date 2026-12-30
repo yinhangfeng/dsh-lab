@@ -22,7 +22,7 @@ export function createSnapshot<T>(initial: T): MutableSnapshot<T> {
     set: (next) => {
       if (Object.is(snapshot, next)) return
       snapshot = next
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
   }
 }

@@ -31,6 +31,7 @@ export function fileMediaUrl(base: string, path: string): string | undefined {
     (!/^https?:/u.test(base) && !base.startsWith('dsh-app://app/')) ||
     !isAbsolutePath(path) ||
     /^[/\\]{2}/u.test(path) ||
+    // eslint-disable-next-line no-control-regex
     /[\u0000-\u001f\u007f]/u.test(path)
   )
     return undefined

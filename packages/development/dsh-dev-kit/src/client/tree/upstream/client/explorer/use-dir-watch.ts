@@ -126,7 +126,7 @@ export function useDirectoryWatch(options: DirectoryWatchOptions): void {
     const reconcile = (): void => {
       const wanted = new Set(wantedRef.current)
       for (const path of wanted) send('watch', path)
-      for (const dir of [...watching]) {
+      for (const dir of Array.from(watching)) {
         if (wanted.has(dir))
           continue
         send('unwatch', dir)

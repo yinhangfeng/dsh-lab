@@ -494,11 +494,11 @@ export class NetworkExecBridge {
     this.daemon = undefined
     for (const registration of this.registrations.values()) registration.dispose()
     this.registrations.clear()
-    for (const stream of [...this.streams]) {
+    for (const stream of Array.from(this.streams)) {
       if (!stream.isClosed) stream.destroy(new Error('exec-unavailable'))
     }
     this.streams.clear()
-    for (const child of [...this.children]) this.terminateChild(child)
+    for (const child of Array.from(this.children)) this.terminateChild(child)
     this.children.clear()
   }
 

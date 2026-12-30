@@ -8,7 +8,7 @@ export async function drainWithin(
   pending: Iterable<Promise<unknown>>,
   limitMs: number = ORGANIZATION_DRAIN_LIMIT_MS,
 ): Promise<'settled' | 'timed-out'> {
-  const settled = Promise.allSettled([...pending]).then(() => 'settled' as const)
+  const settled = Promise.allSettled(pending).then(() => 'settled' as const)
   if (!Number.isFinite(limitMs) || limitMs <= 0) return settled
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<'timed-out'>((resolve) => {

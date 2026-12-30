@@ -299,7 +299,7 @@ it('keeps all RPX directories in a compact chain reachable without toggling its 
     onToggleDir: toggle,
   })
   const onOpenRpxTab = vi.fn()
-  const tree = render(<AgentTreeBody {...props} onOpenRpxTab={onOpenRpxTab} />)
+  render(<AgentTreeBody {...props} onOpenRpxTab={onOpenRpxTab} />)
   render(capture.props.rowMeta(parent.path, true, [parent.path, child.path]))
   const badge = screen.getByRole('button', { name: 'agentTreeRpxBadge' })
   expect(badge.textContent).toBe('')

@@ -327,7 +327,7 @@ describe('PeerEngine session acquisition and gateways', () => {
   })
 
   it('times out a session that never opens', async () => {
-    const { engine, internals } = createEngine()
+    const { internals } = createEngine()
     const peer = createEngine()
     const presence = peer.internals.buildPresence()
     internals.presenceByNode.set(presence.nodeId, presence)

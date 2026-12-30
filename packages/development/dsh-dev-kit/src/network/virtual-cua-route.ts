@@ -47,6 +47,7 @@ export class VirtualCuaRouteAdapter extends LlmAdapter {
     }
   }
 
+  // eslint-disable-next-line require-yield -- this virtual route only rejects, it never yields.
   async *stream(): AsyncIterable<never> {
     throw new Error('DevKit virtual CUA route must not execute a model request')
   }

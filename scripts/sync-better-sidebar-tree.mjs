@@ -963,6 +963,54 @@ import { validPath } from '../../../../directory-validation.ts'`,
             portal // dsh-lab:sort-menu-portal
             compact`,
   },
+  // Lint autofixes for code we consume from upstream; keep them as replayable
+  // patches so `--check` still reports vendored copies as upstream + patch.
+  {
+    id: 'lint-use-dir-watch-array-from',
+    entry: 'client/explorer/use-dir-watch.ts',
+    find: `      for (const dir of [...watching]) {`,
+    replace: `      for (const dir of Array.from(watching)) {`,
+  },
+  {
+    id: 'lint-state-evict-sessions-array-from',
+    entry: 'client/shell/state.ts',
+    find: `    for (const id of [
+      ...this.bySession.keys(),
+    ]) {`,
+    replace: `    for (const id of Array.from(this.bySession.keys())) {`,
+  },
+  {
+    id: 'lint-state-notify-array-from',
+    entry: 'client/shell/state.ts',
+    find: `    for (const listener of [...this.listeners]) {`,
+    replace: `    for (const listener of Array.from(this.listeners)) {`,
+  },
+  {
+    id: 'lint-shell-api-git-payload',
+    entry: 'client/shell/api.ts',
+    find: `  gitStage: (scope: SessionScope, path?: string, worktree?: string) =>
+    call<{ ok: true }>('git.stage', gitPayload(scope, worktree, {
+      ...(path !== undefined
+        ? { path }
+        : {}),
+    })),
+  gitUnstage: (scope: SessionScope, path?: string, worktree?: string) =>
+    call<{ ok: true }>('git.unstage', gitPayload(scope, worktree, {
+      ...(path !== undefined
+        ? { path }
+        : {}),
+    })),`,
+    replace: `  gitStage: (scope: SessionScope, path?: string, worktree?: string) =>
+    call<{ ok: true }>('git.stage', gitPayload(scope, worktree, path !== undefined ? { path } : {})),
+  gitUnstage: (scope: SessionScope, path?: string, worktree?: string) =>
+    call<{ ok: true }>('git.unstage', gitPayload(scope, worktree, path !== undefined ? { path } : {})),`,
+  },
+  {
+    id: 'lint-controls-arrow-step-parentheses',
+    entry: 'client/ui/controls.tsx',
+    find: `            const step = event.key === 'ArrowRight' !== rtl`,
+    replace: `            const step = (event.key === 'ArrowRight') !== rtl`,
+  },
 ]
 
 /**

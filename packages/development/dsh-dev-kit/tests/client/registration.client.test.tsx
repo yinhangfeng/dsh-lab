@@ -8,7 +8,7 @@ import * as SlotCore from '@deepseek-ai/dsh-client-ui-slots/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import rendererBundle from '@deepseek-ai/dsh-client-ui-renderer/client?raw'
 import { Context } from '@deepseek-ai/cordis'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -110,7 +110,7 @@ it('registers the original source faces and gives only owned styles, readers and
     register: localeRegister,
     bind: () => (key: keyof typeof __pure.text.en) => __pure.text.en[key],
   })
-  const layout = installLayout(ctx)
+  installLayout(ctx)
   install('configForms', { get: () => undefined })
   install('slots', {
     inject: (_name: string, acquire: () => () => void) => ctx.effect(acquire),

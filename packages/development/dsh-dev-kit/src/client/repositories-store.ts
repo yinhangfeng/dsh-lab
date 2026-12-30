@@ -37,6 +37,7 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' &&
     value.length > 0 &&
     value.length <= MAX_TEXT &&
+    // eslint-disable-next-line no-control-regex
     !/[\u0000-\u001f\u007f]/u.test(value)
     ? value
     : undefined

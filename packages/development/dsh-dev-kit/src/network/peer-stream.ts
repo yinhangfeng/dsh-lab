@@ -116,7 +116,7 @@ export class PeerStream {
   pushData(chunk: Buffer): void {
     if (this.closed || this.remoteEnded) return
     if (this.dataListeners.size > 0) {
-      for (const listener of [...this.dataListeners]) {
+      for (const listener of Array.from(this.dataListeners)) {
         if (this.closed) break
         listener(chunk)
       }
@@ -138,7 +138,7 @@ export class PeerStream {
     } else if (this.dataListeners.size === 0) {
       this.flushBufferedToLateListeners()
     }
-    for (const listener of [...this.endListeners]) listener()
+    for (const listener of Array.from(this.endListeners)) listener()
     this.endListeners.clear()
     this.maybeClose()
   }
@@ -166,7 +166,7 @@ export class PeerStream {
     this.closed = true
     this.closeError = error
     this.hooks.onClosed(this.streamId)
-    for (const listener of [...this.closeListeners]) listener(error)
+    for (const listener of Array.from(this.closeListeners)) listener(error)
     this.closeListeners.clear()
     this.dataListeners.clear()
     this.endListeners.clear()

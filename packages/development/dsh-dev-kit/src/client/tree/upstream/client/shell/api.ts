@@ -587,17 +587,9 @@ export const api = {
       staged,
     }), signal),
   gitStage: (scope: SessionScope, path?: string, worktree?: string) =>
-    call<{ ok: true }>('git.stage', gitPayload(scope, worktree, {
-      ...(path !== undefined
-        ? { path }
-        : {}),
-    })),
+    call<{ ok: true }>('git.stage', gitPayload(scope, worktree, path !== undefined ? { path } : {})),
   gitUnstage: (scope: SessionScope, path?: string, worktree?: string) =>
-    call<{ ok: true }>('git.unstage', gitPayload(scope, worktree, {
-      ...(path !== undefined
-        ? { path }
-        : {}),
-    })),
+    call<{ ok: true }>('git.unstage', gitPayload(scope, worktree, path !== undefined ? { path } : {})),
   gitCommit: (scope: SessionScope, message: string, worktree?: string) =>
     call<{ ok: true }>('git.commit', gitPayload(scope, worktree, { message })),
   /**

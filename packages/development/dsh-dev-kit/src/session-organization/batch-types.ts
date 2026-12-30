@@ -274,6 +274,7 @@ export function validOrganizationBatchTaskSetName(value: unknown): value is stri
     typeof value === 'string' &&
     value.length <= ORGANIZATION_LIMITS.name &&
     validTaskSetDraft({ name: value, description: '' }) &&
+    // eslint-disable-next-line no-control-regex
     !/[\u0000-\u001f\u007f]/u.test(value)
   )
 }

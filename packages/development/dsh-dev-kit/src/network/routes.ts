@@ -21,7 +21,6 @@ import {
 } from './types.js'
 
 const BODY_BYTES = 64 * 1024
-const RPC_BODY_BYTES = 32 * 1024 * 1024
 const SESSION_ID = /^[A-Za-z0-9_.:@-]{1,256}$/
 const NODE_ID = /^[0-9a-f]{16}$/
 

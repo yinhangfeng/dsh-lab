@@ -156,8 +156,8 @@ function harness(options: Options = {}) {
   })
   ctx.set('storage', {
     backend: {
-      get: () => ({
-        ...(options.withoutKv
+      get: () =>
+        options.withoutKv
           ? {}
           : {
               kv: {
@@ -170,8 +170,7 @@ function harness(options: Options = {}) {
                   return unit
                 },
               },
-            }),
-      }),
+            },
     },
   })
   return { ctx, routes, unit, shellContributors }

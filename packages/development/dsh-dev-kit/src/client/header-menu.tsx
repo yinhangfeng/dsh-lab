@@ -30,7 +30,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { fallbackText, type LocaleKey, type Translate } from './locale.ts'
 import { S } from './styles.ts'
-import { HIDDEN_SNAPSHOT, hostUrl, useDirectorySnapshot, useDirectorySummary } from './directory-store.ts'
+import { hostUrl, useDirectorySnapshot, useDirectorySummary } from './directory-store.ts'
 import {
   agentMarkerLabel,
   aggregateRecentDirectories,

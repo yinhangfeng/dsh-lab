@@ -38,6 +38,7 @@ export function defaultSharedId(workspaceName: string): string {
 export function validSharedIdInput(value: string): boolean {
   const trimmed = value.trim()
   if (trimmed === '' || trimmed.length > MAX_SHARED_ID) return false
+  // eslint-disable-next-line no-control-regex
   return !/[\u0000-\u001f\u007f]/.test(trimmed)
 }
 

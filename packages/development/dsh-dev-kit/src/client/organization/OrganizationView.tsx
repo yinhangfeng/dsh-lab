@@ -131,13 +131,7 @@ function useVisible() {
 }
 
 /** Default extension reads existing snapshots only: no retain, projection refresh or Session activation. */
-export function OrganizationSecondary({
-  sessionId,
-  workspaceId,
-  controller,
-  useSessions,
-  t,
-}: OrganizationSecondaryProps) {
+export function OrganizationSecondary({ sessionId, workspaceId, controller, t }: OrganizationSecondaryProps) {
   const state = useOrganization(controller, workspaceId)
   const assignment = organizationAssignments(state.snapshot).get(sessionId)
   return (
@@ -237,9 +231,7 @@ export function OrganizationBody(props: OrganizationBodyProps & { readonly atten
   const {
     wide,
     active,
-    controller,
     states: statesController,
-    presets,
     useDetails,
     useSectionScroller,
     useWorkspaces,
@@ -1075,7 +1067,6 @@ function OrganizationList({
   onAcknowledge,
   onStartSession,
   onStartCategorySession,
-  blankIds,
   onReportWaiting,
   onViewSession,
   onEngageSession,
@@ -1959,16 +1950,14 @@ function OrganizationList({
     const id = group ? `task-set:${group.id}` : 'uncategorized'
     const members = grouped.get(group?.id ?? null) ?? []
     const preview = previewFor(id, members)
-    return [
-      ...(classificationEnabled && foldedIds.has(id)
-        ? []
-        : members.length > 0
-          ? [
-              ...preview.rows.map((row) => `session:${row.summary.id}`),
-              ...(preview.hidden > 0 || preview.expanded ? [`overflow:${id}`] : []),
-            ]
-          : [`empty:${id}`]),
-    ]
+    return classificationEnabled && foldedIds.has(id)
+      ? []
+      : members.length > 0
+        ? [
+            ...preview.rows.map((row) => `session:${row.summary.id}`),
+            ...(preview.hidden > 0 || preview.expanded ? [`overflow:${id}`] : []),
+          ]
+        : [`empty:${id}`]
   })
   const now = Date.now()
   // The Session the main view holds keeps its place in this list too; see `useRevealRow` for the

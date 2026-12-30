@@ -21,7 +21,6 @@ import {
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { OrganizationLocaleKey } from './locale.ts'
-import { sessionTitleOf } from './model.ts'
 import type { OrganizationDropEdge } from './drag.ts'
 import css from './session-row.module.css'
 

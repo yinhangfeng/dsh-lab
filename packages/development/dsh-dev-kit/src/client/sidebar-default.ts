@@ -138,7 +138,7 @@ export function readSeenSessions(storage: Pick<Storage, 'getItem'> | undefined):
       if (typeof item === 'string' && item !== '' && !seen.includes(item)) seen.push(item)
     }
     return seen.slice(-SIDEBAR_DEFAULT_SEEN_LIMIT)
-  } catch (_unreadable) {
+  } catch {
     // A corrupt or blocked key only costs one extra expansion, never a crash.
     return []
   }
@@ -163,7 +163,7 @@ export function rememberSession(
   if (storage === undefined) return seen
   try {
     storage.setItem(SIDEBAR_DEFAULT_SEEN_KEY, JSON.stringify(next))
-  } catch (_unwritable) {
+  } catch {
     // Storage being full or blocked leaves the in-memory list authoritative.
   }
   return seen
@@ -206,7 +206,7 @@ export function loneGuideTab(
 export function browserStorage(): Storage | undefined {
   try {
     return typeof localStorage === 'undefined' ? undefined : localStorage
-  } catch (_blocked) {
+  } catch {
     return undefined
   }
 }
@@ -295,7 +295,7 @@ export function createSidebarDefault(deps: SidebarDefaultDeps): SidebarDefaultCo
   function replaceGuide(page: string, guideTabId: string): void {
     try {
       deps.right.openTab(page, { replaceTab: guideTabId })
-    } catch (_unmounted) {
+    } catch {
       // The Session's seat is not mounted yet; the next commit or sample retries.
     }
     stopSampling()
@@ -311,7 +311,7 @@ export function createSidebarDefault(deps: SidebarDefaultDeps): SidebarDefaultCo
       if (page !== undefined) deps.right.openTab(page)
       else if (!deps.right.isExpanded()) deps.right.toggleExpanded()
       rememberSession(deps.storage, seen, sessionId)
-    } catch (_unmounted) {
+    } catch {
       // `openTab` and `toggleExpanded` throw until the Session's seat is mounted.
       if (attempts > 0) schedule(() => expandFor(sessionId, attempts - 1))
     }

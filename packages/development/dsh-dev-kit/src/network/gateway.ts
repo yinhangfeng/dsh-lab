@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { createSocket, type Socket as UdpSocket } from 'node:dgram'
 import {
   gatewayAuthMessage,
-  normalizeNetworkId,
   normalizeNodeId,
   normalizePublicKeyHex,
   randomHex,
@@ -679,7 +678,7 @@ export class GatewayServer {
     if (this.closing) return
     this.closing = true
     this.started = false
-    for (const connection of [...this.allConnections]) {
+    for (const connection of Array.from(this.allConnections)) {
       saveCloseSilently(connection.ws)
     }
     this.allConnections.clear()

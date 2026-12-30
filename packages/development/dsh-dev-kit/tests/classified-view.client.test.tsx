@@ -100,7 +100,7 @@ function createForm<T extends ClassifiedViewConfig>(initial: ConfigFormSnapshot<
     subscribe,
     publish(next: ConfigFormSnapshot<T>) {
       current = next
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
   }
 }
@@ -237,7 +237,7 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
     history,
     dictionaries,
     emit: (event: string) => {
-      for (const listener of [...(events.get(event) ?? [])]) listener()
+      for (const listener of Array.from(events.get(event) ?? [])) listener()
     },
     eventListeners: (event: string) => events.get(event)?.size ?? 0,
     localeRelease,
@@ -248,11 +248,11 @@ function harness(declarations: readonly ViewSlot[] = [TAB, BODY], core?: SlotCor
     },
     declare(name: ViewSlot) {
       declared.add(name)
-      for (const wait of [...(waits.get(name) ?? [])]) wait.activate()
+      for (const wait of Array.from(waits.get(name) ?? [])) wait.activate()
     },
     undeclare(name: ViewSlot) {
       declared.delete(name)
-      for (const wait of [...(waits.get(name) ?? [])]) wait.deactivate()
+      for (const wait of Array.from(waits.get(name) ?? [])) wait.deactivate()
     },
     language(next: 'en' | 'zh') {
       language = next

@@ -164,13 +164,13 @@ export function createTreeNavigation(capabilities: TreeNavigationCapabilities) {
       })
     },
     cancel() {
-      for (const cancel of [...preparations]) cancel()
+      for (const cancel of Array.from(preparations)) cancel()
       pending?.()
       pending = undefined
     },
     dispose() {
       disposed = true
-      for (const cancel of [...preparations]) cancel()
+      for (const cancel of Array.from(preparations)) cancel()
       pending?.()
       pending = undefined
     },

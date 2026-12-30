@@ -86,13 +86,6 @@ interface OpenWaiter {
   timer: ReturnType<typeof setTimeout>
 }
 
-interface GatewayChallenge {
-  networkId: string
-  challenge: string
-  ts: number
-  protocolVersion: number
-}
-
 const FATAL_CLIENT_ERRORS = new Set([
   'network-mismatch',
   'protocol-mismatch',
@@ -186,7 +179,6 @@ export class PeerEngine {
   private lastConnectedAt: number | null = null
   private reconnectAttempt = 0
   private fatalClientError: string | null = null
-  private challenge: GatewayChallenge | undefined
   private members = new Map<string, GatewayMemberView>()
   private presenceByNode = new Map<string, PeerPresence>()
   private trustPins = new Map<string, TrustPinRecord>()
@@ -489,7 +481,6 @@ export class PeerEngine {
     this.fatalClientError = null
     this.clientState = 'connecting'
     this.clientLastError = null
-    this.challenge = undefined
     const abort = new AbortController()
     this.connectAbort = abort
     connectWebSocket(wsUrl, { timeoutMs: 8_000, maxMessageBytes: 512 * 1024, signal: abort.signal })
@@ -546,7 +537,6 @@ export class PeerEngine {
     ws.on('close', () => {
       if (this.gatewayWs !== ws) return
       this.gatewayWs = undefined
-      this.challenge = undefined
       if (this.authTimer !== undefined) clearTimeout(this.authTimer)
       this.authTimer = undefined
       if (this.stopped) return
@@ -628,12 +618,6 @@ export class PeerEngine {
       return
     }
     const challenge = message.challenge
-    this.challenge = {
-      networkId: this.config.networkId,
-      challenge,
-      ts: message.ts,
-      protocolVersion: NETWORK_PROTOCOL_VERSION,
-    }
     const presence = this.buildPresence()
     const ts = this.now()
     const auth = {
@@ -852,7 +836,7 @@ export class PeerEngine {
       nextDesired.set(nodeId, presence)
     }
     let changed = false
-    for (const [nodeId, session] of [...this.sessions]) {
+    for (const [nodeId, session] of Array.from(this.sessions)) {
       if (!nextDesired.has(nodeId)) {
         this.sessions.delete(nodeId)
         this.rejectWaiters(nodeId, new Error('peer-unavailable'))
@@ -910,13 +894,13 @@ export class PeerEngine {
 
   private prunePeerDiagnostics(): void {
     const active = new Set<string>([...this.members.keys(), ...this.presenceByNode.keys(), ...this.sessions.keys()])
-    for (const nodeId of [...this.peerRuntime.keys()]) {
+    for (const nodeId of Array.from(this.peerRuntime.keys())) {
       if (!active.has(nodeId)) this.peerRuntime.delete(nodeId)
     }
-    for (const nodeId of [...this.mismatchByNode.keys()]) {
+    for (const nodeId of Array.from(this.mismatchByNode.keys())) {
       if (!active.has(nodeId)) this.mismatchByNode.delete(nodeId)
     }
-    for (const nodeId of [...this.incompatibleReasons.keys()]) {
+    for (const nodeId of Array.from(this.incompatibleReasons.keys())) {
       if (!active.has(nodeId)) this.incompatibleReasons.delete(nodeId)
     }
   }
@@ -1082,7 +1066,7 @@ export class PeerEngine {
         // ignore
       }
     }
-    for (const nodeId of [...this.waiters.keys()]) this.rejectWaiters(nodeId, new Error(reason))
+    for (const nodeId of Array.from(this.waiters.keys())) this.rejectWaiters(nodeId, new Error(reason))
   }
 
   private scheduleReconnect(): void {

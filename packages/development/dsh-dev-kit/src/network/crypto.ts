@@ -15,7 +15,6 @@ import {
 } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 
-const HEX = /^[0-9a-f]+$/
 const NODE_ID_PATTERN = /^[0-9a-f]{16}$/
 const NETWORK_ID_PATTERN = /^[0-9a-f]{32}$/
 const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/
