@@ -4,13 +4,14 @@
 [![npm](https://img.shields.io/npm/v/@vuact/dsh-preset-manager?label=preset-manager)](https://www.npmjs.com/package/@vuact/dsh-preset-manager)
 
 Out-of-tree plugins for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness).
-No fork, no patched core — only the public extension API — to put the things you repeat every day into the UI.
+No fork, no patched core — only the public extension API.
 
-With Dev Kit installed, three things stop being friction:
+The main plugin, **Dev Kit**, is built for remote, cross-repo development: DSH runs on a development machine and is used through the browser, work moves between several repositories, and some tasks need another computer's desktop and signed-in browser. It bundles seventeen individually switchable modules — task directories, session organization with task states, session handoff, outline, quick commands, node network, mobile gestures and more:
 
-- **Switch directories without leaving the conversation** — the row under the composer changes working directory and branch, and opens the host terminal in the new directory
-- **Long session lists stop being wallpaper** — the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
-- **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
+- **Task directories and session organization** — switch working directory and branch from under the composer; the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
+- **Session handoff and everyday tools** — send a message straight to another session; outline, quick commands, code-server, repository references, session docs, GWM workspace management and more stay close at hand
+- **Link your DSH instances in a node network** — the session stays on its original instance while tool calls can be handed to another machine, for example a server-side DSH calling computer use on your local DSH or using a browser that is already signed in there; shared-workspace sessions on other nodes can also be viewed and forked from the sidebar
+- **Usable on a phone** — the narrow-screen sidebar is pulled out by gesture, and sessions still read and send
 
 Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-lab/) — a DSH with Dev Kit, running in your browser. Session organization and the node network are on by default with demo data and an offline preview node; modules that need a real machine (terminal) are unavailable there, and everything else is clickable.
 
@@ -18,7 +19,7 @@ Not ready to install? [Open the live preview](https://yinhangfeng.github.io/dsh-
 
 | Package | One line |
 | --- | --- |
-| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | Seventeen independently switchable modules: task directories, session organization with task states, session handoff, multi-node networking, phone gestures |
+| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | Built for remote, cross-repo development: seventeen independently switchable modules (task directories, session organization with task states, session handoff, outline, quick commands, node network, phone gestures and more) |
 | [`@vuact/dsh-preset-manager`](packages/development/dsh-preset-manager/README.md) | Sync DSH presets (prompt + skill bundles) from any Git repository, or author presets locally |
 
 <table>

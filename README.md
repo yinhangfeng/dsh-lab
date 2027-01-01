@@ -4,13 +4,14 @@
 [![npm](https://img.shields.io/npm/v/@vuact/dsh-preset-manager?label=preset-manager)](https://www.npmjs.com/package/@vuact/dsh-preset-manager)
 
 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 的 out-of-tree 插件集：
-不 fork、不改 DSH 源码，只用公开扩展 API，把每天都要重复的操作收进界面。
+不 fork、不改 DSH 源码，只用公开扩展 API。
 
-装上 Dev Kit 之后，这几件事不用再绕：
+主插件 **Dev Kit** 面向跨仓库远程开发：DSH 跑在一台开发机上、通过浏览器使用，日常在多个仓库之间切换，有时还需要借助另一台电脑的桌面和浏览器登录态。它把任务目录、会话归类与会话状态、会话转交、大纲、快捷命令、节点网络、移动端手势等十七个模块收在一起，每个都能单独开关：
 
-- **换目录不用离开对话**——输入框下方就能切工作目录与分支，并用宿主终端在新目录里打开
-- **长会话列表不再糊成一片**——侧栏多了「待处理」和「分类」两个视图，谁在跑、谁等你回头看，都标在行上
-- **一台机器聊不完的活接着干**——几台机器组成节点网络，另一台上的会话在侧栏就能看、能 Fork 过来
+- **任务目录与会话整理**——输入框下方就能切工作目录与分支；侧栏多了「待处理」和「分类」两个视图，谁在跑、谁等你回头看，都标在行上
+- **会话转交与顺手的工具**——消息可以直接转交到另一个会话；大纲、快捷命令、code-server、仓库引用、会话文档、GWM 工作区管理等入口也在手边
+- **把多台机器上的 DSH 连成节点网络**——会话留在原来的实例上，工具调用可以交给另一台机器执行，比如让服务器 DSH 调用本地电脑 DSH 的 computer use、用本地已登录的浏览器；同一工作区的跨节点会话也能在侧栏查看、Fork 到本机
+- **手机端也能顺手用**——窄屏侧栏靠手势拉出，会话照旧能读能发
 
 不想先装？[在线预览](https://yinhangfeng.github.io/dsh-lab/) 是跑在浏览器里的一份 DSH，已经装好 Dev Kit。
 会话归类与节点网络默认打开（带演示数据与离线节点），终端这类要吃真机的模块在里面不可用，其余的直接点就行。
@@ -19,7 +20,7 @@
 
 | 包 | 一句话 |
 | --- | --- |
-| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | 十七个可单独开关的模块：任务目录、会话归类与会话状态、会话转交、多设备组网、移动端手势 |
+| [`@vuact/dsh-dev-kit`](packages/development/dsh-dev-kit/README.md) | 面向跨仓库远程开发：十七个可单独开关的模块（任务目录、会话归类与会话状态、会话转交、大纲、快捷命令、节点网络、移动端手势等） |
 | [`@vuact/dsh-preset-manager`](packages/development/dsh-preset-manager/README.md) | 从任意 Git 仓库同步 DSH 预设（提示词 + 技能组合），也支持本地自定义预设 |
 
 <table>

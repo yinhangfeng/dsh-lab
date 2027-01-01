@@ -2,13 +2,13 @@
 
 [![npm](https://img.shields.io/npm/v/@vuact/dsh-dev-kit)](https://www.npmjs.com/package/@vuact/dsh-dev-kit)
 
-A remote-development plugin for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness), built around working across several repositories from one browser tab. Seventeen modules, one switch each.
+A plugin for remote, cross-repo development on [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness): seventeen modules, one switch each — task directories, session organization, session handoff, outline, quick commands, node network, phone gestures, plus code-server, repository references, session docs, GWM workspace management and more.
 
-The main machine is a server, reached over the browser; the work moves between repositories all day; and some of it needs what only another machine has — a browser that is already logged in, a desktop to drive. Dev Kit is shaped by that routine:
+The main development machine is a server, DSH is used through the browser, work moves between repositories all day, and some of it needs another machine — the desktop in front of you, a browser that is already signed in. Dev Kit is shaped by that routine:
 
 - **Switch directories without leaving the conversation** — the row under the composer changes working directory and branch, and the sidebar carries a file tree aggregated from the agent's footprint
 - **Long session lists stop being wallpaper** — the sidebar adds **Needs attention** and **Classified** views, with who is running and who is waiting for you marked on each row
-- **A task started on one machine continues on another** — join a few machines into a node network and read or fork the other machine's sessions from the sidebar
+- **Hand tool calls to another computer** — link your DSH instances in a node network: the session stays on its original instance while tool calls can run on another machine, for example a server-side DSH calling computer use on your local DSH or using a browser that is signed in there; shared-workspace sessions on other nodes can also be viewed and forked from the sidebar
 - **A phone is not a shrunken desktop** — the sidebar is a drawer pulled out by gesture, and sessions still read and send
 
 ## Install
